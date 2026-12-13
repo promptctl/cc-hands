@@ -4,7 +4,7 @@ mDNSResponder for the life of the process that first resolves a name, and the sa
 a run that resolved a name to fetch would go on resolving names once it is offline.
 
 Warm, each fetch is a look at what is already there. The process reads its Fetches on stdin, writes a line for each
-fetch, and fails naming what it could not fetch and why."""
+fetch, and fails naming what it could not fetch and why. What CI keeps of it across runs is tests/caches.py's."""
 
 import argparse
 import asyncio
@@ -18,13 +18,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 
 import httpx
 import huggingface_hub.constants
 import pytest
+from caches import CLAUDE_CODE, DTLN_AEC, IN_PYTEST_CACHE, MOCK_ANTHROPIC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Cache
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
+from mockrelease import MOCK, executable, installed
 from npm_registry import REGISTRY
 from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
@@ -35,12 +37,6 @@ from hands.voice.hub import Group
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
-
-# The canonical mock of Anthropic's API the brain's end-to-end tests run against, at the release they were written
-# against. Moving it is one commit, and CI's cache of it is keyed on it.
-MOCK_MODULE = "github.com/promptctl/mock-anthropic"
-MOCK_RELEASE = "v0.1.0"
-
 
 # [LAW:one-source-of-truth] each group fetched by the module that loads it, with the call its load fetches by, so the run
 # fetches what a load would: the pins of each group are src/hands/voice/hub.py's.
@@ -70,26 +66,37 @@ def groups(text: str) -> frozenset[Group]:
     return frozenset(NAMED[name] for name in names)
 
 
+class Written(TypedDict):
+    """Fetches as `written` writes them, which `read` reads back."""
+
+    directories: dict[str, str]
+    machine: dict[str, str]
+    weights: list[str] | None
+
+
 @dataclass(frozen=True)
 class Fetches:
-    """What the run's fetches need: where each goes in pytest's cache, but the hub's weights, which go to the Hugging Face
-    cache the process's environment names; and the machine's environment, which the mock is built with."""
+    """What the run's fetches need: the directory of each cache in pytest's cache, by its name, the hub's weights going to
+    the Hugging Face cache the process's environment names; the machine's environment, which the mock is built with; and
+    the groups of weights (hands/voice/hub.py) the run fetches, with all else an outside test reads. None for a run held
+    to nothing outside the process (tests/offline.py): of all this, its tests read only the sentence tokenizer, so that is
+    all it fetches. The rest is a weight it cannot read or a process it cannot start."""
 
-    nltk_data: Path
-    wake_word: Path
-    claude_code: Path
-    mock: Path
-    dtln: Path
-    runtime: Path
+    directories: dict[str, Path]
     machine: dict[str, str]
-    # The groups of weights (hands/voice/hub.py) the run fetches, with all else an outside test reads. None for a run held to
-    # nothing outside the process (tests/offline.py): of all this, its tests read only the sentence tokenizer, so that is all it
-    # fetches. The rest is a weight it cannot read or a process it cannot start.
     weights: frozenset[Group] | None
 
+    @staticmethod
+    def made(mkdir: Callable[[str], Path], machine: dict[str, str], weights: frozenset[Group] | None) -> "Fetches":
+        """[LAW:one-source-of-truth] the directory of every cache IN_PYTEST_CACHE names, made by `mkdir` (pytest's
+        `config.cache.mkdir`) by that name."""
+        return Fetches({cache.name: mkdir(cache.name) for cache in IN_PYTEST_CACHE}, machine, weights)
+
+    def of(self, cache: Cache) -> Path:
+        return self.directories[cache.name]
+
     def mock_binary(self) -> Path:
-        """The mock at MOCK_RELEASE, in its release's own directory."""
-        return self.mock / MOCK_RELEASE / "mock-anthropic"
+        return executable(self.of(MOCK_ANTHROPIC))
 
     def written(self) -> str:
         return json.dumps(
@@ -98,20 +105,12 @@ class Fetches:
 
     @staticmethod
     def read(text: str) -> "Fetches":
-        read = json.loads(text)
-        named: object = read["weights"]
-        weights: frozenset[Group] | None = (
-            None if named is None else frozenset(NAMED[str(name)] for name in cast(list[object], named))
-        )
+        read = cast("Written", json.loads(text))
+        named = read["weights"]
         return Fetches(
-            Path(read["nltk_data"]),
-            Path(read["wake_word"]),
-            Path(read["claude_code"]),
-            Path(read["mock"]),
-            Path(read["dtln"]),
-            Path(read["runtime"]),
+            {name: Path(directory) for name, directory in read["directories"].items()},
             read["machine"],
-            weights,
+            None if named is None else frozenset(NAMED[name] for name in named),
         )
 
 
@@ -131,18 +130,6 @@ def fetching[T](
         raise pytest.UsageError(f"the run cannot fetch {what}: {type(error).__name__}: {error}") from error
     write(f"{time.monotonic() - started:.2f} s\n")
     return fetched
-
-
-def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
-    """The mock at MOCK_RELEASE, built by `go install` into its release's own directory unless it is there already, so
-    the build of one release is never taken for another. Built with the machine's own environment, its toolchain and
-    caches, the one fetch that is."""
-    if not binary.is_file():
-        binary.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["go", "install", f"{MOCK_MODULE}@{MOCK_RELEASE}"], check=True, env={**machine, "GOBIN": str(binary.parent)}
-        )
-    return binary
 
 
 def fetch_weights(held: frozenset[Group], write: Callable[[str], object]) -> None:
@@ -167,7 +154,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"NLTK's punkt_tab sentence tokenizer at {PUNKT_TAB.sha256[:12]}",
         INSTALL_FAILURES,
-        partial(asyncio.run, install(PUNKT_TAB, fetches.nltk_data, partial(pinned.download, pinned.STALL_SECONDS))),
+        partial(asyncio.run, install(PUNKT_TAB, fetches.of(NLTK_DATA), partial(pinned.download, pinned.STALL_SECONDS))),
     )
     if fetches.weights is None:
         return
@@ -175,7 +162,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"DTLN-aec's models at {dtln.REVISION[:12]}",
         (Unserved,),
-        partial(dtln.fetched, fetches.dtln),
+        partial(dtln.fetched, fetches.of(DTLN_AEC)),
     )
     fetch_weights(fetches.weights, write)
     # The models the word hands ships is heard with: openWakeWord's two feature models, fetched, and its own, in the package.
@@ -183,26 +170,29 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"the {HEY_HANDS.phrase} wake word's models",
         (Unserved,),
-        partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(HEY_HANDS)),
+        partial(asyncio.run, WakeModels(fetches.of(WAKE_WORD), SYSTEM).ensured(HEY_HANDS)),
     )
     # The runtime the phone's page runs the wake word on, which its page test has the page fetch from hands.
     fetching(
         write,
         f"ONNX Runtime Web {ortweb.VERSION}",
         (Unserved,),
-        partial(asyncio.run, PinnedCache(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.BUILD.files)),
+        partial(
+            asyncio.run,
+            PinnedCache(fetches.of(ONNXRUNTIME_WEB), SYSTEM).ensured(file.pin for file in ortweb.BUILD.files),
+        ),
     )
     fetching(
         write,
         f"Claude Code {pinned.PIN.version} from npm",
         (pinned.Uninstallable,),
-        partial(asyncio.run, pinned.install(fetches.claude_code, pinned.PIN, REGISTRY)),
+        partial(asyncio.run, pinned.install(fetches.of(CLAUDE_CODE), pinned.PIN, REGISTRY)),
     )
     fetching(
         write,
-        f"{MOCK_MODULE}@{MOCK_RELEASE}",
+        MOCK,
         (subprocess.CalledProcessError, OSError),
-        partial(installed_mock, fetches.mock_binary(), fetches.machine),
+        partial(installed, fetches.of(MOCK_ANTHROPIC), fetches.machine),
     )
 
 

@@ -29,19 +29,23 @@ from hands.sessions.backlog import Lit
 from hands.sessions.bound import bound
 from hands.sessions.child import Children
 from hands.sessions.home import Home
+from hands.sessions.hostregistry import HostRegistry
+from hands.sessions.overview import Overview, ReadDetail, overview, session_ref
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
-from hands.voice.bearerroute import REFUSED, refusal
+from hands.voice.bearerroute import REFUSED, Handler, bearer_only, refusal
 from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
+from hands.voice.longpoll import page_left, version_of, waited
 from hands.voice.pagescript import script_route
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
 from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, own_certificate, server_context
 from hands.voice.phonewake import wake_routes
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.summaries import SummaryStore
+from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
 
 
@@ -97,7 +101,20 @@ def parse_offer(body: object) -> Offer:
         case {"sdp": str(sdp), "type": "offer", "rate": int(rate), "page": str(page), "claim": str(claim)} if (
             rate in PAGE_RATES and page and claim in ("take", "resume")
         ):
-            return Offer(sdp, "offer", rate, Asked(page, claim))
+            device = body.get("device", page)
+            if not isinstance(device, str) or not device.strip() or ("device" in body and len(device) > 128):
+                raise Rejected("an offer's device must be a nonempty identifier of at most 128 characters")
+            synthesis = body.get("synthesis", "hub")
+            if synthesis not in ("client", "hub"):
+                raise Rejected("an offer's synthesis must be client or hub")
+            recognition = body.get("recognition", "hub")
+            if recognition not in ("client", "hub"):
+                raise Rejected("an offer's recognition must be client or hub")
+            retires = body.get("playback") == "retirable"
+            return Offer(
+                sdp, "offer", rate, Asked(page, claim, device if "device" in body else None,
+                    synthesis == "client" or retires, recognition == "client", retires, body.get("gesture") == "arm", body.get("readback") == "pcm")
+            )
         case _:
             raise Rejected(
                 f"an offer is {{sdp, type: offer, rate: a whole number from {PAGE_RATES.start} to {PAGE_RATES.stop - 1}, page, claim: take or resume}}"
@@ -145,7 +162,13 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
             case CallDeclined():
                 return web.Response(status=409, text="another page has hands' phone; press Connect to take it")
             case answer:
-                return web.json_response({"sdp": answer.sdp, "type": answer.type})
+                return web.json_response(
+                    {"sdp": answer.sdp, "type": answer.type, "call": offer.asked.on_call(began).call,
+                     **({"readback": "pcm"} if offer.asked.drains else {}),
+                     **({"gesture": "arm"} if offer.asked.arms else {}),
+                     **({"recognition": "client"} if offer.asked.recognizes else {}),
+                     **({"playback": "retirable"} if offer.asked.retires else {})}
+                )
 
     return [
         *(web.get(path, shown) for path in APP_PATHS),
@@ -154,12 +177,49 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
     ]
 
 
+def sessions_route(clock: Clock, hosts: HostRegistry, token: str, record: Record) -> web.RouteDef:
+    previous: int | None = None
+    cached: tuple[str, Overview] | None = None
+
+    async def look() -> tuple[str, Overview]:
+        nonlocal previous, cached
+        if previous != hosts.revision or cached is None:
+            shown = overview(hosts.snapshot(), include_quiet=True)
+            cached = version_of(shown), shown
+            previous = hosts.revision
+        return cached
+
+    read: Callable[[], Awaitable[tuple[str, Overview]]] = look
+
+    async def listed(request: web.Request) -> web.Response:
+        return web.json_response(await waited(clock, read, request.query.get("seen"), lambda: page_left(request)))
+
+    handler: Handler = listed
+    return web.get("/sessions/list", bearer_only(clock, "sessions.list", record, token)(handler))
+
+
+def detail_route(clock: Clock, read: ReadDetail, token: str, record: Record) -> web.RouteDef:
+    async def selected(request: web.Request) -> web.Response:
+        try:
+            ref = session_ref(request.query.get("host", ""), request.query.get("session_id", ""))
+        except Rejected as error:
+            fail(str(error))
+            return web.Response(status=400, text=str(error))
+        detail = await read(ref)
+        annotate(host=ref["host"], session=ref["session_id"], outcome=str(detail["kind"]))
+        return web.json_response(detail, headers={"Cache-Control": "no-store"})
+
+    handler: Handler = selected
+    return web.get("/sessions/detail", bearer_only(clock, "sessions.detail", record, token)(handler))
+
+
 def phone_pages(
     clock: Clock,
+    hosts: HostRegistry,
     children: Children,
     phone: Phone,
     brain: Watched,
-    typed: Callable[[str], Awaitable[None]],
+    typed: Callable[[Typed], Awaitable[None]],
     store: SummaryStore,
     audit: Path,
     token: str,
@@ -168,6 +228,8 @@ def phone_pages(
     gallery: Gallery,
     models: WakeModels,
     runtime: PinnedCache,
+    *,
+    read_detail: ReadDetail,
 ) -> web.Application:
     """Every page the phone opens, under the phone's `token`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
@@ -179,9 +241,10 @@ def phone_pages(
     route and of the pages in a browser.
     """
     app = web.Application()
+    app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))
-    app.add_routes(conversation_routes(clock, Conversation(audit), typed, token, record))
+    app.add_routes(conversation_routes(clock, Conversation(audit), typed, token, record, phone.call_for))
     app.add_routes(backlog_routes(Lit(children, environment), store, token, record))
     app.add_routes(gallery_routes(clock, gallery, token, record))
     app.add_routes(wake_routes(clock, gallery.wake, models, runtime, token, record))
@@ -189,7 +252,13 @@ def phone_pages(
 
 
 async def serve_phone(
-    clock: Clock, pages: web.Application, home: Home, asked: Callable[[], Awaitable[Tailnet | Untailed]], record: Record
+    clock: Clock,
+    pages: web.Application,
+    home: Home,
+    asked: Callable[[], Awaitable[Tailnet | Untailed]],
+    record: Record,
+    *,
+    listening: Callable[[], None] | None = None,
 ) -> Never:
     """Serve `pages` on every address this machine has, until cancelled; under the tailnet's name, with the certificate
     Tailscale gives `asked`, asked for again when `_Served` says.
@@ -212,6 +281,8 @@ async def serve_phone(
             # The port the page was bound on, which a phone's address names.
             [(_host, port)] = bound(runner)
             annotate(port=port)
+            if listening is not None:
+                listening()
         # No renewal is part of whatever unit is open where the page is served.
         with continuing(None):
             while True:

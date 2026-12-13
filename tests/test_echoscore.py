@@ -7,11 +7,11 @@ from pathlib import Path
 import echoes
 import numpy as np
 import pytest
+from echoes import Line
 from echoscore import (
     CHAINS,
     LATE,
     TAKES,
-    Line,
     Take,
     Word,
     erle,
@@ -232,6 +232,7 @@ def test_the_desks_canceller_lets_none_of_hands_words_through_cuts_hands_off_at_
     assert score.leaked == (), summary(score)
     assert score.stray == (), summary(score)
     assert score.lost == (("wait",) if fixture == echoes.NO_ECHO_TWO_VOICES else ()), summary(score)
+    assert heard.hearings, f"{fixture.name}: no hearing was asked, so none could cut"
     # A barge-in asked for before the person's first word is hands' own voice or the room cutting hands off. Each is asked
     # as the take is fed, so one before the person comes of the take before them.
     assert [cut for cut in heard.barge_ins if cut[0] < take.double_talk_onset] == [], (

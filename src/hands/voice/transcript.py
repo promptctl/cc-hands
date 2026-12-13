@@ -21,6 +21,10 @@ from pipecat.frames.frames import (
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameProcessor
 
+from hands.core.place import ReplyTo
+from hands.voice.player import RoutedText
+from hands.voice.turnstop import Words
+
 
 @dataclass(frozen=True)
 class Heard:
@@ -57,7 +61,9 @@ class TranscriptObserver(BaseObserver):
     makes it: the user's words where the clip owner pushes them, hands' where the output transport lets them go.
     """
 
-    def __init__(self, stt: FrameProcessor, output: FrameProcessor, told: Callable[[Line], None]) -> None:
+    def __init__(
+        self, stt: FrameProcessor, output: FrameProcessor, told: Callable[[Line, ReplyTo | None], None]
+    ) -> None:
         super().__init__()  # (untyped in Pipecat)
         self._stt = stt
         self._output = output
@@ -66,13 +72,14 @@ class TranscriptObserver(BaseObserver):
         self._chars_per_sec = 15.0
         # The sentence let go whose audio has not begun, and the one playing with the seconds of its audio written.
         self._next: str | None = None
+        self._reply_to: ReplyTo | None = None
         self._playing: tuple[str, float] | None = None
 
     @override
     async def on_push_frame(self, data: FramePushed) -> None:
         match data.frame:
             case TranscriptionFrame(text=text) if data.source is self._stt:
-                self._told(Heard(text))
+                self._told(Heard(text), data.frame.reply_to if isinstance(data.frame, Words) else None)
             case TTSTextFrame() as frame if data.source is self._output and frame.will_be_spoken:
                 # A sentence's audio made is a kind of AggregatedTextFrame too, so it is taken first.
                 match self._playing:
@@ -81,13 +88,15 @@ class TranscriptObserver(BaseObserver):
                     case None:
                         pass
                 self._next = self._playing = None
-                self._told(Spoken())
+                self._told(Spoken(), self._reply_to)
+                self._reply_to = None
             case AggregatedTextFrame(text=text) as frame if data.source is self._output and frame.will_be_spoken:
                 self._next = text
+                self._reply_to = frame.reply_to if isinstance(frame, RoutedText) else None
             case OutputAudioRawFrame() as frame if data.source is self._output:
                 # A sentence starts with its first audio written, and lasts as long as all of it.
                 if self._next is not None:
-                    self._told(Saying(self._next, self._chars_per_sec))
+                    self._told(Saying(self._next, self._chars_per_sec), self._reply_to)
                     self._playing, self._next = (self._next, 0.0), None
                 match self._playing:
                     case (text, lasted):
@@ -97,6 +106,7 @@ class TranscriptObserver(BaseObserver):
             case InterruptionFrame() if data.source is self._output:
                 # A sentence let go in the moment of the barge-in never plays: forgotten with the one cut off.
                 self._next = self._playing = None
-                self._told(BargeIn())
+                self._told(BargeIn(), self._reply_to)
+                self._reply_to = None
             case _:
                 pass

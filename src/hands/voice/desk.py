@@ -331,7 +331,7 @@ class FollowUpWindowClosed:
 # Why no follow-up window opened when hands stopped speaking: it spoke at the phone, or at a desk with no microphone;
 # the desk is in conversation mode, where speech opens every turn; something is open already, a turn, push-to-talk, or a
 # follow-up begun; or the models the window is heard with are still loading.
-Unopened = Literal["phone", "deaf desk", "conversation", "busy", "loading"]
+Unopened = Literal["phone", "deaf desk", "undelivered", "conversation", "busy", "loading"]
 
 
 @dataclass(frozen=True)
@@ -605,7 +605,7 @@ def _heard(phase: Phase, heard: VoiceEvent, next_turn: TurnId) -> tuple[Phase, t
                 Made("arm", "conversation mode"),
                 Made("start", "conversation mode"),
             )
-        case _, HandsStoppedSpeaking(to="phone" | "deaf desk" as to):
+        case _, HandsStoppedSpeaking(to="phone" | "deaf desk" | "undelivered" as to):
             return phase, (NoFollowUpWindow(to),)
         case Resting(mode="off" | "wake word" as mode), HandsStoppedSpeaking(at=at):
             window = FollowUpWindow(mode, at + FOLLOW_UP_WINDOW_SECONDS)

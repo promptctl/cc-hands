@@ -8,6 +8,7 @@ status file and transcripts, and the process table. The hub is told the result.
 
 import asyncio
 import sys
+from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
@@ -16,7 +17,7 @@ import aiohttp
 
 from hands.clock import Clock
 from hands.daemon.starting import LAST_BEAT, STOP_SIGNALS, Ending, keep_beating
-from hands.sessions import heartbeat
+from hands.sessions import hoststart, heartbeat
 from hands.sessions.audit import Record
 from hands.sessions.delivery import Connecting, Delivery, HubRestarting, HubStopped, undelivered
 from hands.sessions.enrollment import Joined, read_joined
@@ -24,13 +25,15 @@ from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
 from hands.sessions.hostlink import connect
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
-from hands.sessions.names import Unnamed
+from hands.sessions.hostnaming import HostNames
+from hands.sessions.panes import keyboards
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.reader import Reader
-from hands.sessions.registry import Sessions, unread, untyped
+from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Delivering, Reporter, keep_reporting
 from hands.sessions.tail import Tails
+from hands.sessions.terminals import Fritters, Terminals, type_into
 from hands.sessions.upkeep import keeping
 from hands.tasks import cancel_and_wait
 
@@ -50,7 +53,16 @@ UNJOINED = (
 )
 
 
-def host_here(clock: Clock, processes: Processes, home: Home, heart: heartbeat.Heart, record: Record) -> HostEnded:
+def host_here(
+    clock: Clock,
+    processes: Processes,
+    home: Home,
+    heart: heartbeat.Heart,
+    record: Record,
+    terminals: Terminals,
+    fritters: Fritters,
+    environment: Mapping[str, str],
+) -> HostEnded:
     """`hands host` in this process, on a home it holds, until it is told to stop or to start again; how it ended.
 
     [LAW:no-ambient-temporal-coupling] the first heartbeat goes out before the hooks are served, so a hook posted
@@ -70,7 +82,9 @@ def host_here(clock: Clock, processes: Processes, home: Home, heart: heartbeat.H
     hub = str(joined.address)
     delivering = Delivering(clock, resumed(left, hub))
     heart.host_beat("starting", 0, hub, delivering.now)
-    served = asyncio.run(serve_host(clock, processes, home, joined, heart, delivering, record))
+    served = asyncio.run(
+        serve_host(clock, processes, home, joined, heart, delivering, record, terminals, fritters, environment)
+    )
     heart.host_beat(LAST_BEAT[served.ending], served.live, hub, delivering.now)
     return served.ending
 
@@ -120,21 +134,23 @@ async def serve_host(
     heart: heartbeat.Heart,
     delivering: Delivering,
     record: Record,
+    terminals: Terminals,
+    fritters: Fritters,
+    environment: Mapping[str, str],
 ) -> Served:
     """This host's session parts, and its reporting to the hub `joined` names, until a stop signal."""
-    loop = asyncio.get_running_loop()
-    stop: asyncio.Future[Ending] = loop.create_future()
-    # Each ends `hands host` as it ends `hands run`, the restart signal to start it again: the first sent is how it ends.
-    for signal_number, ending in STOP_SIGNALS.items():
-        loop.add_signal_handler(signal_number, partial(_told, stop, ending))
+    stop = host_stop()
     # Set by the registry as it changes: the Reporter reads the sessions again then.
     changed = asyncio.Event()
+    names = HostNames(home.spool, clock, lambda session: sessions.live_session(session),
+                      lambda: sessions.live_members(), changed.set, record)
     sessions = Sessions(
         clock=clock,
         record=record,
-        typist=untyped,
-        keyboards=unread,
+        typist=partial(type_into, terminals, fritters),
+        keyboards=partial(keyboards, terminals, processes, environment=environment),
         changed=changed.set,
+        names=names,
         # A host speaks nothing: what a turn told and what was heard are not narrated here, and the hub narrates none
         # of a host's yet (promptctl-devices-so9.rhi). The `applied` event of each still says what the registry decided.
         story_sink=lambda _story: None,
@@ -143,9 +159,10 @@ async def serve_host(
     # [LAW:single-enforcer] the one reader of Claude Code's statuses and transcripts here, as in `hands run`.
     tails = Tails(sessions)
     reader = Reader(sessions, tails, sessions.apply)
-    reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS)
+    starter = hoststart.on_host(home, clock, terminals, processes, record, environment, sessions.live_members)
+    reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS, starter, names)
     async with AsyncExitStack() as held:
-        hearing = Hearing(processes, home, sessions, Unnamed(), record, reader, lambda: undelivered(delivering.now))
+        hearing = Hearing(processes, home, sessions, names, record, reader, lambda: undelivered(delivering.now))
         following = hear(home, hearing)
         _ = held.push_async_callback(cancel_and_wait, following.task)
         # [LAW:no-ambient-temporal-coupling] every session with a file and a running process is attached before the
@@ -180,6 +197,16 @@ async def serve_host(
         finally:
             await cancel_and_wait(*background)
         return Served(stop.result(), sessions.live_count())
+
+
+def host_stop() -> asyncio.Future[Ending]:
+    """The first process signal that asks this invocation to quit or restart."""
+    loop = asyncio.get_running_loop()
+    stop: asyncio.Future[Ending] = loop.create_future()
+    # Each ends `hands host` as it ends `hands run`, the restart signal to start it again: the first sent is how it ends.
+    for signal_number, ending in STOP_SIGNALS.items():
+        loop.add_signal_handler(signal_number, partial(_told, stop, ending))
+    return stop
 
 
 def _told(stop: asyncio.Future[Ending], ending: Ending) -> None:

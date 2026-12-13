@@ -29,12 +29,14 @@ the phone back and forth between them; only a press takes it from another page.
 """
 
 import asyncio
+import base64
 import fractions
 import json
+import math
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from typing import Literal, NewType, override
+from typing import Literal, NewType, Protocol, override
 
 import numpy as np
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
@@ -43,17 +45,20 @@ from av import AudioFrame, AudioResampler
 from loguru import logger
 
 from hands.clock import Clock
+from hands.core.place import ClientCall, ClientPlayback, ReplyTo
 from hands.sessions.audit import Record
+from hands.sessions.overview import SessionRef, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
-from hands.voice.floorcontrol import FloorControl, Framed, Move, Refusal
-from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
+from hands.voice.callprotocol import FRAME_SECS, Claim
+from hands.voice.clientrecognition import ClientRecognition
+from hands.voice.clips import Clip, Sound, Transcriber
+from hands.voice.floorcontrol import FloorControl, Framed, GateEnded, GateOpened, Move, Refusal
+from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipMilestone, ClipOpened, ClipReleased, Told, TurnUnopened
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
 
-# The length of each frame sent to the phone: Opus's own 20 ms.
-FRAME_SECS = 0.02
 # How long the page may send nothing before its call is taken to be over. The page sends a message every 20 ms, audio or
 # a `silence`, for as long as it is open, so a channel idle this long is a page closed, a phone put to sleep, or a network gone: measured
 # 2026-10-03, a browser closed outright leaves aiortc's connection "connected" for good.
@@ -66,7 +71,17 @@ PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped"]
 
 # What an offer asks of the phone: to take it from whatever page has it, as a press of the page's Connect asks, or to
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
-Claim = Literal["take", "resume"]
+
+
+class ReadbackPlayer(Protocol):
+    def play_readback(self, destination: ClientCall, pcm: bytes, rate: int) -> Awaitable[bool]: ...
+
+
+class Playback(Protocol):
+    def await_playback(
+        self, destination: ClientCall, turn_id: str | None, began: Begun,
+        request: Callable[[RTCDataChannel, str], None], timeout: float,
+    ) -> Awaitable[ClientPlayback]: ...
 
 
 @dataclass(frozen=True)
@@ -75,6 +90,16 @@ class Asked:
 
     page: str
     claim: Claim
+    device: str | None = None
+    synthesizes: bool = False
+    recognizes: bool = False
+    retires: bool = False
+    arms: bool = False
+    drains: bool = False
+
+    def on_call(self, began: Begun) -> ClientCall:
+        """Older clients identify only their loaded page. Every offer has its own hub-issued span."""
+        return ClientCall(self.device or self.page, began.span.traceparent)
 
 
 @dataclass(frozen=True)
@@ -119,6 +144,8 @@ def call_ended(record: Record, began: Begun, remote: str, asked: Asked | None, e
     refused, where its connection failed, or where answering it raised. `asked` is None for an offer refused before it
     was read."""
     facts: dict[str, Fact] = {"remote": remote} if asked is None else {"remote": remote, "asked": asked}
+    if asked is not None:
+        facts["client"] = asked.on_call(began)
     match end:
         case BaseException():
             ended("phone.call", record, began, end, **facts)
@@ -193,7 +220,7 @@ def answer(press: int, told: ClipOpened | TurnUnopened) -> Opened | Unopened:
             return Unopened(press, "unheard")
 
 
-def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | Milestone | Line) -> str:
+def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | ClipMilestone | Line) -> str:
     """[LAW:single-enforcer] what the page is told, as it reads it: one JSON object, its `kind` saying which."""
     match told:
         case Opened(press=press, clip=clip):
@@ -204,8 +231,8 @@ def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | Milestone | Li
             return json.dumps({"kind": "milestone", "milestone": "released", "clip": clip.number})
         case ClipDiscarded(clip=clip):
             return json.dumps({"kind": "milestone", "milestone": "discarded", "clip": clip.number})
-        case str():
-            return json.dumps({"kind": "milestone", "milestone": told})
+        case ClipMilestone(clip=clip, milestone=milestone):
+            return json.dumps({"kind": "milestone", "milestone": milestone, "clip": clip.number})
         case line:
             return json.dumps({"kind": kind(type(line)), **asdict(line)})
 
@@ -224,25 +251,25 @@ class Outbound(MediaStreamTrack):
         self._clock = clock
         self._sample_rate = sample_rate
         self._samples = round(sample_rate * FRAME_SECS)
-        self._pending: deque[tuple[bytes, asyncio.Future[None] | None]] = deque()
+        self._pending: deque[tuple[bytes, asyncio.Future[bool] | None]] = deque()
         self._sent = 0
         self._start: float | None = None
 
-    def give(self, audio: bytes) -> asyncio.Future[None]:
+    def give(self, audio: bytes) -> asyncio.Future[bool]:
         """Queue 16-bit mono audio to be sent; the future resolves when its last frame has gone."""
-        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        done: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         size = self._samples * 2
         # The last frame is padded with silence: the phone hears a frame's worth at a time.
         padded = audio + bytes(-len(audio) % size)
         frames = [padded[i : i + size] for i in range(0, len(padded), size)]
         match self.readyState:
             case "ended":
-                done.set_result(None)
+                done.set_result(False)
             case _:
                 for index, frame in enumerate(frames):
                     self._pending.append((frame, done if index == len(frames) - 1 else None))
                 if not frames:
-                    done.set_result(None)
+                    done.set_result(True)
         return done
 
     async def recv(self) -> AudioFrame:
@@ -255,7 +282,7 @@ class Outbound(MediaStreamTrack):
         await self._clock.sleep(max(0.0, start + self._sent * FRAME_SECS - now))
         frame, done = self._pending.popleft() if self._pending else (bytes(self._samples * 2), None)
         if done is not None and not done.done():
-            done.set_result(None)
+            done.set_result(True)
         out = AudioFrame.from_ndarray(np.frombuffer(frame, dtype=np.int16)[None, :], format="s16", layout="mono")
         out.sample_rate = self._sample_rate
         out.pts = self._sent * self._samples
@@ -269,7 +296,7 @@ class Outbound(MediaStreamTrack):
         while self._pending:
             _, done = self._pending.popleft()
             if done is not None and not done.done():
-                done.set_result(None)
+                done.set_result(False)
 
 
 @dataclass(frozen=True)
@@ -315,14 +342,8 @@ class Silence:
             raise Rejected(f"the phone's page held back {self.samples} samples, which is not a count of at least 1")
 
 
-def silence_message(samples: int) -> str:
-    """A `silence` as the Python players of the page write it, the smoke and the tests. The page writes its own in call.js;
-    `parse_said` decides whether either is read, and the Chrome test in tests/test_pages.py holds the page's to it."""
-    return json.dumps({"kind": "silence", "samples": samples})
-
-
 # The page's button: pressed, which opens a turn, or released, which ends it.
-Button = Literal["start", "stop"]
+Button = Literal["start", "stop", "arm", "disarm", "cancel"]
 
 
 @dataclass(frozen=True)
@@ -398,6 +419,25 @@ class ScreenUnkept:
     why: str
 
 
+@dataclass(frozen=True)
+class SessionOpened:
+    ref: SessionRef
+    membership: str
+
+
+@dataclass(frozen=True)
+class ClientPlayed:
+    utterance: str
+    seconds: float
+
+
+@dataclass(frozen=True)
+class ClientWords:
+    press: int
+    clip: int
+    text: str | None
+
+
 # What the page sends over the call's data channel: its microphone, the samples it held back, its button, and what its
 # detector heard and is set to, and whether its screen stays on.
 Said = (
@@ -414,6 +454,9 @@ Said = (
     | Ignored
     | ScreenKept
     | ScreenUnkept
+    | ClientPlayed
+    | ClientWords
+    | SessionOpened
 )
 
 
@@ -430,6 +473,8 @@ def parse_said(message: object, rate: int) -> Said:
                     f"the phone's page sent audio of {len(message)} bytes, which is not from 1 to {most} whole 16-bit samples"
                 )
             return Pcm(message)
+        case "arm" | "disarm" | "cancel" as gesture:
+            return gesture
         case "press":
             return "start"
         case "release":
@@ -443,6 +488,21 @@ def parse_said(message: object, rate: int) -> Said:
                         if samples > most:
                             raise Rejected(f"it counts {samples} samples, and one message may count {most} at most")
                         return Silence(samples)
+                    case "session_opened":
+                        return SessionOpened(
+                            session_ref(said.text("host"), said.text("session_id")), said.text("membership")
+                        )
+                    case "words":
+                        press, clip = said.integer("press"), said.integer("clip")
+                        text = said.optional_text("text")
+                        if min(press, clip) < 1 or (text is not None and (not text.strip() or len(text) > 16384)):
+                            raise Rejected("words needs a press, a clip and at most 16384 characters")
+                        return ClientWords(press, clip, text)
+                    case "played":
+                        utterance, seconds = said.text("utterance"), said.number("seconds")
+                        if not utterance or not math.isfinite(seconds) or seconds < 0:
+                            raise Rejected("played needs an utterance and finite nonnegative seconds")
+                        return ClientPlayed(utterance, seconds)
                     case "wake":
                         return _wake(said)
                     case "mode":
@@ -521,6 +581,9 @@ class Call:
     # How many presses the page has sent, as it numbers them, and the gate's turn each opened, until hands answers the press:
     # with the clip it opened, or that it opened none.
     # [LAW:one-source-of-truth] the channel is ordered and reliable, so the call counts every press the page counts.
+    playback: dict[str, asyncio.Future[float | None]] = field(default_factory=dict)
+    recognition: ClientRecognition = field(default_factory=ClientRecognition)
+    armed: Callable[[int], None] | None = None
     presses: int = 0
     pressing: dict[int, int] = field(default_factory=dict[int, int])
     # How many milestones of its turns, and lines of the transcript, the page has been told.
@@ -556,11 +619,13 @@ class Phone:
         audio_out_sample_rate: int,
         record: Record,
         speaking: Callable[[], bool],
+        session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
     ) -> None:
         self._clock = clock
         self._floor_control = floor_control
         # Whether hands is speaking now, as a wake's event says it was.
         self._speaking = speaking
+        self._session_opened = session_opened
         # The subscribers to each frame of the phone's audio the pipeline receives, with the gate it was captured under:
         # the phone's driver, which runs end-of-turn detection on a wake's turn.
         self._followers: list[Callable[[Framed], None]] = []
@@ -572,6 +637,36 @@ class Phone:
         self._offered: Call | None = None
         # The moves the page's button has made, as the gate took them, for what follows a move: its tone and its words.
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
+        self._capture: Callable[[ClientCall], Callable[[int], None]] | None = None
+        floor_control.watch(self._gate_event)
+
+    def on_physical_press(self, capture: Callable[[ClientCall], Callable[[int], None]]) -> None:
+        self._capture = capture
+
+    def _gate_event(self, event: GateOpened | GateEnded) -> None:
+        call = self._call
+        if call is None or not call.asked.recognizes:
+            return
+        if isinstance(event, GateEnded):
+            call.recognition.ended(event.turn)
+        elif event.by != "phone push-to-talk":
+            call.recognition.clear()
+
+    def recognizer(self, hub: Transcriber) -> Transcriber:
+        phone = self
+
+        class CallTranscriber:
+            async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
+                if clip.call is not None and clip.opener == "phone push-to-talk":
+                    call = phone._call
+                    if call is None or clip.call != call.asked.on_call(call.began):
+                        return None
+                    if call.asked.recognizes:
+                        return await call.recognition.words(clip.number)
+                decode: Callable[[Clip, Sound], Awaitable[str | None]] = hub.transcribed
+                return await decode(clip, sound)
+
+        return CallTranscriber()
 
     def follow(self, heard: Callable[[Framed], None]) -> None:
         """Call `heard` with each frame of the phone's audio the pipeline receives, and the gate it was captured under, as
@@ -659,7 +754,7 @@ class Phone:
         self._call, call.channel, call.arrived_ms = call, channel, since(call.began.clock, call.began.began)
         # [LAW:nothing-unseen] the move a call makes is part of that call, in its trace, wherever the call's end is noticed.
         with continuing(call.began.span):
-            self._floor_control.go("phone")
+            self._floor_control.go("phone", call.asked.on_call(call.began))
         # Watched from the channel's opening: the page sends nothing before it.
         call.watch = asyncio.create_task(self._watch(call), name="the phone's call watch")
         match gone:
@@ -693,17 +788,37 @@ class Phone:
         # [LAW:nothing-unseen] what a message makes of the gate is part of its call, in its trace.
         with continuing(call.began.span):
             match said:
+                case SessionOpened(ref=ref, membership=membership):
+                    if self._session_opened is not None:
+                        self._session_opened(call.asked.on_call(call.began), ref, membership)
+                case ClientWords(press=press, clip=clip, text=text):
+                    if call is self._call and call.asked.recognizes:
+                        call.recognition.completed(press, clip, text)
+                case ClientPlayed(utterance=utterance, seconds=seconds):
+                    pending = call.playback.get(utterance)
+                    if pending is not None and not pending.done():
+                        pending.set_result(seconds)
                 case bytes():
                     self._heard(call, said)
                 case Silence(samples=samples):
                     call.held_back += samples
                     # [LAW:dataflow-not-control-flow] silence is the audio it stands for: it takes the path audio takes.
                     self._heard(call, Pcm(bytes(2 * samples)))
+                case "arm":
+                    if call.asked.arms and self._capture is not None:
+                        call.armed = self._capture(call.asked.on_call(call.began))
+                case "disarm":
+                    call.armed = None
+                case "cancel":
+                    if call.asked.arms:
+                        self.took(self._floor_control.end(self._floor_control.gate.turn, "drop", "phone push-to-talk"))
                 case "start":
                     self._open(call, self._press(call), "phone push-to-talk")
                 case "stop":
                     # The button ends only the clip it opened: the gate refuses a release over any other trigger's.
-                    self.took(self._floor_control.end(self._floor_control.gate.turn, "stop", "phone push-to-talk"))
+                    turn = self._floor_control.gate.turn
+                    call.recognition.released(turn)
+                    self.took(self._floor_control.end(turn, "stop", "phone push-to-talk"))
                 case Wake() | Unreadable():
                     self._wake(call, said)
                 case ModeSet(mode=mode):
@@ -802,11 +917,23 @@ class Phone:
     def _open(self, call: Call, press: int, by: Trigger) -> None:
         """`press` asks the gate for a clip at the phone, for `by`. The gate says whether it opened one: the turn it opened is
         the press's, and a press over its own trigger's open clip opens none and is answered so at once."""
+        captured = None
+        if by == "phone push-to-talk":
+            if call.asked.arms:
+                captured, call.armed = call.armed, None
+            elif self._capture is not None:
+                captured = self._capture(call.asked.on_call(call.began))
         taken = self._floor_control.move("start", by)
         if "start" in taken:
             # [LAW:no-ambient-temporal-coupling] the press is bound to the turn it opened as it opens it, so the page learns its
             # clip exactly, however late either reaches it.
-            call.pressing[self._floor_control.gate.turn] = press
+            turn = self._floor_control.gate.turn
+            call.pressing[turn] = press
+            if captured is not None:
+                captured(turn)
+            if call.asked.recognizes and by == "phone push-to-talk":
+                call.recognition.pressed(turn, press)
+                self._heard(call, Pcm(bytes(2 * round(call.rate * FRAME_SECS))))
         else:
             self._unopened(call, press, "busy")
         self.took(taken)
@@ -835,6 +962,10 @@ class Phone:
                 with continuing(call.began.span):
                     self._floor_control.go("desk")
                 call.outbound.stop()
+                call.recognition.clear()
+                for pending in call.playback.values():
+                    if not pending.done():
+                        pending.set_result(None)
                 if call.watch is not None and call.watch is not asyncio.current_task():
                     call.watch.cancel()
                 call_ended(
@@ -860,11 +991,15 @@ class Phone:
         await self._let_go(offered, "stopped")
         await self.hang_up("stopped")
 
-    def tell(self, told: Told | Line) -> None:
+    def tell(self, told: Told | Line, reply_to: ReplyTo | None = None) -> None:
         """Tell the page a milestone of the turn it is waiting on, or a line of the transcript, over the call's channel, as the
         page sends its button. With no call up, or its channel on its way shut, there is no page to tell."""
         match self._call:
             case Call(channel=RTCDataChannel(readyState="open") as channel) as call:
+                if reply_to == "desk" or (
+                    isinstance(reply_to, ClientCall) and reply_to != call.asked.on_call(call.began)
+                ):
+                    return
                 match told:
                     case ClipOpened(turn=turn) | TurnUnopened(turn=turn):
                         # [LAW:single-enforcer] a press leaves `pressing` as it is answered, so it is answered once. A turn no
@@ -873,9 +1008,13 @@ class Phone:
                             case None:
                                 pass
                             case press:
+                                if isinstance(told, ClipOpened):
+                                    call.recognition.opened(turn, told.clip.number)
+                                else:
+                                    call.recognition.discard(turn)
                                 channel.send(wire(answer(press, told)))
                                 call.told += 1
-                    case ClipReleased() | ClipDiscarded() | str():
+                    case ClipReleased() | ClipDiscarded() | ClipMilestone():
                         channel.send(wire(told))
                         call.told += 1
                     case line:
@@ -884,7 +1023,85 @@ class Phone:
             case _:
                 pass
 
-    def play(self, audio: bytes) -> asyncio.Future[None]:
+    async def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientPlayback:
+        """Acknowledge what played on this call, or request synthesis on the hub."""
+        began = begun(self._clock)
+        call = self._call
+        current = call is not None and call.asked.on_call(call.began) == destination
+        if current and call is not None and not call.asked.synthesizes:
+            return "hub"
+        def request(channel: RTCDataChannel, utterance: str) -> None:
+            channel.send(json.dumps({"kind": "speak", "text": text, "utterance": utterance, "turn": turn_id}))
+
+        playback: Playback = self
+        played = playback.await_playback(destination, turn_id, began, request, max(15.0, len(text) / 4.0))
+        return await played
+
+    def drains_readback(self, destination: ClientCall) -> bool:
+        call = self._call
+        return call is not None and call.asked.on_call(call.began) == destination and call.asked.drains
+
+    async def play_readback(self, destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        # Ordered, bounded SCTP messages carry the exact samples whose device drain is acknowledged.
+        def request(channel: RTCDataChannel, utterance: str) -> None:
+            for start in range(0, len(pcm), 8192):
+                samples = base64.b64encode(pcm[start:start + 8192]).decode("ascii")
+                channel.send(json.dumps({"kind": "pcm", "utterance": utterance, "samples": samples}))
+            channel.send(json.dumps({"kind": "play", "utterance": utterance, "bytes": len(pcm), "rate": rate}))
+
+        playback: Playback = self
+        played = playback.await_playback(destination, None, begun(self._clock), request, 15.0 + len(pcm) / (2 * rate))
+        return await played == "played"
+
+    async def await_playback(
+        self, destination: ClientCall, turn_id: str | None, began: Begun,
+        request: Callable[[RTCDataChannel, str], None], timeout: float,
+    ) -> ClientPlayback:
+        call = self._call
+        current = call is not None and call.asked.on_call(call.began) == destination
+        utterance = began.span.traceparent
+        seconds, failure = None, "the originating call has ended"
+        try:
+            if current and call is not None and call.channel is not None and call.channel.readyState == "open":
+                played: asyncio.Future[float | None] = asyncio.get_running_loop().create_future()
+                call.playback[utterance] = played
+                try:
+                    request(call.channel, utterance)
+                    # Includes time to queue and play the sentence. A live but muted client cannot hold the brain forever.
+                    async with self._clock.timeout(timeout):
+                        seconds = await played
+                    if seconds is not None:
+                        failure = None if seconds > 0 else "the client played no audio"
+                except TimeoutError:
+                    failure = "the client did not acknowledge playback"
+                except Exception as error:
+                    failure = f"client playback failed: {error}"
+                finally:
+                    call.playback.pop(utterance, None)
+                    if seconds is None and (call.asked.retires or call.asked.drains) and call.channel.readyState == "open":
+                        call.channel.send(json.dumps({"kind": "retire", "utterance": utterance}))
+        except BaseException as error:
+            ended("client.playback", self._record, began, error, client=destination, turn=turn_id)
+            raise
+        ended("client.playback", self._record, began, None, failure, client=destination, turn=turn_id, played_s=seconds)
+        return "played" if failure is None else "undelivered"
+
+    def call_for(self, call_id: str) -> ClientCall | None:
+        if self._call is None:
+            return None
+        destination = self._call.asked.on_call(self._call.began)
+        return destination if destination.call == call_id else None
+
+    def play_for(self, destination: ClientCall, audio: bytes) -> asyncio.Future[bool]:
+        """True once the original call's transport took the audio, false if it was lost before that."""
+        call = self._call
+        if call is not None and call.asked.on_call(call.began) == destination:
+            return call.outbound.give(audio)
+        lost: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        lost.set_result(False)
+        return lost
+
+    def play(self, audio: bytes) -> asyncio.Future[bool]:
         """Send 16-bit mono audio at the played rate to the phone; resolved once it has gone, or the call has ended."""
         match self._call:
             case None:

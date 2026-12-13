@@ -1,8 +1,8 @@
 """The weights hands loads from the Hugging Face hub, each at the revision measured for it, and the groups hands loads them in.
 
 [LAW:one-source-of-truth] the one home of the hub's pins: the voice modules fetch and load what is named here, tests/fetches.py
-fetches each group as the module that loads it does, and CI caches each group by its pins (tests/weight_caches.py). Stdlib only,
-as the packages above it are, so CI reads it without installing the voice stack, which takes longer than the read.
+fetches each group as the module that loads it does, and CI caches each group by its pins (tests/caches.py), reading them
+without the voice stack's import, which takes longer than the read.
 """
 
 from collections.abc import Mapping

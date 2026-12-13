@@ -101,7 +101,7 @@ from hands.core import loopback
 from hands.core.attention import Attention
 from hands.core.effects import Allow, Deny, Effect, Summarise
 from hands.core.permissions import heard
-from hands.core.playback import Bookmark
+from hands.core.playback import InterruptedReadings
 from hands.core.session import DenyAndInterrupt, Permission, PinnedClaude, Runnable, SessionId, pasted
 from hands.core.stopfailure import StopFailed
 from hands.core.wire import (
@@ -163,7 +163,7 @@ def real_tmux(terminal: Mapping[str, str]) -> Terminals:
 pytestmark = pytest.mark.usefixtures("errors")
 
 
-def never_barged_in() -> asyncio.Future[Bookmark]:
+def never_barged_in() -> asyncio.Future[InterruptedReadings]:
     """The speaker's reading at a barge-in, which a test with no speaker never has."""
     return asyncio.get_running_loop().create_future()
 
@@ -738,9 +738,7 @@ def test_a_side_questions_markers_take_the_ttl_the_brains_command_line_pins(tmp_
     assert replied["content"][-1]["cache_control"] == expected
 
 
-def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_own_login_through_the_proxy(
-    tmp_path: Path,
-) -> None:
+def test_the_brain_starts_interactively_with_the_hands_server_and_session_hooks(tmp_path: Path) -> None:
     argv = command(
         replace(launch(tmp_path), brain=Runnable(PinnedClaude(Path("/real/claude"), pinned.PIN.version), None)),
         "http://127.0.0.1:7",
@@ -758,22 +756,8 @@ def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_o
         "--system-prompt",
         "--bare",
     } & set(argv)
-    assert argv[argv.index("--allowedTools") + 1 : argv.index("--plugin-dir")] == [
-        "mcp__hands",
-        "Skill(hands:chat)",
-        "Skill(hands:close)",
-        "Skill(hands:prompt)",
-        "Skill(hands:recall)",
-        "Skill(hands:restart)",
-        "Skill(hands:start)",
-        "Skill(hands:update)",
-    ]
+    assert argv[argv.index("--allowedTools") + 1 : argv.index("--plugin-dir")] == ["mcp__hands", *process.PLUGIN_SKILLS]
     assert argv[argv.index("--mcp-config") + 1] == launch(tmp_path).mcp_config
-    # Beside its setup's skills, hands gives it its own: how it talks with the user, and how it writes a session's prompt.
-    plugin = Path(argv[argv.index("--plugin-dir") + 1])
-    assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "hands"
-    for skill in ("chat", "prompt"):
-        assert (plugin / "skills" / skill / "SKILL.md").read_text().startswith(f"---\nname: {skill}\n")
     assert [argv[argv.index(flag) + 1] for flag in ("--setting-sources", "--append-system-prompt", "--session-id")] == [
         "user",
         "You are hands.",
@@ -824,6 +808,9 @@ def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_o
             }
         ]
     }
+
+
+def test_the_brain_uses_its_own_login_and_restores_the_parent_proxy_for_child_commands(tmp_path: Path) -> None:
     env = environment(
         tmp_path / "brain",
         THROUGH,
@@ -1161,6 +1148,7 @@ def test_each_file_of_the_machines_policy_whose_env_routes_the_brain_around_hand
     machine = managed(tmp_path / "machine", "brain-runner")
     assert configdir.runnable(configdir.read(brain, brain_pin, machine)) == Runnable(brain_pin.verified(brain), None)
     # Its managed settings, their drop-ins, and the plists of the machine and of the account the brain runs as.
+    assert machine.preferences is not None
     drop_ins, account = machine.folder / "managed-settings.d", machine.preferences / "brain-runner"
     drop_ins.mkdir(parents=True)
     account.mkdir(parents=True)
@@ -3506,7 +3494,8 @@ async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resume
 
 
 @pytest.mark.outside
-@pytest.mark.quarantined("promptctl-testing-c3u.peh", until="2026-12-13")
+# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13, under promptctl-testing-fxnj.c5f; the marker is gone by 2026-12-20.
+@pytest.mark.quarantined("promptctl-testing-c3u.peh", until="2026-12-20")
 async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
     tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:

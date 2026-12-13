@@ -62,6 +62,7 @@ const state = document.getElementById("state");
 const form = document.getElementById("typing");
 const text = document.getElementById("text");
 const send = document.getElementById("send");
+const call = new URLSearchParams(location.search).get("call");
 document.getElementById("phone").href = `/${location.hash}`;
 // One line says how the page stands, and whoever said it, the reading or the sending, is the one that takes it back.
 function say(by, line, bad = false) { state.textContent = line; state.dataset.by = by; state.classList.toggle("bad", bad); }
@@ -122,7 +123,7 @@ async function sending(event) {
   if (!words) return;
   send.disabled = true;
   try {
-    const outcome = await asked(PAGE_OPEN, "POST", "/conversation/typed", {text: words});
+    const outcome = await asked(PAGE_OPEN, "POST", "/conversation/typed", call === null ? {text: words} : {text: words, call});
     // Words whose answer was lost may have reached hands all the same: the conversation says whether they did, before
     // they are sent again.
     switch (outcome.kind) {

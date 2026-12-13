@@ -1,0 +1,169 @@
+# What it takes to deliver the Hands quickstart
+
+The [README](../README.md) describes the intended Mac experience. **There is
+no Hands.pkg yet.** [Release v0.2.0](https://github.com/promptctl/cc-hands/releases/tag/v0.2.0)
+contains a Python wheel and a constraints file. The source tree has since
+gained features that the release predates. The notes below describe the
+source tree as of December 12, 2026.
+
+## Using the current code on a Mac
+
+This is the manual route for someone working from a checkout. It changes how
+new interactive Claude Code sessions start for your user account. The plugin
+reports session activity to Hands, and the `claude` wrapper lets it type into
+the terminal. Review those changes before enabling them.
+
+1. On an Apple silicon Mac, start with native Claude Code, a working Claude
+   login, Apple’s Command Line Tools and Homebrew. Use Go 1.25 or later.
+   If you need the build and audio dependencies, run
+   `brew install go uv portaudio tmux`.
+2. In the root of a checkout of `promptctl/cc-hands`, run
+
+   ```sh
+   uv sync --locked --python 3.12
+   source .venv/bin/activate
+   export PATH="$HOME/.hands/bin:$PATH"
+   hands install-fritter
+   ```
+
+   Repeat the `source` and `export` lines from the checkout in each new
+   shell below, before changing to your own project.
+3. Add the plugin. Skip the first command if the marketplace is already
+   registered. Check that the plugin is enabled for your user.
+
+   ```sh
+   claude plugin marketplace add promptctl/cc-hands
+   claude plugin install hands@cc-hands
+   ```
+
+4. Run `hands install-brain`, then `hands login`. Complete Claude Code’s
+   first-run screens, sign in with your Claude plan and exit that setup
+   session. For API billing, use `hands login --console` and select the
+   matching option during sign-in.
+5. Run `hands run` and keep that terminal open. Allow microphone access.
+   If Hands stops for Input Monitoring, enable it for your terminal app in
+   **System Settings → Privacy & Security → Input Monitoring**. Quit and reopen
+   the terminal app, restore the shell environment from step 2 and run
+   `hands run` again. Wait for the spoken startup message.
+6. In a second shell with the same environment, change to your project
+   directory and start `claude`. Review any project trust prompt in that
+   terminal. In another shell, run `hands check -v` and look for your
+   project directory under **these are typed into**.
+   Try the [first prompt](../README.md#send-your-first-prompt). Press `q`
+   in the terminal running Hands to quit.
+
+For a phone, run `hands phone` while Hands is running. Use the private QR
+code only on a phone that can reach the address and trusts its certificate.
+If the browser warns about the certificate, stay on the Mac for now.
+
+## What still has to change
+
+Each section pairs a promise in the guide with a way to check it on a real
+installation. The first three are prerequisites for the first conversation.
+
+### 1. Open one installer
+
+The [release workflow](../.github/workflows/release.yml) builds wheels.
+The [wheel check](../scripts/verify-wheel.sh) already proves that the wheel
+can run without Go, but starts with uv and PortAudio available. A source
+install also builds a Go executable and a native launcher with Clang.
+`hands install-client` creates [Hands Client](../src/hands/client/app.py),
+which needs an existing hub. It cannot run the whole setup on a new Mac.
+The [current updater](../src/hands/daemon/update.py) builds from `master`
+and can leave some components updated if a later step fails.
+
+**Ready when** a signed installer on a clean Mac supplies the runtime,
+native Claude Code if needed, audio support, tmux and speech models. Show
+download progress and offer a retry. Interrupt setup halfway, reopen the
+installer, then install a newer version. A failed update should leave the
+previous version usable. A successful one should preserve the account,
+settings and a single working installation.
+
+### 2. Connect a normal Claude Code session
+
+Discovery and typing are separate. The [plugin](../plugin/hooks/hooks.json)
+reports sessions. The [wrapper](../src/hands/sessions/wrapper.py) puts
+interactive sessions under a program called fritter so Hands can type into
+them. A plugin reload can restore discovery, but a session started without
+the wrapper may still need a restart outside tmux. The
+[setup check](../src/hands/daemon/readiness.py) also suggests an old
+marketplace owner, `brandon-fryslie`, while the project lives under `promptctl`.
+
+**Ready when** an ordinary new terminal finds the correct `claude` and
+`hands` without activation or PATH edits. Open two projects. Leave one
+at the trust prompt and verify that Hands does not answer it for you.
+After you accept it, Hands should name both sessions and deliver a
+confirmed prompt only to the project you named. Check that an older,
+unreachable session gets accurate recovery instructions.
+
+### 3. Sign in and check the microphone
+
+Hands uses a [pinned copy of Claude Code](../src/hands/brain/pinned.py)
+with its [own sign-in](../src/hands/brain/process.py). The first login can
+include unrelated setup screens. When Hands owns the talk key, missing
+Input Monitoring can [stop startup](../src/hands/daemon/cli.py). The terminal
+currently owns the grant. [Speech models](../src/hands/voice/transcription.py)
+may still be downloading while the user waits.
+
+**Ready when** setup guides the user through sign-in without copying
+credentials, explains each permission, and resumes after a declined grant
+or a relaunch. Withhold each permission in turn and check that the correct
+settings pane opens. Hold right Shift, say a few words and hear them
+played back on the selected speaker. Then ask a question and get a spoken
+answer from Claude. Neither a heartbeat nor a successful audio library
+import proves this works.
+
+### 4. Review, correct and send a prompt
+
+[Drafts](../src/hands/core/drafts.py) already support editing and discarding.
+The [local send tool](../src/hands/voice/tools.py) takes a session ID. The
+instruction to wait for “Send it” lives in the
+[voice instructions](../src/hands/voice/brain_instruction.py). A send can
+also have an [uncertain outcome](../src/hands/voice/readback.py) if Hands
+loses contact while typing.
+
+**Ready when** the first example works with two sessions open, including
+after a change of focus. Try discarding, correcting, interrupting the
+readback and repeating the confirmation. An unconfirmed or superseded
+draft must never reach either terminal. A confirmed correction should
+appear once. If delivery is uncertain, say so before offering a retry.
+
+### 5. Check setup, quit and reopen from the menu bar
+
+The [menu bar indicator](../src/hands/daemon/menubar.py) displays status.
+The running process still belongs to a terminal. `hands devices` lists
+inputs and outputs. `hands check -v` can pass with zero sessions, and
+[`hands smoke`](../src/hands/daemon/smoke.py) uses a simulated phone call
+that bypasses the Mac’s microphone and talk key. A separate Hands Client
+can [own right Shift](../src/hands/voice/talkkey.py).
+
+**Ready when** closing the installer leaves the app running. **Check setup**
+should distinguish a missing grant, a busy key, an unavailable audio device
+and a session that cannot receive text. **Quit Hands** should release the mic
+and key while Claude Code keeps working. Reopen Hands from Applications and
+repeat the first exchange in that same session.
+
+### 6. Connect a phone on Wi-Fi
+
+`hands phone` prints a QR code and private URLs. The
+[address selection](../src/hands/voice/phoneaddress.py) prefers a Tailscale
+name when available. A phone on Wi-Fi alone may not reach it. A local
+address uses a self-signed certificate, which can prevent browser microphone
+access. The [call page](../src/hands/voice/app.html) already has the talk
+button. The missing parts are discovery from the Mac menu and a trusted
+connection on an ordinary network.
+
+**Ready when** a phone with no Tailscale setup can scan **Connect phone**,
+open the page without a certificate warning, grant mic access and hear a
+reply on the phone. End the call and verify that right Shift works at the
+Mac again. Keep the pairing link out of screenshots and logs.
+
+## What already works
+
+The [desk controls](../src/hands/voice/desk.py) support hold-to-talk, a
+five-second follow-up, the wake word and conversation mode. [Attention
+settings](../src/hands/core/attention.py) keep routine summaries quiet by
+default. Questions, permission requests and plans still need an answer.
+The [recorder](../src/hands/voice/recorder.py) and [audit log](../src/hands/sessions/audit.py)
+keep local records that can contain sensitive material. `hands recall`
+reads recent exchanges from the log.

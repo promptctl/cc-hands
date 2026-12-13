@@ -20,7 +20,7 @@ import threading
 from collections.abc import Callable
 from typing import final, override
 
-from hands.threads import SerialThread
+from hands.threads import SerialThread, Serving
 
 
 @final
@@ -36,9 +36,21 @@ class OnMLX:
 
 
 # [LAW:no-shared-mutable-globals] the thread is the process's, as MLX's state is: a second one anywhere in the process
-# would be two threads in MLX again. This module is its one owner: `settles`, `call` and EXECUTOR hand it work, and
-# nothing else does.
+# would be two threads in MLX again. This module is its one owner: `give`, `submit`, `settles`, `call` and EXECUTOR hand
+# it work, and nothing else does.
 _THREAD = SerialThread("MLX")
+
+
+def give(work: Callable[[OnMLX], None]) -> None:
+    """Queue work on the MLX thread behind everything given before it, and return without waiting for it: it runs in its
+    turn whatever becomes of whoever gave it, and a failure it comes to, with nothing waiting for it, is said."""
+    _THREAD.give(lambda: work(OnMLX()))
+
+
+def submit[T](work: Callable[[OnMLX], T]) -> concurrent.futures.Future[T]:
+    """A future completed with work's outcome once the MLX thread has run it, queued now behind everything given before
+    it: a wait on the future broken off leaves the work to run in its turn, for whatever is given after it to find."""
+    return _THREAD.submit(lambda: work(OnMLX()))
 
 
 def settles[T](work: Callable[[OnMLX], T]) -> asyncio.Future[T]:
@@ -52,9 +64,10 @@ def call[T](work: Callable[[OnMLX], T]) -> T:
     return _THREAD.call(lambda: work(OnMLX()))
 
 
-def waiting() -> int:
-    """How many pieces of MLX work wait behind the one running."""
-    return _THREAD.waiting
+def serving() -> Serving:
+    """What the MLX thread is doing now: how many pieces of MLX work it has begun, whether the last is running, and how
+    many wait behind it."""
+    return _THREAD.serving()
 
 
 @final

@@ -5,12 +5,21 @@ description: The tokenizer, lit and a Claude Code policy, as the suite's tests f
 runs:
   using: composite
   steps:
-    # NLTK's punkt_tab, the sentence tokenizer pipecat splits a reply with, fetched by the run into pytest's cache at the pin
-    # tests/sentences.py holds; kept across runs, a download outage cannot fail a PR that never touched it.
+    # [LAW:one-source-of-truth] the cache below is one of tests/fetches.py's CACHES, where it is and keyed on the pins its
+    # fetch reads, read off them by import (tests/cacheoutputs.py).
+    - name: The fetches' caches
+      id: caches
+      shell: bash
+      run: uv run --locked python tests/cacheoutputs.py
+    # NLTK's punkt_tab, the sentence tokenizer pipecat splits a reply with, and the one fetch the unit layer makes: fetched by
+    # the run before its first test, and kept across runs, so a download outage cannot fail a PR that never touched it.
+    # [LAW:no-silent-failure] it takes its path and its key whole from the step above, so a name misspelled here is an input
+    # actions/cache refuses as missing, never a key that does not move. A cache whose fetch the unit layer skips is kept
+    # by the job that fetches it (outside.yml): kept here, a shard would save its directory empty under the key.
     - uses: actions/cache@v4
       with:
-        path: .pytest_cache/d/nltk-data
-        key: nltk-data-${{ hashFiles('tests/sentences.py') }}
+        path: ${{ steps.caches.outputs.nltk-data-path }}
+        key: ${{ steps.caches.outputs.nltk-data-key }}
     # The backlog tests that run lit itself skip without one; the release its own installer hands out is what hands
     # meets, so a lit release that changes what hands reads fails here, not days later in every brain's audit log.
     # gh names that release under the job's token, and the installer comes from the same tag as the archive it
@@ -33,8 +42,8 @@ runs:
     # A Claude Code policy in its folder and its plists, as a developer's Mac or a managed one has: the run's sandbox must
     # keep it from every Claude Code the run starts (tests/offline.sb), and the run stops before any test if it finds it.
     # [LAW:verifiable-goals] The policy allows the command the terminal contract's pinned case needs a permission dialog for
-    # (LINK, tests/terminalcontract.py; tests/test_workflows.py holds the two to it): a Claude Code that applied
-    # it would run the command without asking, and that case would wait for a dialog that never comes.
+    # (tests/test_terminal_contract_pinned.py, a symlink): a Claude Code that applied it would run the command without
+    # asking, and that case would wait for a dialog that never comes.
     - name: A machine's Claude Code policy
       shell: bash
       run: |

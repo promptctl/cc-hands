@@ -22,6 +22,7 @@ from typing import Literal, Protocol
 import numpy as np
 import numpy.typing as npt
 
+from hands.core.place import ClientCall, ReplyTo
 from hands.sessions.audit import Levels
 from hands.sessions.wide import Begun
 
@@ -40,8 +41,20 @@ SECOND = RATE * 2
 PRE_ROLL_SECONDS = 1.0
 PRE_ROLL = int(PRE_ROLL_SECONDS * SECOND)
 
+
+def slot(rate: int) -> int:
+    """A 10 ms slot of a clip, in samples at `rate`."""
+    return rate // 100
+
+
 # A 10 ms slot of a clip, in samples at RATE: the unit the speaker's reference, and so what hands played, comes in.
-SLOT = RATE // 100
+SLOT = slot(RATE)
+
+
+def buffer(rate: int) -> int:
+    """The microphone's buffer, in samples at the `rate` its stream is opened at: two 10 ms slots, 20 ms, as Pipecat opens
+    it, and so what each listener is given of a clip at a time."""
+    return 2 * slot(rate)
 
 
 # [LAW:domain-language] a trigger is what moves the gate (docs/architecture.md, "The gate has one owner and several
@@ -64,6 +77,22 @@ class Clip:
 
     number: int
     opener: Opener
+    call: ClientCall | None = None
+
+    @property
+    def reply_to(self) -> ReplyTo:
+        if self.call is not None:
+            return self.call
+        return "conversation" if self.opener == "typed" else "desk"
+
+
+@dataclass(frozen=True)
+class ReplyAddress:
+    """The destination and brain turn whose tool invocation is producing speech."""
+
+    destination: ReplyTo | None = None
+    turn_id: str | None = None
+    clip: Clip | None = None
 
 
 # What the gate did with a clip of its own as it ended: sent it to be transcribed, or threw it away.
@@ -95,6 +124,9 @@ class Synthesis:
     voice: str
     text: str
     begun: Begun
+    reply_to: ReplyTo | None = None
+    turn_id: str | None = None
+    clip: Clip | None = None
 
 
 @dataclass(frozen=True)
@@ -286,7 +318,7 @@ class Transcriber(Protocol):
     """The model whose words a turn sends: given each clip the gate sent, whole, as it was heard and what hands played
     over it."""
 
-    async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
+    def transcribed(self, clip: Clip, sound: Sound) -> Awaitable[str | None]:
         """The words a person said in `clip`, None where nobody did: none of hands' own, which it knows by the text of
         what hands played over it. It raises where it cannot say."""
         ...

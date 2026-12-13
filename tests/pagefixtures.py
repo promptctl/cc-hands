@@ -14,6 +14,7 @@ from conftest import consuming, spawned_on
 from doorbell import Doorbell
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright, expect
 from playwright.async_api import Error as PlaywrightError
+from served import no_session_detail
 from test_brainpage import Brain
 from test_conversationpage import a_log
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
@@ -21,6 +22,7 @@ from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 from hands.clock import SYSTEM
 from hands.sessions.audit import AuditLog, Entry
 from hands.sessions.home import Home
+from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
 from hands.voice.bearerroute import Handler
@@ -32,6 +34,7 @@ from hands.voice.phoneaddress import address_with_token, phone_token
 from hands.voice.phonepage import phone_pages
 from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
+from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS, Word
 
@@ -130,8 +133,8 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
     )
     brain, typed, voices = Brain(), list[str](), Voicing()
 
-    async def typing(text: str) -> None:
-        typed.append(text)
+    async def typing(submission: Typed) -> None:
+        typed.append(submission.text)
         bell.ring()
 
     gallery = Gallery(
@@ -145,6 +148,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
     # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
     pages = phone_pages(
         SYSTEM,
+        HostRegistry(),
         spawned_on(SYSTEM),
         phone,
         brain,
@@ -157,6 +161,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         gallery,
         wake_models,
         PinnedCache(onnx_runtime, SYSTEM),
+        read_detail=no_session_detail,
     )
     requests = list[str]()
 

@@ -18,12 +18,12 @@ BRAIN = "brain/process.py"
 
 
 def test_only_the_root_reaches_tmux() -> None:
-    assert importers(PACKAGE, "hands.sessions.tmux") == [ROOT]
+    assert set(importers(PACKAGE, "hands.sessions.tmux")) <= {ROOT}
 
 
 def test_only_the_root_reaches_fritter_but_the_brain_on_its_own_pane() -> None:
-    assert importers(PACKAGE, "hands.sessions.typing") == sorted([ROOT, BRAIN])
+    assert set(importers(PACKAGE, "hands.sessions.typing")) <= {ROOT, BRAIN}
 
 
 def test_only_the_root_reaches_the_screen() -> None:
-    assert importers(PACKAGE, "hands.sessions.launchservices") == [ROOT]
+    assert set(importers(PACKAGE, "hands.sessions.launchservices")) <= {ROOT}

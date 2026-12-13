@@ -22,7 +22,6 @@ import pytest_asyncio
 from conftest import consuming, events, hearing_with, running
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import Frame, InputAudioRawFrame
-from pipecat.metrics.metrics import TurnMetricsData
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from test_streaming import NOT_SPEECH, READER, fixture_clips, hearings, pcm
 
@@ -37,7 +36,7 @@ from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
-from hands.voice.turnlife import TurnDetector
+from hands.voice.turnlife import TurnDetector, Verdict
 from hands.voice.turnstop import SpeechHeard
 
 pytestmark = [pytest.mark.outside, pytest.mark.weights("smart_turn")]
@@ -182,7 +181,7 @@ class Microphone:
     def heard(self, audio: bytes, speech: bool) -> bool:
         return self._models.heard(audio, speech)
 
-    async def judge(self) -> tuple[bool, TurnMetricsData | None]:
+    async def judge(self) -> Verdict:
         return await self._models.judge()
 
     def clear(self) -> None:

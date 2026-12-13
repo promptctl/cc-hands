@@ -18,18 +18,18 @@ import json
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib.metadata import version
 from pathlib import Path
 from typing import Protocol, TypedDict, cast
 
 import numpy as np
-import weight_caches
 
 from hands.voice import hub, streaming
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import Active, Closed, Decoded, Said, Samples, Session
 
 RECORDINGS = Path(__file__).parent / "fixtures" / "decodes"
-# The libraries that run the pair, each at the version uv.lock pins.
+# The libraries that run the pair, each at the version the run has installed.
 RUN_BY = ("mlx", "mlx-metal", "mlx-audio")
 MAKE_AGAIN = "pytest --record-decodes"
 
@@ -52,7 +52,7 @@ def key() -> tuple[str, ...]:
     these settings (conftest's `pair`)."""
     return (
         *(pin.what for pin in hub.GROUPS["streaming"]),
-        *weight_caches.locked(weight_caches.LOCK.read_text(), RUN_BY),
+        *(f"{library} {version(library)}" for library in RUN_BY),
         f"preset {streaming.PRESET}",
         f"lookahead {streaming.LOOKAHEAD}",
         f"hangover_chunks {streaming.HANGOVER_CHUNKS}",

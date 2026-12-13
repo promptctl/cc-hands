@@ -30,13 +30,17 @@ def record_hook(processes: Processes, home: Home, event: str, heard: Membership,
         case "SessionEnd":
             # [LAW:single-enforcer] removed as the sweep removes it, only while it names the process that ended: one
             # resumed in another terminal has rewritten it, and lives on.
-            remove_ended_membership(home, heard)
+            successor = remove_ended_membership(home, heard)
+            if successor is not None:
+                raise Rejected(f"session {heard.id} resumed under pid {successor.pid} before pid {heard.pid} ended")
         case "MessageDisplay":
             # Displayed text joins no session (hands.sessions.hooks.parse_display): one hands has not heard of is joined
             # by its next hook of another kind, and what it displayed before then is behind.
-            pass
+            current = recorded_membership(home, heard.id)
+            if current is not None and current.pid != heard.pid:
+                raise Rejected(f"display from pid {heard.pid} arrived after session {heard.id} moved to pid {current.pid}")
         case _:
-            match holder(processes, home, heard.pid):
+            match _holder_for_hook(processes, home, heard):
                 case None:
                     # A session running before the plugin was installed, or before `/reload-plugins`, never fires its
                     # start hook, so its first hook of any kind is where it joins. The daemon reads this file for every
@@ -89,16 +93,17 @@ def write_membership(home: Home, membership: Membership, written_at: float) -> N
 _READABLE = 0o644
 
 
-def remove_ended_membership(home: Home, ended: Membership) -> None:
-    """Remove the file of a session found over, by its end hook or the sweep, unless a new process has since started the
-    session again."""
+def remove_ended_membership(home: Home, ended: Membership) -> Membership | None:
+    """Remove the ended session's file. Return the successor if a different process owns the session now."""
     try:
         current = read_membership(home, ended.id)
     except Rejected:
         # Already removed by the session's end, or unreadable, which the next sweep reports.
-        return
-    if current.pid == ended.pid:
-        home.membership(ended.id).unlink(missing_ok=True)
+        return None
+    if current.pid != ended.pid:
+        return current
+    home.membership(ended.id).unlink(missing_ok=True)
+    return None
 
 
 @dataclass(frozen=True)
@@ -121,9 +126,16 @@ def running(record: Recorded, started: Mapping[int, float]) -> bool:
     return still_running(record.membership.pid, record.written_at, started)
 
 
-def holder(processes: Processes, home: Home, pid: int) -> Membership | None:
-    """The session the process holds, as its files say; None when no file written while it ran names it."""
-    return holders(*naming(processes, home, pid)).get(pid)
+def _holder_for_hook(processes: Processes, home: Home, heard: Membership) -> Membership | None:
+    """Only a Start can transfer a session from a process that still holds it."""
+    records, _ = recorded(home)
+    pids = {heard.pid}
+    pids.update(record.membership.pid for record in records if record.membership.id == heard.id)
+    owners = holders(records, processes.starts(pids))
+    for pid, member in owners.items():
+        if member.id == heard.id and pid != heard.pid:
+            raise Rejected(f"session {heard.id} belongs to pid {pid}, not the hook's pid {heard.pid}")
+    return owners.get(heard.pid)
 
 
 def naming(processes: Processes, home: Home, pid: int) -> tuple[list[Recorded], Mapping[int, float]]:

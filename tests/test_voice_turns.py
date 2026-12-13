@@ -71,7 +71,7 @@ from hands.voice.dtln import Model, Stages
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import Arming, FloorControl, Gate, GatedAudio, GateState, GateWritten, Move, Open, Resting
 from hands.voice.latency import LatencyObserver
-from hands.voice.milestone import ClipOpened, ClipReleased, Told
+from hands.voice.milestone import ClipMilestone, ClipOpened, ClipReleased, Told
 from hands.voice.mlxthread import OnMLX
 from hands.voice.player import Player
 from hands.voice.pushtotalk import Idle, KeyEvent, Pressed, Released
@@ -92,6 +92,7 @@ class Recorded(FrameProcessor):
         self.started = 0
         self.stopped = 0
         self.clips: list[int] = []
+        self.asked_from: list[Clip | None] = []
         self.resolved: list[int] = []
         # How many interruptions the user's turns broadcast to what stands behind them.
         self.interrupted = 0
@@ -112,6 +113,7 @@ class Recorded(FrameProcessor):
             case GatedAudio():
                 self.audio += 1
             case UserWords(words=words):
+                self.asked_from.append(frame.clip)
                 self.sent.append(words)
                 self.order.append(f"sent: {words}")
             case UserStartedSpeakingFrame():
@@ -391,7 +393,7 @@ async def rigged(
     monkeypatch.setattr(Whisper, "_heard", transcribe)
     # The floor sits where build_voice puts it, between the clip owner and the user aggregator.
     received: list[None] = []
-    cue_receipt(voice.user_turns, lambda: received.append(None))
+    cue_receipt(voice.user_turns, lambda _destination: received.append(None))
     told: list[Told] = []
     # The assistant aggregator ends the pipeline, as build_voice puts it: a barge-in goes on once it has written what it cut off.
     stages = [
@@ -402,7 +404,9 @@ async def rigged(
         *behind,
         voice.assistant_turns,
     ]
-    async with running(stages, [LatencyObserver(SYSTEM, voice.stt, told.append), *watching]) as run:
+    async with running(
+        stages, [LatencyObserver(SYSTEM, voice.stt, lambda item, _destination: told.append(item)), *watching]
+    ) as run:
         yield Rig(
             run.worker,
             voice.stt,
@@ -953,14 +957,14 @@ async def test_words_typed_cut_hands_off_at_once(monkeypatch: pytest.MonkeyPatch
         assert user_turns(rig)[0] == ("on the clip", True)
 
 
-async def test_words_typed_while_a_clip_is_open_join_its_turn_and_leave_its_audio_to_it(rig: Rig) -> None:
+async def test_words_typed_while_a_desk_clip_is_open_stay_in_the_shared_pages_own_turn(rig: Rig) -> None:
     await rig.clip(["down", "down"], sound=b"\x01\x00" * 320)
     await rig.until(lambda: rig.out.clips == [1])
     await rig.worker.queue_frame(Typed(text="and the tests"))
     await rig.until(lambda: rig.out.resolved == [2])
     await rig.clip(["up"], sound=b"\x01\x00" * 320)
     await rig.texts.put("run the parser")
-    assert await rig.everything_sent(clips=2) == ["and the tests run the parser"]
+    assert await rig.everything_sent(clips=2) == ["and the tests", "run the parser"]
     # The gate's clip is heard from its own audio: both frames captured while it was down.
     assert rig.heard[0].startswith(b"\x01\x00" * 320 * 2)
 
@@ -971,7 +975,7 @@ async def test_words_typed_while_a_clip_is_being_transcribed_come_after_its_word
     await rig.worker.queue_frame(Typed(text="and the tests"))
     await rig.until(lambda: rig.out.clips == [1, 2])
     await rig.texts.put("run the parser")
-    assert await rig.everything_sent(clips=2) == ["run the parser and the tests"]
+    assert await rig.everything_sent(clips=2) == ["run the parser", "and the tests"]
 
 
 async def test_a_dropped_clip_ends_its_turn_and_sends_nothing(rig: Rig) -> None:
@@ -1189,7 +1193,7 @@ async def test_a_turn_with_no_words_is_told_as_that_once_it_ends(rig: Rig) -> No
     await by_hand(rig, 1)
     await rig.texts.put("")
     await rig.until(lambda: rig.out.stopped == 1)
-    assert rig.told == [*by_push_to_talk(1), "no words"]
+    assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "no words")]
 
 
 async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(rig: Rig) -> None:
@@ -1202,10 +1206,11 @@ async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(ri
     await rig.clip(["up"])
     await rig.texts.put("")
     await rig.until(lambda: rig.out.sent == ["what time is it"])
+    assert rig.out.asked_from == [Clip(2, "push-to-talk")]
     assert rig.told == [
         *by_push_to_talk(1),
         ClipOpened(Clip(2, "push-to-talk"), 1),
-        "transcript",
+        ClipMilestone(Clip(1, "push-to-talk"), "transcript"),
         ClipReleased(Clip(2, "push-to-talk")),
     ]
 
@@ -1218,7 +1223,7 @@ async def test_a_clip_whisper_is_slow_to_transcribe_is_sent_with_its_own_turn(ri
     await rig.texts.put("what time is it")
     await rig.until(lambda: rig.out.sent == ["what time is it"])
     assert rig.out.stopped == 1
-    assert rig.told == [*by_push_to_talk(1), "transcript"]
+    assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "transcript")]
 
 
 async def test_a_clip_whisper_could_not_transcribe_is_told_as_failed_and_not_as_no_words(
@@ -1230,7 +1235,7 @@ async def test_a_clip_whisper_could_not_transcribe_is_told_as_failed_and_not_as_
     monkeypatch.setattr(Whisper, "_heard", refused)
     await by_hand(rig, 1)
     await rig.until(lambda: rig.out.stopped == 1)
-    assert rig.told == [*by_push_to_talk(1), "failed"]
+    assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "failed")]
 
 
 async def test_a_clip_whisper_never_finishes_transcribing_fails_and_ends_its_turn(
@@ -1244,7 +1249,7 @@ async def test_a_clip_whisper_never_finishes_transcribing_fails_and_ends_its_tur
     monkeypatch.setattr(clipowner, "TRANSCRIBING_SECONDS", 0.2)
     await by_hand(rig, 1)
     await rig.until(lambda: rig.out.stopped == 1)
-    assert rig.told == [*by_push_to_talk(1), "failed"]
+    assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "failed")]
 
 
 async def test_a_long_turn_has_as_long_as_it_ran_to_be_transcribed(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:

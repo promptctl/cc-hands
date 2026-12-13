@@ -1,6 +1,6 @@
 """hands' tools as a test reads them: every act there is, and the tools a voice turn serves the brain."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 from fakechildren import FakeChildren
@@ -13,6 +13,7 @@ from hands.brain.usage import Usage
 from hands.core.session import SessionId
 from hands.daemon.config import Config, OwnModel, SampleLines, Settings
 from hands.sessions.home import Home
+from hands.sessions.overview import ReadDetail, ReadHosts, SessionRef
 from hands.sessions.registry import Sessions
 from hands.sessions.summaries import Summaries
 from hands.spotify import Catalogue, Missing
@@ -22,6 +23,7 @@ from hands.voice.library import Library
 from hands.voice.listening import ListeningModes
 from hands.voice.narrator import HeldSummaries
 from hands.voice.player import Player
+from hands.voice.selection import Selection
 from hands.voice.summaries import SummaryStore
 from hands.voice.tool import Answer, Tool
 from hands.voice.tools import acts, usage_tool
@@ -30,13 +32,24 @@ from hands.voice.voices import Voices
 from hands.voice.wakeword import HEY_HANDS
 
 
-def every_act(sessions: Sessions, home: Home) -> list[Tool[Answer]]:
+async def no_session_detail(ref: SessionRef) -> dict[str, object]:
+    return {"ref": ref, "kind": "absent", "text": "This session is unavailable on this host."}
+
+
+def every_act(
+    sessions: Sessions,
+    home: Home,
+    hosts: ReadHosts = tuple,
+    read_detail: ReadDetail = no_session_detail,
+    current_selection: Callable[[], Selection | None] = lambda: None,
+    *, local_sessions: bool = True,
+) -> list[Tool[Answer]]:
     """Every act a voice turn is served, as the daemon builds them, on `home` and with no Spotify credentials."""
     settings = Settings(None, Config())
     given = acts(
-        sessions, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off"), lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
+        sessions, hosts, read_detail, current_selection, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off") if local_sessions else None, lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
         Voices(home, Player(lambda _entry: None).lines, lambda _voice: None, Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
-        lambda _entry: None,
+        lambda _entry: None, local_sessions=local_sessions,
     )  # fmt: skip
     return [*given, usage_tool(Usage(lambda: SessionId("brain")))]
 

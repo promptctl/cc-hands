@@ -7,7 +7,9 @@ are the Reporter's and the Listener's, over any `hands.sessions.channel` end.
 
 import asyncio
 import ssl
+from collections.abc import Awaitable, Callable
 from enum import IntEnum
+from typing import Protocol
 
 import aiohttp
 from aiohttp import WSMsgType, web
@@ -30,6 +32,13 @@ CONNECT_SECONDS = 10.0
 # ends the host's side: an awake hub answers within a round trip, and the stop of a host whose hub is asleep or unplugged
 # does not wait out aiohttp's ten seconds for one that never comes.
 CLOSE_SECONDS = 1.0
+
+
+DETAIL_PROTOCOL = "hands.session-detail.v1"
+ACTION_PROTOCOL = "hands.session-action.v1"
+START_PROTOCOL = "hands.host-start.v1"
+NAME_PROTOCOL = "hands.host-naming.v1"
+PROTOCOLS = (NAME_PROTOCOL, START_PROTOCOL, ACTION_PROTOCOL, DETAIL_PROTOCOL)
 
 
 class Refused(IntEnum):
@@ -56,9 +65,9 @@ async def serve_hosts(listener: Listener, identity: HubIdentity, host: str | Non
             request.headers.get(CONNECTION_HEADER, ""),
         ):
             case Enrolled() as enrolled:
-                socket = web.WebSocketResponse(heartbeat=PING_SECONDS)
+                socket = web.WebSocketResponse(heartbeat=PING_SECONDS, protocols=PROTOCOLS)
                 await socket.prepare(request)
-                await listener.serve(enrolled, HubSocket(socket))
+                await listener.serve(enrolled, HubSocket(socket, enrolled.connection))
                 return socket
             case Malformed():
                 return web.Response(status=Refused.MALFORMED)
@@ -88,9 +97,21 @@ async def serve_hosts(listener: Listener, identity: HubIdentity, host: str | Non
 class HubSocket:
     """The hub's end of one host's websocket, prepared."""
 
-    def __init__(self, socket: web.WebSocketResponse) -> None:
+    def __init__(self, socket: web.WebSocketResponse, connection: str | None = None) -> None:
+        self.action_scope = connection if socket.ws_protocol in (NAME_PROTOCOL, START_PROTOCOL, ACTION_PROTOCOL) else None
+        self.launch_scope = connection if socket.ws_protocol in (NAME_PROTOCOL, START_PROTOCOL) else None
+        self.naming_scope = connection if socket.ws_protocol == NAME_PROTOCOL else None
         self._socket = socket
         self._ending = Ending()
+
+    @property
+    def detail_supported(self) -> bool:
+        return self._socket.ws_protocol in PROTOCOLS
+
+    async def request(self, frame: str) -> None:
+        if (closed := self._ending.closed) is not None:
+            raise Ended(closed)
+        await self._socket.send_str(frame)
 
     async def receive(self) -> str | bytes | Closed:
         if (closed := self._ending.closed) is not None:
@@ -128,6 +149,7 @@ async def connect(
             socket = await session.ws_connect(
                 url,
                 headers={"Authorization": bearer(joined.token), CONNECTION_HEADER: connection},
+                protocols=PROTOCOLS,
                 ssl=pinned(joined.certificate),
                 heartbeat=PING_SECONDS,
                 timeout=aiohttp.ClientWSTimeout(ws_close=CLOSE_SECONDS),
@@ -145,7 +167,7 @@ async def connect(
                 return NotAdmitted(f"the hub at {joined.address} could not be met over TLS: {failed}")
     except (aiohttp.ClientError, OSError) as unanswered:
         return NoAnswer(f"nothing answered as a hub at {joined.address}: {type(unanswered).__name__}: {unanswered}")
-    return _HostSocket(socket)
+    return _HostSocket(socket, connection)
 
 
 def unadmitted(address: HubAddress, status: int) -> NotAdmitted:
@@ -177,11 +199,21 @@ def pinned(certificate: str) -> ssl.SSLContext:
     return context
 
 
+class _SocketFrames(Protocol):
+    def send_str(self, data: str, /) -> Awaitable[None]: ...
+
+    def receive(self) -> Awaitable[aiohttp.WSMessage]: ...
+
+
 class _HostSocket:
     """A host's end of its websocket to the hub, which sends it nothing but pings and its close."""
 
-    def __init__(self, socket: aiohttp.ClientWebSocketResponse) -> None:
+    def __init__(self, socket: aiohttp.ClientWebSocketResponse, connection: str | None = None) -> None:
+        self.action_scope = connection if socket.protocol in (NAME_PROTOCOL, START_PROTOCOL, ACTION_PROTOCOL) else None
+        self.launch_scope = connection if socket.protocol in (NAME_PROTOCOL, START_PROTOCOL) else None
+        self.naming_scope = connection if socket.protocol == NAME_PROTOCOL else None
         self._socket = socket
+        self._frames: _SocketFrames = socket
         self._ending = Ending()
         # One reader at a time: one that waited out another finds the connection ended.
         self._reading = asyncio.Lock()
@@ -192,19 +224,30 @@ class _HostSocket:
         if (closed := self._ending.closed) is not None:
             raise Ended(closed)
         try:
-            await self._socket.send_str(frame)
+            await self._frames.send_str(frame)
         except ConnectionError as error:
             # [LAW:one-source-of-truth] the reading says how it ended: a hub's close already come, read after this send
             # failed, is its end, not the drop the failed send found; a drop is said with what the send met.
             self._unsent = error
             raise Ended(await self.ended()) from error
 
-    async def ended(self) -> Closed:
+    async def ended(self, heard: Callable[[str], str | None] | None = None, /) -> Closed:
         # [LAW:dataflow-not-control-flow] the socket is read by whoever awaits its end, for as long as they do: the hub's
         # pings are answered, and its close heard, only as it is read, and what reading raises is raised to them.
         async with self._reading:
             while self._ending.closed is None:
-                await self._heard(await self._socket.receive())
+                match await self._frames.receive():
+                    case aiohttp.WSMessage(type=WSMsgType.TEXT, data=str() as text) if (
+                        heard is not None and self._socket.protocol in PROTOCOLS
+                    ):
+                        if (reply := heard(text)) is not None:
+                            try:
+                                await self._frames.send_str(reply)
+                            except ConnectionError as error:
+                                # Continue this sole reader to get the close already on the wire, or the drop.
+                                self._unsent = error
+                    case message:
+                        await self._heard(message)
         return await self._ending.wait()
 
     async def close(self, closing: Closing) -> None:

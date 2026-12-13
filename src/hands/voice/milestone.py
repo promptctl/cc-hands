@@ -54,4 +54,10 @@ class TurnUnopened:
     turn: int
 
 
-Told = ClipOpened | ClipReleased | ClipDiscarded | TurnUnopened | Milestone
+@dataclass(frozen=True)
+class ClipMilestone:
+    clip: Clip
+    milestone: Milestone
+
+
+Told = ClipOpened | ClipReleased | ClipDiscarded | TurnUnopened | ClipMilestone

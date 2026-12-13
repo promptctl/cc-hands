@@ -17,7 +17,7 @@ from typing import Literal
 
 import numpy as np
 import pytest
-from pipecat.audio.turn.smart_turn import base_smart_turn
+from conftest import clock_smart_turn
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 
 from hands.sessions.wide import WideEvent
@@ -144,11 +144,11 @@ async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_o
         loads.append(asyncio.create_task(loaded("desk.loaded", events)))
         await handed.get()
         await held.inside.wait()
-        assert (ports.seen, mlxthread.waiting()) == ([("loaded", 0), ("in", 0)], 0)
+        assert (ports.seen, mlxthread.serving().waiting) == ([("loaded", 0), ("in", 0)], 0)
         loads.append(asyncio.create_task(loaded("phone.loaded", events)))
         await handed.get()
         # The phone's load waits behind the desk's warm-up, its detector built while it was held.
-        assert (ports.seen, mlxthread.waiting(), len(built)) == ([("loaded", 0), ("in", 0)], 1, 2)
+        assert (ports.seen, mlxthread.serving().waiting, len(built)) == ([("loaded", 0), ("in", 0)], 1, 2)
     finally:
         held.let_go.set()
     await asyncio.gather(*loads)
@@ -160,9 +160,8 @@ async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_o
 async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for_it(
     ports: Ports, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    events, clock = list[WideEvent](), VirtualClock()
-    # Pipecat's analyzer keeps the speech it judges, and times its verdict, by the `time` module's clocks.
-    monkeypatch.setattr(base_smart_turn, "time", SimpleNamespace(monotonic=clock.now, perf_counter=clock.now))
+    events = list[WideEvent]()
+    clock_smart_turn(monkeypatch)
     async with turn_detector("desk.loaded", events) as desk, turn_detector("phone.loaded", events) as phone:
         warmed, handed = len(ports.seen), given(monkeypatch)
         # Pipecat asks each analyzer's verdict on the executor the analyzer gives it.
@@ -174,15 +173,23 @@ async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for
             judging.append(asyncio.create_task(desk.judge()))
             await handed.get()
             await held.inside.wait()
-            assert (ports.seen[warmed:], mlxthread.waiting()) == ([("in", 0)], 0)
+            assert (ports.seen[warmed:], mlxthread.serving().waiting) == ([("in", 0)], 0)
             judging.append(asyncio.create_task(phone.judge()))
             await handed.get()
-            assert (ports.seen[warmed:], mlxthread.waiting()) == ([("in", 0)], 1)
+            assert (ports.seen[warmed:], mlxthread.serving().waiting) == ([("in", 0)], 1)
         finally:
             held.let_go.set()
         await asyncio.gather(*judging)
     assert ports.seen[warmed:] == [("in", 0), ("out", 0), ("in", 1), ("out", 1)]
     assert len(ports.threads) == 1
+
+
+def test_work_given_the_mlx_thread_runs_there_in_its_turn_with_nothing_waiting_for_it() -> None:
+    ran = list[str]()
+    mlxthread.give(lambda _on: ran.append(threading.current_thread().name))
+    # Called after it, so run after it: once this returns, the work given has run.
+    mlxthread.call(lambda _on: ran.append("called after it"))
+    assert ran == ["MLX", "called after it"]
 
 
 def test_mlx_asked_for_off_the_mlx_thread_fails_before_it_begins() -> None:

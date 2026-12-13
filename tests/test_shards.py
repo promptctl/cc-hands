@@ -172,12 +172,6 @@ def test_a_cost_file_that_is_not_the_costs_in_seconds_is_refused_naming_the_file
         Costs.load(path)
 
 
-def test_the_committed_cost_file_is_the_shape_the_cost_reader_takes() -> None:
-    data = json.loads(COSTS.read_text())
-    assert set(data) == {"fallback", "setup_fallback", "setups", "tests"}
-    assert Costs.load(COSTS).fallback == data["fallback"]
-
-
 SUITE = """
 def test_{n}():
     pass

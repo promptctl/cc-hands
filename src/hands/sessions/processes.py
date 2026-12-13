@@ -15,6 +15,7 @@ sweep and the daemon's heartbeat both ask that, and both answer it here.
 
 import asyncio
 import signal
+import sys
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,8 +23,8 @@ from typing import Literal, NewType, Protocol
 
 from hands.sessions.payload import Rejected
 
-# The largest pid macOS hands out.
-PID_MAX = 99999
+# Linux reserves PID_MAX_LIMIT itself. Darwin uses PID_MAX inclusively.
+PID_MAX = (1 << 22) - 1 if sys.platform == "linux" else 99999
 
 # [LAW:types-are-the-program] a pid some process could have, as parse_pid alone makes one: never 0 or negative, which a
 # signal takes for a whole group of processes.

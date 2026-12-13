@@ -29,34 +29,22 @@ import queue
 import threading
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, aclosing
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
-from typing import Literal, Protocol, cast, override
+from typing import Protocol, cast, override
 
 import pyaudio
 from loguru import logger
 from pipecat.frames.frames import (
-    BotStartedSpeakingFrame,
-    BotStoppedSpeakingFrame,
-    CancelFrame,
-    EndFrame,
-    EndWorkerFrame,
-    Frame,
-    InterruptionFrame,
     OutputAudioRawFrame,
-    StartFrame,
-    TTSAudioRawFrame,
-    UserStoppedSpeakingFrame,
 )
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor, FrameProcessorSetup
+from pipecat.processors.frame_processor import FrameProcessor, FrameProcessorSetup
 from pipecat.transports.base_input import BaseInputTransport
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.local.audio import (
-    LocalAudioInputTransport,
-    LocalAudioOutputTransport,
     LocalAudioTransport,
     LocalAudioTransportParams,
 )
@@ -67,7 +55,7 @@ from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
 from hands.threads import SerialThread, off_loop, tell
 from hands.voice import coreaudio
-from hands.voice.clips import Playhead
+from hands.voice.clips import Playhead, Synthesis, buffer
 from hands.voice.cues import Cue, sound
 from hands.voice.devicechoice import (
     Auto,
@@ -87,14 +75,17 @@ from hands.voice.devicechoice import (
     lost_microphone,
     placed,
 )
+from hands.voice.devicechoice import (
+    Devices as Devices,
+)
 from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, frame_bytes, seconds
 from hands.voice.floorcontrol import FloorControl, Framed
-from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
+from hands.voice.gateinput import GateInput, end_input
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
 from hands.voice.processortask import task_of
-from hands.voice.synthesis import Chunker, Chunking, Ended, Made, Piece, SpeakingIn, Syntheses, Synthesis, Taken
-from hands.voice.turnstop import TurnOpened
+from hands.voice.routedspeaker import RoutedSpeaker
+from hands.voice.synthesis import Ended, Piece, Taken
 
 Instant = float  # seconds on the clock's `now`
 
@@ -392,7 +383,7 @@ class PortAudio(Lists, Protocol):
     def get_format_from_width(self, width: int) -> int: ...
 
 
-class Speaker(LocalAudioOutputTransport):
+class Speaker(RoutedSpeaker):
     """The local speaker, whose stream gives the echo canceller everything the device plays, and which hands the sound
     to the phone instead while hands is there."""
 
@@ -408,43 +399,26 @@ class Speaker(LocalAudioOutputTransport):
         choice: Choice,
         deaf: Callable[[], bool],
     ) -> None:
-        super().__init__(py_audio, params)
-        self._floor_control = floor_control
-        # Whether the desk has no microphone to hear an answer with, read as hands stops speaking.
-        self._deaf = deaf
-        self._phone = phone
+        super().__init__(params, floor_control, phone, record, clock)
+        self._py_audio = py_audio
+        self._device_index = params.output_device_index
+        self._out_stream: Playback | None = None
         self._choice = choice
-        # The canceller the first stream is opened with; each stream after it is opened with its own.
         self._echo = echo
-        self._record = record
-        self._clock = clock
-        # When sound was last handed to the speaker, for the heartbeat; None before the first.
-        self.sounded_at: Instant | None = None
+        self._deaf = deaf
         # What the attached stream was opened on; None until setup opens the first.
         self.opened: Attached | None = None
         # Set while a stream is attached; a write waits on it through a reopen.
         self._attached = asyncio.Event()
-        # Who is speaking, as the frames passing out of the pipeline say: hands as its sender starts and stops, the user
-        # as a turn opens and closes. `idle` is set while it is nobody, and a cue for silence waits on it.
-        self._speaking: set[Literal["hands", "user"]] = set()
-        self.idle = asyncio.Event()
-        self.idle.set()
-        # Hands' speech starting and stopping, told to each listener.
-        self._spoken: Fanout[HandsVoice] = Fanout()
-        # [LAW:one-source-of-truth] whose each byte of hands' speech is travels with it (`hands.voice.synthesis`): cut
-        # into the sender's chunks at ingress, and at egress, the synthesis of the last `SpeakingIn` the sender wrote.
-        self._chunker = Chunker()
-        self._writing: Synthesis | None = None
-        self.syntheses = Syntheses(record)
 
-    @property
-    def hands_speaking(self) -> bool:
-        """Whether hands is speaking, between its sender's start and stop."""
-        return "hands" in self._speaking
+    @override
+    def desk_deaf(self) -> bool:
+        return self._deaf()
 
-    def spoken(self) -> AbstractAsyncContextManager[AsyncIterator[HandsVoice]]:
-        """Each time hands starts speaking, and stops, with where it spoke, as its sender says, from now on."""
-        return self._spoken.subscribed()
+    @override
+    def _start_output(self) -> None:
+        if self._out_stream is not None:
+            self._out_stream.start_stream()
 
     @override
     async def setup(self, setup: FrameProcessorSetup) -> None:
@@ -485,7 +459,7 @@ class Speaker(LocalAudioOutputTransport):
                 rate=self.sample_rate,
                 frames_per_buffer=round(self.sample_rate * SPEAKER_PERIOD_SECS),
                 output=True,
-                output_device_index=self._params.output_device_index if index is None else index,
+                output_device_index=self._device_index if index is None else index,
                 stream_callback=pull,
             ),
             echo,
@@ -554,41 +528,6 @@ class Speaker(LocalAudioOutputTransport):
             self.syntheses.close()
 
     @override
-    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
-        # [LAW:single-enforcer] the ingress: hands' TTS audio reaches the sender as whole chunks of one synthesis each,
-        # and each synthesis the speaker opens is ended here, once (`hands.voice.synthesis.Chunker`).
-        chunking = Chunking(self.audio_chunk_size, self.sample_rate)
-        match frame:
-            case SpeakingIn(synthesis=synthesis):
-                self.syntheses.opened(synthesis)
-                passed = self._chunker.speaking_in(frame, chunking)
-            case TTSAudioRawFrame():
-                passed = self._chunker.heard(frame, chunking)
-            case Made():
-                passed = self._chunker.made(frame, chunking)
-            case InterruptionFrame():
-                # Pipecat's sender drops what it holds first; the end comes behind what of the synthesis still plays.
-                await super().process_frame(frame, direction)
-                passed = self._chunker.interrupted()
-            case _:
-                passed = [frame]
-        for each in passed:
-            await super().process_frame(each, direction)
-
-    @override
-    async def write_transport_frame(self, frame: Frame) -> None:
-        # [LAW:no-ambient-temporal-coupling] the egress: the sender's audio task hands this each frame queued among the
-        # audio, in order, after what is ahead of it has been written.
-        match frame:
-            case SpeakingIn(synthesis=synthesis):
-                self._writing = synthesis
-            case Ended() as end:
-                self._writing = None
-                self._end(end)
-            case _:
-                pass
-        await super().write_transport_frame(frame)
-
     def _end(self, end: Ended) -> None:
         # Never waits, so an interruption that cancels the sender's audio task cannot lose it. It goes where the bytes
         # before it went, behind them on the writer thread: the stream last attached, still let go of at a reopen until
@@ -601,71 +540,7 @@ class Speaker(LocalAudioOutputTransport):
                 self.syntheses.finished(end)
 
     @override
-    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
-        # [LAW:one-source-of-truth] the sender pushes both edges of hands' speech through here, an interruption stops it,
-        # and the user's turn edges pass through on their way out.
-        was = self.hands_speaking
-        match frame:
-            case BotStartedSpeakingFrame():
-                self._speaking.add("hands")
-            case BotStoppedSpeakingFrame():
-                self._speaking.discard("hands")
-            case TurnOpened():
-                # The user is speaking from their turn's first clip, before it cuts anything off.
-                self._speaking.add("user")
-            case UserStoppedSpeakingFrame():
-                self._speaking.discard("user")
-            case _:
-                pass
-        if self._speaking:
-            self.idle.clear()
-        else:
-            self.idle.set()
-        # [LAW:one-source-of-truth] each edge of hands' speech is told as it moves who is speaking, once, though Pipecat
-        # pushes each edge both ways; the gate says where hands is, read as its speech stops: where it was heard.
-        match was, self.hands_speaking:
-            case False, True:
-                self._spoken.publish(HandsStartedSpeaking())
-            case True, False:
-                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), self._spoken_to()))
-            case _:
-                pass
-        await super().push_frame(frame, direction)
-
-    def _spoken_to(self) -> Spoken:
-        """Where hands spoke, as its speech stops: where the gate says hands is, and at the desk, whether a microphone is
-        there to hear an answer."""
-        match self._floor_control.gate.place:
-            case "phone":
-                return "phone"
-            case "desk":
-                return "deaf desk" if self._deaf() else "desk"
-
-    @override
-    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
-        # [LAW:one-source-of-truth] the gate says where hands is, read as each frame is written: a reply carries on at
-        # the place the user has moved to. The phone's earbuds keep its microphone clear, so the canceller is not told.
-        synthesis = self._of(frame)
-        match self._floor_control.gate.place:
-            case "phone":
-                if frame.audio.count(0) != len(frame.audio):
-                    self.sounded_at = self._clock.now()
-                self.syntheses.phoned(synthesis, seconds(len(frame.audio), frame.sample_rate, frame.num_channels))
-                await self._phone.play(frame.audio)
-                return True
-            case "desk":
-                return await self._write_here(frame, synthesis)
-
-    def _of(self, frame: OutputAudioRawFrame) -> Synthesis | None:
-        """Whose `frame` is: the synthesis being written for a chunk of TTS audio, none for the silence and padding the
-        transport writes of its own."""
-        match frame:
-            case TTSAudioRawFrame():
-                return self._writing
-            case _:
-                return None
-
-    async def _write_here(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
+    async def write_desk_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
         # [LAW:dataflow-not-control-flow] every frame is written; one that comes while the transport reopens waits for
         # the new stream, so a reply carries on over the move instead of losing its middle.
         await self._attached.wait()
@@ -678,42 +553,31 @@ class Speaker(LocalAudioOutputTransport):
                 self.sounded_at = self._clock.now()
             opened.stream.write(frame.audio, synthesis)
 
-        await opened.writes.run(write)
+        await opened.writes.settles(write)
+        if synthesis is not None:
+            if isinstance(opened.device, Off):
+                self._delivered_to = "undelivered"
+                return False
+            self._delivered_to = "desk"
         return True
 
-    def cue(self, cue: Cue) -> Played:
-        """Hand a turn's cue to the stream attached now, ahead of the pipeline's next chunk, and not wait for it to play.
+    @override
+    def _desk_cue(self, cue: Cue, /) -> Played:
+        if not self._attached.is_set():
+            logger.warning(f"no speaker is attached; the tone for {cue.line!r} is not played")
+            return "unattached"
+        opened = cast(Attached, self.opened)
+        audio = sound(cue, self.sample_rate, self._params.audio_out_channels)
 
-        [LAW:no-ambient-temporal-coupling] a turn's edge calls this, and the gate's next move never waits on the
-        speaker, which a reopen holds for seconds. A cue belongs to the moment of its edge: with no stream attached
-        there is nothing to play it on, and a tone that fails to play loses only the tone.
+        def write() -> None:
+            self.sounded_at = self._clock.now()
+            opened.stream.write(audio, None)
 
-        It moves `sounded_at`, since it is sound given to the speaker, and the canceller is given it as the device plays
-        it, like all the speaker's sound, so a word said over the tone that opens a turn reaches Whisper without the tone.
-        """
-        match self._floor_control.gate.place, self._attached.is_set():
-            case "phone", _:
-                self.sounded_at = self._clock.now()
-                # Not waited for, as a cue given to the desk's writer thread is not.
-                self._phone.play(sound(cue, self.sample_rate, 1))
-                return "phone"
-            case "desk", False:
-                logger.warning(f"no speaker is attached; the tone for {cue.line!r} is not played")
-                return "unattached"
-            case "desk", True:
-                opened = cast(Attached, self.opened)
-                audio = sound(cue, self.sample_rate, self._params.audio_out_channels)
-
-                def write() -> None:
-                    # A stream a reopen has stopped refuses the write; the writer thread says so and carries on.
-                    self.sounded_at = self._clock.now()
-                    opened.stream.write(audio, None)
-
-                opened.writes.give(write)
-                return "desk"
+        opened.writes.give(write)
+        return "desk"
 
 
-class GatedMicrophone(LocalAudioInputTransport):
+class GatedMicrophone(GateInput):
     """The pipeline's audio input: the local microphone, through the echo canceller and silent while the gate is up, or
     the phone's microphone while hands is at the phone, delivered in order with the gate writes."""
 
@@ -727,18 +591,15 @@ class GatedMicrophone(LocalAudioInputTransport):
         clock: Clock,
         choice: Choice,
     ) -> None:
-        # [LAW:parse-dont-validate] `_forward` pushes the gate's stream as it is, never through Pipecat's audio task, so a
-        # param that configures that task is refused here rather than ignored.
-        if params.audio_in_filter is not None or not params.audio_in_passthrough:
-            raise ValueError("the gated microphone forwards the gate's stream unfiltered, and always passes it through")
-        super().__init__(py_audio, params)
+        super().__init__(params, floor_control, "the microphone stopped: its input could not be forwarded")
+        self._py_audio = py_audio
+        self._input_index = params.input_device_index
+        self._in_stream: Stream | None = None
         self._clock = clock
-        self._floor_control = floor_control
         self._choice = choice
         # The canceller the first stream is opened with; each stream after it is opened with its own.
         self._echo = echo
         self._record = record
-        self._forwarding: asyncio.Task[None] | None = None
         # What the attached stream was opened on; None until setup opens the first.
         self.opened: Input | None = None
         # Who hears the desk whatever the gate says. [LAW:no-shared-mutable-globals] published to on the event loop
@@ -782,12 +643,12 @@ class GatedMicrophone(LocalAudioInputTransport):
             format=py_audio.get_format_from_width(2),
             channels=self._params.audio_in_channels,
             rate=self._sample_rate,
-            frames_per_buffer=int(self._sample_rate / 100) * 2,  # 20 ms, as Pipecat opens it
+            frames_per_buffer=buffer(self._sample_rate),
             # [LAW:single-enforcer] a stream's buffers are heard through its own canceller alone: one still calling
             # back after a reopen has attached the next never touches the new one from a second thread.
             stream_callback=partial(self._captured, echo),
             input=True,
-            input_device_index=self._params.input_device_index if index is None else index,
+            input_device_index=self._input_index if index is None else index,
         )
 
     def attach(self, py_audio: PortAudio, opened: Input) -> None:
@@ -826,60 +687,14 @@ class GatedMicrophone(LocalAudioInputTransport):
         return self._overheard.subscribed()
 
     @override
-    async def start(self, frame: StartFrame) -> None:
-        await super().start(frame)
-        self._forwarding = task_of(self, self._forward(), "the pipeline's input")
-
-    @override
-    async def set_transport_ready(self, frame: StartFrame) -> None:
-        # [LAW:single-enforcer] `_forward` is the pipeline's one audio input path, so Pipecat's audio task, which this
-        # hook starts as the transport starts, is not started: no queue sits unfed beside the gate's stream for a later
-        # change to push into. Pipecat's pause on a StopFrame would start one; hands sends no StopFrame.
-        pass
-
-    async def _forward(self) -> None:
-        # [LAW:no-ambient-temporal-coupling] one path for both inputs' frames and the gate writes, in the order floor
-        # control enqueued them. Not Pipecat's audio queue: a gate write is not audio and cannot join it. The gate's stream
-        # is consumed once, here, from its first write on.
-        try:
-            async with aclosing(self._floor_control.frames()) as frames:
-                async for frame in frames:
-                    await self.push_frame(frame)
-        except Exception as error:
-            # [LAW:no-silent-failure] this is the only path into the pipeline from either input: if it ended quietly,
-            # hands would keep running with no audio input and no turn would end. The pipeline is ended instead, and the
-            # run with it.
-            await _end(self, "the microphone stopped: its input could not be forwarded", error)
-
-    async def _stop_forwarding(self) -> None:
-        """Push nothing more, as Pipecat stops its own audio task: after the pipeline's end, no processor would receive
-        it. Returns once the task has ended, so a stop and a cancel together each return only then.
-
-        [LAW:no-ambient-temporal-coupling] runs ahead of Pipecat's own stop, cancel and cleanup, so nothing is pushed
-        into a transport they have taken down."""
-        match self._forwarding:
-            case asyncio.Task() as forwarding:
-                await self.cancel_task(forwarding)  # (untyped in Pipecat)
-                self._forwarding = None
-            case None:
-                # Never started, or stopped already.
-                pass
-
-    @override
-    async def stop(self, frame: EndFrame) -> None:
-        await self._stop_forwarding()
-        await super().stop(frame)
-
-    @override
-    async def cancel(self, frame: CancelFrame) -> None:
-        await self._stop_forwarding()
-        await super().cancel(frame)
+    def _start_source(self) -> None:
+        if self._in_stream is not None:
+            self._in_stream.start_stream()
 
     @override
     async def cleanup(self) -> None:
-        await self._stop_forwarding()
         # As for the speaker: off the loop, where closing a microphone whose device is gone takes seconds.
-        await BaseInputTransport.cleanup(self)
+        await super().cleanup()
         await _let_go_at_cleanup(self._clock, self._held(), self.let_go, lambda: None)
 
     def _captured(
@@ -910,15 +725,6 @@ class GatedMicrophone(LocalAudioInputTransport):
         return None, pyaudio.paContinue
 
 
-async def _end(processor: FrameProcessor, stopped: str, error: Exception) -> None:
-    """End the pipeline `processor` is in, for the run to end with it, saying which device `stopped` and why.
-
-    [LAW:one-source-of-truth] the one ending of the speaker's and the microphone's, whose error and end say the same
-    words."""
-    await processor.push_error(stopped, exception=error, force_treat_as_permanent=True)  # (untyped in Pipecat)
-    await processor.push_frame(EndWorkerFrame(reason=stopped), FrameDirection.UPSTREAM)
-
-
 def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
     """From a device's thread: the pipeline `processor` is in, ended on the loop, as a task of the processor's own, which
     Pipecat holds and whose failure it says; where the loop has closed, the run has ended, and the failure is said here.
@@ -932,19 +738,7 @@ def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
 def _ending(processor: FrameProcessor, stopped: str, error: Exception) -> asyncio.Task[None]:
     """The task, on the loop, that ends the pipeline: its coroutine is made where it runs, and none for a loop already
     closed."""
-    return task_of(processor, _end(processor, stopped, error), "ending the pipeline")
-
-
-@dataclass(frozen=True)
-class Devices:
-    """The devices the transport is on, by the names the system gives them."""
-
-    input: HeardOn
-    output: PlayedOn
-
-    @property
-    def deaf(self) -> bool:
-        return hears_nothing(self.input)
+    return task_of(processor, end_input(processor, stopped, error), "ending the pipeline")
 
 
 class GatedAudioTransport(LocalAudioTransport):

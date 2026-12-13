@@ -8,7 +8,8 @@ set up on purpose, not waited for.
 import asyncio
 import itertools
 import json
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any, Literal
 
 import pytest
 from conftest import patiently, running, settled
+from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeServer, FakeTerminals
+from hosthub import HUB, Hub
 from pipecat.frames.frames import (
     ErrorFrame,
     InterruptionFrame,
@@ -30,6 +33,9 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.errors import ErrorCategory
 from spoken import Received, Spoken
+from test_hosts import FIRST, A
+from test_hosts import peer as session_peer
+from test_hosts import running as host_connections
 from test_narrator import heard as unasked
 
 from hands.brain import stage
@@ -65,13 +71,15 @@ from hands.brain.stage import (
 from hands.core import place
 from hands.core.attention import Attention
 from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stopping, Working
-from hands.core.effects import Allow, Deny
+from hands.core.effects import Allow, Deny, Input, Type
 from hands.core.events import Ending, Joined, PermissionRequested
-from hands.core.front import FrontUnread, InFront, NoSessionInFront, SessionInFront, told
-from hands.core.place import Modality
+from hands.core.front import ClientSessionOpened, FrontUnread, InFront, NoSessionInFront, SessionInFront, told
+from hands.core.place import ClientCall, Modality
 from hands.core.playback import Bookmark, Labelled, Own, hands_says
 from hands.core.session import DenyAndInterrupt, Membership, Permission, PromptId, RequestId, SessionId
+from hands.core.spoken import spoken as spoken_text
 from hands.core.stopfailure import LoginExpired, StopFailed
+from hands.core.tmux import Keyboard, Pane
 from hands.core.trace import Span
 from hands.core.wire import (
     Answering,
@@ -98,7 +106,9 @@ from hands.core.wire import (
     UsageLimitReached,
     unstreamed,
 )
+from hands.daemon.run import report_own
 from hands.sessions.audit import Entry
+from hands.sessions.delivery import Connecting
 from hands.sessions.model_facts import (
     ModelActedUntold,
     ModelFact,
@@ -108,17 +118,23 @@ from hands.sessions.model_facts import (
     ModelUnanswered,
     ModelUnreachable,
 )
+from hands.sessions.overview import selected_reader
 from hands.sessions.registry import Sessions
+from hands.sessions.reporter import Delivering, Reporter, keep_reporting
+from hands.sessions.terminals import type_into
 from hands.sessions.wide import WideEvent, root
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
-from hands.voice.conversation import UserWords
-from hands.voice.player import line_frame
+from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
+from hands.voice.directed import DirectedActions, directed_tools
+from hands.voice.floorcontrol import FloorControl
+from hands.voice.player import LineFrame, line_frame
+from hands.voice.selection import ConversationSelections, session_detail_tool
 from hands.voice.speech import Aloud, Narrated
 from hands.voice.tool import Result, read_back, tool
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded
+from hands.voice.turnstop import ClipDiscarded, TurnOpened
 
 BRAIN = SessionId("brain-session")
 ANSWERED = BrainAnswered("p1", None)
@@ -277,6 +293,7 @@ class Rig:
     refocused: list[tuple[SessionId, int]]
     # What is in front on the Mac's screen as a user's turn is submitted: the last of these, read when it is asked.
     fronts: list[InFront]
+    client_fronts: dict[ClientCall, InFront]
     # The stage asking the brain each turn, as the daemon runs it beside the pipeline.
     asking: asyncio.Task[None]
     # Whether the user can see a screen as their turn is submitted: the last of these.
@@ -285,6 +302,7 @@ class Rig:
     triggers: list[Trigger]
     # Each running call's span, as hands' MCP server finds it.
     call_spans: CallSpans
+    floor: FloorControl
     # What the user set hands to say unprompted, the last of these, read as each turn nobody waits on starts.
     attention: list[Attention]
     exchanges: int = 0
@@ -425,6 +443,14 @@ class Rig:
 
 @pytest.fixture
 async def rig() -> AsyncGenerator[Rig, None]:
+    async with stage_on() as running_stage:
+        yield running_stage
+
+
+@asynccontextmanager
+async def stage_on(
+    actions_on: Callable[[CallSpans, FloorControl], DirectedActions] | None = None,
+) -> AsyncGenerator[Rig, None]:
     clock = VirtualClock()
     # The brain's model on the stage's one clock: what it holds is timed as the stage times it.
     brain = FakeBrain(sessions=model(clock, lambda _: None, lambda _: None, lambda _: None))
@@ -433,6 +459,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
     refocused: list[tuple[SessionId, int]] = []
     # A screen left unread by default: its note is nothing, so the user's words reach the brain as they were said.
     fronts: list[InFront] = [UNREAD]
+    client_fronts: dict[ClientCall, InFront] = {}
 
     async def refocus(session: SessionId) -> None:
         refocused.append((session, len(brain.asked)))
@@ -446,9 +473,12 @@ async def rig() -> AsyncGenerator[Rig, None]:
 
     out = Spoken()
     settings = [Attention()]
+    floor = FloorControl(clock, recorded.append)
+    directed = actions_on(call_spans, floor) if actions_on else None
+    tools = [*TOOLS, *(ServedTool(act, "reply") for act in directed_tools(directed))] if directed else TOOLS
     stage = BrainStage(
         brain,
-        TOOLS,
+        tools,
         lambda: standing[-1],
         refocus,
         front,
@@ -459,6 +489,9 @@ async def rig() -> AsyncGenerator[Rig, None]:
         out.next_barge_in,
         lambda: settings[-1],
         clock,
+        when_gone=floor.when_gone,
+        client_front=lambda call: client_fronts.get(call, UNREAD),
+        directed=directed,
     )
     async with running([stage, out]) as run:
         # As the daemon runs it: a watch beside the pipeline.
@@ -475,10 +508,12 @@ async def rig() -> AsyncGenerator[Rig, None]:
                 clock,
                 refocused,
                 fronts,
+                client_fronts,
                 asking,
                 modalities,
                 triggers,
                 call_spans,
+                floor,
                 settings,
             )
         finally:
@@ -734,10 +769,59 @@ async def test_a_turn_goes_to_the_brain_and_its_words_come_off_the_wire(rig: Rig
     await rig.until(lambda: len(rig.out.said()) == 2)
     rig.brain.end()
     await rig.until(lambda: "LLMFullResponseEndFrame" in rig.out.shape())
-    assert rig.out.shape() == ["LLMFullResponseStartFrame", "LLMTextFrame", "LLMTextFrame", "LLMFullResponseEndFrame"]
+    assert rig.out.shape() == ["LLMFullResponseStartFrame", "ReplyText", "ReplyText", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["Two sessions ", "are running."]
     # The audit log ties what was spoken to the exchange on the wire it came from.
     assert ((exchange,), "Two sessions are running.", (), False, ASKED, 0.0, None) in spoke(rig.recorded)
+
+
+async def test_two_calls_waiting_for_one_brain_get_their_own_prompts_and_replies(rig: Rig) -> None:
+    first = ClientCall("desk browser", "call A")
+    second = ClientCall("phone", "call B")
+    await rig.say("hold the brain")
+    await rig.worker.queue_frame(UserWords("read the pending question", first, Clip(1, "typed", first)))
+    await rig.worker.queue_frame(UserWords("what is its latest update?", second, Clip(2, "typed", second)))
+    await rig.drain()
+    rig.brain.end()
+    for number, (words, destination) in enumerate(
+        [("read the pending question", first), ("what is its latest update?", second)], start=2
+    ):
+        await rig.until(lambda number=number: len(rig.brain.asked) == number)
+        assert words in rig.brain.asked[-1]
+        assert "read the pending question\n\nwhat is its latest update?" not in rig.brain.asked[-1]
+        exchange, _ = rig.request()
+        answer = f"reply for {destination.device}"
+        rig.stream(exchange, answer)
+        await rig.until(lambda answer=answer: answer in rig.out.said())
+        starts = [frame for frame in rig.out.frames if isinstance(frame, ReplyStarted)]
+        assert (starts[-1].reply_to, starts[-1].clip) == (destination, Clip(number - 1, "typed", destination))
+        assert [frame.clip for frame in rig.out.frames if isinstance(frame, ReplyText) and frame.text == answer] == [
+            starts[-1].clip
+        ]
+        rig.brain.end()
+    await rig.turned(3)
+
+
+async def test_only_the_initiating_client_supplies_a_queued_turns_session_context(rig: Rig) -> None:
+    call = ClientCall("tablet", "A")
+    desk = SessionInFront("iTerm2", SessionId("desk-session"), "desk project")
+    opened = ClientSessionOpened("west", SessionId("remote"), "web project", rig.clock.wall().isoformat())
+    rig.fronts.append(desk)
+    await rig.say("hold the desk")
+    rig.client_fronts[call] = opened
+    await rig.worker.queue_frame(UserWords("what was I reviewing?", call))
+    await rig.worker.queue_frame(UserWords("shared message", "conversation"))
+    await rig.drain()
+    rig.client_fronts.clear()
+    rig.brain.end()
+    await rig.until(lambda: len(rig.brain.asked) == 2)
+    assert rig.brain.asked[-1] == heard(f"what was I reviewing?\n\n{told(opened)}")
+    exchange, _ = rig.request()
+    rig.stream(exchange, "The web project.")
+    rig.brain.end()
+    await rig.until(lambda: len(rig.brain.asked) == 3)
+    assert rig.brain.asked[-1] == heard("shared message")
+    assert any(row[4] == UserAsked("screen", "push-to-talk", opened, 0.0, call) for row in spoke(rig.recorded))
 
 
 async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_its_event_says_what_was_read(
@@ -1259,6 +1343,36 @@ async def test_a_turn_the_user_spoke_over_may_close_on_stay_silent_after_it_acte
     assert (turn.facts["failed"], turn.counts["silence_refused"]) == (None, 0)
 
 
+@pytest.mark.parametrize("brain_finished", [False, True])
+async def test_a_private_interruption_waits_for_the_caller_who_heard_that_reply(rig: Rig, brain_finished: bool) -> None:
+    phone = ClientCall("phone", "first")
+    rig.floor.go("phone", phone)
+    await rig.worker.queue_frame(UserWords("read the question", phone))
+    await rig.until(lambda: len(rig.brain.asked) == 1)
+    exchange, _ = rig.request()
+    rig.stream(exchange, "Private phone question.")
+    await rig.until(lambda: rig.out.said() == ["Private phone question."])
+    if brain_finished:
+        rig.brain.end()
+        await rig.turned()
+    rig.out.playing = Bookmark((Own("Private phone question."),), 0)
+    await rig.interrupt()
+    await rig.stop()
+    await rig.worker.queue_frame(UserWords("what is running at the desk?"))
+    if not brain_finished:
+        rig.brain.end()
+    await rig.until(lambda: len(rig.brain.asked) == 2)
+    assert "Private phone question." not in rig.brain.asked[-1]
+    exchange, _ = rig.request()
+    rig.stream(exchange, "The desk is idle.")
+    await rig.until(lambda: "The desk is idle." in rig.out.said())
+    rig.brain.end()
+    await rig.turned(2)
+    await rig.worker.queue_frame(UserWords("where were we?", phone))
+    await rig.until(lambda: len(rig.brain.asked) == 3)
+    assert "Private phone question." in rig.brain.asked[-1]
+
+
 async def test_a_barge_in_mid_reply_stops_it_being_said_and_the_brains_turn_runs_on_to_its_end(rig: Rig) -> None:
     await rig.say("tell me everything")
     exchange, _ = rig.request()
@@ -1421,10 +1535,14 @@ async def test_a_readback_a_call_hands_hands_ends_the_turn_and_is_said_by_hands_
     await rig.say("make it add tests too")
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__amend_draft"))
+    delivered: list[str] = []
+    with rig.call_spans.running("t1"):
+        rig.call_spans.on_readback(lambda: delivered.append("heard"))
     _, route = rig.request(answering("mcp__hands__amend_draft", amended("api", "add tests too")))
     assert route == Synthesize(SILENT, APART)
     rig.brain.end()
     await rig.until(lambda: rig.out.said() == ["amended for api: add tests too"])
+    assert delivered == ["heard"]
     # hands-readback-ddk: said after the turn's reply has ended, where it is a turn of its own, over once it is said.
     await rig.until(lambda: rig.out.shape() == ["LLMFullResponseStartFrame", "LLMFullResponseEndFrame", "LineFrame"])
 
@@ -1433,6 +1551,9 @@ async def test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_
     await rig.say("make it add tests too")
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__amend_draft"))
+    delivered: list[str] = []
+    with rig.call_spans.running("t1"):
+        rig.call_spans.on_readback(lambda: delivered.append("heard"))
     # Spoken over as a text block opens after the call, before a word of it.
     rig.stream(exchange)
     await rig.interrupt()
@@ -1449,6 +1570,7 @@ async def test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_
     # Its text is in no turn typed: the brain is told which line the user missed, never what it said.
     assert not any("amended for api: add tests too" in typed for typed in rig.brain.asked)
     assert "amended for api: add tests too" not in rig.out.said()
+    assert delivered == []
     rig.brain.end()
 
 
@@ -1885,7 +2007,7 @@ async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_
         )
     )
     await rig.until(lambda: len(rig.errors) == 1)
-    assert rig.out.shape() == ["LLMFullResponseStartFrame", "LLMTextFrame", "LLMTextFrame", "LLMFullResponseEndFrame"]
+    assert rig.out.shape() == ["LLMFullResponseStartFrame", "ReplyText", "ReplyText", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["1. Lighthouses stand ", "on rocky coasts and h"]
     assert rig.errors[0].processor is rig.stage
     assert "Connection lost mid-response" in rig.errors[0].error
@@ -2725,6 +2847,57 @@ async def test_a_question_asked_after_the_interruption_is_not_answered_by_its_wo
     rig.brain.end()
 
 
+async def test_a_departed_calls_permission_is_declined_and_the_desk_can_ask_next(rig: Rig) -> None:
+    call = ClientCall("Mac", "call A")
+    rig.floor.go("phone", call)
+    await rig.worker.queue_frame(UserWords("build the project", call))
+    await rig.until(lambda: bool(rig.brain.asked))
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+    await rig.until(lambda: "May I use Bash to run make a? Say yes to allow it." in rig.out.said())
+    rig.floor.go("desk")
+    assert await held.decided() == Deny("the call that requested this permission has ended")
+    rig.brain.end()
+    await rig.say("what is waiting?")
+    assert "what is waiting?" in rig.brain.asked[-1]
+    rig.brain.end()
+
+
+async def test_a_permission_question_that_did_not_play_is_denied_while_the_call_remains_connected(rig: Rig) -> None:
+    call = ClientCall("phone", "connected")
+    rig.floor.go("phone", call)
+    rig.out.delivers_private_lines = False
+    await rig.worker.queue_frame(UserWords("build the project", call))
+    await rig.until(lambda: bool(rig.brain.asked))
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+    await rig.until(lambda: not held.open)
+    assert await held.decided() == Deny("the permission question did not play on the originating call")
+    rig.brain.end()
+
+
+async def test_another_calls_yes_cannot_answer_a_held_permission(rig: Rig) -> None:
+    first, second = ClientCall("Mac", "call A"), ClientCall("phone", "call B")
+    rig.floor.go("phone", first)
+    await rig.worker.queue_frame(UserWords("build the project", first))
+    await rig.until(lambda: bool(rig.brain.asked))
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+    await rig.until(lambda: "May I use Bash to run make a? Say yes to allow it." in rig.out.said())
+    await rig.interrupt()
+    await rig.stop()
+    await rig.worker.queue_frame(UserWords("yes", second))
+    await rig.drain()
+    assert held.open
+    await rig.worker.queue_frame(UserWords("yes", first))
+    await rig.until(lambda: not held.open)
+    assert await held.decided() == Allow()
+    rig.brain.end()
+
+
 async def test_a_question_queued_behind_one_heard_does_not_make_its_answer_a_barge_in(rig: Rig) -> None:
     await rig.say("build both")
     exchange, _ = rig.request()
@@ -3030,13 +3203,13 @@ async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_are_answe
 
 
 async def test_a_turn_nobody_waited_on_leaves_what_the_next_turn_tells_the_brain_as_it_found_it(rig: Rig) -> None:
-    rig.stage._untold = ["[hands] what the user did not hear"]
+    rig.stage._untold = [("desk", "[hands] what the user did not hear")]
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "Half a")
     notified.ended.set_exception(RuntimeError("the brain exited"))
     await rig.turned()
-    assert rig.stage._untold == ["[hands] what the user did not hear"]
+    assert rig.stage._untold == [("desk", "[hands] what the user did not hear")]
     await rig.say("hello")
     assert rig.brain.asked[-1].endswith("[hands] what the user did not hear")
 
@@ -3196,3 +3369,107 @@ async def test_a_turn_nobody_waited_on_reads_do_not_disturb_once(rig: Rig, monke
     notified.ended.set_result(BrainAnswered(PromptId("n1"), None))
     await rig.turned()
     assert len(reads) == 1
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["tmux-pane", "fritter"])
+async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_caller(
+    tmp_path: Path, wrapped: bool
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    # The desk and studio hold the same session id and project name.
+    desk = session_peer(tmp_path / "desk", clock)
+    await desk.sessions.apply(Joined(desk.joined(FIRST, 1), "startup"))
+    socket = tmp_path / "tmux"
+    pane = FakePane("%1", 17, "build", pid=4001)
+    terminals = FakeTerminals({socket: FakeServer(panes=[pane])})
+    fritter = tmp_path / "fritter"
+    fritters = FakeFritters({fritter: 4001})
+
+    async def keyboards(pids: Sequence[int]) -> list[Keyboard]:
+        assert list(pids) == [4001]
+        return [Pane(socket, "%1", "build", 0)]
+
+    def type_input(effect: Type[Input]) -> Awaitable[None]:
+        return type_into(terminals, fritters, effect)
+
+    read_keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = keyboards
+    changed = asyncio.Event()
+    sessions = Sessions(clock, lambda _: None, typist=type_input, keyboards=read_keyboards, changed=changed.set)
+    member = Membership(FIRST, 4001, Path("/code/1"), tmp_path / "log", fritter if wrapped else None)
+    await sessions.apply(Joined(member, "startup"))
+    call = ClientCall("phone", "first")
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    controls: list[DirectedActions] = []
+    selections: list[ConversationSelections] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
+        floor.go("phone", call)
+        selected = ConversationSelections(lambda: spans.reply_address().destination, floor.when_gone, spans.on_readback)
+        selections.append(selected)
+        actions = DirectedActions(
+            spans.reply_address,
+            floor.when_gone,
+            selected.for_destination,
+            spans.on_readback,
+            hub.heard.registry,
+            read,
+            hub.listener,
+            clock,
+        )
+        controls.append(actions)
+        return actions
+
+    own: Awaitable[object] = report_own(hub.listener, desk.reporter, clock.uuid())
+    remote: Awaitable[object] = keep_reporting(
+        hub.connect(A, hub.enroll(A)),
+        Reporter(sessions, changed, clock, 2),
+        Delivering(clock, Connecting()),
+        clock,
+        lambda _: None,
+    )
+    async with (
+        host_connections(hub, own, remote),
+        stage_on(connected) as rig,
+    ):
+        await hub.heard.until(lambda: all(FIRST in hub.heard.standing(host) for host in (A, HUB)))
+        rig.out.delivers_private_lines = True
+        prompt = "check the build at [site](https://example.com/a)\nthen read src/a.py"
+        await rig.worker.queue_frame(UserWords("Send my build instructions to the selected studio session.", call))
+        await rig.until(lambda: len(rig.brain.asked) == 1)
+        exchange, _ = rig.request()
+        name = "mcp__hands__propose_session_action"
+        rig.calls(exchange, ("t1", name))
+        propose, receipt = directed_tools(controls[0])
+        with rig.call_spans.running("t1"):
+            detail = await session_detail_tool(read, selections[0].current).body(host=A, session_id=FIRST)
+            assert detail["kind"] == "standing"
+            proposal = await propose.body(action="prompt", text=prompt)
+            assert "check the build" in str(proposal["says"])
+            heard = spoken_text(str(proposal["says"])).text
+            assert "letters https colon slash slash letters example dot letters com slash letters a" in heard
+            assert "line break letters then, end spelling read begin spelling, letters src slash letters a dot letters py" in heard
+            assert "studio" in heard
+            assert "error" in await receipt.body()
+        _ = rig.request(answering(name, proposal))
+        rig.brain.end()
+        await rig.until(lambda: str(proposal["says"]) in rig.out.said())
+        assert (pane.read, fritters.read) == ("", {})
+        confirming = Clip(2, "typed", call)
+        desk_turn = Clip(1, "push-to-talk")
+        await rig.worker.queue_frame(TurnOpened(clip=desk_turn))
+        await rig.interrupt()
+        await rig.worker.queue_frame(TurnOpened(clip=confirming))
+        await rig.stop()
+        await rig.worker.queue_frame(UserWords("What time is it?", "desk", desk_turn))
+        await rig.worker.queue_frame(UserWords("Send it.", call, confirming))
+        await rig.until(lambda: len(rig.brain.asked) == 2)
+        rig.brain.end()
+        await rig.until(lambda: any("The host wrote the prompt." in line for line in rig.out.said()))
+        typed = PASTE_START + " " + prompt + PASTE_END + "\r"
+        assert (pane.read, fritters.read) == (("", {fritter: typed}) if wrapped else (typed, {}))
+        [line] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and "The host wrote" in frame.text]
+        assert line.reply_to == call
+        assert line.turn_id is not None
+        assert len(rig.brain.asked) == 2
+        assert controls[0].offered(call) is None

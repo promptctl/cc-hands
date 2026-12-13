@@ -88,9 +88,7 @@ class Hearing:
                 pass
             case Heard() as heard:
                 try:
-                    record_hook(
-                        self._processes, self._home, heard.hook.text("hook_event_name"), _named(heard), written_at
-                    )
+                    _ = self._record_membership(heard, written_at)
                 except Rejected as error:
                     # [LAW:no-silent-failure] a hook that names no session hands can keep is said, and passed.
                     fail(f"a spooled hook from before hands started names no session hands can keep: {error}")
@@ -135,12 +133,29 @@ class Hearing:
                     # reads it in the next snapshot once it is reached again.
                     annotate(undelivered=why)
 
+    def _record_membership(self, heard: Heard, written_at: float) -> Membership:
+        """Admit the same hook for membership and the live registry, including when replaying the spool."""
+        event = heard.hook.text("hook_event_name")
+        named = _named(heard)
+        if heard.incarnation is not None or event == "SessionEnd":
+            marker = self._home.spool / f".{named.id}.{named.pid}.naming"
+            try:
+                current = marker.read_text().strip()
+            except FileNotFoundError:
+                pass  # No modern owner is registered, including when replaying legacy hooks.
+            except (OSError, UnicodeError) as error:
+                raise Rejected(f"cannot identify the current owner of {named.id}: {error}") from error
+            else:
+                if current != heard.incarnation:
+                    raise Rejected(f"{event} belongs to an earlier incarnation of {named.id}")
+        record_hook(self._processes, self._home, event, named, written_at)
+        return named
+
     async def _heard(self, heard: Heard, written_at: float) -> None:
         event = heard.hook.text("hook_event_name")
         annotate(hook=event, session=heard.hook.session_id())
-        named = _named(heard)
         # [LAW:effects-at-boundaries] the membership files are read and written off the event loop.
-        await asyncio.to_thread(record_hook, self._processes, self._home, event, named, written_at)
+        named = await asyncio.to_thread(self._record_membership, heard, written_at)
         match event:
             case "MessageDisplay":
                 await self._sessions.apply(parse_display(heard.hook, at=self._sessions.now()))
@@ -176,13 +191,9 @@ class Hearing:
                 match said.happened:
                     case Stopped() as stopped:
                         annotate(stop=held)
-                        match (stopped.closing, self._sessions.membership(stopped.session)):
-                            case (str() as closing, Membership() as membership):
-                                self._names.finished(Finished(membership, closing))
-                            case _:
-                                # A turn that closed on no reply has nothing to name it by, and a session that never
-                                # joined has no transcript to read its name from; either keeps the name it has.
-                                pass
+                        live = self._sessions.live_session(stopped.session)
+                        if stopped.closing is not None and live is not None and live.membership == named:
+                            self._names.finished(Finished(named, stopped.closing, heard.incarnation, live.generation, heard.at_stop))
                     case Prompted() as prompted if heard.title is not None:
                         await self._names.taken(prompted.session, named.transcript, heard.title)
                     case _:

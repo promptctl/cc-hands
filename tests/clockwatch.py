@@ -137,13 +137,13 @@ TO_MOVE = frozenset({
     "test_whisper.py",
     "test_wide.py",
     "test_wrapper.py",
-    "timeouts.py",
 })  # fmt: skip
 
 REAL_CLAUDE_CODE = "it runs a real Claude Code, and nothing tells it when Claude Code has done what it waits on"
 REAL_CHROME = (
     "its verdict waits on a real Chrome drawing the pages on the machine's time, as the routes behind them run on it"
 )
+PYTEST_TIMEOUT = "it bounds each test's work by pytest-timeout's timer, which runs on the machine's time, and says by the same clock how long the work ran"
 REAL_WHISPER = (
     "numba compiles the real Whisper's word timing as the model loads, and times each compile by the machine's clock"
 )
@@ -153,6 +153,9 @@ REAL_WHISPER = (
 # for it. They are never moved, and a run that collects a test of one not marked outside fails: the unit layer would run it,
 # off the watch.
 PERMANENT = {
+    "drain.py": PYTEST_TIMEOUT,
+    "test_timeouts_contract_spawned.py": "it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires",
+    "timeouts.py": PYTEST_TIMEOUT,
     "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started",
     "fixtures/lifeline_dies.py": "it arms a real lifeline, waiting on the machine's clock for the real shell to say its trap is set, as a hands that dies before it asks tmux for the session, and only the lifeline's read, ended as the real terminal hands held closes, takes the claim",
     "test_children_contract_spawned.py": "its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time",
@@ -160,6 +163,7 @@ PERMANENT = {
     "pagefixtures.py": REAL_CHROME,
     "pinnedbrain.py": REAL_CLAUDE_CODE,
     "test_deskdriver_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
+    "test_native_call.py": "the real aiortc peers exchange ICE, DTLS and RTP on the event loop on the machine clock",
     "test_hostlink.py": "aiohttp pings each end of a host's websocket, and finds a silent one dead, on the loop's time, the machine's",
     "test_launchservices_lsappinfo.py": "it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs",
     "test_pages.py": REAL_CHROME,

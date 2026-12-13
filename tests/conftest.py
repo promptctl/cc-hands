@@ -22,9 +22,11 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from importlib.metadata import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast, override
 
 import clockwatch
+import drain
 import huggingface_hub.constants
 import mlx.core as mx
 import mlx_whisper
@@ -34,17 +36,18 @@ import pytest
 import recordings
 import shards
 import timeouts
+from caches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD
 from claudelogin import auth_status
-from doorbell import Watch
+from doorbell import Doorbell, Watch
 from fetches import EVERY, NAMED, Fetches, fetched_apart, groups
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
-from listening import tapped
+from listening import begun, tapped
 from loguru import logger
 from packaging.specifiers import SpecifierSet
+from pipecat.audio.turn.smart_turn import base_smart_turn
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import ErrorFrame, Frame
-from pipecat.metrics.metrics import TurnMetricsData
 from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
@@ -67,12 +70,12 @@ from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
-from hands.voice import dtln, hub, mlxthread, streaming, transcription
+from hands.voice import dtln, hub, memory, mlxthread, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.hub import Group
 from hands.voice.mlxthread import OnMLX
-from hands.voice.turnlife import TurnDetector
+from hands.voice.turnlife import TurnDetector, TurnMetrics, Verdict
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
 pytest_plugins = ["pagefixtures"]
@@ -430,7 +433,7 @@ async def consuming(
 
 
 @pytest.fixture
-def errors() -> Iterator[list[str]]:
+def errors(request: pytest.FixtureRequest) -> Iterator[list[str]]:
     """[LAW:no-silent-failure] every error hands logs while a test that uses it runs: one the test does not take (`taken`)
     fails it, so work that broke where the test did not look is never a pass. A module uses it for each of its tests by
     `pytestmark`, which sets it up before the test's own fixtures, so it hears what their teardowns log too; an autouse
@@ -439,9 +442,20 @@ def errors() -> Iterator[list[str]]:
     sink = logger.add(lambda message: said.append(message.record["message"]), level="ERROR", filter="hands")
     try:
         yield said
+        # [LAW:no-ambient-temporal-coupling] what the test's work comes to is heard once that work has ended: the work it
+        # left on the serial threads, drained here, before the verdict (tests/drain.py). pytest types `node` as unknown on
+        # a fixture request, whatever the fixture's scope.
+        drain.drain(cast(pytest.Item, request.node))
         assert said == [], f"logged and never asserted: {said}"
     finally:
         logger.remove(sink)
+
+
+def beside_the_suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.Pytester:
+    """`pytester`, whose runs in a process of their own import this suite's modules by name, its plugins among them, and
+    the modules it makes."""
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), str(pytester.path)]))
+    return pytester
 
 
 @contextmanager
@@ -709,8 +723,8 @@ def pair() -> streaming.Paired:
 @pytest.fixture
 def real(pair: streaming.Paired) -> Iterator[Callable[[], recordings.Dated]]:
     """What begins a run of the real pair, as a run begins one, saying the tokens it dates."""
-    with tapped(pair) as begun:
-        yield begun
+    with tapped(pair) as tap:
+        yield partial(begun, pair, tap)
 
 
 # What a `pair_session` test's runs are heard through in a run that makes the recordings: the pair.
@@ -879,10 +893,6 @@ PLUGIN = Path(__file__).resolve().parent.parent / "plugin"
 # of the hands under test; and no Claude Code, so a child that looks for claude runs none, not the developer's logged-in one.
 SYSTEM_PATH = "/usr/bin:/bin"
 
-# The PATH Claude Code runs the plugin's commands on, as it is where hands is installed: the console scripts of the hands
-# under test (`hands-attention`, `hands`) beside the system's own directories.
-PLUGIN_PATH = f"{Path(sys.executable).parent}:{SYSTEM_PATH}"
-
 
 def hook_argv(event: str) -> list[str]:
     """The command a hook of the plugin runs for this event, as Claude Code spawns it: exec form, with no shell."""
@@ -891,19 +901,15 @@ def hook_argv(event: str) -> list[str]:
     return [hook["command"], *hook["args"]]
 
 
-def skill_command(skill: str, *arguments: str) -> str:
-    """The command a skill of the plugin runs, as Claude Code runs its `!` line: through a shell, with $ARGUMENTS the
-    arguments given."""
-    [line] = [
-        each for each in (PLUGIN / "skills" / skill / "SKILL.md").read_text().splitlines() if each.startswith("!`")
-    ]
-    return line.removeprefix("!`").removesuffix("`").replace("$ARGUMENTS", " ".join(arguments))
-
-
 def pytest_configure(config: pytest.Config) -> None:
     """[LAW:single-enforcer] SYSTEM_PATH holds what it is said to, proven once before any test gives it to a child: a
     machine whose system directories break it stops the suite, naming what they hold. And pytest's cache is there for
-    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py)."""
+    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py),
+    and the work a test gives the process's serial threads ends inside that test (tests/drain.py).
+
+    [LAW:one-source-of-truth] MLX runs here as a run runs it: its cache of freed buffers bounded as `hands run` bounds it
+    as it starts (src/hands/daemon/cli.py), before any test's MLX work, so no test's bound turns on which module ran first.
+    Unbounded, the real pair's cache grew past a CI runner's memory over the takes (promptctl-testing-px1f.bno)."""
     if not config.pluginmanager.has_plugin("timeout"):
         raise pytest.UsageError(
             "pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound"
@@ -912,6 +918,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if layer is not None and layer.audit:
         config.option.timeout = AUDIT_TIMEOUT
     config.pluginmanager.register(timeouts, "timeouts")
+    config.pluginmanager.register(drain, "drain")
     # A cost file prices one layer's tests and no others', so a layer it prices is what the plugin cuts, and `make check` is a cut of 1 of 1 through the unit layer: a cost file it never read would be one only CI's jobs find broken.
     if layer is not None and layer.costs is not None:
         config.pluginmanager.register(
@@ -941,6 +948,7 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(
                 f"{python} is Python {version}, new enough for hands, on SYSTEM_PATH, which the tests give children as a PATH with no such Python"
             )
+    mlxthread.call(memory.limit_cache)
 
 
 # The names a test takes from the machine as they are: macOS's per-user temporary directory, and CI's word that the run
@@ -1054,23 +1062,15 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     tools = without_claude(machine["PATH"], links)
     monkeypatch = stack.enter_context(pytest.MonkeyPatch.context())
     monkeypatch.setattr(huggingface_hub.constants, "HF_TOKEN_PATH", str(home / ".cache" / "huggingface" / "token"))
-    nltk_data = config.cache.mkdir("nltk-data")
-    sentences = PUNKT_TAB.data(nltk_data)
+    fetches = Fetches.made(config.cache.mkdir, machine, fetched_weights(layer_of(config), weights_told(config)))
+    sentences = PUNKT_TAB.data(fetches.of(NLTK_DATA))
     # NLTK read its data's path, the developer's ~/nltk_data among it, as it was imported; a child reads NLTK_DATA before
     # its defaults.
     monkeypatch.setattr(nltk.data, "path", [str(sentences)])
     stack.enter_context(contextmanager(entered)(monkeypatch, machine, tools, sentences, home))
-    wake_word = config.cache.mkdir("wake-word")
-    claude_code = config.cache.mkdir("claude-code")
     # The echo canceller's model is read by the outside tests of what it takes out, from a directory of the run's, not each
     # test's own HOME; the unit layer's tests give the canceller parts of no inference (tests/fakedtln.py).
-    dtln_models = config.cache.mkdir("dtln-aec")
-    monkeypatch.setattr(dtln, "CACHE", dtln_models)
-    runtime = config.cache.mkdir("onnxruntime-web")
-    weights = fetched_weights(layer_of(config), weights_told(config))
-    fetches = Fetches(
-        nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, weights
-    )
+    monkeypatch.setattr(dtln, "CACHE", fetches.of(DTLN_AEC))
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
     fetched_apart(fetches)
@@ -1081,8 +1081,8 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
                     (
                         Path(huggingface_hub.constants.HF_HUB_CACHE),
                         Path(huggingface_hub.constants.HF_XET_CACHE),
-                        wake_word,
-                        dtln_models,
+                        fetches.of(WAKE_WORD),
+                        fetches.of(DTLN_AEC),
                     )
                 )
             )
@@ -1093,7 +1093,13 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
             write(f"offline: nothing past loopback and no Claude Code policy from here ({offline.hold()})\n")
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
     config.stash[RUN] = Run(
-        machine, tools, sentences, wake_word, pinned.PIN.claude(claude_code), fetches.mock_binary(), runtime
+        machine,
+        tools,
+        sentences,
+        fetches.of(WAKE_WORD),
+        pinned.PIN.claude(fetches.of(CLAUDE_CODE)),
+        fetches.mock_binary(),
+        fetches.of(ONNXRUNTIME_WEB),
     )
 
 
@@ -1127,6 +1133,8 @@ class Running:
 
     worker: PipelineWorker
     errors: list[ErrorFrame]
+    # Rung by everything a test waits on of the run: each error it raises.
+    bell: Doorbell
 
 
 @asynccontextmanager
@@ -1135,6 +1143,7 @@ async def running(processors: list[FrameProcessor], observers: Sequence[BaseObse
     worker = PipelineWorker(Pipeline(processors), observers=list(observers), idle_timeout_secs=None)
     started = asyncio.Event()
     errors: list[ErrorFrame] = []
+    bell = Doorbell()
 
     @worker.event_handler("on_pipeline_started")
     async def _started(_worker: PipelineWorker, _frame: Frame) -> None:
@@ -1143,13 +1152,14 @@ async def running(processors: list[FrameProcessor], observers: Sequence[BaseObse
     @worker.event_handler("on_pipeline_error")
     async def _failed(_worker: PipelineWorker, error: ErrorFrame) -> None:
         errors.append(error)
+        bell.ring()
 
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     task = asyncio.create_task(runner.run())
     await asyncio.wait_for(started.wait(), STARTUP_SECS)
     try:
-        yield Running(worker, errors)
+        yield Running(worker, errors, bell)
     finally:
         await worker.cancel()
         await task
@@ -1591,6 +1601,13 @@ async def unedited() -> SettingsEdited:
     raise AssertionError("an event nothing sets was set")
 
 
+def clock_smart_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pipecat's Smart Turn analyzer keeps the speech it judges, and times its verdict, by a clock of the test's, in place of
+    the `time` module's clocks."""
+    clock = VirtualClock()
+    monkeypatch.setattr(base_smart_turn, "time", SimpleNamespace(monotonic=clock.now, perf_counter=clock.now))
+
+
 def hearing_with(
     turn_detector: TurnDetector, woken: WakeWordDetector
 ) -> Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector]]]:
@@ -1614,6 +1631,8 @@ class ScriptedEars:
         self.thinking: asyncio.Event | None = None
         # Set once Smart Turn has been asked, so a test waits on that and not on time passing.
         self.judging = asyncio.Event()
+        # Each verdict given, in turn.
+        self.given = list[Verdict]()
 
     async def detect(self, audio: bytes) -> VADState:
         return {b"q": VADState.QUIET, b"s": VADState.STARTING, b"S": VADState.SPEAKING, b"x": VADState.QUIET}[audio]
@@ -1622,14 +1641,22 @@ class ScriptedEars:
         # b"x" is quiet run past Smart Turn's stop_secs.
         return audio == b"x"
 
-    async def judge(self) -> tuple[bool, TurnMetricsData | None]:
+    async def judge(self) -> Verdict:
         self.judging.set()
         if self.thinking is not None:
             await self.thinking.wait()
         complete = self._verdicts.pop(0)
-        return complete, TurnMetricsData(
-            processor="test", is_complete=complete, probability=0.9 if complete else 0.1, e2e_processing_time_ms=40.0
+        # Each verdict's silences are its own, so what is said of a verdict is that verdict's alone.
+        nth = len(self.given) + 1
+        self.given.append(
+            Verdict(
+                complete=complete,
+                metrics=TurnMetrics(probability=0.9 if complete else 0.1, inference_ms=40.0),
+                trailing_silence_secs=0.1 * nth,
+                judged_silence_secs=0.01 * nth,
+            )
         )
+        return self.given[-1]
 
     def clear(self) -> None:
         self.cleared += 1

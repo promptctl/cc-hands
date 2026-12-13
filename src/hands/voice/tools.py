@@ -18,6 +18,7 @@ from typing import Literal, TypedDict
 from loguru import logger
 
 from hands import spotify
+from hands.spotify import osascript
 from hands.brain.usage import Usage
 from hands.clock import Clock
 from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld
@@ -28,7 +29,6 @@ from hands.core.effects import Allow, Answers, Approve, Command, Decision, Deny,
 from hands.core.keyboard import Interrupt, SendCommand
 from hands.core.place import Modality
 from hands.core.session import (
-    KEYSTROKES,
     CommandName,
     Membership,
     PromptText,
@@ -67,15 +67,18 @@ from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
-from hands.sessions.payload import Rejected
+from hands.sessions.overview import ReadDetail, ReadHosts
+from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
+from hands.voice.directed import ActionTools, directed_tools, host_start_tool
 from hands.voice.listening import Listening, ListeningMode
 from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
 from hands.voice.offeredmodels import OfferedModel
 from hands.voice.readback import identifier, keyboard_readback, readback, spoken_mode, spoken_name
+from hands.voice.selection import Selection, follow_session_tool, session_detail_tool, session_overview_tool
 from hands.voice.speech import answer_readback, told
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Result, Tool, read_back, tool
@@ -110,6 +113,9 @@ _COMMAND_NAME = re.compile(r"/?([A-Za-z0-9][A-Za-z0-9_:-]*)")
 
 def acts(
     sessions: Sessions,
+    hosts: ReadHosts,
+    read_detail: ReadDetail,
+    current_selection: Callable[[], Selection | None],
     terminals: Terminals,
     processes: Processes,
     children: Children,
@@ -117,7 +123,7 @@ def acts(
     home: Home,
     held_summaries: HeldSummaries,
     switch: Callable[[Modality], None],
-    modes: Listening,
+    modes: Listening | None,
     at_phone: Callable[[], PhoneListeningMode | None],
     wake: Word,
     own: OwnModel,
@@ -125,6 +131,9 @@ def acts(
     catalogue: spotify.Catalogue,
     environment: Mapping[str, str],
     record: Record,
+    directed: ActionTools | None = None,
+    *,
+    local_sessions: bool = True,
 ) -> list[Tool[Answer]]:
     """hands' own tools, in the order its schema lists them, each the act alone: [LAW:types-are-the-program] built with
     no player, no refocus and no cue, so none can speak a voice turn's line, wait on a heard line, or move the focus. A
@@ -136,29 +145,47 @@ def acts(
     (tests/test_brain_eval.py) judges the prompt against them served the same way, so a tool added here is one the
     eval's model is offered too.
     """
-    overlays = Overlays(home)
+    local: list[Tool[Answer]] = []
+    launch: list[Tool[Answer]] = []
+    if local_sessions:
+        overlays = Overlays(home)
+        local.extend([
+            list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
+            *session_tools(sessions, store),
+            tell_turn_tool(sessions, held_summaries),
+            expand_tool(sessions, held_summaries),
+            *backlog_tools(sessions, store, Lit(children, environment)),
+            *draft_tools(sessions),
+            *keyboard_tools(sessions),
+            read_screen_tool(sessions, terminals, processes, environment),
+            set_overlay_tool(sessions, overlays),
+            *permission_tools(sessions),
+            catch_up_tool(sessions, home),
+        ])
+        launch.extend([
+            # A session is started by the daemon, in the environment hands was started in, which is the user's, and is started
+            # once the registry holds it, so the brain can stage for it at once; it is closed once the registry no longer does.
+            start_session_tool(sessions.clock, terminals, processes, home, record, environment, sessions.live_members),
+            close_session_tool(processes, home, record, sessions),
+        ])
+    music = (
+        spotify_tools(spotify.Player(functools.partial(osascript, children)), catalogue)
+        if modes is not None else []
+    )
     return [
-        list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
-        *session_tools(sessions, store),
-        tell_turn_tool(sessions, held_summaries),
-        expand_tool(sessions, held_summaries),
-        *backlog_tools(sessions, store, Lit(children, environment)),
-        *draft_tools(sessions),
-        *keyboard_tools(sessions),
-        read_screen_tool(sessions, terminals, processes, environment),
-        set_overlay_tool(sessions, overlays),
-        *permission_tools(sessions),
-        catch_up_tool(sessions, home),
+        session_overview_tool(hosts, current_selection),
+        follow_session_tool(read_detail, current_selection),
+        session_detail_tool(read_detail, current_selection),
+        *directed_tools(directed),
+        host_start_tool(directed),
+        *local,
         attention_tool(home),
         modality_tool(switch),
         *listening_tools(modes, at_phone, wake),
         *voice_tools(voices),
         *model_tools(own),
-        *spotify_tools(spotify.Player(functools.partial(spotify.osascript, children)), catalogue),
-        # A session is started by the daemon, in the environment hands was started in, which is the user's, and is started
-        # once the registry holds it, so the brain can stage for it at once; it is closed once the registry no longer does.
-        start_session_tool(sessions.clock, terminals, processes, home, record, environment, sessions.live_members),
-        close_session_tool(processes, home, record, sessions),
+        *music,
+        *launch,
     ]
 
 
@@ -176,7 +203,7 @@ def list_sessions_tool(
         A session's name is its project, then a short name for its work: "cc-hands, naming fix". That is how the user
         speaks of a session, and how you speak of one to them.
 
-        Call this when the user asks what is running, what sessions exist, what
+        Call this for local focus, terminal, overlay, or mode information, or when the user asks what
         Claude is working on, or what mode a session is in. A session's mode is the
         one it reported when it last did something: a mode changed at its keyboard
         while it sits at its prompt is seen when it is next prompted, and one changed
@@ -845,7 +872,7 @@ def _modality_readback(modality: Modality) -> str:
 
 
 def listening_tools(
-    modes: Listening, at_phone: Callable[[], PhoneListeningMode | None], wake: Word
+    modes: Listening | None, at_phone: Callable[[], PhoneListeningMode | None], wake: Word
 ) -> list[Tool[Result]]:
     """How the place hands is at listens between the user's turns. At the Mac: saying the listening mode the desk is in,
     and choosing another while hands runs, as a triple tap does; `wake` is the wake word. At the phone, `at_phone` says
@@ -859,6 +886,8 @@ def listening_tools(
         """
         match at_phone():
             case None:
+                if modes is None:
+                    return {"readback": "There is no desk microphone on this hub."}
                 return {"mode": modes.mode, "readback": described(modes.mode, wake)}
             case phone:
                 return {"mode": phone, "readback": described_at_phone(phone)}
@@ -881,6 +910,8 @@ def listening_tools(
             case phone:
                 # [LAW:one-source-of-truth] the phone's listening mode is its page's: a choice made here would be a second setting for it.
                 return {"mode": phone, "readback": described_at_phone(phone)}
+        if modes is None:
+            return {"readback": "There is no desk microphone on this hub."}
         was = await modes.choose(mode, "tool")
         # [LAW:nothing-unseen] the mode asked from lands on the call's event, so a change and a no-op read apart.
         return {
@@ -1454,7 +1485,7 @@ def parse_draft(text: str, resolutions: list[Resolved]) -> Staged:
     """The model's arguments, parsed once into a draft whose text is safe to type."""
     # [LAW:parse-dont-validate] PromptText is made here and nowhere else.
     return Staged(
-        _prompt_text(text, "the draft text"),
+        prompt_text(text, "the draft text"),
         tuple(Resolution(heard=item["heard"], meant=item["meant"]) for item in resolutions),
     )
 
@@ -1479,16 +1510,4 @@ def _command_args(args: str) -> PromptText | None:
     if "\n" in args:
         # A command is one line: what a line break does inside one, pasted, is unmeasured.
         raise Rejected("a command's arguments are one line, and these hold a line break")
-    return _prompt_text(args, "the argument string")
-
-
-def _prompt_text(text: str, what: str) -> PromptText:
-    if not text.strip():
-        raise Rejected(f"{what} is empty")
-    if KEYSTROKES.search(text):
-        # A tab is one: typed into a session it cycles the mode, and fritter refuses it by name at the socket.
-        # Refusing it here instead means the model is told while it still has the words to fix.
-        raise Rejected(f"{what} holds a control character, which would press a key when it is typed")
-    if text.endswith("\\"):
-        raise Rejected(f"{what} ends with a backslash, which turns the Return that sends it into a newline")
-    return PromptText(text)
+    return prompt_text(args, "the argument string")

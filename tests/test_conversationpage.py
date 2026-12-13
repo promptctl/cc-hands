@@ -1,7 +1,7 @@
 """The conversation page reads the conversation off the audit log, and hands what is typed into it to the voice."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import count
@@ -17,6 +17,7 @@ from hands.sessions.wide import WideEvent
 from hands.voice import longpoll
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.tool import audited, tool
+from hands.voice.turnstop import Typed
 
 TOKEN = "the-phones-token"
 BEARING = {"Authorization": f"Bearer {TOKEN}"}
@@ -45,11 +46,14 @@ async def page(tmp_path: Path) -> AsyncGenerator[Page]:
     log, recorded = a_log(tmp_path / "audit"), list[Entry]()
     typed: list[str] = []
 
-    async def typing(text: str) -> None:
-        typed.append(text)
+    async def typing(submission: Typed) -> None:
+        typed.append(submission.text)
 
+    submit: Callable[[Typed], Awaitable[None]] = typing
     app = web.Application()
-    app.add_routes(conversation_routes(SYSTEM, Conversation(tmp_path / "audit"), typing, TOKEN, recorded.append))
+    app.add_routes(
+        conversation_routes(SYSTEM, Conversation(tmp_path / "audit"), submit, TOKEN, recorded.append, lambda _: None)
+    )
     client = TestClient(TestServer(app))
     await client.start_server()
     yield Page(client, log, recorded, typed)

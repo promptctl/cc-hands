@@ -1,8 +1,4 @@
-"""What was in front on the Mac's screen as the user spoke: the app, and the session it showed, if any.
-
-Read once as a turn is submitted, never watched between turns. "No session" is a fact the brain is told; a screen hands
-could not read is a fact left out, and the turn goes without it.
-"""
+"""What a turn's initiating client can tell the brain about the session the person is looking at."""
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -48,7 +44,15 @@ class FrontUnread:
     reason: str
 
 
-InFront = SessionInFront | NoSessionInFront | FrontUnread
+@dataclass(frozen=True)
+class ClientSessionOpened:
+    host: str
+    session: SessionId
+    name: str
+    opened_at: str
+
+
+InFront = SessionInFront | NoSessionInFront | FrontUnread | ClientSessionOpened
 
 
 def in_front(screen: OnScreen, panes: Mapping[int, int], candidates: Collection[Candidate]) -> InFront:
@@ -73,6 +77,11 @@ def told(front: InFront) -> str:
             shown = f'the session "{name}" (id {session})'
         case NoSessionInFront(app=app):
             shown = "no session"
+        case ClientSessionOpened(host=host, session=session, name=name):
+            return (
+                f'[hands] On this client the user last opened the session "{name}" (id {session}) on host {host}. '
+                "Mention it only if it bears on what they said."
+            )
         case FrontUnread():
             return ""
     return f"[hands] As the user said this, {app} was in front on the Mac's screen, showing {shown}. Mention it only if it bears on what they said."

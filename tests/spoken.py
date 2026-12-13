@@ -20,7 +20,9 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from hands.core.playback import Bookmark, Line, Own
+from hands.core.place import ReplyTo
+from hands.core.playback import Bookmark, InterruptedReadings, Line, Own
+from hands.voice.conversation import ReplyStarted
 from hands.voice.player import LineFrame, Marker
 from hands.voice.utterance import Uttered, Uttering
 
@@ -44,6 +46,7 @@ class Spoken(FrameProcessor):
         self.frames: list[Frame] = []
         # While set, a marker is not played, as when what is ahead of it is still being said.
         self.holding = False
+        self.delivers_private_lines = True
         # How many clip releases have passed the stage, the ones it was told to throw away included.
         self.releases = 0
         # How many of the user's turns have stopped past the stage.
@@ -52,10 +55,11 @@ class Spoken(FrameProcessor):
         self.uttering: list[str] = []
         # Each reading of the speaker asked for, settled as the next barge-in reaches it: with `playing`, where the test
         # sets one, and otherwise with all that was said, played to its end.
-        self.barge_ins_waiting: list[asyncio.Future[Bookmark]] = []
+        self.barge_ins_waiting: list[asyncio.Future[InterruptedReadings]] = []
         self.playing: Bookmark | None = None
+        self.listener: ReplyTo | None = None
 
-    def next_barge_in(self) -> asyncio.Future[Bookmark]:
+    def next_barge_in(self) -> asyncio.Future[InterruptedReadings]:
         waiting = asyncio.get_running_loop().create_future()
         self.barge_ins_waiting.append(waiting)
         return waiting
@@ -84,11 +88,18 @@ class Spoken(FrameProcessor):
                 | TTSSpeakFrame()
                 | InterruptionFrame()
             ):
+                if isinstance(frame, ReplyStarted | LineFrame):
+                    self.listener = frame.reply_to
                 if isinstance(frame, InterruptionFrame):
                     said = tuple(self.lines())
-                    waiting, self.barge_ins_waiting = self.barge_ins_waiting, list[asyncio.Future[Bookmark]]()
+                    waiting, self.barge_ins_waiting = (
+                        self.barge_ins_waiting,
+                        list[asyncio.Future[InterruptedReadings]](),
+                    )
                     for barge_in in waiting:
-                        barge_in.set_result(Bookmark(said, len(said)) if self.playing is None else self.playing)
+                        barge_in.set_result({self.listener: self.playing or Bookmark(said, len(said))})
+                if isinstance(frame, LineFrame) and frame.receipt is not None and self.delivers_private_lines:
+                    frame.receipt.confirm()
                 self.frames.append(frame)
                 if isinstance(frame, LLMTextFrame | TTSSpeakFrame):
                     self.uttering.append(frame.text)
@@ -112,4 +123,7 @@ class Spoken(FrameProcessor):
         ]
 
     def shape(self) -> list[str]:
-        return [type(frame).__name__ for frame in self.frames]
+        return [
+            LLMFullResponseStartFrame.__name__ if isinstance(frame, LLMFullResponseStartFrame) else type(frame).__name__
+            for frame in self.frames
+        ]

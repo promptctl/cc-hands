@@ -6,13 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from hands.core.session import Membership, SessionId
+from hands.core.session import Membership, Session, SessionId, Unreported
 from hands.sessions.audit import Entry
-from hands.sessions.names import Due, Finished, Names
+from hands.sessions.names import SessionNames, Due, Finished, Names
 from hands.sessions.spool import title
-from hands.sessions.transcript import Held
+from hands.sessions.transcript import Held, Titles, TranscriptEnd
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
+from hands.voice.summary import Summariser
 from hands.voice.naming import NAME_ASKED, Judged, NotAName, asked, judge, parsed
 from hands.voice.summary import SummaryFailed
 
@@ -42,7 +43,7 @@ def through(*names: str) -> int:
     return len(written(*names).encode())
 
 
-def answering(reply: str, heard: list[str] | None = None):
+def answering(reply: str, heard: list[str] | None = None) -> Summariser:
     async def name(text: str) -> str:
         if heard is not None:
             heard.append(text)
@@ -62,6 +63,37 @@ async def judged(
     assert line.event == "name.judged"
     assert line.facts["session"] == SID
     return line
+
+
+def test_listing_restarts_its_title_read_on_a_replacement_transcript_of_the_same_length(tmp_path: Path) -> None:
+    titles = Titles()
+    first = transcript(tmp_path, "first")
+    assert titles.name(first).name == "first"
+    replacement = tmp_path / "new-file"
+    _ = replacement.write_text(written("later"))
+    _ = replacement.replace(first)
+    assert titles.name(first).name == "later"
+
+
+async def test_the_local_hubs_modern_hook_receives_the_same_guarded_title(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    source = transcript(tmp_path, "original")
+    membership = member(source)
+    live = Session(membership, Unreported(), None, generation=1)
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    _ = (spool / f".{membership.id}.{membership.pid}.naming").write_text("newToken")
+    names = SessionNames(spool, clock, lambda _sid: live, lambda: None)
+    stat = source.stat()
+    turn = Finished(membership, "The work changed.", "newToken", 1, TranscriptEnd(f"{stat.st_dev}:{stat.st_ino}", stat.st_size))
+    missing = Finished(membership, "An older turn.", "newToken", 1)
+    asked: list[str] = []
+    await judge(clock, missing, names, (membership,), answering("Old name", asked), lambda _: None)
+    assert not asked and not list(spool.glob("*.title"))
+    await judge(clock, turn, names, (membership,), answering("Local name", []), lambda _: None)
+    guarded = spool / f"{membership.id}.{membership.pid}.newToken.title"
+    assert guarded.is_file() and not (spool / f"{membership.id}.title").exists()
+    assert names.current(membership.id, "original") == "Local name"
 
 
 async def test_a_session_whose_work_moved_on_is_given_a_new_name_at_its_next_prompt(tmp_path: Path) -> None:

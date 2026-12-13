@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from hands.core.effects import Fritter, MaybeTyped, NotTyped, Text, Type, Typed
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unreached, Unwrapped, writer
-from hands.core.session import Gone, Known, Registry, Session, SessionId, Staged
+from hands.core.session import Gone, Known, PromptText, Registry, Session, SessionId, Staged
 from hands.core.standing import AtDialog, standing_of
 from hands.core.tmux import Keyboard, Pane
 
@@ -29,6 +29,7 @@ class DiscardDraft:
 @dataclass(frozen=True)
 class SendDraft:
     session: SessionId
+    authorized_text: PromptText | None = None
 
 
 DraftRequest = StageDraft | AmendDraft | DiscardDraft | SendDraft
@@ -44,6 +45,7 @@ class Sending:
 
     session: SessionId
     pane: Keyboard
+    authorized_text: PromptText | None = None
 
 
 Decidable = StageDraft | AmendDraft | DiscardDraft | Sending
@@ -74,8 +76,14 @@ class NothingStaged:
     session: SessionId
 
 
+@dataclass(frozen=True)
+class DifferentDraft:
+    session: SessionId
+
+
 DraftOutcome = (
-    DraftStaged
+    DifferentDraft
+    | DraftStaged
     | DraftAmended
     | DraftDiscarded
     | NothingStaged
@@ -101,6 +109,10 @@ def _decide(
     registry: Registry, request: Decidable, session: Known, staged: Staged | None
 ) -> tuple[Registry, DraftOutcome | Type[Text]]:
     id = request.session
+    if isinstance(request, Sending) and request.authorized_text is not None:
+        if staged is not None and staged.text != request.authorized_text:
+            return registry, DifferentDraft(id)
+        staged = Staged(request.authorized_text, ())
     match (request, staged, session):
         case (AmendDraft() | DiscardDraft() | Sending(), None, _):
             return registry, NothingStaged(id)
@@ -113,13 +125,14 @@ def _decide(
             return registry.stage(id, draft), DraftStaged(id, draft, replaced=staged)
         case (AmendDraft(draft=after), Staged() as before, _):
             return registry.stage(id, after), DraftAmended(id, before, after)
-        case (Sending(pane=pane), Staged() as draft, Session(membership=member) as session):
+        case (Sending(pane=pane, authorized_text=authorized), Staged() as draft, Session(membership=member) as session):
             match (standing_of(session), writer(member, pane)):
                 case (_, Unwrapped() as unwrapped):
                     return registry, unwrapped
                 case (AtDialog(), _):
                     return registry, AtItsDialog(id)
                 case (_, Fritter() | Pane() as by):
-                    # Sent the moment it is decided: the draft leaves the registry here, so there is never a second send
-                    # of it. A working session queues what is typed into it until its turn ends.
-                    return registry.unstage(id), Type(id, by, Text(draft.text))
+                    # Only a request to send the local draft consumes it. A separately confirmed remote
+                    # prompt can have the same words while the local user still owns their draft.
+                    after = registry.unstage(id) if authorized is None else registry
+                    return after, Type(id, by, Text(draft.text))

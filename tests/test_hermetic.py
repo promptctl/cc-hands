@@ -13,6 +13,7 @@ from typing import Never
 import conftest
 import huggingface_hub
 import pytest
+from caches import IN_PYTEST_CACHE
 from conftest import executable, hermetic, without_claude
 from fetches import CANNOT_FETCH, Fetches, failed, fetching
 from huggingface_hub.errors import OfflineModeIsEnabled
@@ -189,12 +190,7 @@ def test_a_defect_in_a_fetch_is_raised_as_itself() -> None:
 
 def test_what_the_fetches_need_reaches_their_process_as_it_was_given() -> None:
     fetches = Fetches(
-        Path("/cache/nltk-data"),
-        Path("/cache/wake-word"),
-        Path("/cache/claude-code"),
-        Path("/cache/mock-anthropic"),
-        Path("/cache/dtln-aec"),
-        Path("/cache/onnxruntime-web"),
+        {cache.name: Path("/cache", cache.name) for cache in IN_PYTEST_CACHE},
         {"PATH": "/usr/bin", "GOPATH": "/go"},
         frozenset({"whisper"}),
     )

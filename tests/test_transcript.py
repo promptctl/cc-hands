@@ -18,7 +18,7 @@ async def test_each_line_is_told_once_as_whisper_hears_it_and_as_the_speaker_pla
     # Whisper, a processor between it and the TTS service, the output transport, and what follows it: every frame
     # crosses each boundary, and each line is still told once.
     stt, between, output, reached = IdentityFilter(), IdentityFilter(), IdentityFilter(), Reached()
-    observer = TranscriptObserver(stt, output, told.append)
+    observer = TranscriptObserver(stt, output, lambda line, _destination: told.append(line))
     async with running([stt, between, output, reached], [observer]) as run:
         for frame in (
             TranscriptionFrame("Is the parser fixed?", "me", "now"),

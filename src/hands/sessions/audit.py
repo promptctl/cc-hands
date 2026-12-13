@@ -172,7 +172,7 @@ class Announced:
 
 
 # Where a cue went: the phone, the desk's speaker, or nowhere, with no desk speaker attached to play it on.
-Played = Literal["phone", "desk", "unattached"]
+Played = Literal["phone", "desk", "unattached", "undelivered"]
 
 
 @dataclass(frozen=True)

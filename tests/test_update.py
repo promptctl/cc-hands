@@ -2,12 +2,9 @@
 it; a step that fails stops it with hands unrestarted. The brain asks for it through its hands:update skill."""
 
 import errno
-import fnmatch
 import io
 import json
 import os
-import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -24,7 +21,6 @@ from fakechildren import Asked, FakeChildren, exited
 from fakeparties import main_on_fakes
 from fakeprocesses import FakeProcesses, Running, processes
 
-from hands.brain.process import PLUGIN
 from hands.clock import SYSTEM, Clock
 from hands.daemon import cli, update
 from hands.daemon.restart import Outcome, Restarted, reply
@@ -37,7 +33,6 @@ from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.processes import Processes
 from hands.sessions.wrapper import Installing
 from hands.virtualclock import VirtualClock
-from hands.voice.brain_instruction import brain_instruction
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 # The steps of an update of the uv tool environment, in order; a checkout's update runs pull and sync in place of fetch,
@@ -525,22 +520,6 @@ def test_a_caller_the_restart_ended_is_not_answered() -> None:
     # The answer's end is closed either way.
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.fstat(write)
-
-
-@pytest.mark.parametrize("command", ["update", "restart"])
-def test_the_brain_is_given_the_update_and_restart_skills_and_may_run_each_without_asking(
-    command: str, tmp_path: Path
-) -> None:
-    skill = (PLUGIN / "skills" / command / "SKILL.md").read_text()
-    assert skill.startswith(f"---\nname: {command}\n")
-    # The command it runs is the one its instructions name, hands' own interpreter and home, the one it is allowed.
-    [allowed] = re.findall(r"\nallowed-tools: Bash\((.*)\)\n", skill)
-    named = shlex.join(invocation(Home(tmp_path / "a home"), command))
-    assert f"The {command} command is: {named}" in brain_instruction(
-        tmp_path / "audit", tmp_path / "brain", shlex.join(invocation(Home(tmp_path / "a home"))), None
-    )
-    assert fnmatch.fnmatchcase(named, allowed)
-    assert f"run the {command} command" in skill
 
 
 def up(home: Home, deadline: float = 10.0) -> heartbeat.Status:

@@ -11,7 +11,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 
 from hands.core import session
-from hands.core.drafts import DraftAmended, DraftDiscarded, DraftOutcome, DraftStaged, NothingStaged
+from hands.core.drafts import DifferentDraft, DraftAmended, DraftDiscarded, DraftOutcome, DraftStaged, NothingStaged
 from hands.core.effects import Command, Key, MaybeTyped, NotTyped, Text, Typed
 from hands.core.keyboard import InBackground, KeyboardOutcome, NothingRunning
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
@@ -26,6 +26,8 @@ _WORDS = re.compile(r"[^\s]+|\n")
 def readback(outcome: DraftOutcome, name: str) -> str:
     """One spoken reply for the outcome; `name` is how the user knows the session."""
     match outcome:
+        case DifferentDraft():
+            return f"A different draft is staged for {name}. It is still there and nothing was sent."
         case DraftStaged(draft=draft, replaced=None):
             return f"Draft for {name}{_reading(draft.resolutions)}: {_said(draft.text)}"
         case DraftStaged(draft=draft):

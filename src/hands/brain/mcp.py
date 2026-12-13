@@ -11,7 +11,9 @@ every web page, so each request carries a token only the brain's --mcp-config ho
 """
 
 import json
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import cast
 
@@ -20,12 +22,14 @@ from loguru import logger
 
 from hands.clock import Clock
 from hands.core.bearer import bearer, bears
+from hands.core.place import PlaybackReceipt, ReadbackReceipt
 from hands.core.trace import Span
 from hands.sessions.audit import Record, said
 from hands.sessions.onloopback import on_loopback
 from hands.sessions.payload import NotJson, Payload, Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.answered import answered_then
+from hands.voice.clips import ReplyAddress
 from hands.voice.tool import After, Answer, Result, Tool, audited
 
 # What the brain's --mcp-config names this server; its tools reach the model as mcp__hands__<tool>.
@@ -47,6 +51,16 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18")
 TOOL_USE_ID = "claudecode/toolUseId"
 
 
+_SHARED = ReplyAddress()
+
+
+@dataclass
+class _Invocation:
+    span: Span
+    address: ReplyAddress
+    receipt: PlaybackReceipt | None = None
+
+
 class CallSpans:
     """The span of each call the brain's replies are running, by its tool_use id: the brain's stage mints it as it hears
     the call's block close, and the call's run here is its child. The proxy hands the stage each byte before Claude Code
@@ -54,10 +68,11 @@ class CallSpans:
 
     def __init__(self) -> None:
         # [LAW:no-shared-mutable-globals] owned here: written by `opened` and `ended`, read by `span`.
-        self._spans: dict[str, Span] = {}
+        self._spans: dict[str, _Invocation] = {}
+        self._running: ContextVar[_Invocation | None] = ContextVar("the running tool call", default=None)
 
-    def opened(self, call: str, span: Span) -> None:
-        self._spans[call] = span
+    def opened(self, call: str, span: Span, address: ReplyAddress = _SHARED) -> None:
+        self._spans[call] = _Invocation(span, address)
 
     def ended(self, calls: Iterable[str]) -> None:
         for call in calls:
@@ -65,7 +80,32 @@ class CallSpans:
 
     def span(self, call: str | None) -> Span | None:
         """The span of a call, None for one no turn is running: a call made outside a voice turn is a trace of its own."""
-        return None if call is None else self._spans.get(call)
+        known = self._spans.get(call) if call is not None else None
+        return known.span if known is not None else None
+
+    @contextmanager
+    def running(self, call: str | None) -> Generator[None]:
+        # [LAW:no-ambient-temporal-coupling] capture the tool-use ID once, before awaiting any part of this invocation.
+        known = self._spans.get(call) if call is not None else None
+        token = self._running.set(known)
+        try:
+            with continuing(known.span if known is not None else None):
+                yield
+        finally:
+            self._running.reset(token)
+
+    def reply_address(self) -> ReplyAddress:
+        running = self._running.get()
+        return _SHARED if running is None else running.address
+
+    def on_readback(self, heard: Callable[[], None]) -> None:
+        """Attach a consequence to this tool call's actual output, including remote playback acknowledgment."""
+        if (running := self._running.get()) is not None:
+            running.receipt = ReadbackReceipt(when_played=heard)
+
+    def readback_receipt(self, call: str) -> PlaybackReceipt | None:
+        running = self._spans.get(call)
+        return running.receipt if running is not None else None
 
 
 @dataclass(frozen=True)
@@ -112,15 +152,18 @@ async def serve_mcp(clock: Clock, tools: Sequence[Tool[Answer]], record: Record,
                 name in by_name and (arguments := _arguments(params)) is not None
             ):
                 used = _text(meta.fields.get(TOOL_USE_ID))
-                match await call(by_name[name], arguments, used):
-                    case After(result=result) as after:
-                        # [LAW:nothing-unseen] its own event, in the trace of the call it followed: the call's event
-                        # ended with its answer.
-                        with continuing(spans.span(used)), unit("tool.after", record, begun(clock)):
-                            annotate(tool=name)
-                            return await answered_then(request, web.json_response(_answered(id, result)), after, name)
-                    case result:
-                        return web.json_response(_answered(id, result))
+                with spans.running(used):
+                    match await call(by_name[name], arguments, used):
+                        case After(result=result) as after:
+                            # [LAW:nothing-unseen] its own event, in the trace of the call it followed: the call's event
+                            # ended with its answer.
+                            with unit("tool.after", record, begun(clock)):
+                                annotate(tool=name)
+                                return await answered_then(
+                                    request, web.json_response(_answered(id, result)), after, name
+                                )
+                        case result:
+                            return web.json_response(_answered(id, result))
             case Request(id, method, Payload(params)):
                 # [LAW:nothing-unseen] every request but a tool's run, which is the tool's own event, is one event.
                 with unit("mcp.request", record, begun(clock)):
@@ -191,8 +234,7 @@ async def serve_mcp(clock: Clock, tools: Sequence[Tool[Answer]], record: Record,
             )
         try:
             # The run is a part of the turn's call to the tool, where a turn is running it.
-            with continuing(spans.span(used)):
-                return await tool.body(**arguments)
+            return await tool.body(**arguments)
         except Exception as error:
             # The tool's event holds what it raised; the model hears that the tool failed. [LAW:no-silent-failure] the
             # exception ends here, so it is said here.

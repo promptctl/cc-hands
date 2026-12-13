@@ -9,8 +9,7 @@ import json
 import os
 import stat
 import sys
-from collections import defaultdict
-from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -18,14 +17,20 @@ from pathlib import Path
 from typing import Literal, TypedDict, override
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from conftest import FILED_AT, new_sessions
 from fakeparties import main_on_fakes
 from fakeprocesses import Running, processes
+from faketerminals import FakeFritters, FakeTerminals
+from hosthub import HUB, PERIOD, Heard, Hub
 from spooled import Waiting
 
 from hands.core.bearer import bearer
-from hands.core.effects import Allow
-from hands.core.session import Membership, RequestId, SessionId
+from hands.core.effects import Allow, Deny, HookReply
+from hands.core.events import Joined as SessionJoined
+from hands.core.events import Located, PermissionRequested
+from hands.core.session import Membership, Permission, RequestId, SessionId
 from hands.core.standing import AtRest, Delegating, NotReported, ShellRunning, UnknownStatus
 from hands.core.status import UnknownReason
 from hands.daemon import exits, indicator, joining, restart
@@ -33,9 +38,9 @@ from hands.daemon.hostrun import UNJOINED, Unstarted, host_here, resumed
 from hands.daemon.restart import RESTART_SIGNAL
 from hands.daemon.run import hosts_told, report_own, until_told
 from hands.daemon.starting import CannotStart, Failing, QuitKey, SettingsEdited, Stop
-from hands.sessions import audit, heartbeat, spool
+from hands.sessions import audit, heartbeat, hostaction, spool
 from hands.sessions.audit import Entry
-from hands.sessions.channel import Ended, HostEnd, InProcess
+from hands.sessions.channel import Ended, HostEnd, Incoming, InProcess
 from hands.sessions.delivery import (
     STOOD_SECONDS,
     Admitted,
@@ -71,6 +76,7 @@ from hands.sessions.enrollment import (
 from hands.sessions.files import place_new
 from hands.sessions.hearing import Hearing
 from hands.sessions.home import Home
+from hands.sessions.hostdetail import MAX_READS, Detail, request_from
 from hands.sessions.hostlink import unadmitted
 from hands.sessions.hostlistener import (
     ConnectionId,
@@ -79,10 +85,10 @@ from hands.sessions.hostlistener import (
     HostReport,
     Listener,
     Malformed,
-    RecordedReports,
     Unenrolled,
     Unread,
 )
+from hands.sessions.hostregistry import Connected, Disconnected, HostRegistry, HostView, Observation
 from hands.sessions.hostreport import (
     AtWork,
     CloseCode,
@@ -105,21 +111,23 @@ from hands.sessions.hostreport import (
 )
 from hands.sessions.membership import write_membership
 from hands.sessions.names import Unnamed
+from hands.sessions.transcript import TranscriptEnd
+from hands.sessions.hostnaming import HostNames
+from hands.sessions.overview import selected_reader, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.reporter import RETRY_SECONDS, Connect, Delivering, Reporter, keep_reporting
+from hands.sessions.reporter import RETRY_SECONDS, Delivering, Reporter, keep_reporting, listening
 from hands.sessions.tail import Tails
 from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
+from hands.voice.phonepage import detail_route
+from hands.voice.selection import session_detail_tool
 
-HUB = HostName("hub")
 A = HostName("studio")
 B = HostName("laptop")
-# How often each Reporter reads its sessions again with no change told, and the Listener rereads its store.
-PERIOD = 2.0
 AT = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
 LATER = AT + timedelta(seconds=30)
 # The hub the host agents of these tests report to, as their heartbeats name it.
@@ -348,82 +356,6 @@ def test_only_a_hub_unreached_leaves_a_hook_undelivered() -> None:
 
 
 @dataclass
-class Heard:
-    """HostReports holding what the Listener handed it, in the hub's order, and waking whoever waits on it."""
-
-    reports: list[HostReport] = field(default_factory=list[HostReport])
-    losses: list[tuple[HostName, int, Closed]] = field(default_factory=list[tuple[HostName, int, Closed]])
-    _told: asyncio.Event = field(default_factory=asyncio.Event)
-
-    def reported(self, report: HostReport) -> None:
-        self.reports.append(report)
-        self._told.set()
-
-    def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
-        self.losses.append((host, epoch, closed))
-        self._told.set()
-
-    async def until(self, holds: Callable[[], bool]) -> None:
-        """Once `holds` does, as what the Listener hands it changes: one that never does is ended by the suite's timeout."""
-        while not holds():
-            self._told.clear()
-            await self._told.wait()
-
-    def standing(self, host: HostName) -> dict[SessionId, HostSession]:
-        """What the hub holds of `host`: its latest snapshot, and what came after it, in the hub's order."""
-        held: dict[SessionId, HostSession] = {}
-        for report in sorted((each for each in self.reports if each.host == host), key=lambda each: each.order):
-            match report.message:
-                case HostSnapshot(sessions=sessions):
-                    held = {each.id: each for each in sessions}
-                case SessionUpdate(session=session):
-                    held[session.id] = session
-                case SessionEnded(session=ended):
-                    del held[ended]
-        return held
-
-    def orders(self, host: HostName) -> list[HostOrder]:
-        return [each.order for each in self.reports if each.host == host]
-
-
-class Hub:
-    """The hub's Listener over a store in `root`, and the connections its hosts make to it, each in this process."""
-
-    def __init__(self, root: Path, clock: VirtualClock) -> None:
-        root.mkdir(parents=True)
-        self.home = Home(root)
-        self.clock = clock
-        self.heard = Heard()
-        self.entries: list[Entry] = []
-        self.listener = Listener(HUB, enrolled(self.home), self.heard, clock, self.entries.append)
-        self.channels: defaultdict[HostName, list[InProcess]] = defaultdict(list)
-        self.serving: list[asyncio.Future[None]] = []
-        # Whether anything answers at the hub's address: a hub that stopped answers nothing.
-        self.up = True
-
-    def enroll(self, host: HostName) -> Token:
-        return enroll(self.clock, self.home, host, HUB)
-
-    def connect(self, host: HostName, token: str) -> Connect:
-        """How `host` reaches this hub on `token`: refused before any frame where the Listener admits it on none, as
-        the hub's server refuses it before the upgrade, telling it nothing of why."""
-
-        async def connected(connection: str) -> HostEnd | NotAdmitted | NoAnswer:
-            if not self.up:
-                return NoAnswer("nothing answered at the hub")
-            match self.listener.admits(host, bearer(token), connection):
-                case Enrolled() as admitted:
-                    channel = InProcess()
-                    self.channels[host].append(channel)
-                    self.serving.append(asyncio.ensure_future(self.listener.serve(admitted, channel.hub)))
-                    return channel.host
-                case _:
-                    return NotAdmitted(f"the hub refused {host}")
-
-        return connected
-
-
-@dataclass
 class Peer:
     """A host's session parts as its agent composes them (hands.daemon.hostrun), with no spool read: each hook is handed
     to `hearing` as the spool's reader hands it on, and its event recorded in `recorded`."""
@@ -436,6 +368,7 @@ class Peer:
     delivering: Delivering
     # Set by the registry as it changes, as the Reporter is woken by it.
     changed: asyncio.Event
+    names: HostNames | None = None
 
     async def stands(self, session: SessionId, holds: Callable[[WireStanding], bool]) -> WireStanding:
         """How `session` stands once `holds` of it, as the registry changes: one that never does is ended by the suite's
@@ -475,7 +408,13 @@ class Peer:
             "hook_event_name": event,
             **fields,
         }
-        await self.hearing.live(spool.Heard(parse_pid(membership.pid), None, reply, None, Payload(body)), FILED_AT)
+        marker = self.home.spool / f".{membership.id}.{membership.pid}.naming"
+        incarnation = marker.read_text().strip() if marker.is_file() else None
+        end = None
+        if event == "Stop" and membership.transcript.is_file():
+            stat = membership.transcript.stat()
+            end = TranscriptEnd(f"{stat.st_dev}:{stat.st_ino}", stat.st_size)
+        await self.hearing.live(spool.Heard(parse_pid(membership.pid), None, reply, None, Payload(body), incarnation, end), FILED_AT)
 
     async def started(self, session: SessionId, n: int) -> Membership:
         membership = self.joined(session, n)
@@ -487,30 +426,32 @@ class Peer:
 CONNECTING = Connecting()
 
 
-def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING) -> Peer:
+def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING, *, naming: bool = False) -> Peer:
     root.mkdir(parents=True)
     home = Home(root)
     changed = asyncio.Event()
-    sessions = new_sessions(
-        clock=clock, changed=changed.set, story_sink=lambda _story: None, heard_sink=lambda _heard: None
+    recorded: list[Entry] = []
+    names = HostNames(home.spool, clock, lambda sid: sessions.live_session(sid),
+                      lambda: sessions.live_members(), changed.set, recorded.append) if naming else None
+    sessions: Sessions = new_sessions(
+        clock=clock, changed=changed.set, names=names or Unnamed(), story_sink=lambda _story: None, heard_sink=lambda _heard: None
     )
     delivering = Delivering(clock, delivery)
     reader = Reader(sessions, Tails(sessions), sessions.apply)
-    recorded: list[Entry] = []
     hearing = Hearing(
         processes(*(Running(4000 + n) for n in range(1, 10))),
         home,
         sessions,
-        Unnamed(),
+        names or Unnamed(),
         recorded.append,
         reader,
         lambda: undelivered(delivering.now),
     )
-    return Peer(home, sessions, hearing, recorded, Reporter(sessions, changed, clock, PERIOD), delivering, changed)
+    return Peer(home, sessions, hearing, recorded, Reporter(sessions, changed, clock, PERIOD, names=names), delivering, changed, names)
 
 
 @asynccontextmanager
-async def running(hub: Hub, *started: Coroutine[object, object, object]) -> AsyncGenerator[None]:
+async def running(hub: Hub, *started: Awaitable[object]) -> AsyncGenerator[None]:
     """Each of `started` running for as long as the block, then cancelled with every connection the hub serves."""
     tasks = [asyncio.ensure_future(each) for each in started]
     try:
@@ -526,6 +467,199 @@ def reporting(hub: Hub, host: Peer, name: HostName, token: str) -> Coroutine[obj
 # ---- what reaches the hub
 
 
+async def test_a_naming_decision_returns_only_to_the_host_that_reported_the_finished_turn(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    a, b = peer(tmp_path / "a", clock, naming=True), peer(tmp_path / "b", clock, naming=True)
+    first = await a.started(FIRST, 1)
+    second = await b.started(FIRST, 1)
+    for host, member in ((a, first), (b, second)):
+        host.home.spool.mkdir(exist_ok=True)
+        _ = (host.home.spool / f".{member.id}.{member.pid}.naming").write_text("aBcDeFgH")
+        _ = member.transcript.write_text("")
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        return "Invoice reconciliation"
+
+    hub.listener.name = name
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), reporting(hub, b, B, hub.enroll(B))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A) and FIRST in hub.heard.standing(B))
+        _ = await a.hooked(first, "Stop", last_assistant_message="Reconciled the invoice", stop_hook_active=False, prompt_id="invoice-turn", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "Invoice reconciliation")
+        assert len(contexts) == 1 and "Reconciled the invoice" in contexts[0]
+        assert hub.heard.standing(B)[FIRST].name is None
+        assert len(list(a.home.spool.glob("*.title"))) == 1 and not list(b.home.spool.glob("*.title"))
+        # An already staged offer cannot name a replacement that reused the id, PID and original empty title.
+        _ = await a.hooked(first, "SessionStart", source="resume")
+        assert a.reporter.standing()[FIRST].name is None
+
+
+async def test_old_end_leaves_resumed_membership_and_reporting_intact(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    marker = host.home.spool / f".{member.id}.{member.pid}.naming"
+    _ = marker.write_text("newToken")
+    _ = await host.hooked(member, "SessionStart", source="resume")
+    old_end = spool.Heard(parse_pid(member.pid), None, None, None, Payload({
+        "session_id": FIRST, "transcript_path": str(member.transcript), "cwd": str(member.cwd),
+        "hook_event_name": "SessionEnd", "reason": "exit",
+    }), "oldToken")
+    with unit("spool.caught_up", host.recorded.append, begun(clock), ("records",)):
+        host.hearing.past(old_end, FILED_AT)
+    assert host.home.membership(FIRST).is_file()
+    await host.hearing.live(old_end, FILED_AT)
+    assert host.home.membership(FIRST).is_file() and FIRST in host.reporter.standing()
+    _ = await host.hooked(member, "SessionEnd", reason="exit")
+    assert not host.home.membership(FIRST).exists() and FIRST not in host.reporter.standing()
+
+
+async def test_naming_and_reporting_agree_after_transcript_replacement(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    _ = (host.home.spool / f".{FIRST}.{member.pid}.naming").write_text("aBcDeFgH")
+    _ = member.transcript.write_text("")
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        return "First name" if len(contexts) == 1 else "Replacement name"
+
+    hub.listener.name = name
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        _ = await host.hooked(member, "Stop", last_assistant_message="First", stop_hook_active=False,
+                              prompt_id="first", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "First name")
+        replacement = tmp_path / "replacement.jsonl"
+        _ = replacement.write_text("")
+        _ = replacement.replace(member.transcript)
+        assert host.reporter.standing()[FIRST].name is None
+        _ = await host.hooked(member, "Stop", last_assistant_message="Replacement", stop_hook_active=False,
+                              prompt_id="replacement", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "Replacement name")
+        assert "It has no name yet." in contexts[1]
+
+
+async def test_late_naming_decisions_respect_rename_replacement_and_disconnect(tmp_path: Path) -> None:
+    for change in ("rename", "replace", "disconnect", "unwritable"):
+        clock = VirtualClock()
+        hub = Hub(tmp_path / change / "hub", clock, naming=True)
+        host = peer(tmp_path / change / "host", clock, naming=True)
+        member = await host.started(FIRST, 1)
+        host.home.spool.mkdir(exist_ok=True)
+        marker = host.home.spool / f".{member.id}.{member.pid}.naming"
+        _ = marker.write_text("aBcDeFgH")
+        _ = member.transcript.write_text("")
+        loop = asyncio.get_running_loop()
+        asked: asyncio.Future[None] = loop.create_future()
+        reply: asyncio.Future[str] = loop.create_future()
+        judged: asyncio.Future[None] = loop.create_future()
+
+        async def name(_context: str) -> str:
+            asked.set_result(None)
+            return await reply
+
+        def recorded(entry: Entry) -> None:
+            host.recorded.append(entry)
+            if isinstance(entry, WideEvent) and entry.event == "name.judged" and not judged.done():
+                judged.set_result(None)
+
+        hub.listener.name = name
+        assert host.names is not None
+        host.names.record = recorded
+        async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+            await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+            _ = await host.hooked(member, "Stop", last_assistant_message="Closing", stop_hook_active=False,
+                                  prompt_id="turn", permission_mode="default")
+            await asked
+            if change == "disconnect":
+                hub.channels[A][-1].drop("gone")
+                await hub.heard.until(lambda: bool(hub.heard.losses))
+            else:
+                if change == "rename":
+                    _ = member.transcript.write_text('{"type":"custom-title","customTitle":"mine"}\n')
+                elif change == "unwritable":
+                    (host.home.spool / f"{member.id}.{member.pid}.aBcDeFgH.title").mkdir()
+                else:
+                    _ = marker.write_text("newToken")
+                    _ = await host.hooked(member, "SessionStart", source="resume")
+                reply.set_result("Old suggestion")
+                await judged
+                assert FIRST in hub.heard.standing(A) and not hub.heard.losses
+        assert not any(path.is_file() for path in host.home.spool.glob("*.title"))
+        assert host.reporter.standing()[FIRST].name != "Old suggestion"
+
+
+async def test_an_older_hub_keeps_receiving_reported_sessions_without_any_naming_requests(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    _ = (host.home.spool / f".{FIRST}.{member.pid}.naming").write_text("aBcDeFgH")
+    _ = member.transcript.write_text("")
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        _ = await host.hooked(member, "Stop", last_assistant_message="Finished", stop_hook_active=False,
+                              prompt_id="turn", permission_mode="default")
+        assert host.names is not None and host.names.scope is None and not host.names.turns
+        _ = await host.started(SECOND, 2)
+        await hub.heard.until(lambda: SECOND in hub.heard.standing(A))
+        assert not list(host.home.spool.glob("*.title"))
+
+
+async def test_a_queued_stop_cannot_adopt_a_user_rename_as_its_original_baseline(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    host = peer(tmp_path / "host", clock, naming=True)
+    first = await host.started(FIRST, 1)
+    second = await host.started(SECOND, 2)
+    host.home.spool.mkdir(exist_ok=True)
+    for member in (first, second):
+        _ = (host.home.spool / f".{member.id}.{member.pid}.naming").write_text("aBcDeFgH")
+        _ = member.transcript.write_text("")
+    asked: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    resume: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        if len(contexts) == 1:
+            asked.set_result(None)
+            return await resume
+        return "Stale suggestion"
+
+    def record(entry: Entry) -> None:
+        host.recorded.append(entry)
+        if isinstance(entry, WideEvent) and entry.event == "name.judged" and entry.facts.get("session") == SECOND:
+            finished.set_result(None)
+
+    assert host.names is not None
+    host.names.record = record
+    hub.listener.name = name
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: SECOND in hub.heard.standing(A))
+        for member, prompt in ((first, "first"), (second, "second")):
+            _ = await host.hooked(member, "Stop", last_assistant_message=prompt, stop_hook_active=False,
+                                  prompt_id=prompt, permission_mode="default")
+            if member == first:
+                await asked
+        _ = second.transcript.write_text('{"type":"custom-title","customTitle":"User chose this"}\n')
+        resume.set_result("First work")
+        await finished
+        assert "User chose this" not in contexts[-1]
+        assert host.reporter.standing()[SECOND].name == "User chose this"
+        assert not list(host.home.spool.glob(f"{SECOND}.*.title"))
+
+
 async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_among_them(tmp_path: Path) -> None:
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
@@ -533,7 +667,7 @@ async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_amon
     # Each started before its host connects: the first snapshot holds it.
     await a.started(FIRST, 1)
     await b.started(SECOND, 2)
-    await own.started(session_id(3), 3)
+    await own.started(FIRST, 1)
     async with running(
         hub,
         reporting(hub, a, A, hub.enroll(A)),
@@ -549,7 +683,7 @@ async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_amon
         assert [(name, list(hub.heard.standing(name))) for name in (A, B, HUB)] == [
             (A, [FIRST]),
             (B, [SECOND]),
-            (HUB, [session_id(3)]),
+            (HUB, [FIRST]),
         ]
         assert hub.heard.standing(A)[FIRST].cwd == Path("/code/1")
         # One epoch for each connection, the hub's own among them, and each one's snapshot first.
@@ -561,6 +695,285 @@ async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_amon
             Reached(clock.wall(), clock.wall()),
             Reached(clock.wall(), clock.wall()),
         )
+
+
+async def test_phone_and_voice_read_the_selected_hosts_session_with_the_same_id_and_project(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    studio, desk = peer(tmp_path / "studio", clock), peer(tmp_path / "desk", clock)
+    remote = studio.joined(FIRST, 1)
+    local = desk.joined(FIRST, 1)
+    studio.sessions.hear(SessionJoined(remote, "startup"))
+    desk.sessions.hear(SessionJoined(local, "startup"))
+    assert remote.id == local.id and remote.cwd == local.cwd
+    for member, words in ((remote, "Studio built the index."), (local, "Desk is compiling.")):
+        record = {"type": "assistant", "uuid": "r1", "message": {"content": [{"type": "text", "text": words}]}}
+        _ = member.transcript.write_text(json.dumps(record, separators=(",", ":")) + "\n")
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    voice = session_detail_tool(read)
+    page = web.Application()
+    routes = page.add_routes([detail_route(clock, read, "key", hub.entries.append)])
+    route = next(route for route in routes if route.method == "GET")
+    async with running(hub, report_own(hub.listener, desk.reporter), reporting(hub, studio, A, hub.enroll(A))):
+        await hub.heard.until(lambda: all(FIRST in hub.heard.standing(name) for name in (A, HUB)))
+        studio_result, desk_result = await asyncio.gather(
+            voice.body(host=A, session_id=FIRST), voice.body(host=HUB, session_id=FIRST)
+        )
+        assert (studio_result["text"], desk_result["text"]) == ("Studio built the index.", "Desk is compiling.")
+        assert studio_result["observed_at"] == studio_result["read_at"] == clock.wall().isoformat()
+        _ = studio.sessions.hold(
+            PermissionRequested(FIRST, at=0.0, request=RequestId("a"), on=Permission("Bash", TOOL_INPUT), mode=None)
+        )
+        await hub.heard.until(lambda: isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
+        selected = await voice.body(host=A, session_id=FIRST)
+        assert selected["kind"] == "dialog"
+        assert "rm -r build" in str(selected["text"])
+        assert selected["permission_request"] == "a"
+        assert selected["host_epoch"] == hub.heard.orders(A)[-1].epoch
+        assert "permission_request" not in desk_result
+        for auth, status in (("", 401), ("Bearer key", 200)):
+            req = make_mocked_request(
+                "GET", f"/sessions/detail?host={A}&session_id={FIRST}", headers={"Authorization": auth}, app=page
+            )
+            response = await route.handler(req)
+            assert isinstance(response, web.Response) and response.status == status
+            if status == 200:
+                assert json.loads(response.text or "") == selected
+        malformed = make_mocked_request(
+            "GET", "/sessions/detail?host=%2F", headers={"Authorization": "Bearer key"}, app=page
+        )
+        assert (await route.handler(malformed)).status == 400
+        events = [event for event in hub.entries if isinstance(event, WideEvent) and event.event == "sessions.detail"]
+        assert events[-1].error and events[-2].facts["outcome"] == "dialog"
+        assert (events[-2].facts["host"], events[-2].facts["session"]) == (A, FIRST)
+        hub.channels[A][0].drop("network down")
+        await hub.heard.until(lambda: bool(hub.heard.losses))
+        stale = await read(session_ref(A, FIRST))
+        assert stale["kind"] == "stale" and stale["observed_at"] == clock.wall().isoformat()
+        assert unenroll(hub.home, A)
+        assert (await read(session_ref(A, FIRST)))["kind"] == "absent"
+
+
+async def test_a_directed_permission_answers_only_the_observed_request_on_its_own_host(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    route: hostaction.DirectsActions = hub.listener
+    desk, studio = peer(tmp_path / "desk", clock), peer(tmp_path / "studio", clock)
+    request = RequestId("same-hook-id")
+
+    def hold(host: Peer, request: RequestId) -> asyncio.Future[HookReply]:
+        return host.sessions.hold(PermissionRequested(FIRST, 0.0, request, Permission("Bash", TOOL_INPUT), None))
+
+    for host in (desk, studio):
+        await host.started(FIRST, 1)
+    local, remote = hold(desk, request), hold(studio, request)
+    own: Coroutine[object, object, None] = report_own(hub.listener, desk.reporter, clock.uuid())
+    async with running(hub, own, reporting(hub, studio, A, hub.enroll(A))):
+        await hub.heard.until(lambda: all(FIRST in hub.heard.standing(name) for name in (HUB, A)))
+        epoch = hub.heard.orders(A)[0].epoch
+        decision = Deny("Leave this build in place.")
+        operation = hostaction.AnswerPermission(request, decision)
+        selected = await selected_reader(hub.heard.registry, hub.listener, clock)(session_ref(A, FIRST))
+        member = selected["host_membership"]
+        assert isinstance(member, str)
+        assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "answered"
+        assert await remote == decision
+        assert not local.done()
+        replacement = hold(studio, RequestId("new-hook"))
+        assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "unwritten"
+        assert not replacement.done()
+        assert not local.done()
+        assert unenroll(hub.home, A)
+        new = hostaction.AnswerPermission(RequestId("new-hook"), Allow())
+        assert (await route.act_at(A, FIRST, epoch, new, member)).status == "unwritten"
+        assert not replacement.done()
+
+
+async def test_a_restart_with_the_same_session_id_pid_and_hook_id_cannot_receive_an_earlier_answer(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    studio = peer(tmp_path / "studio", clock)
+    member = studio.joined(FIRST, 1)
+    await studio.sessions.apply(SessionJoined(member, "startup"))
+    request = RequestId("same hook")
+    wait = PermissionRequested(FIRST, 0.0, request, Permission("Bash", TOOL_INPUT), None)
+    first = studio.sessions.hold(wait)
+    route: hostaction.DirectsActions = hub.listener
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    async with running(hub, reporting(hub, studio, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        shown = await read(session_ref(A, FIRST))
+        original = shown["host_membership"]
+        assert isinstance(original, str)
+        await studio.sessions.apply(Located(replace(member)))
+        assert (await read(session_ref(A, FIRST)))["host_membership"] == original
+        await studio.sessions.apply(SessionJoined(replace(member), "resume"))
+        assert first.done()
+        replacement = studio.sessions.hold(wait)
+        operation = hostaction.AnswerPermission(request, Allow())
+        epoch = hub.heard.orders(A)[0].epoch
+        assert (await route.act_at(A, FIRST, epoch, operation, original)).status == "unwritten"
+        assert not replacement.done()
+        current = (await read(session_ref(A, FIRST)))["host_membership"]
+        assert isinstance(current, str)
+        assert current != original
+        assert (await route.act_at(A, FIRST, epoch, operation, current)).status == "answered"
+        assert await replacement == Allow()
+
+
+async def test_duplicate_and_expired_receipts_never_repeat_the_host_action() -> None:
+    started: list[int] = []
+    release = asyncio.Event()
+
+    async def write(action: hostaction.Action) -> hostaction.Outcome:
+        started.append(action.number)
+        await release.wait()
+        return hostaction.Outcome("written", "The host wrote Escape.")
+
+    perform: Callable[[hostaction.Action], Coroutine[object, object, hostaction.Outcome]] = write
+    owner = hostaction.ReceivedActions(CONNECTION, perform)
+    first = hostaction.Action(CONNECTION, 1, FIRST, hostaction.PressEscape(), "member")
+    async with asyncio.TaskGroup() as group:
+        pending = owner.receive(first, group)
+        assert owner.receive(first, group) is pending
+        assert (await owner.receive(replace(first, session=SECOND), group)).status == "unwritten"
+        release.set()
+        assert (await pending).status == "written"
+        assert owner.receive(first, group) is pending
+        for n in range(2, hostaction.MAX_ACTIONS + 2):
+            assert (await owner.receive(replace(first, number=n), group)).status == "written"
+        assert (await owner.receive(first, group)).status == "possibly_written"
+        assert (await owner.receive(replace(first, connection="old"), group)).status == "possibly_written"
+        assert started == list(range(1, hostaction.MAX_ACTIONS + 2))
+
+
+async def test_a_missing_action_receipt_is_uncertain_and_never_replayed_on_reconnect(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    route: hostaction.DirectsActions = hub.listener
+    token = hub.enroll(A)
+    channel = InProcess(action_scope=CONNECTION)
+    admitted = hub.listener.admits(A, bearer(token), CONNECTION)
+    assert isinstance(admitted, Enrolled)
+    requests: asyncio.Queue[str] = asyncio.Queue()
+    operation = hostaction.PressEscape()
+    member = "original"
+    incoming: Incoming[str] = requests
+    host: HostEnd = channel.host
+
+    def serve(link: InProcess) -> Coroutine[object, object, None]:
+        return hub.listener.serve(admitted, link.hub)
+
+    async with running(hub, serve(channel), host.ended(requests.put_nowait)):
+        await channel.host.send(encoded(HostSnapshot(())))
+        await hub.heard.until(lambda: len(hub.heard.reports) == 1)
+        epoch = hub.heard.orders(A)[0].epoch
+        issued: Awaitable[hostaction.Outcome] = route.act_at(A, FIRST, epoch, operation, member)
+        pending = asyncio.ensure_future(issued)
+        dispatched = hostaction.Action.parse(Payload.parse((await incoming.get()).encode()))
+        assert (dispatched.session, dispatched.connection, dispatched.operation) == (FIRST, CONNECTION, operation)
+        channel.drop("lost after receiving the key")
+        assert (await pending).status == "possibly_written"
+        replacement = InProcess()
+        async with running(hub, serve(replacement)):
+            await replacement.host.send(encoded(HostSnapshot(())))
+            await hub.heard.until(lambda: len(hub.heard.reports) == 2)
+            assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "unwritten"
+            legacy_epoch = hub.heard.orders(A)[-1].epoch
+            assert (await route.act_at(A, FIRST, legacy_epoch, operation, member)).status == "unwritten"
+
+
+async def test_a_retry_while_timed_out_reads_still_run_leaves_the_host_reporting(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    host = await hub.connect(A, hub.enroll(A))(CONNECTION)
+    assert not isinstance(host, (NoAnswer, NotAdmitted))
+    entered, finished, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started = completed = 0
+
+    async def slow(session: SessionId) -> Detail:
+        nonlocal started, completed
+        assert session == FIRST
+        started += 1
+        if started == MAX_READS:
+            entered.set()
+        await release.wait()
+        completed += 1
+        if completed == MAX_READS:
+            finished.set()
+        return Detail("update", "ready")
+
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    ref = session_ref(A, FIRST)
+    reported = HostSession(FIRST, Path("/code/shared"), None, AtRest())
+    resolve: Callable[[SessionId], Awaitable[Detail]] = slow
+    async with running(hub, listening(host, resolve)):
+        await host.send(encoded(HostSnapshot((reported,))))
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        pending = [asyncio.ensure_future(read(ref)) for _ in range(MAX_READS)]
+        await entered.wait()
+        clock.advance(11)
+        assert all("in time" in str(result["text"]) for result in await asyncio.gather(*pending))
+        busy = await read(ref)
+        assert busy["kind"] == "unavailable" and "earlier detail reads" in str(busy["text"])
+        await host.send(encoded(SessionUpdate(replace(reported, name="still reporting"))))
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "still reporting")
+        release.set()
+        await finished.wait()
+        assert (await read(ref))["text"] == "ready"
+        assert len(hub.channels[A]) == 1
+
+
+async def test_replaced_and_revoked_connections_cannot_supply_an_inflight_detail(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    token = hub.enroll(A)
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    ref = session_ref(A, FIRST)
+    reported = HostSession(FIRST, Path("/code/shared"), None, AtRest())
+    link = InProcess()
+    admitted = hub.listener.admits(A, bearer(token), CONNECTION)
+    assert isinstance(admitted, Enrolled)
+    requests: asyncio.Queue[str] = asyncio.Queue()
+    incoming: Incoming[str] = requests
+
+    def receive(host: HostEnd) -> Awaitable[Closed]:
+        return host.ended(requests.put_nowait)
+
+    def serve(channel: InProcess) -> Coroutine[object, object, None]:
+        return hub.listener.serve(admitted, channel.hub)
+
+    async with running(hub, serve(link), receive(link.host)):
+        await link.host.send(encoded(HostSnapshot((reported,))))
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        first = asyncio.ensure_future(read(ref))
+        original = request_from(await incoming.get())
+        replacement = InProcess(detail_supported=False)
+        async with running(hub, serve(replacement)):
+            await replacement.host.send(encoded(HostSnapshot((reported,))))
+            await hub.heard.until(lambda: len(hub.heard.reports) == 2)
+            assert (await first)["kind"] == "unavailable"
+            assert "version" in str((await read(ref))["text"])
+            with pytest.raises(Ended):
+                await link.host.send(original.answer(Detail("update", "old reply")))
+        new = InProcess()
+        async with running(hub, serve(new), receive(new.host)):
+            await new.host.send(encoded(HostSnapshot((reported,))))
+            await hub.heard.until(lambda: len(hub.heard.reports) == 3)
+            late = asyncio.ensure_future(read(ref))
+            old = request_from(await incoming.get())
+            clock.advance(11)
+            assert "in time" in str((await late)["text"])
+            retry = asyncio.ensure_future(read(ref))
+            current = request_from(await incoming.get())
+            assert old.id != current.id
+            await new.host.send(old.answer(Detail("update", "timed out")))
+            assert unenroll(hub.home, A)
+            await new.host.send(current.answer(Detail("update", "withdrawn")))
+            result = await retry
+            assert result["kind"] == "absent" and "withdrawn" not in str(result)
 
 
 async def test_a_hook_held_at_a_dialog_reaches_the_hub_as_held_and_answering_it_at_the_keyboard_lets_it_go(
@@ -667,7 +1080,7 @@ class Stalling:
         self.sent.append(frame)
         self.opened.set()
 
-    async def ended(self) -> Closed:
+    async def ended(self, _heard: Callable[[str], str | None] | None = None, /) -> Closed:
         return await asyncio.shield(self._ended)
 
     async def close(self, closing: Closing) -> None:
@@ -796,7 +1209,7 @@ class Breaking(HostEnd):
         raise RuntimeError("boom")
 
     @override
-    async def ended(self) -> Closed:
+    async def ended(self, _heard: Callable[[str], str | None] | None = None, /) -> Closed:
         return await asyncio.shield(self._ended)
 
     @override
@@ -915,7 +1328,7 @@ async def test_a_host_unenrolled_while_connected_and_quiet_is_closed_within_a_pe
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
     a = peer(tmp_path / "a", clock)
-    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.checking_enrollments()):
         await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
         assert unenroll(hub.home, A)
         await clock.sleeping(PERIOD)
@@ -932,13 +1345,51 @@ async def test_a_host_unenrolled_while_connected_and_quiet_is_closed_within_a_pe
         assert a.delivering.now == Unreached("the hub refused studio", clock.wall() - timedelta(seconds=1))
 
 
+@pytest.mark.parametrize("offline", [False, True], ids=["connected", "disconnected"])
+async def test_unenrolling_a_host_withdraws_its_sessions_and_refuses_its_old_connection(
+    tmp_path: Path,
+    offline: bool,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    await a.started(FIRST, 1)
+    old_token = hub.enroll(A)
+    async with running(hub, reporting(hub, a, A, old_token), hub.checking_enrollments()):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        if offline:
+            hub.channels[A][0].drop("offline")
+            await hub.heard.until(lambda: bool(hub.heard.losses))
+            assert FIRST in hub.heard.standing(A)
+        assert unenroll(hub.home, A)
+        await clock.sleeping(PERIOD)
+        clock.advance(PERIOD)
+        await hub.heard.until(lambda: not hub.heard.registry.snapshot() and bool(hub.heard.losses))
+        [(host, epoch, closed)] = hub.heard.losses
+        assert (host, epoch) == (A, 1)
+        assert closed == (
+            dropped("offline")
+            if offline
+            else Closed(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
+        )
+        # The old credential cannot return, even after a new machine takes the same label.
+        new_token = hub.enroll(A)
+        assert isinstance(hub.listener.admits(A, bearer(old_token), CONNECTION), Unenrolled)
+        new = peer(tmp_path / "new", clock)
+        async with running(hub, reporting(hub, new, A, new_token)):
+            await hub.heard.until(lambda: len(hub.heard.orders(A)) == 2)
+            [view] = hub.heard.registry.snapshot()
+            assert view.sessions == ()
+            assert isinstance(view.connection, Connected)
+
+
 async def test_a_host_whose_enrollment_the_hub_cannot_read_is_closed_as_the_hubs_failure_saying_why(
     tmp_path: Path,
 ) -> None:
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
     a = peer(tmp_path / "a", clock)
-    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.checking_enrollments()):
         await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
         _ = (hub.home.hosts / "studio.token").write_bytes(b"\xff")
         await clock.sleeping(PERIOD)
@@ -1525,31 +1976,93 @@ def test_hands_join_on_a_home_whose_heartbeat_cannot_be_read_takes_none_for_runn
     assert read_joined(host) is not None
 
 
-def test_each_report_is_an_event_of_its_host_order_and_standings_never_where_a_session_works() -> None:
+def test_registry_keeps_observations_through_loss_and_reconciles_only_the_reconnecting_host() -> None:
+    registry = HostRegistry()
+    shared = HostSession(FIRST, Path("/code/project"), "project", AtWork())
+    second = replace(shared, id=SECOND)
+    snapshot = HostSnapshot((shared, second))
+    registry.reported(HostReport(HUB, HostOrder(1, 0), AT, snapshot))
+    registry.reported(HostReport(A, HostOrder(2, 0), AT, snapshot))
+    original = registry.snapshot()
+    local, other = original
+    assert (local.host, other.host) == (HUB, A)
+    for view, epoch in ((local, 1), (other, 2)):
+        membership = f"{epoch}/0/{AT.isoformat()}"
+        assert view.sessions == (Observation(shared, AT, membership), Observation(second, AT, membership))
+
+    waiting = replace(shared, standing=HeldDialog("question", RequestId("q")))
+    registry.reported(HostReport(A, HostOrder(2, 1), LATER, SessionUpdate(waiting)))
+    registry.lost(A, 2, dropped("offline"))
+    assert registry.snapshot() == (
+        local,
+        HostView(
+            A,
+            Disconnected(2, dropped("offline"), LATER),
+            (Observation(waiting, LATER, other.sessions[0].membership), other.sessions[1]),
+        ),
+    )
+    for sequence in (0, 1):
+        registry.reported(HostReport(A, HostOrder(3, sequence), LATER, HostSnapshot((waiting,))))
+    registry.reported(HostReport(A, HostOrder(2, 99), LATER, SessionEnded(FIRST)))
+    registry.lost(A, 2, dropped("late close"))
+    registry.reported(HostReport(A, HostOrder(3, 1), LATER, SessionEnded(FIRST)))
+    assert registry.snapshot() == (
+        local,
+        HostView(A, Connected(HostOrder(3, 1), LATER), (Observation(waiting, LATER, f"3/0/{LATER.isoformat()}"),)),
+    )
+    assert [item.session for item in original[1].sessions] == [shared, second]
+
+    registry.reported(HostReport(A, HostOrder(3, 2), LATER, SessionEnded(FIRST)))
+    registry.lost(A, 3, dropped("offline again"))
+    assert registry.snapshot()[1] == HostView(A, Disconnected(3, dropped("offline again"), LATER), ())
+
+
+def test_losing_a_connection_before_its_snapshot_seals_the_epoch_without_advancing_last_heard() -> None:
+    registry = HostRegistry()
+    lost = dropped("no frames")
+    registry.lost(B, 1, lost)
+    registry.reported(HostReport(A, HostOrder(2, 0), AT, HostSnapshot(())))
+    registry.lost(A, 3, lost)
+    session = HostSession(FIRST, Path("/code/project"), None, AtWork())
+    for epoch in (2, 3):
+        registry.reported(HostReport(A, HostOrder(epoch, 1), LATER, SessionUpdate(session)))
+        registry.lost(A, epoch, dropped("late close"))
+    assert registry.snapshot() == (
+        HostView(B, Disconnected(1, lost, None), ()),
+        HostView(A, Disconnected(3, lost, AT), ()),
+    )
+    registry.reported(HostReport(A, HostOrder(4, 0), LATER, HostSnapshot((session,))))
+    assert registry.snapshot()[1] == HostView(
+        A, Connected(HostOrder(4, 0), LATER), (Observation(session, LATER, f"4/0/{LATER.isoformat()}"),)
+    )
+
+
+async def test_each_report_is_an_event_of_its_host_order_and_standings_never_where_a_session_works() -> None:
     entries: list[Entry] = []
-    reports = RecordedReports(entries.append, VirtualClock())
+    listener = Listener(HUB, lambda _: TOKEN, HostRegistry(), VirtualClock(), entries.append)
+    channel = InProcess()
     at_work = HostSession(FIRST, Path("/code/private"), "named", AtWork())
-    for n, message in enumerate(
-        (
-            HostSnapshot((at_work, HostSession(SECOND, Path("/code/elsewhere"), None, AtRest()))),
-            SessionUpdate(at_work),
-            SessionEnded(FIRST),
-        )
+    for message in (
+        HostSnapshot((at_work, HostSession(SECOND, Path("/code/elsewhere"), None, AtRest()))),
+        SessionUpdate(at_work),
+        SessionEnded(FIRST),
     ):
-        reports.reported(HostReport(A, HostOrder(2, n), AT, message))
+        await channel.host.send(encoded(message))
+    channel.drop("finished")
+    await listener.serve(enrolled_as(CONNECTION), channel.hub)
     said = [dict(each.facts) for each in events(entries) if each.event == "host.report"]
     assert said == [
         {
             "host": A,
-            "epoch": 2,
+            "epoch": 1,
             "n": 0,
             "kind": "snapshot",
             "sessions": 2,
             "standing.at-work": 1,
             "standing.at-rest": 1,
         },
-        {"host": A, "epoch": 2, "n": 1, "kind": "update", "session": FIRST, "standing": "at-work"},
-        {"host": A, "epoch": 2, "n": 2, "kind": "ended", "session": FIRST},
+        {"host": A, "epoch": 1, "n": 1, "kind": "update", "session": FIRST, "standing": "at-work"},
+        {"host": A, "epoch": 1, "n": 2, "kind": "ended", "session": FIRST},
     ]
 
 
@@ -1667,12 +2180,14 @@ def test_hands_host_on_a_home_that_joined_no_hub_or_one_it_cannot_read_does_not_
     clock = VirtualClock(AT)
     home = Home(tmp_path)
     heart = heartbeat.Heart(home.status, 4242, AT, heartbeat.HEARTBEAT, lambda: None, clock)
-    assert host_here(clock, processes(), home, heart, lambda _: None) == Unstarted(UNJOINED)
+    assert host_here(clock, processes(), home, heart, lambda _: None, FakeTerminals(), FakeFritters(), {}) == Unstarted(
+        UNJOINED
+    )
     assert not home.status.exists()
     # What a last agent said of its hub is kept through a start that cannot read which hub this home joined.
     heartbeat.write(home.status, host_beat("stopped", HubStopped(AT)))
     _ = home.hub.write_text("{")
-    match host_here(clock, processes(), home, heart, lambda _: None):
+    match host_here(clock, processes(), home, heart, lambda _: None, FakeTerminals(), FakeFritters(), {}):
         case Unstarted(why=why):
             assert str(home.hub) in why
         case other:
@@ -1685,7 +2200,9 @@ def test_hands_host_on_a_home_that_joined_no_hub_or_one_it_cannot_read_does_not_
     # One that cannot be read at all is refused as one that does not parse is.
     home.hub.unlink()
     home.hub.mkdir()
-    assert isinstance(host_here(clock, processes(), home, heart, lambda _: None), Unstarted)
+    assert isinstance(
+        host_here(clock, processes(), home, heart, lambda _: None, FakeTerminals(), FakeFritters(), {}), Unstarted
+    )
     assert f"{home.hub} cannot be read" in heartbeat.describe(heartbeat.look(processes(), home.status, AT), AT)
 
 

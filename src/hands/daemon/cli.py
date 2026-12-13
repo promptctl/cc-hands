@@ -49,7 +49,6 @@ from hands.daemon.starting import (
 from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
 from hands.sessions.child import Children, ChildrenOn, SpawnedChildren
 from hands.sessions.home import Home, default_home
-from hands.sessions.kernel import KERNEL
 from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, Processes, parse_pid
@@ -263,8 +262,16 @@ class Parties:
 def parties_on(machine: configdir.Machine) -> Parties:
     """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
     `entry` binds."""
+    if sys.platform == "linux":
+        from hands.sessions.procfs import LinuxProcesses
+
+        processes: Processes = LinuxProcesses()
+    else:
+        from hands.sessions.kernel import KERNEL
+
+        processes = KERNEL
     return Parties(
-        processes=KERNEL,
+        processes=processes,
         indicators=SpawnedIndicators(),
         machine=machine,
         children_on=SpawnedChildren,
@@ -397,6 +404,7 @@ def main(
         dest="method",
         help="log the brain in with an Anthropic Console key, billed to the API, rather than a Claude plan; on a home's first run, pick it on Claude Code's own login screen",
     )
+    commands.add_parser("install-client", help="install Hands Client.app into your Applications folder on this Mac")
     commands.add_parser(
         "install-fritter",
         help="copy the fritter hands' package carries and write, beside it in <home>/bin, the claude that runs every interactive session under it; exits 0 only when that claude is the one on PATH, 3 when it is installed but PATH finds another claude first, 1 when it installed nothing that works",
@@ -460,8 +468,9 @@ def main(
                 # fetches a voice, so no other starts the keychain's reader; once there is a log, which tells of it.
                 from hands.voice.library import hub_token
 
-                if (token := hub_token(parties.children_on(clock, audit_log.record), os.environ)) is not None:
-                    os.environ["HF_TOKEN"] = token
+                if sys.platform == "darwin":
+                    if (token := hub_token(parties.children_on(clock, audit_log.record), os.environ)) is not None:
+                        os.environ["HF_TOKEN"] = token
                 # [LAW:one-source-of-truth] the live environment, not a copy of it: a restart is execv in this process, so
                 # what the start and every weigh of an edit judge is what the restart runs in.
                 return run_daemon(
@@ -476,14 +485,14 @@ def main(
                     arguments.listening_mode,
                 )
             case "host":
-                return host_daemon(clock, parties.processes, home, audit_log, restarted=arguments.restarted)
+                return host_daemon(clock, parties, home, audit_log, restarted=arguments.restarted)
             case "tmux-status":
                 return show_segment(clock, parties.processes, home)
             case _:
                 return commanded(clock, parties, home, pin, release, audit_log.record, arguments)
 
 
-def handed_over(parser: argparse.ArgumentParser, indicator: Pid | None, mode: ListeningMode | None) -> Handover | None:
+def handed_over(parser: argparse.ArgumentParser, indicator: Pid | Literal["headless"] | None, mode: ListeningMode | None) -> Handover | None:
     """[LAW:parse-dont-validate] `hands run`'s --restarted and --listening-mode as the handover from the run before:
     none on a start that is no restart, which starts with listening off. Exits 2 for a listening mode with no restart."""
     match indicator, mode:
@@ -493,6 +502,8 @@ def handed_over(parser: argparse.ArgumentParser, indicator: Pid | None, mode: Li
             parser.error(
                 "--listening-mode is a restart's, passed beside --restarted: a start that is no restart starts with listening off"
             )
+        case "headless", _:
+            return Handover(None, mode or "off")
         case int() as shown, None:
             # [LAW:no-mode-explosion] exception: a restart exec'd by a hands from before the listening mode was carried
             # names none, and comes back with listening off, as every restart did then; its start says
@@ -502,9 +513,11 @@ def handed_over(parser: argparse.ArgumentParser, indicator: Pid | None, mode: Li
             return Handover(shown, named)
 
 
-def indicator_pid(text: str) -> Pid:
+def indicator_pid(text: str) -> Pid | Literal["headless"]:
     """[LAW:parse-dont-validate] --restarted's value as the pid of the indicator the run before showed, which this run
     signals: never 0 or negative, a signal to either being one to a whole group of processes."""
+    if text == "headless":
+        return "headless"
     try:
         return parse_pid(int(text))
     except (ValueError, Rejected) as error:
@@ -535,7 +548,7 @@ def model_flag(text: str) -> OfferedModel:
         raise Rejected(f"--model: {error}") from error
 
 
-def host_daemon(clock: Clock, processes: Processes, home: Home, audit_log: audit.AuditLog, *, restarted: bool) -> int:
+def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.AuditLog, *, restarted: bool) -> int:
     """`hands host`: a host's agent, on a home it holds; started again in this process when it is told to restart.
 
     [LAW:nothing-unseen] like `hands run`, a command not inside a hands.command event, which held open over the agent
@@ -549,12 +562,16 @@ def host_daemon(clock: Clock, processes: Processes, home: Home, audit_log: audit
             pass
     # Imported here so that no other command loads aiohttp's client and cryptography.
     from hands.daemon.hostrun import Unstarted, host_here
+    from hands.sessions.typing import FritterSockets
 
     began = wide.begun(clock)
     # No watchdog: an agent whose loop stops turning is read as not responding, from its heartbeat.
     heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, lambda: None, clock)
     try:
-        ended = host_here(clock, processes, home, heart, audit_log.record)
+        terminals = parties.terminals_on(parties.children_on(clock, audit_log.record), os.environ)
+        ended = host_here(
+            clock, parties.processes, home, heart, audit_log.record, terminals, FritterSockets(), os.environ
+        )
     except BaseException as error:
         wide.ended("hands.host", audit_log.record, began, error, pid=os.getpid())
         raise
@@ -751,10 +768,13 @@ def dispatch(
                 home, joining.pasted_code, processes, clock.wall, lambda: clock.sleep_blocking(LOOK_SECONDS)
             )
         case "check":
-            from hands.voice import eventtap
+            granted = None
+            if sys.platform == "darwin":
+                from hands.voice import eventtap
 
+                granted = eventtap.granted()
             return check(
-                children, processes, parties.terminals_on, home, pin, machine, eventtap.granted(), arguments.verbose
+                children, processes, parties.terminals_on, home, pin, machine, granted, arguments.verbose
             )
         case "log":
             return tail_log(clock, home, arguments.lines)
@@ -765,9 +785,23 @@ def dispatch(
         case "phone":
             return show_phone(children, home)
         case "devices":
+            if sys.platform == "linux":
+                print("This hub uses the microphone and speaker on the connected client.")
+                return 0
             return list_devices(open_portaudio)
         case "login":
             return login(children, home, pin, machine, arguments.method, record)
+        case "install-client":
+            if sys.platform != "darwin":
+                return refused("hands install-client", 1, "Hands Client.app runs on macOS")
+            from hands.client.bundle import install
+
+            try:
+                application = install(children, Path.home() / "Applications")
+            except (OSError, RuntimeError) as error:
+                return refused("hands install-client", 1, str(error))
+            print(f"Open {application} to connect to your Hands hub.")
+            return 0
         case "install-fritter":
             return install_fritter(clock, home, record)
         case "install-brain":
@@ -777,11 +811,15 @@ def dispatch(
         case "update":
             return updated(children, processes, home)
         case "smoke":
+            if sys.platform == "linux":
+                return refused("hands", 1, "the desk smoke test needs macOS speech. Use `hands phone` to call this hub")
             # Imported here so that no other command loads aiortc.
             from hands.daemon.smoke import run_smoke
 
             return run_smoke(children, parties.pseudoterminals_on(clock, record), processes, home)
         case "indicator":
+            if sys.platform == "linux":
+                return refused("hands", 1, "the menu-bar indicator needs a Mac. Use `hands status` on this hub")
             # Imported here so that nothing else in `hands` loads AppKit.
             # [LAW:no-ambient-temporal-coupling] the parent is read before AppKit loads, not after: a parent that exits
             # in that second would leave this process watching its new one, pid 1, forever.
@@ -806,15 +844,14 @@ def door(
     preflight's to say, a step of its own once the run has its heartbeat (hands.daemon.preflight), and said here beside settings
     that do not parse, since a run whose settings choose where it is recorded never reaches that step: what that
     preflight found reaches `run_start`'s event as the step's would."""
-    # Imported here, like AppKit for the indicator, so that no other command loads Quartz.
-    from hands.voice import eventtap
+    if sys.platform == "darwin":
+        from hands.voice import eventtap, talkkey
 
-    # [LAW:no-silent-failure] no run without its event tap: a missing grant is named at the door, and macOS is asked to
-    # show the prompt that adds the terminal to the list.
-    granted = eventtap.granted()
-    if not granted:
-        eventtap.ask()
-        raise CannotStart(f"{readiness.grant(granted).said}, then run hands again.")
+        if not eventtap.granted():
+            with talkkey.ownership(talkkey.directory()) as desk_owns_key:
+                if desk_owns_key:
+                    eventtap.ask()
+                    raise CannotStart(f"{readiness.grant(False).said}, then run hands again.")
     # [LAW:single-enforcer] the one read of the settings a run starts on: the export edge, the run, and the watch for
     # an edit to them all take these.
     try:
@@ -900,11 +937,17 @@ def inherited(path: Path) -> int | None:
 
 def holder(descriptor: int) -> int | None:
     """The pid of the process whose lock on `descriptor`'s file refused this one's, or None where none holds it now."""
-    # macOS's struct flock: l_start, l_len, l_pid, l_type, l_whence; a length of 0 asks about the whole file.
-    shape = "qqihh"
-    _, _, pid, kind, _ = struct.unpack(
-        shape, fcntl.fcntl(descriptor, fcntl.F_GETLK, struct.pack(shape, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET))
-    )
+    if sys.platform == "linux":
+        # Linux LP64 flock stores type and whence first; the trailing pad completes its native alignment.
+        shape = "hhqqi0q"
+        query = struct.pack(shape, fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+        type_field, pid_field = 0, 4
+    else:
+        shape = "qqihh"
+        query = struct.pack(shape, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET)
+        type_field, pid_field = 3, 2
+    reply = cast(tuple[int, ...], struct.unpack(shape, fcntl.fcntl(descriptor, fcntl.F_GETLK, query)))
+    kind, pid = reply[type_field], reply[pid_field]
     return None if kind == fcntl.F_UNLCK else pid
 
 
@@ -928,11 +971,11 @@ def run_here(
     # seconds of silence in which the file would otherwise still name the process that died.
     heart.beat("starting", None, 0, listening=False, degraded=())
     run_start.heard(
-        previous_indicator=None if handover is None else parties.indicators.retire(handover.indicator, clock)
+        previous_indicator=None if handover is None or handover.indicator is None else parties.indicators.retire(handover.indicator, clock)
     )
     # [LAW:dataflow-not-control-flow] every run shows itself through an indicator it started, on the code it runs: one
     # kept across a restart would judge this run's heartbeat by the code the run before had.
-    shown = parties.indicators.show(home)
+    shown = parties.indicators.show(home) if sys.platform == "darwin" else None
     # [LAW:nothing-unseen] the pid a restart hands on to be retired, so the start says which indicator it showed.
     run_start.heard(indicator=shown)
     # [LAW:one-source-of-truth] what the collector is failing to take is folded from the Exported lines as they are written.
@@ -1108,12 +1151,7 @@ def loaded(
     """hands' run, once the seconds it takes to import Pipecat have passed."""
     # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.daemon.run import Configured, configured_from, run
-    from hands.sessions.launchservices import LaunchServices
     from hands.sessions.typing import FritterSockets
-    from hands.voice import memory, mlxthread
-
-    # Before any model loads, so no buffer any of them frees is kept past the limit.
-    mlxthread.call(memory.limit_cache)
 
     path = environment.get("PATH", "")
     processes, machine = parties.processes, parties.machine
@@ -1125,6 +1163,14 @@ def loaded(
     # environment runs, found once; the brain's start makes its own with `terminals_on`, on the children it makes. Its
     # fritters' and the Mac's screen's are built with the run.
     terminals = parties.terminals_on(children, environment)
+    if sys.platform == "darwin":
+        from hands.sessions.launchservices import LaunchServices
+        from hands.voice import memory, mlxthread
+
+        mlxthread.call(memory.limit_cache)
+        screen = LaunchServices(children)
+    else:
+        screen = None
     start_brain = brain_start(parties)
     # This run is hands running, and the backend it reaches is the one it was configured on.
     running = readiness.Ready("hands running", f"hands is running here: pid {os.getpid()}")
@@ -1139,7 +1185,7 @@ def loaded(
                 reached = readiness.unstartable(str(error))
         survey(
             readiness.check(
-                children, processes, home, path, True, reached, running, partial(keyboards, terminals, processes)
+                children, processes, home, path, True if screen is not None else None, reached, running, partial(keyboards, terminals, processes)
             )
         )
 
@@ -1150,7 +1196,7 @@ def loaded(
         children,
         terminals,
         FritterSockets(),
-        LaunchServices(children),
+        screen,
         start_brain,
         home,
         heart,
@@ -1211,7 +1257,7 @@ def check(
     home: Home,
     pin: pinned.Pin,
     machine: configdir.Machine,
-    granted: bool,
+    granted: bool | None,
     verbose: bool,
 ) -> exits.Exit:
     now = children.clock.wall()

@@ -12,7 +12,7 @@ from test_deskdriver import Rig, stopped
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import hub
-from hands.voice.deskdriver import STOP_SECS, loaded
+from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, STOP_SECS, loaded
 from hands.voice.dtln import pretrained
 
 pytestmark = [pytest.mark.outside, pytest.mark.weights("smart_turn")]
@@ -41,7 +41,12 @@ async def test_loading_the_models_is_its_own_unit_of_work() -> None:
     assert (loaded_event.event, loaded_event.outcome, facts) == (
         "desk.loaded",
         "ok",
-        {"smart_turn": hub.SMART_TURN.repo, "smart_turn_revision": hub.SMART_TURN.revision, "vad_stop_secs": STOP_SECS},
+        {
+            "smart_turn": hub.SMART_TURN.repo,
+            "smart_turn_revision": hub.SMART_TURN.revision,
+            "vad_stop_secs": STOP_SECS,
+            "smart_turn_max_judged_silence_secs": MAX_JUDGED_SILENCE_SECS,
+        },
     )
 
 
@@ -55,7 +60,7 @@ async def test_smart_turn_judges_a_finished_sentence_complete_and_one_broken_off
         for at in range(0, len(audio), 640):
             models.heard(audio[at : at + 640], True)
         models.heard(silence(STOP_SECS), False)
-        assert (await models.judge())[0] is complete
+        assert (await models.judge()).complete is complete
 
 
 async def test_a_pause_between_words_is_inside_the_turn_heard_by_the_real_models() -> None:

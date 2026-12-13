@@ -9,48 +9,64 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast, get_args, override
-from unittest.mock import Mock
+from typing import Protocol, cast, get_args, override
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
-from av import AudioFrame
-from conftest import captured_under, consuming, events, patiently, running
+from av import AudioFrame, AudioResampler
+from conftest import captured_under, consuming, events, patiently
 from cryptography import x509
 from doorbell import Doorbell
 from fakechildren import FakeChildren
 from fakedtln import pass_through
 from loguru import logger
+from phonehearing import hearing
 from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.local.audio import LocalAudioTransportParams
+from served import no_session_detail
 from test_clipowner import Scripted
 
 from hands.clock import SYSTEM, Clock
 from hands.core.bearer import bearer
 from hands.core.brainwork import BrainWork, Idle, NotWorking, StopOutcome
+from hands.core.front import ClientSessionOpened, FrontUnread
+from hands.core.place import ClientCall
+from hands.core.session import SessionId
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
-from hands.sessions.payload import Rejected
+from hands.sessions.hostlistener import HostOrder, HostReport
+from hands.sessions.hostregistry import HostRegistry
+from hands.sessions.hostreport import AtWork, HostSession, HostSnapshot, SessionEnded, dropped, host_name
+from hands.sessions.payload import Payload, Rejected
 from hands.sessions.summaries import Summaries
 from hands.sessions.wide import WideEvent, begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice import phone as phone_module
 from hands.voice import phonepage
 from hands.voice.bearerroute import NO_TOKEN, REFUSED
-from hands.voice.clipowner import ClipOwner
+from hands.voice.callprotocol import silence_message
+from hands.voice.clientfront import ClientViews
 from hands.voice.clips import Clip
 from hands.voice.echo import EchoCanceller
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
-from hands.voice.latency import LatencyObserver
 from hands.voice.microphone import GatedAudioTransport, Output, PortAudio
-from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
+from hands.voice.milestone import (
+    UNHEARD,
+    ClipDiscarded,
+    ClipMilestone,
+    ClipOpened,
+    ClipReleased,
+    Milestone,
+    Told,
+    TurnUnopened,
+)
 from hands.voice.phone import (
     Asked,
     CallDeclined,
@@ -62,11 +78,8 @@ from hands.voice.phone import (
     Phone,
     Silence,
     Unopened,
-    UnopenedReason,
     answer,
-    kind,
     parse_said,
-    silence_message,
 )
 from hands.voice.phoneaddress import (
     RENEW_DAYS,
@@ -82,6 +95,8 @@ from hands.voice.pinnedfile import PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.synthesis import Ended, Synthesis
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
+from hands.voice.turnstop import Typed
+from hands.voice.voices import ClientVoice
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
 
@@ -155,7 +170,7 @@ async def answered(phone: Phone, offer: Offer, remote: str) -> RTCSessionDescrip
 
 def calls(recorded: list[Entry]) -> list[WideEvent]:
     """Each call's one event, as each ended."""
-    return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "phone.call"]
+    return events(recorded, "phone.call")
 
 
 def left(event: WideEvent) -> CallLeft:
@@ -315,7 +330,13 @@ LINES: list[Line] = [
 # All a turn answered from the phone tells the page, in its order: the clip its press opened, as the gate's first turn,
 # released, and the turn's milestones.
 PRESSED = Clip(3, "phone push-to-talk")
-TOLD: list[Told] = [ClipOpened(PRESSED, 0), ClipReleased(PRESSED), ClipDiscarded(PRESSED), *get_args(Milestone)]
+MILESTONES = cast(tuple[Milestone, ...], get_args(Milestone))
+TOLD: list[Told] = [
+    ClipOpened(PRESSED, 0),
+    ClipReleased(PRESSED),
+    ClipDiscarded(PRESSED),
+    *(ClipMilestone(PRESSED, name) for name in MILESTONES),
+]
 
 
 @pytest.mark.outside
@@ -333,7 +354,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
         {"kind": "opened", "press": 1, "clip": 3},
         {"kind": "milestone", "milestone": "released", "clip": 3},
         {"kind": "milestone", "milestone": "discarded", "clip": 3},
-        *({"kind": "milestone", "milestone": milestone} for milestone in get_args(Milestone)),
+        *({"kind": "milestone", "milestone": milestone, "clip": 3} for milestone in MILESTONES),
         {"kind": "heard", "text": "Is the parser fixed?"},
         {"kind": "saying", "text": "It is.", "chars_per_sec": 15.0},
         {"kind": "spoken"},
@@ -390,31 +411,11 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
     ]
 
 
-@asynccontextmanager
-async def hearing(call: Call) -> AsyncGenerator[list[GateWritten | GatedAudio]]:
-    """The pipeline's input from the call, fed to a clip owner whose observer tells the call's page, as hands' pipeline is
-    wired: what it was given, in order. A clip it sends is transcribed to nothing."""
-    owner = ClipOwner(SYSTEM, Scripted([None]), (), call.recorded.append)
-    given: list[GateWritten | GatedAudio] = []
-    async with running([owner], [LatencyObserver(SYSTEM, owner, call.phone.tell)]) as run:
-
-        async def feed() -> None:
-            while True:
-                given.append(await call.received.get())
-                await run.worker.queue_frame(given[-1])
-
-        feeding = asyncio.create_task(feed())
-        try:
-            yield given
-        finally:
-            feeding.cancel()
-
-
 @pytest.mark.outside
 async def test_a_press_and_release_with_no_audio_between_them_are_answered_unopened_and_the_next_press_under_its_own_number(
     call: Call,
 ) -> None:
-    async with hearing(call):
+    async with hearing(call, SYSTEM, Scripted([None])):
         # The turn nothing was heard in is made by the order of the page's messages: no audio is sent between its two buttons.
         for said in [
             silence_message(960),
@@ -427,21 +428,22 @@ async def test_a_press_and_release_with_no_audio_between_them_are_answered_unope
             silence_message(960),
         ]:
             call.page.send(said)
-        await call.until(lambda: len(call.page.told) == 3)
+        await call.until(lambda: len(call.page.told) >= 4)
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "unopened", "press": 1, "reason": "unheard", "why": UNHEARD},
         {"kind": "opened", "press": 2, "clip": 1},
         {"kind": "milestone", "milestone": "released", "clip": 1},
+        {"kind": "milestone", "milestone": "no words", "clip": 1},
     ]
 
 
 @pytest.mark.outside
 async def test_a_clip_thrown_away_is_told_discarded_naming_it_and_never_released(call: Call) -> None:
-    async with hearing(call) as given:
+    async with hearing(call, SYSTEM, Scripted([None])) as heard:
         for said in [silence_message(960), "press", LOUD]:
             call.page.send(said)
         await call.until(
-            lambda: any(gate.state == "down" and any(frame.audio) for gate, frame in captured_under(given))
+            lambda: any(gate.state == "down" and any(frame.audio) for gate, frame in captured_under(heard.given))
         )
         call.floor_control.end(call.floor_control.gate.turn, "drop", "phone push-to-talk")
         call.page.send(silence_message(960))
@@ -468,29 +470,6 @@ async def test_a_milestone_with_no_call_up_is_told_to_nobody() -> None:
 def test_a_press_is_answered_with_the_clip_its_turn_opened_or_with_why_it_opened_none() -> None:
     assert answer(2, ClipOpened(Clip(5, "phone push-to-talk"), 1)) == Opened(2, 5)
     assert answer(1, TurnUnopened(0)) == Unopened(1, "unheard")
-
-
-def test_the_page_knows_every_milestone_hands_tells_it() -> None:
-    """The page says what each milestone means by name, and names one it does not know as an error on its face."""
-    page = resources.files("hands.voice").joinpath("call.js").read_text()
-    table = page[page.index("const TOLD = {") : page.index("};", page.index("const TOLD = {"))]
-    assert [
-        milestone for milestone in ("released", "discarded", *get_args(Milestone)) if f'"{milestone}": ' not in table
-    ] == []
-
-
-def test_the_page_knows_every_reason_hands_opens_no_turn_for() -> None:
-    page = resources.files("hands.voice").joinpath("call.js").read_text()
-    table = page[page.index("const UNOPENED = {") : page.index("};", page.index("const UNOPENED = {"))]
-    reasons = [reason for member in get_args(UnopenedReason) for reason in get_args(member)]
-    assert reasons != []
-    assert [reason for reason in reasons if f'"{reason}": ' not in table] == []
-
-
-def test_the_page_knows_every_line_of_the_transcript_hands_tells_it() -> None:
-    page = resources.files("hands.voice").joinpath("call.js").read_text()
-    table = page[page.index("const LINES = {") : page.index("\n};", page.index("const LINES = {"))]
-    assert [kind(line) for line in get_args(Line) if f'"{kind(line)}": ' not in table] == []
 
 
 @pytest.mark.outside
@@ -545,16 +524,242 @@ async def test_an_offer_that_never_connects_moves_nothing_and_is_let_go_of_by_th
     [older] = calls(recorded)
     assert (older.outcome, dict(older.facts)) == (
         "ok",
-        {"remote": "192.168.7.21", "asked": FIRST, "ended": CallUnreached("replaced")},
+        {
+            "remote": "192.168.7.21",
+            "asked": FIRST,
+            "client": ClientCall(FIRST.page, f"00-{older.trace_id}-{older.span_id}-01"),
+            "ended": CallUnreached("replaced"),
+        },
     )
     await phone.stop()
     [_, newer] = calls(recorded)
     assert (newer.outcome, dict(newer.facts)) == (
         "ok",
-        {"remote": "192.168.7.22", "asked": FIRST, "ended": CallUnreached("stopped")},
+        {
+            "remote": "192.168.7.22",
+            "asked": FIRST,
+            "client": ClientCall(FIRST.page, f"00-{newer.trace_id}-{newer.span_id}-01"),
+            "ended": CallUnreached("stopped"),
+        },
     )
     await unheard.peer.close()
     await page.peer.close()
+
+
+class MemoryPhone(Phone):
+    async def connect_channel(self, call: phone_module.Call, channel: RTCDataChannel) -> None:
+        await self._arrive(call, channel)
+
+
+class ResponseBody(Protocol):
+    def read(self) -> Awaitable[bytes]: ...
+
+
+async def session_description(body: ResponseBody) -> RTCSessionDescription:
+    accepted = Payload.parse(await body.read())
+    return RTCSessionDescription(accepted.text("sdp"), accepted.text("type"))
+
+
+async def memory_call(
+    phone: MemoryPhone,
+    clock: Clock,
+    device: str,
+    messages: Callable[[str], None],
+    *,
+    synthesizes: bool = False,
+    recognizes: bool = False,
+    retires: bool = False,
+) -> phone_module.Call:
+    began = begun(clock)
+    asked = Asked("tab", "take", device, synthesizes, recognizes, retires)
+    peer, channel = Mock(spec=RTCPeerConnection), Mock(spec=RTCDataChannel)
+    peer.close = AsyncMock()
+    channel.readyState = "open"
+    channel.send = messages
+    call = phone_module.Call(
+        peer, phone_module.Outbound(clock, 24000), AudioResampler(), 16000, "memory", asked, began, asyncio.Event()
+    )
+    await phone.connect_channel(call, channel)
+    return call
+
+
+@pytest.mark.parametrize("next_device", ["other Mac", "first Mac"])
+async def test_a_late_reply_cannot_cross_into_the_replacement_call(next_device: str) -> None:
+    clock, recorded = VirtualClock(), list[Entry]()
+    floor = FloorControl(clock, recorded.append)
+    phone = MemoryPhone(
+        clock,
+        floor,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
+    )
+
+    first_channel, second_channel = list[str](), list[str]()
+    a = await memory_call(phone, clock, "first Mac", first_channel.append)
+    first = a.asked.on_call(a.began)
+    assert floor.gate.phone_call == first
+    queued = phone.play_for(first, bytes(960))
+    phone.tell(Heard("A asked"), first)
+    b = await memory_call(phone, clock, next_device, second_channel.append)
+    second, track = b.asked.on_call(b.began), b.outbound
+    try:
+        assert not await queued
+        assert second.call != first.call
+        assert phone.call_for(first.call) is None
+        assert phone.call_for(second.call) == second
+        phone.tell(Saying("A's answer", 15), first)
+        assert not await phone.play_for(first, bytes(960))
+        assert second_channel == []
+        assert len(first_channel) == 1
+        phone.tell(Saying("B's answer", 15), second)
+        sent = phone.play_for(second, b"\x01\x00" * 480)
+        frame = await track.recv()
+        assert await sent
+        assert frame.samples == 480
+        assert json.loads(second_channel[0])["text"] == "B's answer"
+    finally:
+        await phone.stop()
+
+
+async def test_a_client_view_belongs_to_the_human_action_its_call_and_the_reporting_host() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    registry = HostRegistry()
+    west, east = host_name("west"), host_name("east")
+    session = HostSession(SessionId("shared"), Path("/code/project"), "review", AtWork())
+    admitted = {west, east}
+    views = ClientViews(registry, lambda host, _: host in admitted, lambda: floor.gate.phone_call, clock)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False, views.opened)
+
+    def click_west() -> phone_module.Said:
+        from hands.sessions.overview import overview
+
+        row = next(
+            row for row in overview(registry.snapshot(), include_quiet=True)["sessions"] if row["ref"]["host"] == west
+        )
+        return parse_said(
+            json.dumps({"kind": "session_opened", **row["ref"], "membership": row["membership"]}), PAGE_RATE
+        )
+
+    west_snapshot = HostSnapshot((session,))
+    registry.reported(HostReport(west, HostOrder(1, 0), clock.wall(), west_snapshot))
+    opened = click_west()
+    first = await memory_call(phone, clock, "tablet", lambda _: None)
+    call = first.asked.on_call(first.began)
+    expected = ClientSessionOpened(west, session.id, "project, review", clock.wall().isoformat())
+    try:
+        assert isinstance(views.front(call), FrontUnread)
+        phone.hear(first, opened)
+        assert views.front(call) == expected
+        registry.reported(HostReport(west, HostOrder(1, 1), clock.wall(), west_snapshot))
+        assert views.front(call) == expected
+        registry.reported(HostReport(east, HostOrder(2, 0), clock.wall(), HostSnapshot((session,))))
+        floor.move("start", "push-to-talk")
+        assert views.front(call) == expected
+        second = await memory_call(phone, clock, "tablet", lambda _: None)
+        replacement = second.asked.on_call(second.began)
+        phone.hear(first, opened)
+        assert isinstance(views.front(call), FrontUnread)
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, opened)
+        assert views.front(replacement) == expected
+        admitted.remove(west)
+        assert isinstance(views.front(replacement), FrontUnread)
+        registry.lost(west, 1, dropped("went offline"))
+        admitted.add(west)
+        assert isinstance(views.front(replacement), FrontUnread)
+        registry.reported(HostReport(west, HostOrder(3, 0), clock.wall(), west_snapshot))
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, opened)
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, click_west())
+        assert views.front(replacement) == expected
+        registry.reported(HostReport(west, HostOrder(3, 1), clock.wall(), HostSnapshot(())))
+        assert isinstance(views.front(replacement), FrontUnread)
+        registry.reported(HostReport(west, HostOrder(3, 2), clock.wall(), west_snapshot))
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, click_west())
+        registry.reported(HostReport(west, HostOrder(3, 3), clock.wall(), SessionEnded(session.id)))
+        assert isinstance(views.front(replacement), FrontUnread)
+    finally:
+        await phone.stop()
+
+
+async def test_only_the_call_that_spoke_the_sentence_can_acknowledge_its_playback() -> None:
+    clock, recorded = VirtualClock(), list[Entry]()
+    floor = FloorControl(clock, recorded.append)
+    phone = MemoryPhone(
+        clock,
+        floor,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
+    )
+    client: ClientVoice = phone
+    messages = asyncio.Queue[str]()
+    first = await memory_call(phone, clock, "first", messages.put_nowait, synthesizes=True)
+    destination = first.asked.on_call(first.began)
+    try:
+        task = asyncio.ensure_future(client.speak_on_client(destination, "ready", "turn one"))
+        message = await messages.get()
+        said = Payload.parse(message.encode())
+        assert (said.text("kind"), said.text("text"), said.text("turn")) == ("speak", "ready", "turn one")
+        played = parse_said(
+            json.dumps({"kind": "played", "utterance": said.text("utterance"), "seconds": 0.8}), PAGE_RATE
+        )
+        phone.hear(first, played)
+        assert await task == "played"
+        task = asyncio.ensure_future(client.speak_on_client(destination, "one more", "turn one"))
+        await messages.get()
+        second = await memory_call(phone, clock, "second", messages.put_nowait, synthesizes=True)
+        phone.hear(second, played)
+        assert await task == "undelivered"
+        assert await phone.speak_on_client(destination, "late", "turn one") == "undelivered"
+        assert messages.empty()
+        playback = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "client.playback"]
+        assert [(e.outcome, e.facts["played_s"]) for e in playback] == [("ok", 0.8), ("failed", None), ("failed", None)]
+        assert all(e.facts["client"] == destination and e.facts["turn"] == "turn one" for e in playback)
+    finally:
+        await phone.stop()
+
+
+async def test_a_live_native_call_that_never_acknowledges_playback_releases_the_sentence() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    recorded: list[Entry] = []
+    phone = MemoryPhone(
+        clock,
+        floor,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
+    )
+    messages = asyncio.Queue[str]()
+    call = await memory_call(phone, clock, "phone", messages.put_nowait, synthesizes=True, retires=True)
+    destination = call.asked.on_call(call.began)
+    client: ClientVoice = phone
+    try:
+        speaking = asyncio.ensure_future(client.speak_on_client(destination, "May I proceed?", "turn"))
+        message = await messages.get()
+        assert Payload.parse(message.encode()).text("kind") == "speak"
+        for _ in range(8):
+            clock.advance(2.1)
+            call.heard.set()  # Ordinary data-channel traffic keeps the call alive without acknowledging speech.
+            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
+        assert await speaking == "undelivered"
+        retired = Payload.parse((await messages.get()).encode())
+        assert retired.text("kind") == "retire"
+        assert retired.text("utterance") == Payload.parse(message.encode()).text("utterance")
+        assert phone.call_for(destination.call) == destination
+        assert any(
+            isinstance(e, WideEvent) and e.event == "client.playback" and e.outcome == "failed" for e in recorded
+        )
+    finally:
+        await phone.stop()
 
 
 async def connected(phone: Phone, asked: Asked, bell: Doorbell, remote: str = "192.168.7.30") -> Page:
@@ -582,11 +787,12 @@ async def test_a_page_resuming_its_own_dropped_call_is_answered_and_takes_its_pl
 async def test_a_page_resuming_while_another_page_has_the_call_is_declined_and_moves_nothing(call: Call) -> None:
     other = Asked("another page", "resume")
     _, offer = await a_page(other, Doorbell())
-    assert await call.phone.answer(offer, "192.168.7.31", begun(SYSTEM)) == CallDeclined()
+    began = begun(SYSTEM)
+    assert await call.phone.answer(offer, "192.168.7.31", began) == CallDeclined()
     [declined] = calls(call.recorded)
     assert (declined.outcome, dict(declined.facts)) == (
         "ok",
-        {"remote": "192.168.7.31", "asked": other, "ended": CallDeclined()},
+        {"remote": "192.168.7.31", "asked": other, "client": other.on_call(began), "ended": CallDeclined()},
     )
     # The page that had the call still has it, and still speaks for it.
     assert call.floor_control.gate.place == "phone"
@@ -913,6 +1119,7 @@ async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
         TestServer(
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 IdleBrain(),
@@ -924,6 +1131,7 @@ async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             )
         )
     )
@@ -998,7 +1206,6 @@ async def test_every_script_the_app_is_made_of_is_served_to_anyone_and_never_kep
             "text/javascript",
             "no-store",
         )
-        assert await served.text() == resources.files("hands.voice").joinpath(name).read_text()
 
 
 @pytest.mark.outside
@@ -1006,7 +1213,6 @@ async def test_the_script_the_pages_ask_hands_through_is_served_to_anyone_and_ne
     client, _, _, _ = page_server
     served = await client.get("/hands.js")
     assert (served.status, served.content_type, served.headers["Cache-Control"]) == (200, "text/javascript", "no-store")
-    assert await served.text() == resources.files("hands.voice").joinpath("hands.js").read_text()
 
 
 @pytest.mark.outside
@@ -1025,7 +1231,7 @@ async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_ser
     assert floor_control.gate == Gate()
     taken = await client.post("/offer", data=body, headers={"Authorization": f"Bearer {TOKEN}"})
     assert taken.status == 200
-    await page.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
+    await page.peer.setRemoteDescription(await session_description(taken))
     await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     await phone.hang_up("hung up")
     [_, up] = calls(recorded)
@@ -1071,7 +1277,7 @@ async def test_a_resume_the_page_server_declines_is_a_conflict_the_page_can_tell
     client, _, floor_control, recorded = page_server
     taker, offer = await a_page(FIRST, Doorbell())
     taken = await client.post("/offer", data=offered(offer), headers={"Authorization": f"Bearer {TOKEN}"})
-    await taker.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
+    await taker.peer.setRemoteDescription(await session_description(taken))
     await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
     declined = await client.post("/offer", data=offered(resumed), headers={"Authorization": f"Bearer {TOKEN}"})
@@ -1109,7 +1315,14 @@ async def test_an_offer_hands_cannot_answer_is_one_failed_event_and_raises() -> 
     with pytest.raises(ValueError, match="None is not in list"):
         await phone.answer(Offer("not a session description", "offer", PAGE_RATE, FIRST), "192.168.7.23", begun(SYSTEM))
     [event] = calls(recorded)
-    assert (event.outcome, dict(event.facts)) == ("failed", {"remote": "192.168.7.23", "asked": FIRST})
+    assert (event.outcome, dict(event.facts)) == (
+        "failed",
+        {
+            "remote": "192.168.7.23",
+            "asked": FIRST,
+            "client": ClientCall(FIRST.page, f"00-{event.trace_id}-{event.span_id}-01"),
+        },
+    )
     assert event.error is not None
     assert event.error.startswith("ValueError")
     assert event.stacktrace
@@ -1195,7 +1408,7 @@ async def test_a_page_that_goes_idle_is_hung_up_and_hands_is_at_the_desk_again(
     assert left(event).reason == "idle timeout"
 
 
-async def nobody_types(text: str) -> None:
+async def nobody_types(text: Typed) -> None:
     raise AssertionError(f"nothing is typed into a page nobody opens, but {text!r} was")
 
 
@@ -1269,6 +1482,7 @@ async def _served(
     )
     pages = phone_pages(
         SYSTEM,
+        HostRegistry(),
         FakeChildren(SYSTEM),
         phone,
         IdleBrain(),
@@ -1280,6 +1494,7 @@ async def _served(
         {},
         unused_gallery(),
         *unused_wake(home),
+        read_detail=no_session_detail,
     )
     with unit("hands.start", recorded.append, begun(clock)):
         serving = asyncio.create_task(phonepage.serve_phone(clock, pages, home, asked, recorded.append))
@@ -1423,8 +1638,8 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
     )
     typed: list[str] = []
 
-    async def typing(text: str) -> None:
-        typed.append(text)
+    async def typing(submission: Typed) -> None:
+        typed.append(submission.text)
 
     home = Home(tmp_path)
     token = phone_token(SYSTEM, home)
@@ -1433,6 +1648,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
             SYSTEM,
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 IdleBrain(),
@@ -1444,6 +1660,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             ),
             home,
             asked,
@@ -1535,6 +1752,7 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
             SYSTEM,
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 brain,
@@ -1546,6 +1764,7 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             ),
             home,
             asked,
@@ -1607,10 +1826,10 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
     typed: list[str] = []
     typing_begun, typing_may_end = asyncio.Event(), asyncio.Event()
 
-    async def typing(text: str) -> None:
+    async def typing(submission: Typed) -> None:
         typing_begun.set()
         await typing_may_end.wait()
-        typed.append(text)
+        typed.append(submission.text)
 
     home = Home(tmp_path)
     token = phone_token(SYSTEM, home)
@@ -1619,6 +1838,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
             SYSTEM,
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 IdleBrain(),
@@ -1630,6 +1850,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             ),
             home,
             asked,

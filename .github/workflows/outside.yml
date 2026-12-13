@@ -34,35 +34,35 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Python writes the keys itself, from the pins and with nothing installed: what an import prints on stdout cannot become part of one.
-      - name: The weights' cache keys
-        id: keys
-        run: python3 -I tests/weight_caches.py github-output >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/prepare
+      # [LAW:one-source-of-truth] the group's cache is one of tests/caches.py's CACHES, its paths the group's repositories in
+      # the hub's cache and its key read off the group's pins by import (tests/cacheoutputs.py).
+      - name: The fetches' caches
+        id: caches
+        run: uv run --locked python tests/cacheoutputs.py
       # [LAW:carrying-cost] a look, not a restore: this job has no use for weights the cache holds. Each repository of the hub's
       # cache holds its own blobs and the snapshots linking into them, so a group's directories are saved on their own.
       - id: cache
         uses: actions/cache/restore@v4
         with:
-          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
-          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          path: ${{ steps.caches.outputs[format('weights-{0}-path', matrix.group)] }}
+          key: ${{ steps.caches.outputs[format('weights-{0}-key', matrix.group)] }}
           lookup-only: true
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/prepare
       - name: make fetch-weights
         if: steps.cache.outputs.cache-hit != 'true'
         run: make fetch-weights GROUP=${{ matrix.group }}
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
-          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          path: ${{ steps.caches.outputs[format('weights-{0}-path', matrix.group)] }}
+          key: ${{ steps.caches.outputs[format('weights-{0}-key', matrix.group)] }}
       # [LAW:no-silent-failure] the job ends as the cache is: a save that found none of its paths, or that the cache refused, is
       # only a warning of actions/cache's, and a job green on it would leave each test job that restores the group to fail.
       - name: The group's cache is there
         uses: actions/cache/restore@v4
         with:
-          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
-          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          path: ${{ steps.caches.outputs[format('weights-{0}-path', matrix.group)] }}
+          key: ${{ steps.caches.outputs[format('weights-{0}-key', matrix.group)] }}
           lookup-only: true
           fail-on-cache-miss: true
 
@@ -105,61 +105,66 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/prepare
       - uses: ./.github/actions/testbed
-      # The run fetches openWakeWord's models into pytest's cache before its first test; kept across runs, a download outage
-      # cannot fail a run that never touched the wake word.
+      # [LAW:one-source-of-truth] each cache below is one of tests/caches.py's CACHES, where it is and keyed on the pins its
+      # fetch reads, read off them by import (tests/cacheoutputs.py), as the testbed's are, so a pin moved or written another
+      # way is followed with no edit here.
+      - name: The fetches' caches
+        id: caches
+        run: uv run --locked python tests/cacheoutputs.py
+      # The run fetches each of these before its first test; kept across runs, a download outage cannot fail a run that never
+      # touched what it would have fetched. [LAW:no-silent-failure] each takes its path and its key whole from the step
+      # above, so a name misspelled here is an input actions/cache refuses as missing, never a key that does not move.
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/wake-word
-          key: wake-word-${{ hashFiles('src/hands/voice/wakemodels.py') }}
-      # The runtime the phone's page runs the wake word on, 15 MB, fetched by the run from a CDN at the version and digests
-      # src/hands/voice/ortweb.py pins; kept the same way, for the same reason.
+          path: ${{ steps.caches.outputs.dtln-aec-path }}
+          key: ${{ steps.caches.outputs.dtln-aec-key }}
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/onnxruntime-web
-          key: onnxruntime-web-${{ hashFiles('src/hands/voice/ortweb.py') }}
-      # The echo canceller's two models, which an outside run fetches (tests/fetches.py) at the revision src/hands/voice/dtln.py
-      # pins and the unit layer refuses; kept the same way, for the same reason.
+          path: ${{ steps.caches.outputs.wake-word-path }}
+          key: ${{ steps.caches.outputs.wake-word-key }}
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/dtln-aec
-          key: dtln-aec-${{ hashFiles('src/hands/voice/dtln.py') }}
-      # The brain's end-to-end tests run the pinned Claude Code, fetched from npm's registry into pytest's cache against its
-      # checksum, and the mock of Anthropic's API at the release they name, installed with go; kept the same way, keyed on the
-      # pin and on the release.
-      - name: The brain's pinned Claude Code and the mock's release
-        id: e2e
-        run: |
-          # PIN's version= literal, as Python parses the module: no import, so nothing is installed for it. Any other shape
-          # prints nothing, which the check below names.
-          claude=$(python3 -I -c 'import ast, sys; print(next((k.value.value for n in ast.parse(open(sys.argv[1]).read()).body if isinstance(n, ast.Assign) and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["PIN"] and isinstance(n.value, ast.Call) for k in n.value.keywords if k.arg == "version" and isinstance(k.value, ast.Constant)), ""))' src/hands/brain/pinned.py)
-          mock=$(sed -n 's/^MOCK_RELEASE = "\(.*\)"$/\1/p' tests/fetches.py)
-          test -n "$claude" || { echo "src/hands/brain/pinned.py pins no version this step can read" >&2; exit 1; }
-          test -n "$mock" || { echo "tests/fetches.py names no MOCK_RELEASE this step can read" >&2; exit 1; }
-          echo "claude=$claude" >> "$GITHUB_OUTPUT"
-          echo "mock=$mock" >> "$GITHUB_OUTPUT"
+          path: ${{ steps.caches.outputs.onnxruntime-web-path }}
+          key: ${{ steps.caches.outputs.onnxruntime-web-key }}
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/claude-code
-          key: claude-code-${{ steps.e2e.outputs.claude }}
+          path: ${{ steps.caches.outputs.claude-code-path }}
+          key: ${{ steps.caches.outputs.claude-code-key }}
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/mock-anthropic
-          key: mock-anthropic-${{ steps.e2e.outputs.mock }}
+          path: ${{ steps.caches.outputs.mock-anthropic-path }}
+          key: ${{ steps.caches.outputs.mock-anthropic-key }}
       # [LAW:one-source-of-truth] a job restores the groups of weights its tests load, and no others: the entry's `weights`, which
       # `make` gives the run to fetch and to take its tests by, is the list each call reads. One call a group, every group of
-      # src/hands/voice/hub.py's GROUPS (tests/test_outside_jobs.py holds them to it).
+      # src/hands/voice/hub.py's GROUPS.
       - name: The streaming weights
         uses: ./.github/actions/weights
-        with: { group: streaming, weights: "${{ matrix.weights }}" }
+        with:
+          group: streaming
+          weights: ${{ matrix.weights }}
+          path: ${{ steps.caches.outputs.weights-streaming-path }}
+          key: ${{ steps.caches.outputs.weights-streaming-key }}
       - name: The smart_turn weights
         uses: ./.github/actions/weights
-        with: { group: smart_turn, weights: "${{ matrix.weights }}" }
+        with:
+          group: smart_turn
+          weights: ${{ matrix.weights }}
+          path: ${{ steps.caches.outputs.weights-smart_turn-path }}
+          key: ${{ steps.caches.outputs.weights-smart_turn-key }}
       - name: The whisper weights
         uses: ./.github/actions/weights
-        with: { group: whisper, weights: "${{ matrix.weights }}" }
+        with:
+          group: whisper
+          weights: ${{ matrix.weights }}
+          path: ${{ steps.caches.outputs.weights-whisper-path }}
+          key: ${{ steps.caches.outputs.weights-whisper-key }}
       - name: The voiceprint weights
         uses: ./.github/actions/weights
-        with: { group: voiceprint, weights: "${{ matrix.weights }}" }
+        with:
+          group: voiceprint
+          weights: ${{ matrix.weights }}
+          path: ${{ steps.caches.outputs.weights-voiceprint-path }}
+          key: ${{ steps.caches.outputs.weights-voiceprint-key }}
       # [LAW:nothing-unseen] the session's own bound in seconds, under the job's: a test that outgrew its price is stopped there and
       # named (tests/timeouts.py), and the report below still runs, where the job's limit would cancel everything and leave a
       # cancellation to read.
@@ -205,9 +210,46 @@ jobs:
       - name: make check-wake-training
         run: make check-wake-training
 
+  linux:
+    name: Installed Linux hub and session hosts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - name: Exercise process identity, child exit, spool delivery and restart
+        # These contracts have their own fixtures. The desktop testbed provisions Mac speech models.
+        run: >-
+          uv run --locked pytest --noconftest tests/test_native_call.py tests/test_native_client.py tests/test_headless_hub.py tests/test_processes_contract_kernel.py
+          tests/test_spoolreader.py tests/test_brain_eval.py::test_the_prompt_names_no_tool_the_daemon_does_not_give
+
+      - name: Build and install the native Linux wheel
+        run: |
+          uv build --wheel
+          uv pip install --no-deps --reinstall dist/*.whl
+      # The mock of Anthropic's API, as tests/mockrelease.py installs it. Python writes the output itself: whatever an import
+      # prints on stdout cannot become part of the path.
+      - name: Install the mock of Anthropic's API and the hub's OS dependencies
+        id: mock
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tmux curl jq
+          PYTHONPATH=tests .venv/bin/python -c 'import os, pathlib, mockrelease
+          mock = mockrelease.installed(pathlib.Path(os.environ["RUNNER_TEMP"], "mock"), os.environ)
+          open(os.environ["GITHUB_OUTPUT"], "a").write(f"executable={mock}\n")'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/hands-linux-test
+          key: linux-hub-${{ runner.arch }}-${{ hashFiles('src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'uv.lock') }}
+      - name: Start the packaged hub and call it as a remote client
+        env:
+          MOCK: ${{ steps.mock.outputs.executable }}
+        run: PATH="$PWD/.venv/bin:$PATH" scripts/verify-linux-hub.sh "$HOME/.cache/hands-linux-test" "$MOCK"
   # The verdict of the jobs above, on ubuntu for the same reason as test.yml's.
   outside:
-    needs: [weights, tests, fritter, wake-training]
+    needs: [weights, tests, fritter, wake-training, linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

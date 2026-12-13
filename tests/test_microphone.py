@@ -5,8 +5,9 @@ import contextlib
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, cast, override
+from typing import Any, Protocol, cast, override
 from unittest.mock import Mock
 
 import pyaudio
@@ -25,6 +26,7 @@ from pipecat.frames.frames import (
     UserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
+from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.local.audio import (
     LocalAudioInputTransport,
     LocalAudioOutputTransport,
@@ -36,12 +38,12 @@ from test_atphone import Page
 from test_clipowner import Scripted, Seen
 
 from hands.clock import SYSTEM
-from hands.core.place import Place
+from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
 from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames
+from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames, Synthesis
 from hands.voice.cues import OPENED, sound
 from hands.voice.devicechoice import (
     Auto,
@@ -60,6 +62,7 @@ from hands.voice.devicechoice import (
 )
 from hands.voice.echo import Cancelled, Echo
 from hands.voice.floorcontrol import FloorControl, Framed, GatedAudio, GateWritten
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.microphone import (
     WRITE_AHEAD_SECS,
     Attached,
@@ -74,7 +77,7 @@ from hands.voice.microphone import (
     Pull,
 )
 from hands.voice.phone import Pcm, Phone
-from hands.voice.synthesis import Ended, SpeakingIn, Syntheses, Synthesis, Taken
+from hands.voice.synthesis import Ended, Made, SpeakingIn, Syntheses, Taken
 from hands.voice.system import AudioMoved, system_text
 from hands.voice.turnstop import TurnOpened
 
@@ -179,7 +182,7 @@ class Rig:
 
     async def written(self) -> None:
         """Once the speaker's writer has done everything given to it."""
-        await cast(Attached, self.speaker.opened).writes.run(lambda: None)
+        await cast(Attached, self.speaker.opened).writes.settles(lambda: None)
 
     async def capture(self, at: float) -> None:
         self.clock.at = at
@@ -922,6 +925,130 @@ async def test_a_tone_that_fails_to_play_loses_only_the_tone(devices: Rig) -> No
     assert devices.stream.written == [LOUD]
 
 
+async def test_a_desk_reply_finishing_after_a_phone_connects_opens_follow_up_at_the_desk(devices: Rig) -> None:
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    devices.floor_control.go("phone")
+    async with devices.speaker.spoken() as events:
+        await devices.speaker.push_frame(BotStartedSpeakingFrame())
+        await devices.speaker.write_transport_frame(SpeakingIn(synthesis))
+        await devices.tts(LOUD, at=1.0)
+        await devices.speaker.push_frame(BotStoppedSpeakingFrame())
+        assert isinstance(await anext(events), HandsStartedSpeaking)
+        stopped = await anext(events)
+        assert isinstance(stopped, HandsStoppedSpeaking)
+        assert stopped.to == "desk"
+    assert devices.stream.written == [LOUD]
+
+
+async def test_disabled_desk_speaker_does_not_confirm_a_spoken_overview(devices: Rig) -> None:
+    attached = devices.speaker.opened
+    assert attached is not None
+    devices.speaker.opened = replace(attached, device=Off())
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    receipt = PlaybackReceipt()
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1.00)
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02, None)))
+    assert not receipt.played
+
+
+@pytest.mark.parametrize("chunks", [(True, True), (False, True), (True, False)])
+async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_delivered(
+    devices: Rig, chunks: tuple[bool, bool]
+) -> None:
+    call = ClientCall("phone", "first")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = PlaybackReceipt()
+    # Ordinary private speech streams on the same native client that requires drained consent readbacks.
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    devices.phone.drains_readback = native
+    results = iter(chunks)
+
+    def play_for(destination: ClientCall, audio: bytes) -> asyncio.Future[bool]:
+        assert (destination, audio) == (call, LOUD)
+        delivered: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        delivered.set_result(next(results))
+        return delivered
+
+    devices.phone.play_for = play_for
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1.00)
+    await devices.tts(LOUD, at=1.02)
+    assert not receipt.played
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None)))
+    assert receipt.played == all(chunks)
+
+
+async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devices: Rig) -> None:
+    call = ClientCall("mac", "first")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = ReadbackReceipt()
+    loop = asyncio.get_running_loop()
+    heard: asyncio.Future[bytes] = loop.create_future()
+    drained: asyncio.Future[bool] = loop.create_future()
+
+    async def playback(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert destination == call
+        assert rate == 16000
+        heard.set_result(pcm)
+        return await drained
+
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    devices.speaker._sample_rate = 16000
+    devices.phone.drains_readback = native
+    devices.phone.play_readback = playback
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1.00)
+    await devices.tts(LOUD, at=1.02)
+    class Writes(Protocol):
+        def write_transport_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+    writer: Writes = devices.speaker
+    done = asyncio.ensure_future(writer.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None))))
+    assert await heard == LOUD * 2
+    assert not receipt.played
+    drained.set_result(True)
+    await done
+    assert receipt.played
+
+
+async def test_long_native_choices_play_in_segments_before_the_list_becomes_selectable(devices: Rig) -> None:
+    call = ClientCall("mac", "choices")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = ReadbackReceipt()
+    devices.speaker._sample_rate = 16000
+    counts: list[int] = []
+
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    async def play(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert destination == call
+        assert rate == 16000
+        assert not receipt.played
+        counts.append(len(pcm))
+        return True
+
+    devices.phone.drains_readback = native
+    devices.phone.play_readback = play
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    for second in range(61):
+        await devices.tts(bytes(32000), at=second)
+        assert len(counts) == second + 1
+    await devices.tts(bytes(400), at=61)
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 61.0125, None)))
+    assert counts == [32000] * 61 + [400]
+    assert receipt.played
+
+
 async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wrote_the_start_of_and_a_cue_as_nobody_s(
     devices: Rig,
 ) -> None:
@@ -1003,13 +1130,16 @@ async def test_a_chunk_queued_behind_a_cue_is_played_after_the_cue(devices: Rig)
 async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
     monkeypatch: pytest.MonkeyPatch, devices: Rig
 ) -> None:
-    pushed: list[Frame] = []
+    pushed: list[tuple[Frame, FrameDirection]] = []
 
-    async def passed(_self: object, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
-        pushed.append(frame)
+    def passed(_self: object, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> asyncio.Future[None]:
+        pushed.append((frame, direction))
+        finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        finished.set_result(None)
+        return finished
 
     # Pipecat's sender pushes each edge of hands' speech through the transport, downstream and up.
-    monkeypatch.setattr(LocalAudioOutputTransport, "push_frame", passed)
+    monkeypatch.setattr(BaseOutputTransport, "push_frame", passed)
     assert devices.speaker.idle.is_set()
     await devices.speaker.push_frame(BotStartedSpeakingFrame())
     assert not devices.speaker.idle.is_set()
@@ -1024,7 +1154,9 @@ async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
     assert not devices.speaker.idle.is_set()
     await devices.speaker.push_frame(UserStoppedSpeakingFrame())
     assert devices.speaker.idle.is_set()
-    assert len(pushed) == 7  # each passed on
+    assert [direction for _, direction in pushed] == [
+        FrameDirection.DOWNSTREAM, FrameDirection.UPSTREAM, *([FrameDirection.DOWNSTREAM] * 5)
+    ]
 
 
 class Device:

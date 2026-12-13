@@ -26,5 +26,5 @@ def test_every_group_is_fetched_by_the_module_that_loads_it_and_no_other_is() ->
 def test_the_groups_a_run_fetches_reach_its_fetch_process_as_they_were_given(
     weights: frozenset[hub.Group] | None,
 ) -> None:
-    fetches = Fetches(Path("/n"), Path("/w"), Path("/c"), Path("/m"), Path("/d"), Path("/r"), {}, weights)
+    fetches = Fetches({"nltk-data": Path("/n")}, {}, weights)
     assert Fetches.read(fetches.written()) == fetches

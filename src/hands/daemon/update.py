@@ -324,6 +324,7 @@ def install(
                         "uv",
                         "tool",
                         "install",
+                        *(("--torch-backend", "cpu") if sys.platform == "linux" else ()),
                         "--reinstall-package",
                         TOOL,
                         "--python",

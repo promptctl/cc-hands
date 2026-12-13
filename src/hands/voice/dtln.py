@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from ai_edge_litert.interpreter import Interpreter
 
 from hands.voice import pinnedfile
 from hands.voice.pinnedfile import How, Kept, Pin
@@ -112,6 +111,8 @@ def _part(path: Path) -> tuple[Part, tuple[int, ...]]:
     """One of the model's parts as TFLite runs it, on one thread, and the shape of the state its LSTMs carry. Both take
     the signal, the reference and the state, in the model's own order of inputs: the signal, the state, the reference."""
     # The interpreter's tensors and details are untyped.
+    from ai_edge_litert.interpreter import Interpreter
+
     interpreter: Any = Interpreter(model_path=str(path), num_threads=1)
     interpreter.allocate_tensors()
     inputs, outputs = interpreter.get_input_details(), interpreter.get_output_details()

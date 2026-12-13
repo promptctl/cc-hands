@@ -3,6 +3,7 @@
 import asyncio
 import os
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import override
@@ -11,12 +12,14 @@ import pytest
 from conftest import patiently, running
 from fakechildren import FakeChildren
 from fakeprocesses import Running, processes
+from recordinglines import Recorder
 from loguru import logger
 from pipecat.frames.frames import ErrorFrame, Frame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.utils.errors import ErrorCategory
 
 from hands.clock import SYSTEM
+from hands.core.place import ClientCall
 from hands.core.runningon import LaunchedOn, RunningOn
 from hands.core.spoken import spoken
 from hands.core.stopfailure import LoginExpired
@@ -32,7 +35,7 @@ from hands.voice.clips import Clip, Sound
 from hands.voice.devicechoice import Instead, Missing, Off
 from hands.voice.floorcontrol import Gate, GateWritten, Move
 from hands.voice.microphone import Devices
-from hands.voice.player import LineFrame, Lines, Player
+from hands.voice.player import LineFrame
 from hands.voice.system import (
     THROTTLE_SECONDS,
     AudioMoved,
@@ -58,7 +61,7 @@ from hands.voice.system import (
     system_text,
     told,
 )
-from hands.voice.turnstop import TurnResolved, Words
+from hands.voice.turnstop import TurnFailed, TurnResolved, Words
 
 BUILT_IN = Devices(input="MacBook Pro Microphone", output="MacBook Pro Speakers")
 DEAF = Devices(input=None, output="Mac mini Speakers")
@@ -289,19 +292,24 @@ def test_an_error_is_told_by_the_processor_that_raised_it() -> None:
     )
 
 
-class Recorder(Lines):
-    """The TTS service and the lines ahead of it at once: what is queued on it, and whether it is usable."""
+async def test_a_turn_failure_is_only_announced_to_its_originating_call() -> None:
+    services, speaker = Services(), Recorder()
+    posted: list[str] = []
 
-    def __init__(self) -> None:
-        super().__init__(Player(lambda _: None))
-        self.frames: list[Frame] = []
+    async def notify(text: str) -> bool:
+        posted.append(text)
+        return True
 
-    @override
-    async def queue_frame(
-        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: object = None
-    ) -> None:
-        await asyncio.sleep(0)  # a real processor's queue is awaited, and the channel must hold across it
-        self.frames.append(frame)
+    post: Callable[[str], Awaitable[bool]] = notify
+    channel = SystemChannel(speaker, speaker, post, lambda _: None, VirtualClock())
+    calls = [ClientCall("A", "one"), ClientCall("B", "two")]
+    for call in calls:
+        problem = TurnFailed(error="failed to transcribe", processor=services.stt, reply_to=call)
+        await channel.sound(alarm(problem, stt=services.stt, llm=services.llm, tts=services.tts))
+    assert [f.reply_to for f in speaker.frames if isinstance(f, LineFrame)] == calls
+    await speaker.set_usable(False)
+    await channel.sound(Say(ModelUnreachable(), calls[0], "turn"))
+    assert posted == []
 
 
 async def test_a_fact_goes_to_speech_while_it_works_and_to_the_screen_when_it_does_not() -> None:

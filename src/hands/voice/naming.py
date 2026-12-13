@@ -6,15 +6,17 @@ nothing of the project.
 """
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 from hands.clock import Clock
 from hands.core.session import Membership
 from hands.sessions.audit import Record
 from hands.sessions.names import Finished, Names
 from hands.sessions.payload import Rejected
-from hands.sessions.transcript import held_name, session_name
+from hands.sessions.transcript import Held, NameRead, held_name
 from hands.sessions.wide import annotate, begun, fail, unit
 from hands.voice.summary import Summariser, SummaryFailed
 
@@ -77,11 +79,35 @@ async def keep_naming(
         await judge(clock, await names.next_finished(), names, live(), name, record)
 
 
+@dataclass(frozen=True)
+class NameContext:
+    before: str | None
+    beside: tuple[str, ...]
+    closing: str
+
+    def prompt(self) -> str:
+        return asked(self.before, self.beside, self.closing)
+
+
+type AskName = Callable[[NameContext], Awaitable[str]]
+
+
+class Stages(Protocol):
+    def stage(self, turn: Finished, name: str, against: Held) -> Awaitable[bool]: ...
+
+
 async def judge(
     clock: Clock, turn: Finished, names: Names, live: Sequence[Membership], name: Summariser, record: Record
 ) -> None:
-    """Ask whether the session's name still fits the turn it finished, and hold a new one for its next prompt, as one
-    unit of work."""
+    await judge_name(clock, turn, names, live, lambda context: name(context.prompt()), record)
+
+
+async def judge_name(
+    clock: Clock, turn: Finished, names: Names, live: Sequence[Membership], ask_name: AskName, record: Record,
+    *, require_file: bool = False,
+) -> None:
+    """The owning host holds the title baseline. Only the naming context is given to the judge."""
+    require_file = require_file or turn.incarnation is not None
     session = turn.membership.id
     others = [other for other in live if other.cwd == turn.membership.cwd and other.id != session]
     # [LAW:nothing-unseen] `judged` says what came of it: `renamed` decided a new name, given at the session's next
@@ -89,9 +115,16 @@ async def judge(
     # from the model; `refused` had an answer that is not a name, which `reply` holds. The last three fail the unit.
     with unit("name.judged", record, begun(clock)):
         annotate(session=session)
+        if turn.incarnation is not None and turn.at_stop is None:
+            annotate(judged=Judged.UNREAD)
+            fail("the Stop hook could not observe the original transcript")
+            return
         try:
-            own, held = await asyncio.to_thread(
-                lambda: (held_name(turn.membership.transcript), [session_name(each.transcript) for each in others])
+            own, peers = await asyncio.to_thread(
+                lambda: (
+                    held_name(turn.membership.transcript, require_file=require_file, end=turn.at_stop),
+                    [held_name(each.transcript) for each in others],
+                )
             )
         except Rejected as error:
             # [LAW:no-silent-failure] names hands cannot read cannot be judged against; the session keeps its own.
@@ -101,13 +134,13 @@ async def judge(
         # [LAW:one-source-of-truth] a name decided and not yet given is the session's name from its next prompt on, so
         # it is the one judged, and the one the others' are.
         before, *beside = [
-            names.current(each.id, given)
-            for each, given in zip((turn.membership, *others), (own.name, *held), strict=True)
+            names.listed(member.id, NameRead(held.name, file_id=held.file_id))
+            for member, held in zip((turn.membership, *others), (own, *peers), strict=True)
         ]
         # `pending` beside `before` says which won: a decision `before` is not the name of was overruled by a /rename.
         annotate(before=before, pending=names.pending(session))
         try:
-            reply = await name(asked(before, [each for each in beside if each is not None], turn.closing))
+            reply = await ask_name(NameContext(before, tuple(each for each in beside if each is not None), turn.closing))
         except SummaryFailed as error:
             annotate(judged=Judged.FAILED)
             fail(f"the model gave no name: {type(error).__name__}: {error}")
@@ -123,8 +156,17 @@ async def judge(
         if decided == before:
             annotate(judged=Judged.KEPT)
             return
-        names.rename(session, decided, own)
-        annotate(judged=Judged.RENAMED)
+        owner: Stages = names
+        try:
+            staged = await owner.stage(turn, decided, own)
+        except OSError as error:
+            annotate(judged=Judged.FAILED)
+            fail(f"the host could not stage the title: {error}")
+            return
+        if staged:
+            annotate(judged=Judged.RENAMED)
+        else:
+            annotate(judged=Judged.KEPT, reason="the session or its title changed during naming")
 
 
 def asked(before: str | None, beside: Sequence[str], closing: str) -> str:

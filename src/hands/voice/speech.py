@@ -1,6 +1,5 @@
 """What sessions say to the user unasked: announcements spoken as written, moments the brain explains."""
 
-import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -9,6 +8,7 @@ from pathlib import PurePath
 from pipecat.frames.frames import DataFrame, Frame, UninterruptibleFrame
 
 from hands.core.attention import Amount, Attention, Overlay, Route, progress_route
+from hands.core.dialog import asks
 from hands.core.effects import (
     Allow,
     Answers,
@@ -30,7 +30,7 @@ from hands.core.pending import Finished, Mentioned, News, Pending, Unread, Worki
 from hands.core.permissions import Answered, NotWaiting, Outcome, Unfit
 from hands.core.playback import hands_says
 from hands.core.progress import lowered, said
-from hands.core.session import AskedQuestion, Blocker, Permission, Plan, PromptId, Question, SessionId
+from hands.core.session import Blocker, Permission, Plan, PromptId, Question, SessionId
 from hands.core.summaries import bounded
 from hands.core.turn import AgentTask
 from hands.sessions.registry import Sessions
@@ -42,8 +42,6 @@ from hands.voice.utterance import Utterance, Utterances
 # overview writes far less than this.
 REPLY_SHOWN = 1500
 
-# A tool input is shown to the model whole up to this many characters; a longer one is cut and says so.
-_INPUT_SHOWN = 800
 # A refused command is named by this many of its opening words.
 _OPENING_WORDS = 6
 
@@ -288,22 +286,7 @@ def _turns(news: Sequence[News]) -> str:
 
 
 def narration(moment: Asking, names: Names) -> str:
-    return f"[hands] The Claude Code session {names(moment.session)} {_asks(moment.on)} Request id: {moment.request}. {_ask_user(moment.on)}"
-
-
-def _asks(on: Blocker) -> str:
-    match on:
-        case Permission(tool=tool, input=input):
-            shown = bounded(json.dumps(dict(input), ensure_ascii=False), _INPUT_SHOWN)
-            return f"is waiting for permission to use {tool} with this input: {shown}."
-        case Question(asked=asked):
-            # Shown whole, however long: a question cut short cannot be answered.
-            return "is asking the user:\n" + "\n".join(
-                f"{number}. {_question(question)}" for number, question in enumerate(asked, 1)
-            )
-        case Plan(text=text):
-            # Shown whole, however long: the model can only summarise what it was given.
-            return f"has a plan for the user to approve:\n{text}\n"
+    return f"[hands] The Claude Code session {names(moment.session)} {asks(moment.on)} Request id: {moment.request}. {_ask_user(moment.on)}"
 
 
 def brain_asks(on: Permission) -> str:
@@ -336,19 +319,6 @@ def _use(on: Permission, saying: Callable[[str], str]) -> str:
             return f"{on.tool} on {PurePath(path).name}"
         case _:
             return on.tool
-
-
-def _question(question: AskedQuestion) -> str:
-    several = " More than one may be chosen." if question.several else ""
-    options = "; ".join(
-        option.label if option.description is None else f"{option.label} ({option.description})"
-        for option in question.options
-    )
-    return (
-        f"{question.question} Options: {options}.{several}"
-        if options
-        else f"{question.question} Answered in the user's own words."
-    )
 
 
 def _ask_user(on: Blocker) -> str:

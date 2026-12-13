@@ -11,7 +11,9 @@ def of(release: bytes) -> pinned.Pin:
     """The pin whose every build is `release`, at a version of its own named by its digest, as a release's version names
     its bytes: no two fake releases, nor a fake and PIN, share a place in a brain."""
     checksum = hashlib.sha256(release).hexdigest()
-    return pinned.Pin(version=f"0.0.0-{checksum[:12]}", arm64=checksum, x64=checksum)
+    return pinned.Pin(
+        version=f"0.0.0-{checksum[:12]}", arm64=checksum, x64=checksum, linux_arm64=checksum, linux_x64=checksum
+    )
 
 
 _RAN = ".ran"

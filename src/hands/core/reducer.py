@@ -130,6 +130,10 @@ def reduce(registry: Registry, event: Event) -> tuple[Registry, list[Effect]]:
         case Joined(membership=membership, source=source):
             previous = registry.sessions.get(membership.id)
             started = _started(membership, source, previous)
+            if previous is not None and not (
+                source == "compact" and isinstance(previous, Session) and previous.membership.pid == membership.pid
+            ):
+                started = replace(started, generation=previous.generation + 1)
             joined, effects = _join(registry, started)
             # A Stop held in the process before is let go: its transcript is read again from here, as history.
             held = previous.stops if isinstance(previous, Session) else ()
@@ -223,7 +227,7 @@ def _end(registry: Registry, was: Session, membership: Membership, said: list[Ef
     """The session is over, however that was heard: the hook it was held on is let go, and a turn ended and not told yet
     is told before the session is said to be gone, since it happened first."""
     _, telling = _told(membership.id, was.turn)
-    return registry.put(Gone(membership)), [
+    return registry.put(Gone(membership, was.generation)), [
         *_dialogs(membership.id, was.dialogs, ()),
         *telling,
         *_unsettled(membership.id, was.stops, was.turn.waiting),

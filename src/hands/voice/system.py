@@ -16,6 +16,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.utils.errors import ErrorCategory
 
 from hands.clock import Clock
+from hands.core.place import ClientCall, ReplyTo
 from hands.core.playback import hands_says
 from hands.core.runningon import FoundOn, LaunchedOn, NoReport, RunningOn
 from hands.core.spoken import counted
@@ -31,12 +32,15 @@ from hands.sessions.model_facts import (
     ModelUnanswered,
     ModelUnreachable,
 )
+from hands.sessions.wide import begun, ended
 from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
 from hands.voice.floorcontrol import Move
-from hands.voice.microphone import Devices
-from hands.voice.pipeline import Voice
+from hands.voice.devicechoice import Devices
+from hands.voice.pipeline import BuiltVoice, Voice
+from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.player import Lines, line_frame
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
+from hands.voice.turnstop import TurnFailed
 
 
 @dataclass(frozen=True)
@@ -46,7 +50,7 @@ class Started:
 
     after_crash: bool
     running_on: FoundOn
-    devices: Devices
+    devices: Devices | None
 
 
 @dataclass(frozen=True)
@@ -84,8 +88,11 @@ SystemFact = ModelFact | Started | TranscriptionFailed | NoMicrophone | Micropho
 
 def system_text(fact: SystemFact) -> str:
     match fact:
-        case Started(after_crash=after_crash, running_on=running_on, devices=Devices(input=heard, output=played)):
-            return f"{_up(after_crash, running_on)}{_started_hearing(heard)}{_started_playing(played)}."
+        case Started(after_crash=after_crash, running_on=running_on, devices=devices):
+            up = _up(after_crash, running_on)
+            if devices is None:
+                return f"{up}, ready for remote clients."
+            return f"{up}{_started_hearing(devices.input)}{_started_playing(devices.output)}."
         case ModelUnreachable():
             return "The language model is unreachable."
         case ModelFailed(category=category):
@@ -231,6 +238,8 @@ def _fault(fact: SystemFact) -> str:
 @dataclass(frozen=True)
 class Say:
     fact: SystemFact
+    reply_to: ReplyTo | None = None
+    turn_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -264,6 +273,7 @@ Alarm = Say | Post | Unrouted
 
 def alarm(error: ErrorFrame, *, stt: FrameProcessor, llm: FrameProcessor, tts: FrameProcessor) -> Alarm:
     """What the user is told about a pipeline error, decided by the processor that raised it."""
+    reply_to, turn = (error.reply_to, error.turn_id) if isinstance(error, TurnFailed) else (None, None)
     match error.processor:
         case None:
             # Pipecat leaves it unset when nothing named the processor; it must not pass for a stage that is absent.
@@ -271,9 +281,9 @@ def alarm(error: ErrorFrame, *, stt: FrameProcessor, llm: FrameProcessor, tts: F
         case processor if processor is tts:
             return Post(error.error)
         case processor if processor is llm:
-            return Say(model_fact(error))
+            return Say(model_fact(error), reply_to, turn)
         case processor if processor is stt:
-            return Say(TranscriptionFailed())
+            return Say(TranscriptionFailed(), reply_to, turn)
         case processor:
             return Unrouted(str(processor), error.error)
 
@@ -325,7 +335,7 @@ class SystemChannel:
         self,
         tts: FrameProcessor,
         lines: Lines,
-        notify: Notify,
+        notify: Notify | None,
         record: Record,
         clock: Clock,
         throttle: float = THROTTLE_SECONDS,
@@ -338,22 +348,40 @@ class SystemChannel:
         self._clock = clock
         self._throttle = throttle
         # When each sentence last reached the user, so the rest of its burst is not said again.
-        self._said: dict[str, float] = {}
+        self._said: dict[tuple[str, ReplyTo | None], float] = {}
 
-    async def say(self, fact: SystemFact) -> None:
+    async def say(self, fact: SystemFact, reply_to: ReplyTo | None = None, turn_id: str | None = None) -> None:
         text = system_text(fact)
-        if not self._claim(_fault(fact)):
+        if not self._claim(_fault(fact), reply_to):
             # Said and audited once already inside this window; the terminal is not where it is read again.
+            return
+        if self._notify is None and reply_to in (None, "desk"):
+            if isinstance(fact, Started):
+                logger.info(text)
+            else:
+                logger.error(text)
             return
         if self._tts.is_usable:
             # [LAW:effects-at-boundaries] queued just ahead of the TTS, past the model, because this channel reports the model's own failures;
             # kept out of the replies the audit log records too, where it would read as a reply the model gave.
-            await self._lines.queue_frame(line_frame(hands_says(text), append_to_context=False))
+            line = line_frame(hands_says(text), append_to_context=False, reply_to=reply_to)
+            line.turn_id = turn_id
+            await self._lines.queue_frame(line)
             self._record(Announced(text, "speech"))
-        elif await self._notify(f"hands cannot speak, so: {text}"):
+        elif isinstance(reply_to, ClientCall):
+            ended(
+                "client.reply",
+                self._record,
+                begun(self._clock),
+                None,
+                "speech is unavailable",
+                client=reply_to,
+                turn=turn_id,
+            )
+        elif self._notify is not None and await self._notify(f"hands cannot speak, so: {text}"):
             self._record(Announced(text, "screen"))
 
-    def _claim(self, fault: str) -> bool:
+    def _claim(self, fault: str, reply_to: ReplyTo | None = None) -> bool:
         """True when this fault may be said now, taking its window as it answers.
 
         The fault is what recurs, and it comes from a closed set by construction — a fact's `_fault`, or `Post.fault`
@@ -370,20 +398,21 @@ class SystemChannel:
         now = self._clock.now()
         # A fault older than its window can no longer keep anything quiet, so the map holds only those inside one.
         self._said = {said: at for said, at in self._said.items() if now - at < self._throttle}
-        if fault in self._said:
+        key = fault, reply_to
+        if key in self._said:
             return False
-        self._said[fault] = now
+        self._said[key] = now
         return True
 
     async def sound(self, alarm: Alarm) -> None:
         match alarm:
-            case Say(fact=fact):
-                await self.say(fact)
+            case Say(fact=fact, reply_to=reply_to, turn_id=turn_id):
+                await self.say(fact, reply_to, turn_id)
             case Post() as post:
                 logger.error(post.text)
                 # [LAW:single-enforcer] the same window `say` takes: a TTS that fails fails once per frame it
                 # was handed, and hundreds of notifications fill the screen exactly as hundreds filled the ear.
-                if self._claim(post.fault) and await self._notify(post.text):
+                if self._notify is not None and self._claim(post.fault) and await self._notify(post.text):
                     self._record(Announced(post.text, "screen"))
             case Unrouted(source=source, error=error):
                 # [LAW:no-silent-failure] no sentence fits, so the log carries it.
@@ -407,13 +436,14 @@ def told(move: Move, devices: Devices) -> tuple[NoMicrophone | MicrophoneOff | T
             return ()
 
 
-def listen(voice: Voice, channel: SystemChannel, after_crash: bool, running_on: FoundOn) -> None:
+def listen(voice: Voice | BuiltVoice[RemoteAudio], channel: SystemChannel, after_crash: bool, running_on: FoundOn) -> None:
     """Connect the pipeline's own reports to the channel: its start, on the model the brain runs on, and its errors."""
 
     @voice.worker.event_handler("on_pipeline_started")
     async def announce(_worker: PipelineWorker, _frame: Frame) -> None:
         # The devices are read once the pipeline has opened its streams on them.
-        await channel.say(Started(after_crash, running_on, voice.audio.devices))
+        devices = None if isinstance(voice.audio, RemoteAudio) else voice.audio.devices
+        await channel.say(Started(after_crash, running_on, devices))
 
     @voice.worker.event_handler("on_pipeline_error")
     async def failed(_worker: PipelineWorker, error: ErrorFrame) -> None:

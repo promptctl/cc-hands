@@ -5,9 +5,9 @@ in that sense, and a Whisper load that grows the footprint by 2.4 GB grows the r
 """
 
 import ctypes
+import sys
 from collections.abc import Callable
 
-from hands.darwin import own_rusage
 from hands.sessions.wide import Fact
 
 # `proc_pid_rusage`'s flavor for `rusage_info_v0`, as <sys/resource.h> numbers it.
@@ -35,6 +35,16 @@ class _RusageInfoV0(ctypes.Structure):
 
 def footprint() -> int:
     """The process's physical footprint, in bytes. [LAW:no-silent-failure] a call the kernel refuses raises with its errno."""
+    if sys.platform == "linux":
+        from pathlib import Path
+
+        # Linux attributes a proportional share of shared mappings to each process.
+        for line in Path("/proc/self/smaps_rollup").read_text().splitlines():
+            if line.startswith("Pss:"):
+                return int(line.split()[1]) * 1024
+        raise OSError("procfs did not report proportional set size")
+    from hands.darwin import own_rusage
+
     info = _RusageInfoV0()
     own_rusage(_RUSAGE_INFO_V0, info)
     return info.ri_phys_footprint

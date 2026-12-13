@@ -3,7 +3,15 @@ name: start
 description: How to start a new Claude Code session for the user. Load it whenever the user asks for a new session - in a project, on another model, or to try something out.
 ---
 
-# Starting a session
+# Starting on a named host
+
+When the user names a machine, call `propose_host_start` with that host, the project as given, and any model they named.
+The host resolves its own directories. If it needs a full path, ask for that path on the named machine. Hands reads
+back the resolved project, host and model. Wait for that caller to say “start it”. Use `session_action_receipt`
+when they ask what happened. A missing receipt means a window may already be open. Report that uncertainty.
+A joined receipt includes the host and session ID. Use them together for any separately requested follow-up.
+
+# Starting on the local machine
 
 `start_session` starts `claude` in a folder, in a new tmux window, as the user would start it at a terminal, and returns
 once the session has joined hands.

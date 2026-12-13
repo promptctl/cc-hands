@@ -5,23 +5,19 @@ next ticket's page will send."""
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import cast
 
 import pytest
-from conftest import Running, events, running
-from test_clipowner import Heeding, Scripted
-from test_phone import LOUD, Call, calling, silence_message
+from conftest import events
+from phonehearing import hearing
+from test_clipowner import Scripted
+from test_phone import LOUD, Call, calling
 
 from hands.clock import SYSTEM
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
-from hands.voice.clipowner import ClipOwner
+from hands.voice.callprotocol import silence_message
 from hands.voice.clips import Clip, Sound
-from hands.voice.floorcontrol import GatedAudio, GateWritten
-from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipOpened
 from hands.voice.phone import (
     DetectorAnswered,
@@ -119,35 +115,6 @@ def test_a_mode_a_detector_or_a_screen_hands_cannot_read_is_not_read(said: str) 
         parse_said(said, 48000)
 
 
-@dataclass
-class Heard:
-    """The pipeline's input from the call, fed to a clip owner whose observer tells the page, with a listener that keeps what
-    each clip opened with."""
-
-    given: list[GateWritten | GatedAudio]
-    heeding: Heeding
-    run: Running
-
-
-@asynccontextmanager
-async def hearing(call: Call) -> AsyncGenerator[Heard]:
-    heeding = Heeding("kept")
-    owner = ClipOwner(SYSTEM, Scripted([None, None, None]), (heeding,), call.recorded.append)
-    given: list[GateWritten | GatedAudio] = []
-    async with running([owner], [LatencyObserver(SYSTEM, owner, call.phone.tell)]) as run:
-
-        async def feed() -> None:
-            while True:
-                given.append(await call.received.get())
-                await run.worker.queue_frame(given[-1])
-
-        feeding = asyncio.create_task(feed())
-        try:
-            yield Heard(given, heeding, run)
-        finally:
-            feeding.cancel()
-
-
 def told(call: Call) -> list[dict[str, object]]:
     return [json.loads(cast(str, each)) for each in call.page.told]
 
@@ -158,7 +125,7 @@ def wakes(call: Call) -> list[WideEvent]:
 
 @pytest.mark.outside
 async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with_the_pre_roll_sent_before_it() -> None:
-    async with calling() as call, hearing(call) as heard:
+    async with calling() as call, hearing(call, SYSTEM, Scripted([None])) as heard:
         for said in [mode_message("wake word"), SILENCE, *PRE_ROLL, SILENCE]:
             call.page.send(said)
         await call.until(lambda: call.floor_control.gate.state == "listening")
@@ -173,10 +140,14 @@ async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with
         )
         # The tones follow the moves the gate made, as the button's do: the press arms, and the turn starts.
         assert [call.phone.moves.get_nowait() for _ in range(3)] == ["listen", "arm", "start"]
-        # The clip was opened with what the phone sent while it listened: the pre-roll, before the wake.
+        # The call's own event names the client it was, as it ends.
+        await call.phone.hang_up("hung up")
+        [up] = events(call.recorded, "phone.call")
+        # The clip was opened with what the phone sent while it listened, the pre-roll before the wake, and carries the call
+        # that woke it, which its reply goes back to.
         match heard.heeding.given[0]:
             case ("opened", (Clip() as clip, Sound() as before)):
-                assert clip == Clip(1, PHONE_WAKE)
+                assert (clip.number, clip.opener, clip.call) == (1, PHONE_WAKE, up.facts["client"])
                 assert any(before.cancelled)
             case other:
                 pytest.fail(f"the listener was not first told of an opened clip: {other}")
@@ -299,7 +270,10 @@ async def test_the_desks_listening_mode_and_the_phones_do_not_move_each_other() 
 
 @pytest.mark.outside
 async def test_the_listening_mode_going_off_during_a_wakes_turn_sends_it_and_the_page_is_told_released() -> None:
-    async with calling() as call, hearing(call):
+    # [LAW:no-ambient-temporal-coupling] the clip is held in transcription until its release has been read, so what it came
+    # to is told after it and never arrives with it.
+    transcribing = asyncio.Event()
+    async with calling() as call, hearing(call, SYSTEM, Scripted([transcribing])):
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD, LOUD]:
             call.page.send(said)
@@ -307,45 +281,63 @@ async def test_the_listening_mode_going_off_during_a_wakes_turn_sends_it_and_the
         call.page.send(mode_message("off"))
         call.page.send(SILENCE)
         await call.until(lambda: len(call.page.told) == 2)
-        assert told(call) == [
-            {"kind": "opened", "press": 1, "clip": 1},
-            {"kind": "milestone", "milestone": "released", "clip": 1},
-        ]
+        sent = [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        assert told(call) == sent
         assert (call.floor_control.gate.state, call.floor_control.gate.ended) == ("up", ("sent",))
+        transcribing.set()
+        await call.until(lambda: len(call.page.told) == 3)
+        assert told(call) == [*sent, {"kind": "milestone", "milestone": "no words", "clip": 1}]
 
 
 @pytest.mark.outside
 async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each_answered_and_ended_under_its_own_number() -> (
     None
 ):
-    async with calling() as call, hearing(call):
+    # [LAW:no-ambient-temporal-coupling] the wake's clip is held in transcription until the button's is released, as a
+    # real transcription outlasts the press's next frame: the caller's two clips are open together, so the page is told
+    # they had no words once, under the button's number, the last released. test_latency.py holds the other orders.
+    transcribing = asyncio.Event()
+    async with calling() as call, hearing(call, SYSTEM, Scripted([transcribing, None])):
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD, "press", LOUD, "release", SILENCE]:
             call.page.send(said)
         await call.until(lambda: len(call.page.told) == 4)
-        assert told(call) == [
+        sent = [
             {"kind": "opened", "press": 1, "clip": 1},
             {"kind": "milestone", "milestone": "released", "clip": 1},
             {"kind": "opened", "press": 2, "clip": 2},
             {"kind": "milestone", "milestone": "released", "clip": 2},
         ]
+        assert told(call) == sent
         assert call.floor_control.gate.ended == ("sent", "sent")
+        transcribing.set()
+        await call.until(lambda: len(call.page.told) == 5)
+        assert told(call) == [*sent, {"kind": "milestone", "milestone": "no words", "clip": 2}]
 
 
 @pytest.mark.outside
 async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_the_page_is_told_released() -> None:
-    async with calling() as call, hearing(call):
+    # [LAW:no-ambient-temporal-coupling] the clip is held in transcription until its release has been read, as in the
+    # listening-mode test above.
+    transcribing = asyncio.Event()
+    async with calling() as call, hearing(call, SYSTEM, Scripted([transcribing])):
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD, LOUD]:
             call.page.send(said)
         # The turn is open at the clip owner, which tells the page, before the hand takes it: a hand that takes it any sooner
         # takes a turn the owner has heard none of.
         await call.until(lambda: len(call.page.told) == 1)
+        opened = [{"kind": "opened", "press": 1, "clip": 1}]
+        assert told(call) == opened
         # The hand's move alone sends the wake's turn: no desk frame arrives after it.
         call.floor_control.move("start", "push-to-talk")
         await call.until(lambda: len(call.page.told) == 2)
-        assert told(call)[1] == {"kind": "milestone", "milestone": "released", "clip": 1}
+        sent = [*opened, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        assert told(call) == sent
         assert call.floor_control.gate.place == "desk"
+        transcribing.set()
+        await call.until(lambda: len(call.page.told) == 3)
+        assert told(call) == [*sent, {"kind": "milestone", "milestone": "no words", "clip": 1}]
 
 
 @pytest.mark.outside

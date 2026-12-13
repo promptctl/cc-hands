@@ -1,9 +1,12 @@
 """The kernel's word, through a kqueue, on a process's exit, a signal's coming and a file's writes, heard hands' one
 way."""
 
+from __future__ import annotations
+
 import asyncio
 import os
 import select
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -39,7 +42,7 @@ def exited_unreaped(watch: select.kqueue, pid: int) -> None:
             pass
 
 
-def heard(watch: select.kqueue, holds: Callable[[], bool], let_go: Callable[[], None]) -> "asyncio.Future[None]":
+def heard(watch: select.kqueue, holds: Callable[[], bool], let_go: Callable[[], None]) -> asyncio.Future[None]:
     """[LAW:single-enforcer] The word `watch`, armed, waits for: done once an event read off it finds `holds` true, read
     on the running loop as the kqueue turns readable, so no thread waits on it. Once done or cancelled, `watch` is closed
     and `let_go` run."""
@@ -79,9 +82,13 @@ def directory_watched(watch: select.kqueue, directory: int) -> None:
     )
 
 
-def written_to(path: Path) -> "asyncio.Future[None]":
+def written_to(path: Path) -> asyncio.Future[None]:
     """Done once anything is in `path`, a file that is there: written before this call, or after, as the kernel says
     (NOTE_WRITE, NOTE_EXTEND). Raises OSError for a file that cannot be opened or watched."""
+    if sys.platform == "linux":
+        from hands import inotify
+
+        return inotify.written_to(path)
     with ExitStack() as made:
         opened = os.open(path, os.O_RDONLY)
         _ = made.callback(os.close, opened)
