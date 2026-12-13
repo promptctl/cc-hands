@@ -17,7 +17,7 @@ from typing import Literal
 
 import numpy as np
 import pytest
-from pipecat.audio.turn.smart_turn import base_smart_turn
+from conftest import clock_smart_turn
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 
 from hands.sessions.wide import WideEvent
@@ -160,9 +160,8 @@ async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_o
 async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for_it(
     ports: Ports, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    events, clock = list[WideEvent](), VirtualClock()
-    # Pipecat's analyzer keeps the speech it judges, and times its verdict, by the `time` module's clocks.
-    monkeypatch.setattr(base_smart_turn, "time", SimpleNamespace(monotonic=clock.now, perf_counter=clock.now))
+    events = list[WideEvent]()
+    clock_smart_turn(monkeypatch)
     async with turn_detector("desk.loaded", events) as desk, turn_detector("phone.loaded", events) as phone:
         warmed, handed = len(ports.seen), given(monkeypatch)
         # Pipecat asks each analyzer's verdict on the executor the analyzer gives it.

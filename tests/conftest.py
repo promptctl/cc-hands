@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from importlib.metadata import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast, override
 
 import clockwatch
@@ -39,9 +40,9 @@ from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 from loguru import logger
 from packaging.specifiers import SpecifierSet
+from pipecat.audio.turn.smart_turn import base_smart_turn
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import ErrorFrame, Frame
-from pipecat.metrics.metrics import TurnMetricsData
 from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
@@ -68,7 +69,7 @@ from hands.voice import dtln, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
-from hands.voice.turnlife import TurnDetector
+from hands.voice.turnlife import TurnDetector, TurnMetrics, Verdict
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
 pytest_plugins = ["pagefixtures"]
@@ -1413,6 +1414,13 @@ async def unedited() -> SettingsEdited:
     raise AssertionError("an event nothing sets was set")
 
 
+def clock_smart_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pipecat's Smart Turn analyzer keeps the speech it judges, and times its verdict, by a clock of the test's, in place of
+    the `time` module's clocks."""
+    clock = VirtualClock()
+    monkeypatch.setattr(base_smart_turn, "time", SimpleNamespace(monotonic=clock.now, perf_counter=clock.now))
+
+
 def hearing_with(
     turn_detector: TurnDetector, woken: WakeWordDetector
 ) -> Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector]]]:
@@ -1436,6 +1444,8 @@ class ScriptedEars:
         self.thinking: asyncio.Event | None = None
         # Set once Smart Turn has been asked, so a test waits on that and not on time passing.
         self.judging = asyncio.Event()
+        # Each verdict given, in turn.
+        self.given = list[Verdict]()
 
     async def detect(self, audio: bytes) -> VADState:
         return {b"q": VADState.QUIET, b"s": VADState.STARTING, b"S": VADState.SPEAKING, b"x": VADState.QUIET}[audio]
@@ -1444,14 +1454,22 @@ class ScriptedEars:
         # b"x" is quiet run past Smart Turn's stop_secs.
         return audio == b"x"
 
-    async def judge(self) -> tuple[bool, TurnMetricsData | None]:
+    async def judge(self) -> Verdict:
         self.judging.set()
         if self.thinking is not None:
             await self.thinking.wait()
         complete = self._verdicts.pop(0)
-        return complete, TurnMetricsData(
-            processor="test", is_complete=complete, probability=0.9 if complete else 0.1, e2e_processing_time_ms=40.0
+        # Each verdict's silences are its own, so what is said of a verdict is that verdict's alone.
+        nth = len(self.given) + 1
+        self.given.append(
+            Verdict(
+                complete=complete,
+                metrics=TurnMetrics(probability=0.9 if complete else 0.1, inference_ms=40.0),
+                trailing_silence_secs=0.1 * nth,
+                judged_silence_secs=0.01 * nth,
+            )
         )
+        return self.given[-1]
 
     def clear(self) -> None:
         self.cleared += 1
