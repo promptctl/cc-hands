@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import os
+import platform
 import signal
 import subprocess
 import sys
@@ -25,20 +26,16 @@ import pytest
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
 from mlx_audio.utils import get_model_path
-from mockrelease import MOCK_MODULE, MOCK_RELEASE
+from mockrelease import MOCK
 from npm_registry import REGISTRY
 from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
 from hands.brain import pinned
 from hands.clock import SYSTEM
-from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints
+from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints, wakemodels
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
-
-# The canonical mock of Anthropic's API the brain's end-to-end tests run against, at the release they were written
-# against. Moving it is one commit, and CI's cache of it is keyed on it.
-
 
 @dataclass(frozen=True)
 class Weights:
@@ -65,10 +62,39 @@ WEIGHTS = (
 )
 
 
+# What CI keys each of its caches of the run's fetches on (outside.yml), read off the pins by import: a pin that moves, or is
+# written another way, takes its key with it, and one that cannot be imported fails `make check`, which imports this module,
+# on the change that broke it. Each key is a digest of what the cache holds, so a change to it is a new key.
+
+
+def _key(*held: object) -> str:
+    return hashlib.sha256("\n".join(map(repr, held)).encode()).hexdigest()[:16]
+
+
+# The platform a build is fetched or made for: Claude Code's build and the mock's binary are one platform's.
+_PLATFORM = (sys.platform, platform.machine())
+
+
 def hub_key() -> str:
-    """What CI keys its cache of the hub on: a digest of what of each weight WEIGHTS fetches, so a weight added, or moved
-    to another repository, revision or file, is a new key."""
-    return hashlib.sha256("\n".join(weights.what for weights in WEIGHTS).encode()).hexdigest()[:16]
+    """What of each weight WEIGHTS fetches, so a weight added, or moved to another repository, revision or file, is a new
+    key."""
+    return _key(*(weights.what for weights in WEIGHTS))
+
+
+def claude_code_key() -> str:
+    return _key(pinned.PIN, *_PLATFORM)
+
+
+def mock_key() -> str:
+    return _key(MOCK, *_PLATFORM)
+
+
+def wake_word_key() -> str:
+    return _key(wakemodels.OPENWAKEWORD)
+
+
+def onnxruntime_web_key() -> str:
+    return _key(ortweb.BUILD)
 
 
 @dataclass(frozen=True)
@@ -88,8 +114,8 @@ class Fetches:
     unit: bool = False
 
     def mock_binary(self) -> Path:
-        """The mock at MOCK_RELEASE, in its release's own directory."""
-        return self.mock / MOCK_RELEASE / "mock-anthropic"
+        """The mock, in a directory of its own module and release."""
+        return self.mock / MOCK / "mock-anthropic"
 
     def written(self) -> str:
         return json.dumps(asdict(self), default=str)
@@ -128,13 +154,13 @@ def fetching[T](
 
 
 def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
-    """The mock at MOCK_RELEASE, built by `go install` into its release's own directory unless it is there already, so
-    the build of one release is never taken for another. Built with the machine's own environment, its toolchain and
+    """The mock, built by `go install` into its own module and release's directory unless it is there already, so the
+    build of one is never taken for another. Built with the machine's own environment, its toolchain and
     caches, the one fetch that is."""
     if not binary.is_file():
         binary.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["go", "install", f"{MOCK_MODULE}@{MOCK_RELEASE}"], check=True, env={**machine, "GOBIN": str(binary.parent)}
+            ["go", "install", MOCK], check=True, env={**machine, "GOBIN": str(binary.parent)}
         )
     return binary
 
@@ -187,7 +213,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
     )
     fetching(
         write,
-        f"{MOCK_MODULE}@{MOCK_RELEASE}",
+        MOCK,
         (subprocess.CalledProcessError, OSError),
         partial(installed_mock, fetches.mock_binary(), fetches.machine),
     )
