@@ -4,6 +4,7 @@ and its signal are the whole process's, and its thread method ends the process i
 
 import ast
 import os
+import re
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from pathlib import Path
@@ -270,6 +271,55 @@ def test_under_a_debugger(request):
     signal.raise_signal(signal.SIGALRM)
 """
 
+# A test that fails, and teardowns after it that never return: one of a fixture it shares, one of its own, and one after a
+# test whose bound fired and failed nothing, as a quarantined test's does.
+HANGS_AFTER = """
+import time
+import pytest
+
+@pytest.fixture(scope="module")
+def shared_hangs_after():
+    yield
+    time.sleep(60)
+
+def test_that_fails_before_a_shared_teardown_that_hangs(shared_hangs_after):
+    raise AssertionError("failed")
+"""
+
+HANGS_AFTER_ITS_OWN = """
+import time
+import pytest
+
+@pytest.fixture
+def own_hangs_after():
+    yield
+    time.sleep(60)
+
+def test_that_fails_before_its_own_teardown_hangs(own_hangs_after):
+    raise AssertionError("failed")
+
+@pytest.mark.xfail(strict=False)
+def test_whose_bound_fires_before_its_own_teardown_hangs(own_hangs_after):
+    time.sleep(60)
+"""
+
+# A serial thread whose piece runs on past the test that gave it, and one given its piece inside the test the bound ends.
+SERIAL = """
+import threading
+import time
+
+from hands.threads import SerialThread
+
+LEFT, HELD = SerialThread("left running"), threading.Event()
+
+def test_that_leaves_a_piece_running():
+    LEFT.give(HELD.wait)
+
+def test_whose_bound_fires_while_pieces_run():
+    SerialThread("its own").give(HELD.wait)
+    time.sleep(60)
+"""
+
 # A run ended before pytest reports anything of the failure, as a job cancelled at its limit is. Ending it at the report's
 # logging would be too late: pytest flushes each test's outcome there, and with it whatever the timeout left unflushed.
 ENDED_BEFORE_ITS_REPORT = """
@@ -327,6 +377,9 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
         test_stopped=STOPPED,
         test_running=RUNNING,
         test_debugged=DEBUGGED,
+        test_hangs_after=HANGS_AFTER,
+        test_hangs_after_its_own=HANGS_AFTER_ITS_OWN,
+        test_serial=SERIAL,
     )
     return pytester
 
@@ -534,3 +587,38 @@ def test_under_the_thread_method_a_test_is_bounded_by_its_own_work_after_a_share
     assert ran.ret == 1
     # The timer writes what the test had written by the time it fired, the marker among it.
     ran.stdout.fnmatch_lines_random(["*+ Timeout +*", "*in test_overruns_its_own_bound*", MARKER])
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_shared_teardown_that_hangs_after_a_failure_ends_in_the_suites_bound(
+    suite: pytest.Pytester,
+) -> None:
+    ran = run(suite, "signal", "test_hangs_after.py")
+    ran.assert_outcomes(failed=1, errors=1)
+    ran.stdout.fnmatch_lines(["*shared_hangs_after*", "E*Failed: Timeout (>2.0s) from pytest-timeout."])
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_tests_own_teardown_that_hangs_after_a_failure_or_a_firing_ends_in_a_bound(
+    suite: pytest.Pytester,
+) -> None:
+    ran = run(suite, "signal", "test_hangs_after_its_own.py")
+    # Each teardown ended in the suite's bound: the failed test's is its error, and pytest counts the expected failure's
+    # as an expected failure too.
+    ran.assert_outcomes(failed=1, errors=1, xfailed=2)
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_timeout_says_what_each_serial_thread_runs_and_how_long_since_a_test_or_phase_began(
+    suite: pytest.Pytester,
+) -> None:
+    ran = run(suite, "signal", "test_serial.py")
+    ran.assert_outcomes(passed=1, failed=1)
+    said = ran.stdout.str()
+    where = said[said.index("test_serial.py::test_whose_bound_fires_while_pieces_run timed out") :]
+    said_of = [
+        r"serial thread left running: piece 1 running since before this test began, at least 2\.\d s, 0 waiting",
+        r"serial thread its own: piece 1 running since its call began, at most 2\.\d s, 0 waiting",
+        r"process: footprint_mb \d",
+    ]
+    assert [bool(re.search(pattern, where)) for pattern in said_of] == [True] * len(said_of), where

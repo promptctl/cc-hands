@@ -1,8 +1,9 @@
 """pytest-timeout's bound, scoped to the work it bounds: a fixture wider than one function is set up inside whichever test
 first asks for it and torn down inside the last, yet it is the work of every test that shares it, so its setup and its
 teardown run under the suite's bound and the test's own bound resumes with what it had left; and the test's bound runs
-only inside its phases, never while pytest reports one; and a bound that fires says where everything was. A plugin of its own, so a
-run in another process can load it by name with `-p timeouts`; conftest registers it for the suite."""
+only inside its phases, never while pytest reports one; once a failure or a firing has ended the test's bound, each phase
+left runs under the suite's afresh; and a bound that fires says where everything was. A plugin of its own, so a run in
+another process can load it by name with `-p timeouts`; conftest registers it for the suite."""
 
 import asyncio
 import gc
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import AsyncGenerator, Callable, Generator, Iterator
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
@@ -21,6 +22,9 @@ import pytest
 from _pytest.capture import CaptureManager
 from fixturephases import Phase, bracketed
 from pytest_timeout import Settings, get_env_settings  # (untyped in pytest-timeout)
+
+from hands import footprint
+from hands.threads import SerialThread, Serving, serial_threads
 
 
 @dataclass(frozen=True)
@@ -32,9 +36,32 @@ class Armed:
     deadline: float
 
 
+@dataclass(frozen=True)
+class Suite:
+    """The suite's own settings, as pytest-timeout resolves them, with the two this plugin reads typed: its bound, None
+    for none, and whether it bounds only a test's function."""
+
+    settings: Settings
+    bound: float | None
+    func_only: bool
+
+    @staticmethod
+    def read(settings: Settings) -> "Suite":
+        """[LAW:parse-dont-validate] pytest-timeout's untyped namedtuple read once, by its fields' order: (timeout, method,
+        func_only, disable_debugger_detection)."""
+        fields: tuple[object, ...] = tuple(settings)
+        match fields:
+            case (float() | None as bound, _, bool(func_only), _):
+                return Suite(settings, bound, func_only)
+            case _:
+                raise pytest.UsageError(
+                    f"pytest-timeout resolved its settings as {fields!r}, which this plugin cannot read"
+                )
+
+
 # The suite's own settings, resolved once as the run is configured: `--timeout`, PYTEST_TIMEOUT and the ini file, never a
 # test's marker, and never the environment as a test has left it.
-SUITE = pytest.StashKey[Settings]()
+SUITE = pytest.StashKey[Suite]()
 
 
 @dataclass(frozen=True)
@@ -46,15 +73,23 @@ class Paused:
     left: float
 
 
+@dataclass(frozen=True)
+class Ended:
+    """`item`'s bound ended by a failed phase, as pytest-timeout ends it for a post-mortem: each phase left runs under the
+    suite's bound afresh, so a teardown that hangs after a failure ends in a bound too (promptctl-testing-px1f.c31)."""
+
+    item: pytest.Item
+
+
 # [LAW:no-shared-mutable-globals] [LAW:one-source-of-truth] the test's bound right now: armed, paused between its phases,
-# or none. Written only as the run is configured, by the two hooks that arm and cancel a timer, by `resume`, and with
-# what `pause` returns as a test's protocol starts and as each of its phases ends.
-BOUND = pytest.StashKey[Armed | Paused | None]()
+# ended by a failure, or none. Written only as the run is configured, by the two hooks that arm and cancel a timer, by
+# `resume`, as a phase fails, and with what `pause` returns as a test's protocol starts and as each of its phases ends.
+BOUND = pytest.StashKey[Armed | Paused | Ended | None]()
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    config.stash[SUITE] = get_env_settings(config)
+    config.stash[SUITE] = Suite.read(get_env_settings(config))
     config.stash[BOUND] = None
 
 
@@ -131,10 +166,10 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
     started = time.monotonic()
     paused = pause(config, armed)
     suite = config.stash[SUITE]
-    bound = cast(float | None, suite.timeout)  # (untyped in pytest-timeout)
+    bound = suite.bound
     # A suite with no bound gives its shared fixtures none.
     if bound:
-        config.hook.pytest_timeout_set_timer(item=armed.item, settings=suite)
+        config.hook.pytest_timeout_set_timer(item=armed.item, settings=suite.settings)
     try:
         yield
     finally:
@@ -198,19 +233,34 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     armed = item.config.stash[BOUND]
     if isinstance(armed, Armed):
         item.config.stash[BOUND] = pause(item.config, armed)
+    WATCH.test = WATCH.phase = Seen.now("this test")
     return (yield)
 
 
-def phase(item: pytest.Item) -> Generator[None, None, None]:
+@pytest.hookimpl(trylast=True)
+def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> None:
+    """A phase failed, and pytest-timeout, which runs first, has ended the test's bound for a post-mortem: the phases left
+    are bounded afresh, after it."""
+    if isinstance(node, pytest.Item) and node.config.stash[BOUND] is None:
+        node.config.stash[BOUND] = Ended(node)
+
+
+def phase(item: pytest.Item, when: str) -> Generator[None, None, None]:
     """[LAW:single-enforcer] the test's bound runs only inside its phases. pytest-timeout arms one timer for the whole
     runtest protocol, so pytest's reporting of each phase runs under it, and a timer that fires there ends the run in
     INTERNALERROR. So the bound pauses as each phase ends, still inside pytest's call of it, where a timer that fires is
     that phase's error, and resumes with what it had left as the next phase starts: the reporting between counts against
-    no bound."""
+    no bound. A bound a failure ended, or a firing spent, is the suite's afresh for each phase left: one fired once, and
+    re-armed with nothing left would fire at once."""
     config = item.config
-    paused = config.stash[BOUND]
-    if isinstance(paused, Paused):
-        resume(config, paused)
+    match config.stash[BOUND]:
+        case Paused(left=left) as paused if left > 0:
+            resume(config, paused)
+        case Paused() | Ended():
+            afresh(config, item)
+        case Armed() | None:
+            pass
+    WATCH.phase = Seen.now(f"its {when}")
     try:
         return (yield)
     finally:
@@ -220,26 +270,94 @@ def phase(item: pytest.Item) -> Generator[None, None, None]:
             config.stash[BOUND] = pause(config, armed)
 
 
+def afresh(config: pytest.Config, item: pytest.Item) -> None:
+    """[LAW:single-enforcer] the suite's bound armed for `item`'s phase, as pytest-timeout arms every timer: none where
+    the suite has no bound, or bounds only a test's function."""
+    suite = config.stash[SUITE]
+    if suite.bound and not suite.func_only:
+        config.hook.pytest_timeout_set_timer(item=item, settings=suite.settings)
+    else:
+        config.stash[BOUND] = None
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
-    return (yield from phase(item))
+    return (yield from phase(item, "setup"))
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_call(item: pytest.Item) -> Generator[None, None, None]:
-    return (yield from phase(item))
+    return (yield from phase(item, "call"))
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
-    return (yield from phase(item))
+    return (yield from phase(item, "teardown"))
+
+
+@dataclass(frozen=True)
+class Seen:
+    """Every serial thread as a test, or one of its phases, began, on this plugin's clock: what lets a report say how long
+    a piece has run, which a serial thread, reading no clock, cannot (hands.threads.Serving)."""
+
+    began: str
+    at: float
+    serving: Mapping[SerialThread, Serving]
+
+    @staticmethod
+    def now(began: str) -> "Seen":
+        return Seen(began, time.monotonic(), {line: line.serving() for line in serial_threads()})
+
+
+@dataclass
+class Watch:
+    """The serial threads as the test now running began, and as its phase now running began."""
+
+    test: Seen | None = None
+    phase: Seen | None = None
+
+
+# [LAW:no-shared-mutable-globals] the process's, as the serial threads are: written only as a test's protocol and each of
+# its phases begin, and read by `stalled`.
+WATCH = Watch()
+
+
+def serving(line: SerialThread, now: float) -> str:
+    """What `line` is doing, and how long its piece has run, as far as the serial threads seen as this test and its phase
+    began can say: a piece already running then has run at least since; one not yet begun began since."""
+    match line.serving():
+        case Serving(running=False, waiting=waiting):
+            return f"serial thread {line.name}: idle, {waiting} waiting"
+        case Serving(begun=begun, waiting=waiting):
+            return f"serial thread {line.name}: piece {begun} running {since(line, begun, now)}, {waiting} waiting"
+
+
+def since(line: SerialThread, begun: int, now: float) -> str:
+    # The test's first: a piece running since then has run longest.
+    for seen in filter(None, (WATCH.test, WATCH.phase)):
+        # A line made since this was seen is absent from it.
+        was = seen.serving.get(line)
+        if was is not None and (was.begun, was.running) == (begun, True):
+            return f"since before {seen.began} began, at least {now - seen.at:.1f} s"
+    match WATCH.phase:
+        case Seen(began=began, at=at):
+            return f"since {began} began, at most {now - at:.1f} s"
+        case None:
+            return "since before any test this run watched"
 
 
 def stalled() -> str:
-    """Where everything was as a wait stalled or a bound fired: each other thread's stack, by the thread's name, and each pending task's
-    whole await chain, from its coroutine down to the one waiting. The loop's own thread is the stalled wait itself, which
-    its task's chain shows. Task.print_stack stops at the task's own coroutine on 3.12, above the wait
-    (asyncio.format_call_graph walks the chain from 3.14)."""
+    """Where everything was as a wait stalled or a bound fired: the process's footprint, what each serial thread is doing
+    and for how long, each other thread's stack, by the thread's name, and each pending task's whole await chain, from its
+    coroutine down to the one waiting. The loop's own thread is the stalled wait itself, which its task's chain shows.
+    Task.print_stack stops at the task's own coroutine on 3.12, above the wait (asyncio.format_call_graph walks the chain
+    from 3.14)."""
+    now = time.monotonic()
+    # [LAW:nothing-unseen] what the process holds, as the run samples it: a refused read says so in its place.
+    held = ", ".join(
+        f"{name} {value}" for name, value in footprint.size(footprint.measured(footprint.footprint)).items()
+    )
+    lines = [serving(line, now) for line in serial_threads()]
     names = {thread.ident: thread.name for thread in threading.enumerate()}
     threads = [
         f"thread {names.get(ident, ident)}:\n{''.join(traceback.format_stack(frame))}"
@@ -251,7 +369,7 @@ def stalled() -> str:
     # isinstance() asks each object its __class__, which a dead weakref.proxy raises on.
     pending = [held for held in gc.get_objects() if issubclass(type(held), asyncio.Task) and not held.done()]
     tasks = [f"{task!r} on {task.get_loop()!r}:\n{''.join(awaits(task.get_coro()))}" for task in pending]
-    return "\n".join(threads + (tasks or ["no task is pending"]))
+    return "\n".join([f"process: {held}", *lines, *threads, *(tasks or ["no task is pending"])])
 
 
 async def _held() -> AsyncGenerator[None]:
