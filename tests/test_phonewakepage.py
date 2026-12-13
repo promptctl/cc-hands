@@ -6,25 +6,22 @@ at hands: the gate the phone moves and the clips a real clip owner cuts from the
 import asyncio
 import base64
 import re
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any
 
 import numpy as np
 import pytest
-from conftest import events, running
+from conftest import events
 from pagefixtures import PLAYWRIGHTS_OWN_SECONDS, Hands, Opened
+from phonehearing import hearing
 from playwright.async_api import Page, Route, expect
 from speech import spoken
 from test_clipowner import Heeding, Scripted
 from test_pages import IN_PASSING, PHRASE, not_pinned
 
 from hands.clock import SYSTEM
-from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip, Sound
 from hands.voice.floorcontrol import Ending
-from hands.voice.latency import LatencyObserver
 from hands.voice.trigger import PHONE_WAKE
 
 pytestmark = pytest.mark.outside
@@ -136,25 +133,6 @@ def hands_ends_the_turn(hands: Hands, how: Ending) -> None:
     hands.phone.took(hands.gate.end(hands.gate.gate.turn, how, PHONE_WAKE))
 
 
-@asynccontextmanager
-async def hearing(hands: Hands) -> AsyncGenerator[Heeding]:
-    """The audio hands is sent cut into clips by a real clip owner, whose observer tells the page what became of each, as the
-    daemon tells it. The listener writes down every clip as it was opened and what it was given."""
-    heeding = Heeding("kept")
-    owner = ClipOwner(SYSTEM, Scripted([None] * 8), (heeding,), hands.recorded.append)
-    async with running([owner], [LatencyObserver(SYSTEM, owner, hands.phone.tell)]) as run:
-
-        async def feed() -> None:
-            while True:
-                await run.worker.queue_frame(await hands.received.get())
-
-        feeding = asyncio.create_task(feed())
-        try:
-            yield heeding
-        finally:
-            feeding.cancel()
-
-
 def opened(heeding: Heeding) -> list[tuple[Clip, Sound]]:
     """The clips the clip owner opened, each with the sound before it, in the order it opened them."""
     return [
@@ -191,16 +169,14 @@ def wake_at(messages: list[dict[str, Any]], number: int = 0) -> int:
     return [index for index, each in enumerate(messages) if each.get("kind") == "wake"][number]
 
 
-# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13, under promptctl-testing-fxnj.c5f; the marker is gone by 2026-12-20.
+# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13 (promptctl-testing-fxnj.c5f); promptctl-testing-px1f.1nl takes the
+# marker off by 2026-12-20.
 @pytest.mark.quarantined("promptctl-testing-px1f.1nl", until="2026-12-20")
 async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_said_and_then_a_turn_opens_with_the_second_before_it(
     browser: Opened, hands: Hands
 ) -> None:
-    async with hearing(hands) as heard:
+    async with hearing(hands, SYSTEM, Scripted([None] * 8)) as heard:
         page = await listening(browser, hands)
-        # The call the page made: every clip its wakes open carries it, so their replies go back to it.
-        call = hands.gate.gate.phone_call
-        assert call is not None
         rate = await page.evaluate("rate")
         # Speech that does not hold the word: hands is sent a count of what was held back and none of it.
         await speak(page, spoken(IN_PASSING))
@@ -222,9 +198,9 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         # From the wake on, the microphone as it comes: audio and no count.
         await hands.until(lambda: hands.gate.gate.turn_open)
         assert hands.gate.gate.opened == PHONE_WAKE
-        await hands.until(lambda: bool(opened(heard)))
-        [(clip, before)] = opened(heard)
-        assert clip == Clip(1, PHONE_WAKE, call)
+        await hands.until(lambda: bool(opened(heard.heeding)))
+        [(clip, before)] = opened(heard.heeding)
+        assert (clip.number, clip.opener) == (1, PHONE_WAKE)
         assert any(before.cancelled)
         await expect(page.locator("#state")).to_have_text("Listening…")
         assert all(each.get("kind") != "silence" for each in (await sent(page))[wake + 1 :])
@@ -238,8 +214,15 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         assert [each for each in (await sent(page))[mark:] if "audio" in each] == []
         await speak(page, spoken(PHRASE))
         await until_sent(page, "wake", 2)
-        await hands.until(lambda: len(opened(heard)) == 2)
-        assert [clip for clip, _ in opened(heard)] == [Clip(1, PHONE_WAKE, call), Clip(2, PHONE_WAKE, call)]
+        await hands.until(lambda: len(opened(heard.heeding)) == 2)
+        # The call's own event names the client it was, as it ends: every clip its wakes opened carries it, so their replies
+        # go back to it.
+        await hands.phone.hang_up("hung up")
+        [up] = events(hands.recorded, "phone.call")
+        assert [(clip.number, clip.opener, clip.call) for clip, _ in opened(heard.heeding)] == [
+            (1, PHONE_WAKE, up.facts["client"]),
+            (2, PHONE_WAKE, up.facts["client"]),
+        ]
 
 
 async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the_line_says_so_once_the_detector_is_ready(
@@ -356,7 +339,7 @@ async def test_a_word_said_inside_a_button_turn_opens_nothing_and_is_a_hearing_i
 
 
 async def test_turned_off_during_a_wakes_turn_the_turn_is_sent(browser: Opened, hands: Hands) -> None:
-    async with hearing(hands):
+    async with hearing(hands, SYSTEM, Scripted([None] * 8)):
         page = await listening(browser, hands)
         await speak(page, spoken(PHRASE))
         await hands.until(lambda: hands.gate.gate.turn_open)
@@ -378,7 +361,7 @@ async def test_holding_the_button_opens_a_turn_while_the_detector_loads(browser:
 async def test_holding_the_button_during_a_wakes_turn_sends_it_and_opens_the_buttons_own(
     browser: Opened, hands: Hands
 ) -> None:
-    async with hearing(hands):
+    async with hearing(hands, SYSTEM, Scripted([None] * 8)):
         page = await listening(browser, hands)
         await speak(page, spoken(PHRASE))
         await hands.until(lambda: hands.gate.gate.turn_open and hands.gate.gate.opened == PHONE_WAKE)
@@ -482,7 +465,7 @@ async def test_a_wake_hands_refuses_for_a_phone_not_listening_says_hands_opened_
 async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_phrase_and_leaves_the_page_waiting(
     browser: Opened, hands: Hands
 ) -> None:
-    async with hearing(hands):
+    async with hearing(hands, SYSTEM, Scripted([None] * 8)):
         page = await listening(browser, hands)
         await speak(page, spoken(PHRASE))
         await hands.until(lambda: hands.gate.gate.turn_open)

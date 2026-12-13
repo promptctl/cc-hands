@@ -34,7 +34,7 @@ import pytest
 import shards
 import timeouts
 from claudelogin import auth_status
-from doorbell import Watch
+from doorbell import Doorbell, Watch
 from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, fetched_apart
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
@@ -942,6 +942,8 @@ class Running:
 
     worker: PipelineWorker
     errors: list[ErrorFrame]
+    # Rung by everything a test waits on of the run: each error it raises.
+    bell: Doorbell
 
 
 @asynccontextmanager
@@ -950,6 +952,7 @@ async def running(processors: list[FrameProcessor], observers: Sequence[BaseObse
     worker = PipelineWorker(Pipeline(processors), observers=list(observers), idle_timeout_secs=None)
     started = asyncio.Event()
     errors: list[ErrorFrame] = []
+    bell = Doorbell()
 
     @worker.event_handler("on_pipeline_started")
     async def _started(_worker: PipelineWorker, _frame: Frame) -> None:
@@ -958,13 +961,14 @@ async def running(processors: list[FrameProcessor], observers: Sequence[BaseObse
     @worker.event_handler("on_pipeline_error")
     async def _failed(_worker: PipelineWorker, error: ErrorFrame) -> None:
         errors.append(error)
+        bell.ring()
 
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     task = asyncio.create_task(runner.run())
     await asyncio.wait_for(started.wait(), STARTUP_SECS)
     try:
-        yield Running(worker, errors)
+        yield Running(worker, errors, bell)
     finally:
         await worker.cancel()
         await task

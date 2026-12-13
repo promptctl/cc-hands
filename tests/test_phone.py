@@ -20,12 +20,13 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
 from av import AudioFrame, AudioResampler
-from conftest import captured_under, consuming, events, patiently, running
+from conftest import captured_under, consuming, events, patiently
 from cryptography import x509
 from doorbell import Doorbell
 from fakechildren import FakeChildren
 from fakedtln import pass_through
 from loguru import logger
+from phonehearing import hearing
 from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.local.audio import LocalAudioTransportParams
 from served import no_session_detail
@@ -51,12 +52,10 @@ from hands.voice import phonepage
 from hands.voice.bearerroute import NO_TOKEN, REFUSED
 from hands.voice.callprotocol import silence_message
 from hands.voice.clientfront import ClientViews
-from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip
 from hands.voice.echo import EchoCanceller
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
-from hands.voice.latency import LatencyObserver
 from hands.voice.microphone import GatedAudioTransport, Output, PortAudio
 from hands.voice.milestone import (
     UNHEARD,
@@ -171,7 +170,7 @@ async def answered(phone: Phone, offer: Offer, remote: str) -> RTCSessionDescrip
 
 def calls(recorded: list[Entry]) -> list[WideEvent]:
     """Each call's one event, as each ended."""
-    return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "phone.call"]
+    return events(recorded, "phone.call")
 
 
 def left(event: WideEvent) -> CallLeft:
@@ -412,31 +411,11 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
     ]
 
 
-@asynccontextmanager
-async def hearing(call: Call) -> AsyncGenerator[list[GateWritten | GatedAudio]]:
-    """The pipeline's input from the call, fed to a clip owner whose observer tells the call's page, as hands' pipeline is
-    wired: what it was given, in order. A clip it sends is transcribed to nothing."""
-    owner = ClipOwner(SYSTEM, Scripted([None]), (), call.recorded.append)
-    given: list[GateWritten | GatedAudio] = []
-    async with running([owner], [LatencyObserver(SYSTEM, owner, call.phone.tell)]) as run:
-
-        async def feed() -> None:
-            while True:
-                given.append(await call.received.get())
-                await run.worker.queue_frame(given[-1])
-
-        feeding = asyncio.create_task(feed())
-        try:
-            yield given
-        finally:
-            feeding.cancel()
-
-
 @pytest.mark.outside
 async def test_a_press_and_release_with_no_audio_between_them_are_answered_unopened_and_the_next_press_under_its_own_number(
     call: Call,
 ) -> None:
-    async with hearing(call):
+    async with hearing(call, SYSTEM, Scripted([None])):
         # The turn nothing was heard in is made by the order of the page's messages: no audio is sent between its two buttons.
         for said in [
             silence_message(960),
@@ -460,11 +439,11 @@ async def test_a_press_and_release_with_no_audio_between_them_are_answered_unope
 
 @pytest.mark.outside
 async def test_a_clip_thrown_away_is_told_discarded_naming_it_and_never_released(call: Call) -> None:
-    async with hearing(call) as given:
+    async with hearing(call, SYSTEM, Scripted([None])) as heard:
         for said in [silence_message(960), "press", LOUD]:
             call.page.send(said)
         await call.until(
-            lambda: any(gate.state == "down" and any(frame.audio) for gate, frame in captured_under(given))
+            lambda: any(gate.state == "down" and any(frame.audio) for gate, frame in captured_under(heard.given))
         )
         call.floor_control.end(call.floor_control.gate.turn, "drop", "phone push-to-talk")
         call.page.send(silence_message(960))
@@ -582,7 +561,14 @@ async def session_description(body: ResponseBody) -> RTCSessionDescription:
 
 
 async def memory_call(
-    phone: MemoryPhone, clock: Clock, device: str, messages: Callable[[str], None], *, synthesizes: bool = False, recognizes: bool = False, retires: bool = False
+    phone: MemoryPhone,
+    clock: Clock,
+    device: str,
+    messages: Callable[[str], None],
+    *,
+    synthesizes: bool = False,
+    recognizes: bool = False,
+    retires: bool = False,
 ) -> phone_module.Call:
     began = begun(clock)
     asked = Asked("tab", "take", device, synthesizes, recognizes, retires)
