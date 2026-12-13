@@ -69,14 +69,20 @@ def test_a_failed_run_says_how_it_ended() -> None:
     )
 
 
-def test_a_log_with_no_end_says_it_stopped_and_gives_the_tests_it_holds() -> None:
+def test_a_log_with_no_end_gives_the_tests_it_finished_and_names_the_one_it_stopped_inside_with_no_price() -> None:
     told = report(
         STARTED
         + spent("tests/test_a.py::test_finished", 1, 1, 1)
         + phase("tests/test_a.py::test_cancelled_in_its_body", "setup", 1)
     )
-    assert told.startswith("2 tests, 4.000 s: the log stops before the run ended\n")
-    assert "    1.000     1.000     0.000     0.000  tests/test_a.py::test_cancelled_in_its_body\n" in told
+
+    assert told.startswith(
+        "1 tests, 3.000 s: the log stops before the run ended\n"
+        "tests ran from 0.000 to 3.000\n"
+        "stopped inside tests/test_a.py::test_cancelled_in_its_body, after setup 1.000 s\n"
+    )
+    # A test cut short spent less than it costs: what it spent is never read back as its price.
+    assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]
 
 
 def test_a_line_still_being_written_is_no_record() -> None:

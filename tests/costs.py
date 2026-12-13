@@ -32,8 +32,8 @@ def module(test: str) -> str:
 
 @dataclass(frozen=True)
 class Cost:
-    """One test's seconds by the phase it spent them in. Setup stands apart because a fixture shared by a module is charged
-    to the first test that asks for it, and a test the run stopped inside has only the phases it finished."""
+    """One finished test's seconds by the phase it spent them in. Setup stands apart because a fixture shared by a module
+    is charged to the first test that asks for it."""
 
     test: str
     setup: float = 0.0
@@ -64,15 +64,25 @@ def span(record: Mapping[str, object]) -> tuple[float, float] | None:
 
 def report(log: str) -> str:
     """The report of a report log's text, which a cancelled run's pytest may still be writing: only a line its writer
-    finished is a record, so a partial last line is one more way for the log to stop short."""
+    finished is a record, so a partial last line is one more way for the log to stop short. A test is finished once its
+    teardown is reported, which pytest reports of every test it ends, whatever its outcome. [LAW:one-source-of-truth] a test
+    the run stopped inside is named apart, in a line no row reader takes: what it spent before the stop is less than what it
+    costs, so it is never read as its price."""
     records: list[dict[str, Any]] = [json.loads(line) for line in log.split("\n")[:-1]]
     phases: dict[str, dict[str, float]] = defaultdict(dict)
     for record in records:
         if record["$report_type"] == "TestReport":
             phases[record["nodeid"]][record["when"]] = record["duration"]
     costs = sorted(
-        (Cost(test, **finished) for test, finished in phases.items()), key=lambda cost: cost.total, reverse=True
+        (Cost(test, **finished) for test, finished in phases.items() if "teardown" in finished),
+        key=lambda cost: cost.total,
+        reverse=True,
     )
+    stopped = [
+        f"stopped inside {test}, after {', '.join(f'{when} {seconds:.3f} s' for when, seconds in spent.items())}"
+        for test, spent in phases.items()
+        if "teardown" not in spent
+    ]
     modules: dict[str, list[Cost]] = defaultdict(list)
     for cost in costs:
         modules[cost.module].append(cost)
@@ -83,6 +93,7 @@ def report(log: str) -> str:
     lines = [
         f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}",
         *ran,
+        *stopped,
         "",
         f"{'seconds':>9} {'share':>5} {'tests':>5}  module",
     ]

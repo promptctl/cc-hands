@@ -90,14 +90,15 @@ class Prices:
 
 @dataclass(frozen=True)
 class Job:
-    """A job of a complete run, as its prices are read off it: its name, its log, when it started and ended (seconds since
-    the epoch), the seconds it spent restoring each model by the model's name, and whether it is an outside job, whose
-    phases are priced."""
+    """A job of a complete run, as its prices are read off it: its name, its log, when it started and when it ended of
+    itself (seconds since the epoch), the seconds it spent restoring each model by the model's name, and whether it is an
+    outside job, whose phases are priced. A job cancelled at its limit has no end of its own (`ended` is None): the tests
+    it finished and its steps before them are measured, and what it spent after them is the cancel's."""
 
     name: str
     log: str
     started: float
-    completed: float
+    ended: float | None
     restores: Mapping[str, float]
     outside: bool
 
@@ -125,13 +126,15 @@ def priced(jobs: Sequence[Job]) -> Prices:
         if job.outside and (spans := ran(job.log)):
             [(first, last)] = spans
             before.append(first - job.started - sum(job.restores.values()))
-            after.append(job.completed - last)
+            after += [] if job.ended is None else [job.ended - last]
             for model, seconds in job.restores.items():
                 restores[model].append(seconds)
     if not tests:
         raise ValueError("no job's log holds a row of tests/costs.py's report")
     if not before:
         raise ValueError("no outside job's log says when its tests ran (tests/costs.py's report)")
+    if not after:
+        raise ValueError("every outside job that ran its tests was cancelled: none says what a job spends after them")
     prices = {test: median(samples) for test, samples in sorted(tests.items())}
     quick = [seconds for seconds in prices.values() if seconds < LISTED]
     return Prices(
@@ -160,7 +163,7 @@ def jobs_of(run: int, outside: bool) -> list[Job]:
     listed = [cast(dict[str, object], json.loads(line)) for line in pages.splitlines()]
     jobs: list[Job] = []
     for job in listed:
-        if job["conclusion"] not in ("success", "failure") or job["started_at"] is None:
+        if job["conclusion"] not in ("success", "failure", "cancelled") or job["started_at"] is None:
             continue
         steps = cast(list[dict[str, object]], job["steps"])
         restores = {
@@ -170,8 +173,8 @@ def jobs_of(run: int, outside: bool) -> list[Job]:
         }
         # A job's log holds the terminal's colours, which gh prints only when told to.
         log = gh("api", "--allow-escape-sequences", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs")
-        started, completed = epoch(str(job["started_at"])), epoch(str(job["completed_at"]))
-        jobs.append(Job(str(job["name"]), log, started, completed, restores, outside))
+        ended = None if job["conclusion"] == "cancelled" else epoch(str(job["completed_at"]))
+        jobs.append(Job(str(job["name"]), log, epoch(str(job["started_at"])), ended, restores, outside))
     return jobs
 
 
