@@ -35,7 +35,7 @@ import shards
 import timeouts
 from claudelogin import auth_status
 from doorbell import Watch
-from fetches import Fetches, fetched_apart
+from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, fetched_apart
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 from loguru import logger
@@ -871,30 +871,16 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     tools = without_claude(machine["PATH"], links)
     monkeypatch = stack.enter_context(pytest.MonkeyPatch.context())
     monkeypatch.setattr(huggingface_hub.constants, "HF_TOKEN_PATH", str(home / ".cache" / "huggingface" / "token"))
-    nltk_data = config.cache.mkdir("nltk-data")
-    sentences = PUNKT_TAB.data(nltk_data)
+    fetches = Fetches.made(config.cache.mkdir, machine, unit=held(config))
+    sentences = PUNKT_TAB.data(fetches.of(NLTK_DATA))
     # NLTK read its data's path, the developer's ~/nltk_data among it, as it was imported; a child reads NLTK_DATA before
     # its defaults.
     monkeypatch.setattr(nltk.data, "path", [str(sentences)])
     stack.enter_context(contextmanager(entered)(monkeypatch, machine, tools, sentences, home))
-    wake_word = config.cache.mkdir("wake-word")
-    claude_code = config.cache.mkdir("claude-code")
     layer = config.getoption("layer", None)
     # The echo canceller's model is read by the outside tests of what it takes out, from a directory of the run's, not each
     # test's own HOME; the unit layer's tests give the canceller parts of no inference (tests/fakedtln.py).
-    dtln_models = config.cache.mkdir("dtln-aec")
-    monkeypatch.setattr(dtln, "CACHE", dtln_models)
-    runtime = config.cache.mkdir("onnxruntime-web")
-    fetches = Fetches(
-        nltk_data,
-        wake_word,
-        claude_code,
-        config.cache.mkdir("mock-anthropic"),
-        dtln_models,
-        runtime,
-        machine,
-        unit=held(config),
-    )
+    monkeypatch.setattr(dtln, "CACHE", fetches.of(DTLN_AEC))
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
     fetched_apart(fetches)
@@ -906,8 +892,8 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
                 (
                     Path(huggingface_hub.constants.HF_HUB_CACHE),
                     Path(huggingface_hub.constants.HF_XET_CACHE),
-                    wake_word,
-                    dtln_models,
+                    fetches.of(WAKE_WORD),
+                    fetches.of(DTLN_AEC),
                 )
             )
         )
@@ -916,7 +902,13 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
         )
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
     config.stash[RUN] = Run(
-        machine, tools, sentences, wake_word, pinned.PIN.claude(claude_code), fetches.mock_binary(), runtime
+        machine,
+        tools,
+        sentences,
+        fetches.of(WAKE_WORD),
+        pinned.PIN.claude(fetches.of(CLAUDE_CODE)),
+        fetches.mock_binary(),
+        fetches.of(ONNXRUNTIME_WEB),
     )
 
 

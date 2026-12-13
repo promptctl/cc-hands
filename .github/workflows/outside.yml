@@ -38,54 +38,39 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/prepare
       - uses: ./.github/actions/testbed
-      # The run fetches openWakeWord's models into pytest's cache before its first test; kept across runs, a download outage
-      # cannot fail a run that never touched the wake word.
+      # [LAW:one-source-of-truth] each cache below is one of tests/fetches.py's CACHES, where it is and keyed on the pins its
+      # fetch reads, read off them by import (tests/cacheoutputs.py), as the testbed's are, so a pin moved or written another
+      # way is followed with no edit here.
+      - name: The fetches' caches
+        id: caches
+        run: uv run --locked python tests/cacheoutputs.py
+      # The run fetches each of these before its first test; kept across runs, a download outage cannot fail a run that never
+      # touched what it would have fetched. [LAW:no-silent-failure] each takes its path and its key whole from the step
+      # above, so a name misspelled here is an input actions/cache refuses as missing, never a key that does not move.
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/wake-word
-          key: wake-word-${{ hashFiles('src/hands/voice/wakemodels.py') }}
-      # The runtime the phone's page runs the wake word on, 15 MB, fetched by the run from a CDN at the version and digests
-      # src/hands/voice/ortweb.py pins; kept the same way, for the same reason.
+          path: ${{ steps.caches.outputs.dtln-aec-path }}
+          key: ${{ steps.caches.outputs.dtln-aec-key }}
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/onnxruntime-web
-          key: onnxruntime-web-${{ hashFiles('src/hands/voice/ortweb.py') }}
-      # The brain's end-to-end tests run the pinned Claude Code, fetched from npm's registry into pytest's cache against its
-      # checksum, and the mock of Anthropic's API at the release they name, installed with go; kept the same way, keyed on the
-      # pin and on the release.
-      - name: The brain's pinned Claude Code and the mock's release
-        id: e2e
-        run: |
-          # PIN's version= literal, as Python parses the module: no import, so nothing is installed for it. Any other shape
-          # prints nothing, which the check below names.
-          claude=$(python3 -I -c 'import ast, sys; print(next((k.value.value for n in ast.parse(open(sys.argv[1]).read()).body if isinstance(n, ast.Assign) and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["PIN"] and isinstance(n.value, ast.Call) for k in n.value.keywords if k.arg == "version" and isinstance(k.value, ast.Constant)), ""))' src/hands/brain/pinned.py)
-          mock=$(sed -n 's/^MOCK_RELEASE = "\(.*\)"$/\1/p' tests/fetches.py)
-          test -n "$claude" || { echo "src/hands/brain/pinned.py pins no version this step can read" >&2; exit 1; }
-          test -n "$mock" || { echo "tests/fetches.py names no MOCK_RELEASE this step can read" >&2; exit 1; }
-          echo "claude=$claude" >> "$GITHUB_OUTPUT"
-          echo "mock=$mock" >> "$GITHUB_OUTPUT"
+          path: ${{ steps.caches.outputs.wake-word-path }}
+          key: ${{ steps.caches.outputs.wake-word-key }}
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/claude-code
-          key: claude-code-${{ steps.e2e.outputs.claude }}
+          path: ${{ steps.caches.outputs.onnxruntime-web-path }}
+          key: ${{ steps.caches.outputs.onnxruntime-web-key }}
       - uses: actions/cache@v4
         with:
-          path: .pytest_cache/d/mock-anthropic
-          key: mock-anthropic-${{ steps.e2e.outputs.mock }}
-      # The streaming tests run Nemotron Speech Streaming paired with Nemotron 3 Diarization, the engaged tests run
-      # Smart Turn on MLX, the voiceprint tests run ERes2Net, and the Whisper tests Whisper, on real sound, fetched into the
-      # Hugging Face cache at the revisions hands pins; kept across runs, so a download outage cannot fail a run. The whole hub: a model's
-      # directory holds only links into the hub's shared store of blobs, where its weights are.
-      # [LAW:one-source-of-truth] keyed on tests/fetches.py's WEIGHTS, the list the run fetches, so a weight added to the
-      # fetch is a new key and never a hit on a cache saved without it; an edit to the rest of any file still finds them.
-      - name: The speech models' cache key
-        id: speech
-        # Python writes the output itself: whatever an import prints on stdout cannot become part of the key.
-        run: uv run --locked python -c 'import os, sys; sys.path.insert(0, "tests"); from fetches import hub_key; open(os.environ["GITHUB_OUTPUT"], "a").write(f"key={hub_key()}\n")'
+          path: ${{ steps.caches.outputs.claude-code-path }}
+          key: ${{ steps.caches.outputs.claude-code-key }}
       - uses: actions/cache@v4
         with:
-          path: ~/.cache/huggingface/hub
-          key: speech-${{ steps.speech.outputs.key }}
+          path: ${{ steps.caches.outputs.mock-anthropic-path }}
+          key: ${{ steps.caches.outputs.mock-anthropic-key }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.caches.outputs.huggingface-hub-path }}
+          key: ${{ steps.caches.outputs.huggingface-hub-key }}
       # [LAW:one-source-of-truth] what each tier runs is the Makefile's: `make check-pair` for the real streaming pair,
       # `make check-rest` for every other test that needs the outside.
       - name: make ${{ matrix.target }}
@@ -117,18 +102,24 @@ jobs:
         run: |
           uv build --wheel
           uv pip install --no-deps --reinstall dist/*.whl
-      - name: Install the model service fixture and the hub's OS dependencies
+      # The mock of Anthropic's API, as tests/mockrelease.py installs it. Python writes the output itself: whatever an import
+      # prints on stdout cannot become part of the path.
+      - name: Install the mock of Anthropic's API and the hub's OS dependencies
+        id: mock
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y tmux curl jq
-          fixture=$(PYTHONPATH=tests .venv/bin/python -c 'from mockrelease import MOCK_MODULE, MOCK_RELEASE; print(f"{MOCK_MODULE}@{MOCK_RELEASE}")')
-          go install "$fixture"
+          PYTHONPATH=tests .venv/bin/python -c 'import os, pathlib, mockrelease
+          mock = mockrelease.installed(pathlib.Path(os.environ["RUNNER_TEMP"], "mock"), os.environ)
+          open(os.environ["GITHUB_OUTPUT"], "a").write(f"executable={mock}\n")'
       - uses: actions/cache@v4
         with:
           path: ~/.cache/hands-linux-test
           key: linux-hub-${{ runner.arch }}-${{ hashFiles('src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'uv.lock') }}
       - name: Start the packaged hub and call it as a remote client
-        run: PATH="$PWD/.venv/bin:$(go env GOPATH)/bin:$PATH" scripts/verify-linux-hub.sh "$HOME/.cache/hands-linux-test"
+        env:
+          MOCK: ${{ steps.mock.outputs.executable }}
+        run: PATH="$PWD/.venv/bin:$PATH" scripts/verify-linux-hub.sh "$HOME/.cache/hands-linux-test" "$MOCK"
 
   # The verdict of the tiers, on ubuntu for the same reason as test.yml's.
   outside:

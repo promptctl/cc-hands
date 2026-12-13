@@ -16598,69 +16598,6 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `read` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/fetches.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/fetches.py",
       "name": "unused-call-result",
@@ -16679,13 +16616,6 @@
       "path": "tests/fetches.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `object` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/fetches.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `CompletedProcess[bytes]` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -16703,21 +16633,21 @@
       "severity": "error"
     },
     {
-      "column": 30,
+      "column": 13,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 68,
+      "column": 72,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 83,
+      "column": 87,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `download` is partially unknown; it contains an implicit `Any`",
@@ -16752,7 +16682,7 @@
       "severity": "error"
     },
     {
-      "column": 68,
+      "column": 72,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -16766,7 +16696,7 @@
       "severity": "error"
     },
     {
-      "column": 67,
+      "column": 62,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
