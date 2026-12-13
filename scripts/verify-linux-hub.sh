@@ -27,7 +27,7 @@ trap cleanup EXIT
 export HOME="$root" HANDS_HOME="$root/hub"
 export PATH="$HANDS_HOME/bin:$PATH"
 export HF_HUB_CACHE=${HF_HUB_CACHE:-"$cache/huggingface"}
-mkdir -p "$HANDS_HOME/brain/cwd" "$HANDS_HOME/spool" "$root/scenarios" "$cache/whisper"
+mkdir -p "$HANDS_HOME/brain/cwd" "$HANDS_HOME/spool" "$root/scenarios" "$cache/whisper" "$cache/nltk"
 # Cache only public model data. The mock login and all session state belong to this run.
 HANDS_HOME="$cache" hands install-brain
 python - "$cache" <<'PY'
