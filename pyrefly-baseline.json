@@ -14813,7 +14813,7 @@
       "severity": "error"
     },
     {
-      "column": 59,
+      "column": 49,
       "path": "src/hands/voice/turnlife.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",

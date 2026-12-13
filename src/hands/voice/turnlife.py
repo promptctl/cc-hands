@@ -16,7 +16,6 @@ from functools import partial
 from typing import Protocol
 
 from pipecat.audio.vad.vad_analyzer import VADState
-from pipecat.metrics.metrics import TurnMetricsData
 
 from hands.clock import Clock
 from hands.sessions import wide
@@ -25,12 +24,31 @@ from hands.voice import voiceturn
 from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded
 
 
+@dataclass(frozen=True)
+class Metrics:
+    """How sure Smart Turn was that the turn is complete, and how long its inference took."""
+
+    probability: float
+    inference_ms: float
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Smart Turn's verdict on a pause: whether it ends the turn; its metrics, none for a segment with no audio in it; and
+    of the silence that had run since the speech when Smart Turn was asked, how much the model judged."""
+
+    complete: bool
+    metrics: Metrics | None
+    trailing_silence_secs: float
+    judged_silence_secs: float
+
+
 class TurnDetector(Protocol):
     """What a turn's life asks of the models that listen: Silero's detector and Smart Turn, in one."""
 
     async def detect(self, audio: bytes) -> VADState: ...
     def heard(self, audio: bytes, speech: bool) -> bool: ...
-    async def judge(self) -> tuple[bool, TurnMetricsData | None]: ...
+    async def judge(self) -> Verdict: ...
     def clear(self) -> None: ...
     def reset(self) -> None: ...
 
@@ -132,16 +150,20 @@ class Life:
         """Ask Smart Turn whether the speech that just stopped ends `turn`: its own unit of work, with its verdict. Whether
         it was judged complete; the verdict that ends the turn names it, and is the owner's next to step."""
         with self._using("judge"), unit(f"{self._name}.judged", self._emit, wide.begun(self._clock)):
-            complete, metrics = await self._turn_detector.judge()
-            # [LAW:nothing-unseen] the verdict, and how sure of it the model was; no metrics is a segment with no audio in it.
+            verdict = await self._turn_detector.judge()
+            metrics = verdict.metrics
+            # [LAW:nothing-unseen] the verdict, how sure of it the model was, and how much of the silence that had run it
+            # judged; no metrics is a segment with no audio in it.
             annotate(
-                complete=complete,
+                complete=verdict.complete,
                 probability=None if metrics is None else metrics.probability,
-                inference_ms=None if metrics is None else metrics.e2e_processing_time_ms,
+                inference_ms=None if metrics is None else metrics.inference_ms,
+                trailing_silence_secs=verdict.trailing_silence_secs,
+                judged_silence_secs=verdict.judged_silence_secs,
             )
-        if complete:
+        if verdict.complete:
             self._first(TurnEnded("verdict", turn.id))
-        return complete
+        return verdict.complete
 
 
 def _changed(was: VADState, now: VADState, clock: Clock) -> tuple[Told, ...]:

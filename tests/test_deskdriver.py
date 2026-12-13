@@ -2,11 +2,17 @@
 and another triple tap turns it off."""
 
 import asyncio
+from array import array
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from types import SimpleNamespace
 
+import numpy as np
+import numpy.typing as npt
 import pytest
 from conftest import ScriptedEars, hearing_with
+from pipecat.audio.turn.smart_turn import base_smart_turn
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 
 from hands.clock import Clock
 from hands.fanout import Fanout
@@ -23,7 +29,7 @@ from hands.voice.desk import (
     Served,
     Woken,
 )
-from hands.voice.deskdriver import WakeWordDetector, drive
+from hands.voice.deskdriver import JUDGED_SILENCE_SECS, STOP_SECS, Models, WakeWordDetector, drive
 from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import ListeningMode, ListeningModes
@@ -233,6 +239,10 @@ async def test_three_turns_with_no_push_to_talk_between_them_then_conversation_m
     judged = [event for event in rig.events if event.event == "desk.judged"]
     assert [event.facts["complete"] for event in judged] == [False, True, True, False]
     assert all(event.parent_id == desk.span_id for event in judged)
+    # Each verdict says how much silence had run when Smart Turn was asked, and how much of it was judged.
+    assert {(event.facts["trailing_silence_secs"], event.facts["judged_silence_secs"]) for event in judged} == {
+        (STOP_SECS, JUDGED_SILENCE_SECS)
+    }
     changed = [event.facts for event in rig.events if event.event == "desk.mode_changed"]
     assert [(facts["was"], facts["now"], facts["by"]) for facts in changed] == [
         ("off", "conversation", "tap"),
@@ -642,3 +652,85 @@ async def test_ears_that_cannot_be_loaded_fail_as_the_unit_they_were_loaded_for_
                 pytest.fail("turn_detector that could not be loaded were given to what hears with them")
         [failed] = events
         assert (failed.event, failed.outcome) == (name, "failed")
+
+
+RATE = 16000
+# 20 ms of audio, as the desk hears it.
+BUFFER = RATE // 50
+
+
+class Given:
+    """Each segment Smart Turn was given to judge, as the model receives it, whether the desk's MLX port or Pipecat's CPU
+    model judges it; every pause is judged incomplete."""
+
+    def __init__(self) -> None:
+        self.segments: list[npt.NDArray[np.float32]] = []
+
+    def judged(self, audio: npt.NDArray[np.float32]) -> float:
+        self.segments.append(audio)
+        return 0.1
+
+    def predict_endpoint(self, audio: npt.NDArray[np.float32], *, sample_rate: int) -> SimpleNamespace:
+        assert sample_rate == RATE, "the port is told the rate the desk hears at"
+        return SimpleNamespace(prediction=0, probability=self.judged(audio))
+
+
+Load = Callable[[Given, Callable[[WideEvent], None], pytest.MonkeyPatch], AbstractAsyncContextManager[Models]]
+
+
+def mlx(
+    given: Given, emit: Callable[[WideEvent], None], monkeypatch: pytest.MonkeyPatch
+) -> AbstractAsyncContextManager[Models]:
+    """The desk's load, its port the test's."""
+
+    def ported(_on: OnMLX) -> Given:
+        return given
+
+    monkeypatch.setattr(deskdriver, "fetched", lambda: ported)
+    return deskdriver.loaded(VirtualClock(), RATE, emit, "desk.loaded")
+
+
+def cpu(
+    given: Given, emit: Callable[[WideEvent], None], monkeypatch: pytest.MonkeyPatch
+) -> AbstractAsyncContextManager[Models]:
+    """A CPU hub's load, the test's judging in place of the ONNX model's."""
+
+    def predicted(_model: LocalSmartTurnAnalyzerV3, audio: npt.NDArray[np.float32]) -> dict[str, object]:
+        return {"prediction": 0, "probability": given.judged(audio)}
+
+    monkeypatch.setattr(LocalSmartTurnAnalyzerV3, "_predict_endpoint", predicted)
+    return deskdriver.cpu_models(VirtualClock(), RATE, emit)
+
+
+@pytest.mark.parametrize("load", [mlx, cpu], ids=["mlx", "cpu"])
+@pytest.mark.parametrize("silence", [STOP_SECS, 0.1], ids=["the detector's stop", "less than is judged"])
+async def test_smart_turn_judges_the_8_s_that_end_its_own_silence_after_the_speech_however_long_the_detector_waited(
+    load: Load, silence: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pipecat's analyzer keeps the speech it judges, and times its verdict, by the `time` module's clocks.
+    clock = VirtualClock()
+    monkeypatch.setattr(base_smart_turn, "time", SimpleNamespace(monotonic=clock.now, perf_counter=clock.now))
+    given, events = Given(), list[WideEvent]()
+    # 9 s of speech, more than the 8 s Smart Turn judges, each sample telling where in the speech it was said.
+    speech = array("h", (at % 30000 + 1 for at in range(9 * RATE)))
+    quiet = array("h", bytes(2 * round(silence * RATE)))
+    async with load(given, events.append, monkeypatch) as models:
+        for at in range(0, len(speech), BUFFER):
+            _ = models.heard(speech[at : at + BUFFER].tobytes(), True)
+        for at in range(0, len(quiet), BUFFER):
+            _ = models.heard(quiet[at : at + BUFFER].tobytes(), False)
+        verdict = await models.judge()
+    judged = min(silence, JUDGED_SILENCE_SECS)
+    heard = speech + quiet[: round(judged * RATE)]
+    assert np.array_equal(given.segments[-1], [sample / 32768 for sample in heard[-8 * RATE :]])
+    assert (verdict.complete, verdict.trailing_silence_secs, verdict.judged_silence_secs) == (
+        False,
+        pytest.approx(silence),
+        pytest.approx(judged),
+    )
+    # The load says how long the detector waits before Smart Turn is asked, and how much of that silence it judges.
+    [loaded] = events
+    assert {name: loaded.facts[name] for name in ("vad_stop_secs", "smart_turn_judged_silence_secs")} == {
+        "vad_stop_secs": STOP_SECS,
+        "smart_turn_judged_silence_secs": JUDGED_SILENCE_SECS,
+    }

@@ -18,19 +18,22 @@ the words said while the detector made sure of them are in it.
 
 import asyncio
 import concurrent.futures
+from abc import ABC
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
+from itertools import accumulate
 from typing import Any, Literal, cast, get_args, override
 
 import numpy as np
+import numpy.typing as npt
 from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
 from pipecat.audio.turn.smart_turn.base_smart_turn import BaseSmartTurn
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams, VADState
-from pipecat.metrics.metrics import TurnMetricsData
+from pipecat.metrics.metrics import MetricsData, TurnMetricsData
 
 from hands.clock import Clock
 from hands.sessions import wide
@@ -64,14 +67,19 @@ from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.pushtotalk import KeyEvent
-from hands.voice.turnlife import Life, TurnDetector
+from hands.voice.turnlife import Life, Metrics, TurnDetector, Verdict
 from hands.voice.voiceturn import Judging, TurnEnded
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
 # for Smart Turn, Smart Turn judged every such pause, and a phrase said before one read to it as complete, so each
 # phrase was a turn (the real-model test in tests/test_deskdriver_models.py fails at 0.2). The price is that every turn ends this
-# long after the speech does, before Smart Turn is asked.
+# long after the speech does, before Smart Turn is asked. It sets when Smart Turn is asked, not what it judges.
 STOP_SECS = 0.8
+
+# The silence after the speech that Smart Turn judges a pause with, however long the detector waited before asking: its
+# makers run it once their VAD has heard 200 ms of silence, and want its training samples to end with about that much
+# (smart-turn's docs/data_generation_contribution_guide.md). Shown the whole wait, it hears the silence as an end.
+JUDGED_SILENCE_SECS = 0.2
 
 
 # Smart Turn v3.2 ported to MLX, fetched from the Hugging Face hub into its cache on the first load, at the revision
@@ -114,7 +122,42 @@ def _unported[T](got: Callable[[], T]) -> T:
         raise Unported(f"Smart Turn, {SMART_TURN} at {SMART_TURN_REVISION}: {error}") from error
 
 
-class SmartTurn(BaseSmartTurn):
+class TrimmingSmartTurn(BaseSmartTurn, ABC):
+    """Pipecat's Smart Turn analyzer, judging a pause through JUDGED_SILENCE_SECS of the silence after the speech: the 8 s
+    of the turn that end there, however long the detector waited before asking. Every Smart Turn hands judges with is one."""
+
+    @property
+    def trailing_silence_secs(self) -> float:
+        """The silence since Silero last heard speech: [LAW:one-source-of-truth] Pipecat's own count of it, the audio at the
+        end of what the analyzer keeps."""
+        return self._silence_ms / 1000
+
+    @property
+    def judged_silence_secs(self) -> float:
+        return min(self.trailing_silence_secs, JUDGED_SILENCE_SECS)
+
+    @override
+    def _process_speech_segment(
+        self, audio_buffer: list[tuple[float, npt.NDArray[np.int16]]]
+    ) -> tuple[EndOfTurnState, MetricsData | None]:
+        # [LAW:locality-or-seam] exception: Pipecat builds the segment it judges from the buffer handed to this, its own
+        # method, and then cuts the 8 s, so the silence past what is judged is trimmed here, before that cut.
+        # [LAW:dataflow-not-control-flow] always trimmed: a silence no longer than the judged silence loses nothing.
+        unjudged = round((self.trailing_silence_secs - self.judged_silence_secs) * self.sample_rate)
+        return super()._process_speech_segment(_without_last(audio_buffer, unjudged))
+
+
+def _without_last(
+    buffer: list[tuple[float, npt.NDArray[np.int16]]], samples: int
+) -> list[tuple[float, npt.NDArray[np.int16]]]:
+    """Pipecat's buffer, each entry the time it was heard and its samples, with its last `samples` samples cut off. Each entry
+    keeps its time, so where Pipecat finds the speech's start is unchanged."""
+    kept = sum(len(chunk) for _, chunk in buffer) - samples
+    starts = accumulate((len(chunk) for _, chunk in buffer), initial=0)
+    return [(at, chunk[: max(0, kept - start)]) for (at, chunk), start in zip(buffer, starts, strict=False)]
+
+
+class SmartTurn(TrimmingSmartTurn):
     """Smart Turn v3.2 on MLX: Pipecat's analyzer keeps the speech, times the silence, and cuts the segment, and the port
     judges it. The port is converted from the full-precision build, which Pipecat's benchmark puts ahead of the quantized
     one its own local analyzer runs on the CPU, and judges a segment in a fifth of the time."""
@@ -159,7 +202,7 @@ def detector(sample_rate: int) -> SileroVADAnalyzer:
 class Models:
     """Silero's voice activity detector and Smart Turn on MLX."""
 
-    def __init__(self, vad: SileroVADAnalyzer, turn: BaseSmartTurn) -> None:
+    def __init__(self, vad: SileroVADAnalyzer, turn: TrimmingSmartTurn) -> None:
         self._vad = vad
         self._turn = turn
         self.warmup_secs = turn.warmup_secs if isinstance(turn, SmartTurn) else 0.0
@@ -177,9 +220,16 @@ class Models:
         """Give Smart Turn the audio as it is heard; True once the silence after speech has run past `stop_secs`."""
         return self._turn.append_audio(audio, speech) == EndOfTurnState.COMPLETE
 
-    async def judge(self) -> tuple[bool, TurnMetricsData | None]:
+    async def judge(self) -> Verdict:
+        # Read as Smart Turn is asked: a verdict that ends the turn clears Pipecat's count of the silence.
+        trailing, judged = self._turn.trailing_silence_secs, self._turn.judged_silence_secs
         state, metrics = await self._turn.analyze_end_of_turn()
-        return state == EndOfTurnState.COMPLETE, metrics if isinstance(metrics, TurnMetricsData) else None
+        measured = (
+            Metrics(metrics.probability, metrics.e2e_processing_time_ms)
+            if isinstance(metrics, TurnMetricsData)
+            else None
+        )
+        return Verdict(state == EndOfTurnState.COMPLETE, measured, trailing, judged)
 
     def clear(self) -> None:
         self._turn.clear()
@@ -201,8 +251,11 @@ async def cpu_models(clock: Clock, sample_rate: int, emit: Callable[[WideEvent],
     """Use Pipecat's bundled ONNX Smart Turn and Silero on a CPU hub."""
     from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 
+    class CpuSmartTurn(TrimmingSmartTurn, LocalSmartTurnAnalyzerV3):
+        """Pipecat's bundled ONNX Smart Turn on the CPU, judging what every Smart Turn here judges."""
+
     def build() -> Models:
-        turn = LocalSmartTurnAnalyzerV3(sample_rate=sample_rate)
+        turn = CpuSmartTurn(sample_rate=sample_rate)
         turn.set_sample_rate(sample_rate)
         return Models(detector(sample_rate), turn)
 
@@ -212,6 +265,7 @@ async def cpu_models(clock: Clock, sample_rate: int, emit: Callable[[WideEvent],
             loading = asyncio.create_task(off_loop(build, "loading the CPU phone turn detector"))
             held.push_async_callback(_let_go, loading)
             models = await asyncio.shield(loading)
+            _annotate_judge(models)
         yield models
 
 
@@ -231,6 +285,7 @@ async def loaded(
             # growth are all on it, the wait behind other models' MLX work included.
             port = await off_loop(fetched, f"fetching Smart Turn for {name}")
             vad = await off_loop(lambda: detector(sample_rate), f"loading Silero for {name}")
+
             def build(on: OnMLX) -> Models:
                 turn = SmartTurn(on, port, clock, sample_rate)
                 return Models(vad, turn)
@@ -238,8 +293,15 @@ async def loaded(
             loading = mlxthread.settles(build)
             held.push_async_callback(_let_go, loading)
             models = await asyncio.shield(loading)
-            annotate(vad_stop_secs=models.vad_stop_secs, smart_turn_warmup_secs=models.warmup_secs)
+            _annotate_judge(models)
+            annotate(smart_turn_warmup_secs=models.warmup_secs)
         yield models
+
+
+def _annotate_judge(models: Models) -> None:
+    """[LAW:one-source-of-truth] what every load says of the judge it built: how long the detector waits before Smart Turn
+    is asked, and how much of that silence Smart Turn judges."""
+    annotate(vad_stop_secs=models.vad_stop_secs, smart_turn_judged_silence_secs=JUDGED_SILENCE_SECS)
 
 
 async def _let_go(loading: asyncio.Future[Models]) -> None:

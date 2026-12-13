@@ -41,7 +41,6 @@ from loguru import logger
 from packaging.specifiers import SpecifierSet
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import ErrorFrame, Frame
-from pipecat.metrics.metrics import TurnMetricsData
 from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
@@ -65,10 +64,10 @@ from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln, streaming, transcription
-from hands.voice.deskdriver import WakeWordDetector
+from hands.voice.deskdriver import JUDGED_SILENCE_SECS, STOP_SECS, WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
-from hands.voice.turnlife import TurnDetector
+from hands.voice.turnlife import Metrics, TurnDetector, Verdict
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
 pytest_plugins = ["pagefixtures"]
@@ -1444,14 +1443,13 @@ class ScriptedEars:
         # b"x" is quiet run past Smart Turn's stop_secs.
         return audio == b"x"
 
-    async def judge(self) -> tuple[bool, TurnMetricsData | None]:
+    async def judge(self) -> Verdict:
         self.judging.set()
         if self.thinking is not None:
             await self.thinking.wait()
         complete = self._verdicts.pop(0)
-        return complete, TurnMetricsData(
-            processor="test", is_complete=complete, probability=0.9 if complete else 0.1, e2e_processing_time_ms=40.0
-        )
+        # Asked as the desk asks: once the detector's stop has run, of which Smart Turn judges its own silence.
+        return Verdict(complete, Metrics(0.9 if complete else 0.1, 40.0), STOP_SECS, JUDGED_SILENCE_SECS)
 
     def clear(self) -> None:
         self.cleared += 1

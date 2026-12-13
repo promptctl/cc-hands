@@ -10,19 +10,19 @@ from typing import override
 import pytest
 from conftest import hearing_with, model_facts, patiently
 from pipecat.audio.vad.vad_analyzer import VADState
-from pipecat.metrics.metrics import TurnMetricsData
 from speech import silence, spoken
 
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
 from hands.sessions.wide import WideEvent, begun, unit
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
-from hands.voice.deskdriver import drive
+from hands.voice.deskdriver import JUDGED_SILENCE_SECS, STOP_SECS, drive
 from hands.voice.deskdriver import loaded as models_loaded
 from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
+from hands.voice.turnlife import Metrics, Verdict
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import Files, WakeModels
 from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
@@ -37,8 +37,8 @@ class ScriptedEars:
     def heard(self, audio: bytes, speech: bool) -> bool:
         return False
 
-    async def judge(self) -> tuple[bool, TurnMetricsData | None]:
-        return True, TurnMetricsData(processor="test", is_complete=True, probability=0.9, e2e_processing_time_ms=40.0)
+    async def judge(self) -> Verdict:
+        return Verdict(True, Metrics(0.9, 40.0), STOP_SECS, JUDGED_SILENCE_SECS)
 
     def clear(self) -> None:
         pass
