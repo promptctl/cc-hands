@@ -59,9 +59,9 @@ jobs:
           # PIN's version= literal, as Python parses the module: no import, so nothing is installed for it. Any other shape
           # prints nothing, which the check below names.
           claude=$(python3 -I -c 'import ast, sys; print(next((k.value.value for n in ast.parse(open(sys.argv[1]).read()).body if isinstance(n, ast.Assign) and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["PIN"] and isinstance(n.value, ast.Call) for k in n.value.keywords if k.arg == "version" and isinstance(k.value, ast.Constant)), ""))' src/hands/brain/pinned.py)
-          mock=$(sed -n 's/^MOCK_RELEASE = "\(.*\)"$/\1/p' tests/fetches.py)
+          mock=$(sed -n 's/^MOCK_RELEASE = "\(.*\)"$/\1/p' tests/mockrelease.py)
           test -n "$claude" || { echo "src/hands/brain/pinned.py pins no version this step can read" >&2; exit 1; }
-          test -n "$mock" || { echo "tests/fetches.py names no MOCK_RELEASE this step can read" >&2; exit 1; }
+          test -n "$mock" || { echo "tests/mockrelease.py names no MOCK_RELEASE this step can read" >&2; exit 1; }
           echo "claude=$claude" >> "$GITHUB_OUTPUT"
           echo "mock=$mock" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
