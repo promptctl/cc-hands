@@ -96,7 +96,7 @@ class MockApi:
 
 @pytest.fixture(scope="session")
 def mock_binary(pytestconfig: pytest.Config) -> Path:
-    """The mock at the release conftest pins, as the run built it into pytest's cache."""
+    """The mock at the release tests/mockrelease.py pins, as the run built it into pytest's cache."""
     return pytestconfig.stash[RUN].mock
 
 

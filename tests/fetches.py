@@ -15,10 +15,10 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 import huggingface_hub.constants
@@ -26,75 +26,103 @@ import pytest
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
 from mlx_audio.utils import get_model_path
-from mockrelease import MOCK
+from mockrelease import EXECUTABLE, MOCK, installed
 from npm_registry import REGISTRY
 from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
 from hands.brain import pinned
 from hands.clock import SYSTEM
-from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints, wakemodels
+from hands.voice import deskdriver, dtln, ortweb, pinnedfile, streaming, transcription, voiceprints, wakemodels
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
 
+
 @dataclass(frozen=True)
 class Weights:
-    """A model's weights on the Hugging Face hub, at the revision hands pins it to: `what` of them is fetched, and
-    `fetch` is the call its load makes to fetch them, so the run fetches what a load would."""
+    """A model's weights on the Hugging Face hub, at the revision hands pins it to: what is at `path` in the repository,
+    the whole of it at its root, "", as the hub's paths name it; and `fetch`, the call its load makes to fetch them, so
+    the run fetches what a load would."""
 
-    what: str
+    repo: str
+    revision: str
+    path: str
     fetch: Callable[[], object]
+
+    @property
+    def what(self) -> str:
+        at = f"{self.repo} at {self.revision}"
+        return f"{self.path} from {at}" if self.path else at
 
 
 def loaded_by_mlx_audio(repo: str, revision: str) -> Weights:
-    return Weights(f"{repo} at {revision}", partial(get_model_path, repo, revision=revision))
+    return Weights(repo, revision, "", partial(get_model_path, repo, revision=revision))
 
 
 # [LAW:one-source-of-truth] every speech weight a test loads from the Hugging Face hub, the one list the run fetches from
-# it and CI keys its cache of the hub on (hub_key): each weight's `what` names the pins its fetch reads.
+# it and CI keys its cache of the hub on (CACHES).
 WEIGHTS = (
     loaded_by_mlx_audio(streaming.MODEL, streaming.REVISION),
     loaded_by_mlx_audio(streaming.DIARIZATION, streaming.DIARIZATION_REVISION),
     loaded_by_mlx_audio(deskdriver.SMART_TURN, deskdriver.SMART_TURN_REVISION),
-    Weights(f"{transcription.MODEL} at {transcription.REVISION}", transcription.weights),
+    Weights(transcription.MODEL, transcription.REVISION, "", transcription.weights),
     # The voiceprint model is one file of a repository of many, so only it is fetched.
-    Weights(f"{voiceprints.FILE} from {voiceprints.MODEL} at {voiceprints.REVISION}", voiceprints.weights),
+    Weights(voiceprints.MODEL, voiceprints.REVISION, voiceprints.FILE, voiceprints.weights),
 )
 
 
-# What CI keys each of its caches of the run's fetches on (outside.yml), read off the pins by import: a pin that moves, or is
-# written another way, takes its key with it, and one that cannot be imported fails `make check`, which imports this module,
-# on the change that broke it. Each key is a digest of what the cache holds, so a change to it is a new key.
+@dataclass(frozen=True)
+class Cache:
+    """A directory the run's fetches go in, which CI keeps across runs (outside.yml): its name, where it is from the
+    checkout, and the pins of what it holds, which its key is a digest of, so a pin moved is a new key."""
+
+    name: str
+    directory: str
+    holds: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        return f"{self.name}-{hashlib.sha256(json.dumps(self.holds).encode()).hexdigest()[:16]}"
 
 
-def _key(*held: object) -> str:
-    return hashlib.sha256("\n".join(map(repr, held)).encode()).hexdigest()[:16]
+# Where pytest keeps a directory of its cache by name (`config.cache.mkdir`): `d` under its cache_dir, which this project
+# leaves at pytest's default.
+PYTEST_CACHE = PurePosixPath(".pytest_cache", "d")
 
 
-# The platform a build is fetched or made for: Claude Code's build and the mock's binary are one platform's.
-_PLATFORM = (sys.platform, platform.machine())
+def in_pytest_cache(name: str, *holds: str) -> Cache:
+    return Cache(name, str(PYTEST_CACHE / name), holds)
 
 
-def hub_key() -> str:
-    """What of each weight WEIGHTS fetches, so a weight added, or moved to another repository, revision or file, is a new
-    key."""
-    return _key(*(weights.what for weights in WEIGHTS))
+def pinned_files(*pins: pinnedfile.Pin) -> tuple[str, ...]:
+    return tuple(held for pin in pins for held in (pin.url, pin.digest))
 
 
-def claude_code_key() -> str:
-    return _key(pinned.PIN, *_PLATFORM)
+# [LAW:one-source-of-truth] every cache of what the run fetches, each read off its pins by import: a pin that moves, or is
+# written another way, takes its key with it, and one that cannot be imported fails `make check`, which imports this
+# module, on the change that broke it. conftest makes the directories in pytest's cache by these names.
+NLTK_DATA = in_pytest_cache("nltk-data", PUNKT_TAB.url, PUNKT_TAB.sha256)
+DTLN_AEC = in_pytest_cache("dtln-aec", dtln.REPOSITORY, dtln.REVISION, *(held for part in dtln.PARTS for held in part))
+WAKE_WORD = in_pytest_cache(
+    "wake-word", *pinned_files(wakemodels.OPENWAKEWORD.melspectrogram, wakemodels.OPENWAKEWORD.embedding)
+)
+ONNXRUNTIME_WEB = in_pytest_cache("onnxruntime-web", *pinned_files(*(file.pin for file in ortweb.BUILD.files)))
+# Claude Code's build and the mock's executable are each one platform's.
+CLAUDE_CODE = in_pytest_cache("claude-code", pinned.PIN.version, pinned.PIN.build(platform.machine()).checksum)
+MOCK_ANTHROPIC = in_pytest_cache("mock-anthropic", MOCK, platform.system(), platform.machine())
+# The whole hub: a model's directory holds only links into the hub's shared store of blobs, where its weights are.
+HUGGINGFACE_HUB = Cache(
+    "huggingface-hub",
+    huggingface_hub.constants.HF_HUB_CACHE,
+    tuple(held for weights in WEIGHTS for held in (weights.repo, weights.revision, weights.path)),
+)
+CACHES = (NLTK_DATA, DTLN_AEC, WAKE_WORD, ONNXRUNTIME_WEB, CLAUDE_CODE, MOCK_ANTHROPIC, HUGGINGFACE_HUB)
 
 
-def mock_key() -> str:
-    return _key(MOCK, *_PLATFORM)
-
-
-def wake_word_key() -> str:
-    return _key(wakemodels.OPENWAKEWORD)
-
-
-def onnxruntime_web_key() -> str:
-    return _key(ortweb.BUILD)
+def outputs(caches: Iterable[Cache]) -> str:
+    """The step outputs CI's caches are given (outside.yml), as GITHUB_OUTPUT takes them: for each of `caches`,
+    `<name>-path` and `<name>-key`."""
+    return "".join(f"{cache.name}-path={cache.directory}\n{cache.name}-key={cache.key}\n" for cache in caches)
 
 
 @dataclass(frozen=True)
@@ -113,9 +141,23 @@ class Fetches:
     # the sentence tokenizer, so that is all it fetches. The rest is a weight it cannot read or a process it cannot start.
     unit: bool = False
 
+    @staticmethod
+    def made(mkdir: Callable[[str], Path], machine: dict[str, str], unit: bool) -> "Fetches":
+        """Each fetch's directory, made by `mkdir` (pytest's `config.cache.mkdir`) by its cache's name."""
+        return Fetches(
+            mkdir(NLTK_DATA.name),
+            mkdir(WAKE_WORD.name),
+            mkdir(CLAUDE_CODE.name),
+            mkdir(MOCK_ANTHROPIC.name),
+            mkdir(DTLN_AEC.name),
+            mkdir(ONNXRUNTIME_WEB.name),
+            machine,
+            unit,
+        )
+
     def mock_binary(self) -> Path:
         """The mock, in a directory of its own module and release."""
-        return self.mock / MOCK / "mock-anthropic"
+        return self.mock / MOCK / EXECUTABLE
 
     def written(self) -> str:
         return json.dumps(asdict(self), default=str)
@@ -151,18 +193,6 @@ def fetching[T](
         raise pytest.UsageError(f"the run cannot fetch {what}: {type(error).__name__}: {error}") from error
     write(f"{time.monotonic() - started:.2f} s\n")
     return fetched
-
-
-def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
-    """The mock, built by `go install` into its own module and release's directory unless it is there already, so the
-    build of one is never taken for another. Built with the machine's own environment, its toolchain and
-    caches, the one fetch that is."""
-    if not binary.is_file():
-        binary.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["go", "install", MOCK], check=True, env={**machine, "GOBIN": str(binary.parent)}
-        )
-    return binary
 
 
 def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
@@ -215,7 +245,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         MOCK,
         (subprocess.CalledProcessError, OSError),
-        partial(installed_mock, fetches.mock_binary(), fetches.machine),
+        partial(installed, fetches.mock_binary(), fetches.machine),
     )
 
 

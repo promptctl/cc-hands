@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Exercise an installed hub and a separate session host. The caller supplies an empty or reusable
-# model cache, an installed hands environment on PATH, and the repository's mock-anthropic binary.
+# model cache, an installed hands environment on PATH, and the mock of Anthropic's API's executable
+# (tests/mockrelease.py installs it).
 set -euo pipefail
-cache=${1:?usage: verify-linux-hub.sh CACHE}
+cache=${1:?usage: verify-linux-hub.sh CACHE MOCK}
+mock=${2:?usage: verify-linux-hub.sh CACHE MOCK}
 mkdir -p "$cache"
 cache=$(cd "$cache" && pwd)
 root=$(mktemp -d)
@@ -73,7 +75,7 @@ exec 7>"$HANDS_HOME/spool/.hearing"
 flock -n 7
 hands install-fritter
 printf '%s\n' '{"match":{"bodyContains":["lighthouse"]},"reply":{"kind":"message","content":[{"type":"text","text":"The lighthouse is ready."}],"stop_reason":"end_turn"}}' >"$root/scenarios/turn.json"
-mock-anthropic serve --port 0 --scenarios "$root/scenarios" >"$root/endpoint" 2>"$root/model.log" &
+"$mock" serve --port 0 --scenarios "$root/scenarios" >"$root/endpoint" 2>"$root/model.log" &
 model_pid=$!
 for ((i=0; i<100; i++)); do
   if [[ -s "$root/endpoint" ]]; then break; fi
@@ -85,7 +87,7 @@ export NODE_EXTRA_CA_CERTS
 NODE_EXTRA_CA_CERTS=$(jq -er '.ca | select(type == "string" and length > 0)' "$root/endpoint")
 export HTTP_PROXY="http://127.0.0.1:$port" HTTPS_PROXY="http://127.0.0.1:$port" NO_PROXY=localhost,127.0.0.1
 export HF_HUB_OFFLINE=1 CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1
-mock-anthropic login "$HANDS_HOME/brain" --trust "$HANDS_HOME/brain/cwd"
+"$mock" login "$HANDS_HOME/brain" --trust "$HANDS_HOME/brain/cwd"
 python -c 'import os; from pathlib import Path; from hands.brain.process import starting_settings; starting_settings(Path(os.environ["HANDS_HOME"]) / "brain")'
 # The upstream model is the sole application substitution. Run the normal installed entry point.
 python -c 'import os, sys; from hands.daemon import cli, run; run.UPSTREAM=os.environ["HTTPS_PROXY"]; sys.exit(cli.entry())' run >"$root/hub.log" 2>&1 &

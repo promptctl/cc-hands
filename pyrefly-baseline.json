@@ -16682,13 +16682,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/fetches.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `CompletedProcess[bytes]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/fetches.py",
       "name": "unused-call-result",
