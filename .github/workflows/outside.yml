@@ -49,6 +49,10 @@ jobs:
       # above, so a name misspelled here is an input actions/cache refuses as missing, never a key that does not move.
       - uses: actions/cache@v4
         with:
+          path: ${{ steps.caches.outputs.dtln-aec-path }}
+          key: ${{ steps.caches.outputs.dtln-aec-key }}
+      - uses: actions/cache@v4
+        with:
           path: ${{ steps.caches.outputs.wake-word-path }}
           key: ${{ steps.caches.outputs.wake-word-key }}
       - uses: actions/cache@v4
