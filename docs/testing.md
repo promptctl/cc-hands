@@ -43,8 +43,10 @@ is served what the pair decoded for that run, with the tokens mlx-audio dated in
 `make check`; the desk's takes `outside`, for the echo canceller's model that cleans them; talking over hands `outside`, for
 Silero and Smart Turn.
 
-A recording is served only to the run it was made from: a run fed other audio (checked at each close, so a canceller that
-cleans a take otherwise is caught) or in other feeds fails, naming it. And only under the key it was made under: the pair's
+A recording is served only to the run it was made from: a run fed other audio (checked at each close, by the loudness of each
+tenth of a second fed since the last, so a canceller that cleans a take otherwise is caught) or in other feeds fails, naming
+it. The check allows the drift of the canceller's floats from one OS to the next (tests/recordings.py `DRIFT`): an exact hash
+of the audio failed every desk recording on a Mac whose OS update moved TFLite's output. And only under the key it was made under: the pair's
 pins, the versions uv.lock pins of mlx, mlx-metal and mlx-audio, and the preset, look-ahead and hangover hands makes the
 session with. A recording made under another key fails, naming what moved. `pytest --record-decodes` makes them: it runs
 only the tests that take `pair_session`, each on the real pair, and writes the recording of every run of one that passes.

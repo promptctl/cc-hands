@@ -3,18 +3,18 @@ pair (`streaming.Stream`) is tested without it. [LAW:one-source-of-truth] a reco
 real pair in a `real` case that passed (`pytest --record-decodes`), and read one way, by `Replay`.
 
 A recording is the pair's answers by the run's position, in samples fed: what each feed that decoded something returned, with
-the tokens mlx-audio dated in it, and what each close returned, with a hash of all the audio fed up to it. It holds no samples,
-so a run fed other audio than it was made from (a changed fixture, a clip cut elsewhere, a canceller that cleans a take
-otherwise) fails naming the recording at its next close, and a run fed the same audio in other feeds than it was made from
-fails too: a feed ending where none did, with a decode recorded before it, would be served nothing it should have.
+the tokens mlx-audio dated in it, and what each close returned, with the loudness of the audio fed since the close before it.
+It holds no samples, so a run fed other audio than it was made from (a changed fixture, a clip cut elsewhere, a canceller that
+cleans a take otherwise) fails naming the recording at its next close, and a run fed the same audio in other feeds than it was
+made from fails too: a feed ending where none did, with a decode recorded before it, would be served nothing it should have.
 
 A recording is made under the tree's `key`, all that the pair's answers depend on but the audio, and served only under it: a
 pin, a lock or a setting of the session's moved makes every recording made before it fail naming the command that makes it
 again, never a pass on what the pair answered before."""
 
 import functools
-import hashlib
 import json
+import math
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -22,13 +22,24 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Protocol, TypedDict, cast
 
-import numpy as np
+from numpy import concatenate, float32, zeros
 
 from hands.voice import hub, streaming
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import Active, Closed, Decoded, Said, Samples, Session
 
 RECORDINGS = Path(__file__).parent / "fixtures" / "decodes"
+# A close holds the audio fed since the close before it as the loudness of each WINDOW of it: the RMS of its samples, in steps
+# of the 16-bit sample the microphone gives.
+WINDOW = streaming.RATE // 10
+# How far a window's loudness may move and still be the audio a recording was made from. The desk's canceller runs on TFLite,
+# whose float output moves with the OS's maths library: macOS 27.2.1 moved it off what the same Mac gave on 2026-12-08, where
+# a CI runner gave the same. TFLite's other kernels (XNNPACK off) moved a 20 ms buffer's loudness by up to 12.7 steps over
+# three takes, and the real pair decoded every word and barge-in of them the same. A changed fixture, clip or canceller moves
+# it by far more.
+DRIFT = 32
+# No samples, the audio of a stretch nothing was fed in.
+NOTHING: Samples = zeros(0, float32)
 # The libraries that run the pair, each at the version the run has installed.
 RUN_BY = ("mlx", "mlx-metal", "mlx-audio")
 MAKE_AGAIN = "pytest --record-decodes"
@@ -70,10 +81,11 @@ class Feed:
 
 @dataclass(frozen=True)
 class Close:
-    """What the close `end` samples into the run returned, and the hash of all the audio fed before it."""
+    """What the close `end` samples into the run returned, and the loudness of each WINDOW of the audio fed since the close
+    before it."""
 
     end: int
-    audio: str
+    loudness: tuple[int, ...]
     closed: Closed
 
 
@@ -101,7 +113,7 @@ class Recording:
         closes = [
             [
                 close.end,
-                close.audio,
+                list(close.loudness),
                 sorted(close.closed.speakers),
                 [[said.speaker, said.text] for said in close.closed.words],
             ]
@@ -123,8 +135,8 @@ class Recording:
             for end, words, active, tokens in raw["feeds"]
         )
         closes = tuple(
-            Close(end, audio, Closed(frozenset(speakers), tuple(Said(*said) for said in words)))
-            for end, audio, speakers, words in raw["closes"]
+            Close(end, tuple(loudness), Closed(frozenset(speakers), tuple(Said(*said) for said in words)))
+            for end, loudness, speakers, words in raw["closes"]
         )
         return Recording(tuple(raw["key"]), feeds, closes, raw["total"])
 
@@ -135,20 +147,27 @@ class Kept(TypedDict):
     key: list[str]
     total: int
     feeds: list[tuple[int, list[tuple[int, str]], list[tuple[int, int]], list[tuple[int, float, str]]]]
-    closes: list[tuple[int, str, list[int], list[tuple[int, str]]]]
+    closes: list[tuple[int, list[int], list[int], list[tuple[int, str]]]]
+
+
+def loudness(samples: Samples) -> tuple[int, ...]:
+    """The RMS of each WINDOW of `samples`, the last as long as is left, in 16-bit steps."""
+    windows = [samples[at : at + WINDOW] for at in range(0, len(samples), WINDOW)]
+    return tuple(round(math.sqrt(float(window @ window) / len(window)) * 32768) for window in windows)
 
 
 class Audio:
-    """The hash of all the samples fed so far."""
+    """The samples fed since the last close, taken as their loudness at the next."""
 
     def __init__(self) -> None:
-        self._hash = hashlib.sha256()
+        self._fed: list[Samples] = []
 
     def add(self, samples: Samples) -> None:
-        self._hash.update(np.ascontiguousarray(samples, np.float32))
+        self._fed.append(samples.copy())
 
-    def digest(self) -> str:
-        return self._hash.hexdigest()
+    def taken(self) -> tuple[int, ...]:
+        fed, self._fed = self._fed, list[Samples]()
+        return loudness(concatenate([*fed, NOTHING]))
 
 
 class Recorder:
@@ -173,7 +192,7 @@ class Recorder:
 
     def closed(self, on: OnMLX) -> Closed:
         closed = self._session.closed(on)
-        self._closes.append(Close(self._total, self._audio.digest(), closed))
+        self._closes.append(Close(self._total, self._audio.taken(), closed))
         return closed
 
     @property
@@ -235,8 +254,11 @@ class Replay:
         close = self._closes.popleft()
         if close.end != self._total:
             raise self._stale(f"the run closes at {self._total} samples, the recording at {close.end}")
-        if close.audio != self._audio.digest():
-            raise self._stale(f"the audio fed up to the close at {self._total} samples is not the audio recorded")
+        moved = [abs(fed - kept) for fed, kept in zip(self._audio.taken(), close.loudness, strict=True)]
+        if (most := max(moved, default=0)) > DRIFT:
+            raise self._stale(
+                f"the audio fed up to the close at {self._total} samples is not the audio recorded: its loudness moved by {most} 16-bit steps over a {WINDOW / streaming.RATE:.1f} s window {moved.index(most) * WINDOW / streaming.RATE:.1f} s after the close before it, past the {DRIFT} a canceller's float drift moves it"
+            )
         return close.closed
 
 

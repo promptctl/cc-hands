@@ -1,5 +1,6 @@
 """A recording serves the real pair's answers to the run it was made from, and names itself when the run is another."""
 
+import contextlib
 import dataclasses
 
 import numpy as np
@@ -100,6 +101,20 @@ def test_a_run_fed_other_audio_than_the_recording_was_made_from_fails_at_the_clo
     for _ in range(7):
         mlxthread.call(lambda on: replay.decoded(on, audio(100, level=0.25)))
     with pytest.raises(AssertionError, match=r"'the-run'.*audio fed up to the close"):
+        mlxthread.call(replay.closed)
+
+
+@pytest.mark.parametrize(
+    ("moved", "served"), [(recordings.DRIFT, True), (recordings.DRIFT + 1, False)], ids=["within", "past"]
+)
+def test_audio_moved_by_a_cancellers_float_drift_is_the_audio_recorded_and_moved_past_it_is_not(
+    moved: int, served: bool
+) -> None:
+    replay = recordings.Replay("the-run", made())
+    for _ in range(7):
+        mlxthread.call(lambda on: replay.decoded(on, audio(100, level=0.5 + moved / 32768)))
+    closing = contextlib.nullcontext() if served else pytest.raises(AssertionError, match=r"moved by 33 16-bit steps")
+    with closing:
         mlxthread.call(replay.closed)
 
 
