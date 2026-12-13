@@ -6,7 +6,8 @@ collected, and the verdict holds what they recorded to one.
 
 outside.yml's jobs each run the tests a plan gave them (tests/outsideplan.py), so a test the plan gave no job, or one whose
 job never reached it, is a test no job failed: each job keeps its report log, and the verdict holds every test of the plan to
-exactly one outcome among them, naming each test with none, each with two, and each that failed.
+exactly one outcome among them, naming each test with none, each with two, and each that failed. It names too each test the
+plan gave a job of its own for being more than half a job's test window.
 
     python3 -I tests/agreement.py shards RECORD...
     python3 -I tests/agreement.py outside PLAN REPORTLOG...
@@ -74,6 +75,31 @@ def collection(plan: str) -> list[str]:
             raise ValueError("a plan names every test collected, as `collection`")
 
 
+def over_half(plan: str) -> list[str]:
+    """Each test a plan's text gave a job of its own because, with its module's setup, it is more than half a job's test
+    window (tests/outsideplan.py): the jobs packed past the half window they were to be packed to, since nothing joins
+    one. Each fails the run though it ran, to be made cheaper: a runner that slows it twice over cancels its job."""
+    planned: dict[str, list[dict[str, object]]] = json.loads(plan)
+    match planned:
+        case {"jobs": [*jobs]}:
+            pass
+        case _:
+            raise ValueError("a plan names its jobs, as `jobs`")
+    found: list[str] = []
+    for job in jobs:
+        match job:
+            case {"tests": [*tests], "packed": float(packed), "capacity": float(capacity)}:
+                found += [
+                    f"{test}: {packed:.1f} s with its module's setup, more than the half window of {capacity:.1f} s "
+                    "a job is packed to: it ran in a job of its own, and is to be made cheaper"
+                    for test in tests
+                    if packed > capacity
+                ]
+            case _:
+                raise ValueError(f"a plan's job names its tests, what it was packed at and its capacity, not {job!r}")
+    return found
+
+
 def ran_as_planned(collection: Sequence[str], logs: Mapping[str, str]) -> list[str]:
     """What keeps `logs`, each job's report log by its name, from being every test of `collection` passed in exactly one
     job: one line a test, for each test with no outcome, with outcomes in two jobs, that failed, or that no job was to
@@ -111,9 +137,11 @@ if __name__ == "__main__":
             held_to_one({each: json.loads(Path(each).read_text()) for each in paths})
         elif command == "outside":
             plan, *logs = paths
-            if problems := ran_as_planned(
-                collection(Path(plan).read_text()), {each: Path(each).read_text() for each in logs}
-            ):
+            text = Path(plan).read_text()
+            if problems := [
+                *ran_as_planned(collection(text), {each: Path(each).read_text() for each in logs}),
+                *over_half(text),
+            ]:
                 sys.exit("\n".join(problems))
         else:
             sys.exit(f"usage: agreement.py shards RECORD... | agreement.py outside PLAN REPORTLOG..., not {command!r}")

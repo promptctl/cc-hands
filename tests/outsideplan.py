@@ -11,8 +11,9 @@ window is the limit, less what a job typically spends before its first test (its
 reserve after the job's deadline: twice what a job typically spends after its last test, and the release a test the
 deadline stops is given. So a runner whose tests run up to twice as slow as typical fits, and a slower one is stopped at
 the deadline, not cancelled at the limit. A module more than half a window is cut by test, each job that holds any of it
-paying its setup again; a test that alone with its module's setup is more than half stops the plan, naming it, to be made
-cheaper.
+paying its setup again. A test that alone with its module's setup is more than half is to be made cheaper: it is planned
+into a job of its own, named, and the run's verdict fails for it (tests/agreement.py). It still runs, so the run that
+follows a change that makes it cheaper measures it, and the next recomputation of the prices packs it with the rest.
 """
 
 import json
@@ -58,6 +59,12 @@ class Planned:
     @property
     def modules(self) -> frozenset[str]:
         return frozenset(module(test) for test in self.tests)
+
+    @property
+    def over_half(self) -> bool:
+        """Whether the job is a test more than half a window with its module's setup, alone: packed past its capacity,
+        which only such a test is, since nothing joins one."""
+        return self.packed > self.capacity
 
 
 @dataclass(frozen=True)
@@ -148,16 +155,8 @@ def plan(tests: Mapping[str, frozenset[Model]], prices: Prices, hub: str) -> Pla
     for name, held in by_module.items():
         whole = packing(name, held, frozenset[Model]().union(*(tests[test] for test in held)), prices)
         units += [whole] if windows.holds(whole) else [packing(name, [test], tests[test], prices) for test in held]
-    # A test that alone needs more than half a window fits no job on a slow runner: it is to be made cheaper.
-    if too_big := [
-        f"{test}: {unit.load:.1f} s with its module's setup, of a half window of {windows.capacity(unit.models):.1f} s"
-        for unit in units
-        if not windows.holds(unit)
-        for test in unit.tests
-    ]:
-        raise pytest.UsageError(
-            "these tests are each more than half a job's test window, to be made cheaper:", *too_big
-        )
+    # A unit more than half a window, a test alone with its module's setup, holds nothing more, and nothing holds it: it is
+    # packed into a job of its own, packed past its capacity, which is how the verdict names it.
     groups: dict[frozenset[Model], list[Packing]] = defaultdict(list)
     for unit in units:
         groups[unit.models].append(unit)
@@ -255,6 +254,13 @@ class Planning:
             terminalreporter.line(
                 f"{job.name}: {len(job.tests)} tests of {len(job.modules)} modules, packed at {job.packed:.1f} s of {job.capacity:.1f} s"
             )
+        for job in [job for job in self.planned.jobs if job.over_half]:
+            for test in job.tests:
+                terminalreporter.line(
+                    f"{test} is {job.packed:.1f} s with its module's setup, more than half a window: alone in {job.name},"
+                    " it fails the run's verdict until it is made cheaper",
+                    red=True,
+                )
         for model in self.planned.unpriced:
             terminalreporter.line(f"no run has priced restoring {model}: counted as nothing until one does")
 

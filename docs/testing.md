@@ -117,7 +117,8 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 
 - `make check`: the unit layer (`make check-unit`) and the type checks, `pyrefly` and wake-training's (`make check-types`). Run it on every turn.
 - `make outside-plan`: the `outside` tests planned into outside.yml's jobs (tests/outsideplan.py), each job printed with
-  what it holds and what it was packed at. It collects only, and stops naming a test that alone is more than half a job.
+  what it holds and what it was packed at. It collects only, and names each test that alone is more than half a job:
+  each runs in a job of its own, and fails the run's verdict until it is made cheaper.
 - `make outside-job PLAN=<plan> JOB=<k>`: the tests of the plan's kth job, with no hold, as outside.yml runs it.
 - `make check-subprojects`: fritter's Go tests and wake-training's suite.
 - `make audit`: the `outside` tests under the same hold, each expected to be refused. One that is not does not need its

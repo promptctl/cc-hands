@@ -1,5 +1,5 @@
 """tests/outsideplan.py cuts the outside layer into CI's jobs: grouped by the speech models their tests load, packed to half a
-typical test window, every test in exactly one job, and a test too big for half a window refused by name."""
+typical test window, every test in exactly one job, and a test too big for half a window alone in a job of its own."""
 
 from collections import Counter
 from pathlib import Path
@@ -101,17 +101,17 @@ def test_a_module_s_setup_is_packed_once_to_each_job_that_holds_any_of_its_tests
     assert sorted(job.packed for job in planned.jobs) == [55.0, 95.0]
 
 
-def test_a_test_more_than_half_a_window_with_its_module_s_setup_stops_the_plan_naming_it() -> None:
-    tests = tests_of(("a", 1, frozenset()), ("slow", 2, frozenset({PAIR})))
+def test_a_test_more_than_half_a_window_with_its_module_s_setup_is_planned_alone_past_its_capacity() -> None:
+    tests = tests_of(("a", 1, frozenset()), ("slow", 3, frozenset({PAIR})))
     prices = priced({"tests/slow.py::test_1": 70.0}, {"tests/slow.py": 20.0})
 
-    with pytest.raises(pytest.UsageError) as refused:
-        _ = plan(tests, prices, "/hub")
+    planned = plan(tests, prices, "/hub")
 
-    assert refused.value.args == (
-        "these tests are each more than half a job's test window, to be made cheaper:",
-        "tests/slow.py::test_1: 90.0 s with its module's setup, of a half window of 80.0 s",
-    )
+    # It still runs, so a run measures it once it is made cheaper; it alone is packed past what a job is packed to.
+    assert [(job.tests, job.packed, job.capacity) for job in planned.jobs if job.over_half] == [
+        (("tests/slow.py::test_1",), 90.0, 80.0)
+    ]
+    assert Counter(test for job in planned.jobs for test in job.tests) == Counter(list(tests))
 
 
 def test_a_model_no_run_has_priced_restoring_is_counted_as_nothing_and_named() -> None:

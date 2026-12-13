@@ -4,7 +4,7 @@ them; and the outside jobs of a run to their plan: every test of it passed in ex
 import json
 
 import pytest
-from agreement import digest, held_to_one, outcomes, ran_as_planned
+from agreement import digest, held_to_one, outcomes, over_half, ran_as_planned
 from reportlogs import FINISHED, STARTED, phase, spent
 
 
@@ -80,3 +80,25 @@ def test_a_log_a_cancelled_job_left_short_is_read_to_its_last_whole_line() -> No
     whole = passed("tests/a.py::t")
 
     assert outcomes(whole + json.dumps({"$report_type": "TestReport"})[:12]) == {"tests/a.py::t": "passed"}
+
+
+def job(tests: list[str], packed: float, capacity: float) -> dict[str, object]:
+    return {"name": "a job", "restores": [], "tests": tests, "packed": packed, "capacity": capacity}
+
+
+def test_a_test_the_plan_gave_a_job_of_its_own_for_being_over_half_a_window_is_named_though_it_ran() -> None:
+    plan = {
+        "collection": ["tests/a.py::t", "tests/s.py::t"],
+        "jobs": [job(["tests/a.py::t"], 40.0, 80.0), job(["tests/s.py::t"], 90.0, 80.0)],
+    }
+
+    assert over_half(json.dumps(plan)) == [
+        "tests/s.py::t: 90.0 s with its module's setup, more than the half window of 80.0 s a job is packed to: it ran in"
+        " a job of its own, and is to be made cheaper"
+    ]
+
+
+@pytest.mark.parametrize("plan", [{"collection": []}, {"jobs": [{"tests": ["tests/a.py::t"], "packed": 1.0}]}])
+def test_a_plan_whose_jobs_do_not_say_what_they_were_packed_at_is_refused(plan: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="a plan"):
+        _ = over_half(json.dumps(plan))
