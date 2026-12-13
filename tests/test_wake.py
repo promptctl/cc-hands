@@ -22,7 +22,7 @@ from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
-from hands.voice.turnlife import Metrics, Verdict
+from hands.voice.turnlife import TurnMetrics, Verdict
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import Files, WakeModels
 from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
@@ -38,7 +38,12 @@ class ScriptedEars:
         return False
 
     async def judge(self) -> Verdict:
-        return Verdict(True, Metrics(0.9, 40.0), STOP_SECS, JUDGED_SILENCE_SECS)
+        return Verdict(
+            complete=True,
+            metrics=TurnMetrics(0.9, 40.0),
+            trailing_silence_secs=STOP_SECS,
+            judged_silence_secs=JUDGED_SILENCE_SECS,
+        )
 
     def clear(self) -> None:
         pass

@@ -25,20 +25,22 @@ from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, Speec
 
 
 @dataclass(frozen=True)
-class Metrics:
-    """How sure Smart Turn was that the turn is complete, and how long its inference took."""
+class TurnMetrics:
+    """Pipecat's turn metrics, the two hands reads: how sure Smart Turn was that the turn is complete, and how long its
+    inference took (Pipecat's `e2e_processing_time_ms`, timed around the model's prediction alone). [LAW:one-source-of-truth]
+    not Pipecat's `TurnMetricsData`, whose `is_complete` would be a second copy of the verdict's."""
 
     probability: float
     inference_ms: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Verdict:
     """Smart Turn's verdict on a pause: whether it ends the turn; its metrics, none for a segment with no audio in it; and
     of the silence that had run since the speech when Smart Turn was asked, how much the model judged."""
 
     complete: bool
-    metrics: Metrics | None
+    metrics: TurnMetrics | None
     trailing_silence_secs: float
     judged_silence_secs: float
 
