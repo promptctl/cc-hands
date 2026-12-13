@@ -16,14 +16,16 @@ import pytest
 from conftest import standin, unedited
 from fakeindicators import FIRST, FakeIndicators
 from fakeparties import main_on_fakes
+from fakeprocesses import Running, processes
 from loguru import logger
+from test_status import beat
 
 from hands.clock import SYSTEM, Clock
 from hands.core.session import Membership, SessionId
 from hands.daemon import cli
 from hands.daemon.cli import launch
 from hands.daemon.indicatorprocess import Retired, SpawnedIndicators
-from hands.daemon.restart import RESTART_SIGNAL
+from hands.daemon.restart import RESTART_SIGNAL, NotRunning, restart
 from hands.daemon.starting import Ended, QuitKey, Start, Stop
 from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home
@@ -236,6 +238,16 @@ async def test_settings_that_cannot_be_watched_stop_the_run_saying_so(tmp_path: 
     # As a run whose background task failed: its last heartbeat does not read as stopped.
     status = heartbeat.read(heart.path)
     assert not isinstance(status, heartbeat.Status) or status.lifecycle != "stopped"
+
+
+def test_restart_leaves_a_daemon_still_starting_alone(tmp_path: Path) -> None:
+    # A daemon may have written its first heartbeat before it can handle a restart signal.
+    home = Home(tmp_path)
+    status = beat(pipeline="starting", last_audio_out=None)
+    heartbeat.write(home.status, status)
+    table = processes(Running(status.pid))
+    outcome = restart(table, home, lambda: status.written_at, lambda: pytest.fail("waited for a restart"))
+    assert (outcome, table.signalled) == (NotRunning(heartbeat.Up(status)), [])
 
 
 async def test_the_restart_signal_ends_a_run_as_a_restart_whose_last_heartbeat_says_starting(tmp_path: Path) -> None:

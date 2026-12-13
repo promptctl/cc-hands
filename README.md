@@ -85,9 +85,13 @@ Open **Hands** from Applications to start again.
 ### Take the conversation to your phone
 
 Keep your Mac awake and your sessions open. On the same Wi-Fi network,
-choose **✋ → Connect phone** and scan the QR code. Tap **Connect**, allow
-microphone access, then keep your finger on **Hold to talk** while you speak.
-Lift it to hear the reply on your phone. Close the page to return to your Mac.
+choose **✋ → Connect phone** and scan the QR code. The phone listens for
+“Hey Hands” by default during a call. Turn off **Phone wake word** if you
+only want to use the button.
+
+Tap **Connect** and allow microphone access. Keep your finger on **Hold to
+talk** while you speak. Lift it to hear the reply on your phone. Close the
+page to return to your Mac.
 
 Keep the code and link private. Anyone with the link can talk to your sessions.
 

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# [LAW:one-source-of-truth] where the suite writes its log. pyproject's addopts spells this path, and test_costs.py holds the two to each other.
+# Default report path for a plain pytest run. Make targets pass their own log paths.
 REPORT_LOG = Path(".pytest_cache/report-log.jsonl")
 # [LAW:single-enforcer] a test's row of the report below, and the one reader of it: a line of a job's log, whatever CI put before it.
 ROW = re.compile(r"(\d+\.\d{3}) +(\d+\.\d{3}) +(\d+\.\d{3}) +(\d+\.\d{3})  (\S+\.py::.*)$")

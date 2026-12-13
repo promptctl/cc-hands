@@ -25,7 +25,7 @@ from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import Files, WakeModels
-from hands.voice.wakeword import HEY_HANDS, Word
+from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
 
 
 class ScriptedEars:
@@ -200,7 +200,7 @@ def said(asked: str) -> bytes:
 def wakes(word: WakeWord, audio: bytes) -> bool:
     """Whether `word` wakes on `audio`, heard as the desk's microphone hands it over, 20 ms at a time."""
     word.reset()
-    return any(word.score(audio[start : start + 640]) >= 0.5 for start in range(0, len(audio), 640))
+    return any(word.score(audio[start : start + 640]) >= THRESHOLD for start in range(0, len(audio), 640))
 
 
 @pytest.mark.outside

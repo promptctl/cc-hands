@@ -22,10 +22,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # [LAW:one-source-of-truth] the list is the shard count: `strategy.job-total` is its length, and tests/test_workflows.py holds
-  # it to the numbers 1 to N, since a number left out is a shard no job runs. What a shard holds is tests/shards.py's, from
-  # tests/shard-costs.json, which a stale file only unbalances: the packed seconds each shard prints beside what it cost are the
-  # check on it. fail-fast is off so that a red shard does not hide what the others found.
+  # [LAW:one-source-of-truth] The matrix length sets strategy.job-total. Keep the shard numbers consecutive
+  # from 1 through that total so every test runs. tests/shards.py balances them using tests/shard-costs.json.
+  # Let every shard finish so a failure in one leaves the other results visible.
   unit:
     name: unit ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: macos-15

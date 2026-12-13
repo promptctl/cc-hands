@@ -4,6 +4,7 @@ import ast
 from pathlib import Path
 
 from clockscan import METHODS, UNTYPED, WAITS, offenders, reached
+from imports import imported, package, qualified
 
 import hands
 
@@ -22,8 +23,11 @@ def test_a_composition_root_that_reaches_the_clock_only_binds_system_once() -> N
     bindings = offenders()
     for name in bindings.keys() & set(ROOTS):
         assert bindings[name] == {"hands.clock.SYSTEM"}
-        tree = ast.parse((root / name).read_text())
-        assert sum(isinstance(node, ast.Name) and node.id == "SYSTEM" for node in ast.walk(tree)) == 1
+        module = root / name
+        tree = ast.parse(module.read_text())
+        aliases = imported(tree, package(root, module))
+        uses = (node for node in ast.walk(tree) if isinstance(node, (ast.Name, ast.Attribute)))
+        assert sum(qualified(node, aliases) == "hands.clock.SYSTEM" for node in uses) == 1
 
 
 def test_the_check_catches_each_way_of_reaching_the_machines_time() -> None:

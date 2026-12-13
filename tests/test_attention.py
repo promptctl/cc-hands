@@ -22,7 +22,7 @@ from hands.core.events import Joined, Prompted, StatusReported, Stopped
 from hands.core.pending import News, Pending
 from hands.core.session import Membership, PromptId, RequestId, SessionId
 from hands.core.status import Idle, Report, Stamp
-from hands.sessions.attention import Settings, attention, set_attention
+from hands.sessions.attention import Settings, attention, main, set_attention
 from hands.sessions.audit import Entry, Logged, Refocused
 from hands.sessions.focus import focused, set_focus
 from hands.sessions.home import Home
@@ -394,6 +394,19 @@ def test_the_model_is_offered_only_the_kinds_and_levels_there_are(tmp_path: Path
         [field.name for field in fields(Attention)],
         ["off", "brief", "full", "on"],
     )
+
+
+def test_the_attention_command_keeps_the_last_valid_settings_on_bad_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HANDS_HOME", str(tmp_path))
+    assert main(["finished", "brief"]) == 0
+    assert "in a few words" in capsys.readouterr().out
+    assert main(["finished", "off", "progress"]) == 2
+    assert "in pairs" in capsys.readouterr().err
+    assert main(["finished", "loud"]) == 1
+    assert "loud" in capsys.readouterr().err
+    assert attention(Home(tmp_path)) == Attention(finished="brief")
 
 
 async def test_the_file_holds_only_what_the_user_set_so_a_kind_never_set_follows_its_default(tmp_path: Path) -> None:

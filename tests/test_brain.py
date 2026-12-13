@@ -756,7 +756,7 @@ def test_the_brain_starts_interactively_with_the_hands_server_and_session_hooks(
         "--system-prompt",
         "--bare",
     } & set(argv)
-    assert "mcp__hands" in argv[argv.index("--allowedTools") + 1 : argv.index("--plugin-dir")]
+    assert argv[argv.index("--allowedTools") + 1 : argv.index("--plugin-dir")] == ["mcp__hands", *process.PLUGIN_SKILLS]
     assert argv[argv.index("--mcp-config") + 1] == launch(tmp_path).mcp_config
     assert [argv[argv.index(flag) + 1] for flag in ("--setting-sources", "--append-system-prompt", "--session-id")] == [
         "user",

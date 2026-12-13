@@ -56,9 +56,10 @@ def test_a_files_fields_are_the_roles_the_page_asks_the_models_by() -> None:
 
 async def test_only_the_two_feature_models_are_fetched_and_they_are_reused(tmp_path: Path, word: Word) -> None:
     downloads = Downloads()
-    asked = models(tmp_path, downloads)
+    cache = tmp_path / "models"
+    asked = models(cache, downloads)
     ensured = await asked.ensured(word)
-    assert ensured.files == Files(tmp_path / MELSPECTROGRAM.name, tmp_path / EMBEDDING.name, word.model)
+    assert ensured.files == Files(cache / MELSPECTROGRAM.name, cache / EMBEDDING.name, word.model)
     assert downloads.asked == [OPENWAKEWORD.melspectrogram, OPENWAKEWORD.embedding]
     assert ensured.facts() == {
         "files": "melspectrogram.onnx, embedding_model.onnx, hey_computer.onnx",
@@ -67,17 +68,6 @@ async def test_only_the_two_feature_models_are_fetched_and_they_are_reused(tmp_p
     }
     # The next ask is its own: it found the files there with their digests, fetched nothing, and its facts say so.
     assert (await asked.ensured(word)).how == dict.fromkeys((MELSPECTROGRAM.name, EMBEDDING.name), "kept")
-
-
-async def test_a_word_the_user_trained_is_heard_with_their_file_where_they_keep_it_and_only_the_two_feature_models_are_fetched(
-    tmp_path: Path,
-) -> None:
-    mine = tmp_path / "mine" / "hey_computer.onnx"
-    mine.parent.mkdir()
-    mine.write_bytes(b"my model")
-    downloads = Downloads()
-    ensured = await models(tmp_path / "models", downloads).ensured(Word("Hey Computer", mine))
-    assert (ensured.files.word, downloads.names) == (mine, [MELSPECTROGRAM.name, EMBEDDING.name])
 
 
 def unreachable() -> Downloads:
