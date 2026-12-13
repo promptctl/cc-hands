@@ -1,4 +1,4 @@
-"""The plugin's restart skill: a running daemon is started again in the same process, with the sessions it listed."""
+"""Daemon restarts: a running daemon is started again in the same process, with the sessions it listed."""
 
 import asyncio
 import ctypes
@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import PLUGIN_PATH, skill_command, standin, unedited
+from conftest import standin, unedited
 from fakeindicators import FIRST, FakeIndicators
 from fakeparties import main_on_fakes
 from loguru import logger
@@ -54,14 +54,6 @@ def ran(recorded: list[audit.Entry]) -> list[tuple[str, object, object]]:
     ]
 
 
-def restart(home: Home, cwd: Path) -> subprocess.CompletedProcess[str]:
-    """`/hands:restart` as the skill runs it: the plugin's own command line, in the session's directory."""
-    environment = os.environ | {"HANDS_HOME": str(home.root), "PATH": PLUGIN_PATH}
-    return subprocess.run(
-        skill_command("restart"), shell=True, env=environment, cwd=cwd, capture_output=True, text=True, timeout=60
-    )
-
-
 def running(home: Home, after: datetime, deadline: float = 10.0) -> heartbeat.Status:
     """The heartbeat once it says the pipeline is running, in a run started after `after`."""
     until = time.monotonic() + deadline
@@ -86,61 +78,6 @@ def session(tmp_path: Path) -> Iterator[Membership]:
     finally:
         process.kill()
         process.wait()
-
-
-@pytest.mark.outside
-def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sessions(
-    tmp_path: Path, session: Membership
-) -> None:
-    home = Home(tmp_path / "home")
-    # Written now, by the real clock its real process started on: after it started, so it is the one the file names.
-    write_membership(home, session, time.time())
-    before_start = datetime.now(UTC)
-    daemon = standin(home)
-    try:
-        before = running(home, after=before_start)
-        assert before.live_sessions == 1
-
-        done = restart(home, tmp_path)
-
-        assert done.returncode == 0, done.stderr
-        after = heartbeat.read(home.status)
-        assert isinstance(after, heartbeat.Status)
-        # The same process, started again: what the skill said is what the heartbeat says.
-        assert daemon.poll() is None
-        assert (after.pid, after.lifecycle, after.live_sessions) == (daemon.pid, "running", 1)
-        assert after.started_at > before.started_at
-        assert done.stdout.startswith(f"hands restarted: pid {daemon.pid} is running again after ")
-        assert done.stdout.endswith(", with 1 live session.\n")
-        # Each start is one event: the first, and the restart's, in the same process, ready.
-        starts = started(home)
-        assert [(line["outcome"], line["facts"]["pid"], line["facts"]["restarted"]) for line in starts] == [
-            ("ok", daemon.pid, False),
-            ("ok", daemon.pid, True),
-        ]
-        # [LAW:nothing-unseen] and the restart asked is one command's event, which says what it saw the daemon come back as, and
-        # how long that took.
-        [command] = [
-            line for line in map(json.loads, audit.tail(home.audit, 10_000)[0]) if line.get("event") == "hands.command"
-        ]
-        outcome = command["facts"]["outcome"]
-        assert (command["outcome"], command["facts"]["command"], command["facts"]["exit_code"], outcome["type"]) == (
-            "ok",
-            "restart",
-            0,
-            "Restarted",
-        )
-        assert (outcome["status"]["pid"], outcome["status"]["started_at"]) == (
-            daemon.pid,
-            after.started_at.isoformat(timespec="milliseconds"),
-        )
-        assert outcome["took"] > 0
-    finally:
-        daemon.terminate()
-        daemon.wait(timeout=10)
-    stopped = heartbeat.read(home.status)
-    assert isinstance(stopped, heartbeat.Status)
-    assert stopped.lifecycle == "stopped"
 
 
 @pytest.mark.outside
@@ -299,36 +236,6 @@ async def test_settings_that_cannot_be_watched_stop_the_run_saying_so(tmp_path: 
     # As a run whose background task failed: its last heartbeat does not read as stopped.
     status = heartbeat.read(heart.path)
     assert not isinstance(status, heartbeat.Status) or status.lifecycle != "stopped"
-
-
-@pytest.mark.outside
-def test_a_daemon_that_is_not_running_is_not_asked_and_the_skill_says_why(tmp_path: Path) -> None:
-    home = Home(tmp_path / "home")
-    done = restart(home, tmp_path)
-    assert (done.returncode, done.stdout) == (1, "")
-    assert done.stderr == f"hands was not restarted: hands has not run: there is no heartbeat at {home.status}.\n"
-    # The command's event fails with what it said, not its exit code alone.
-    [command] = [
-        line for line in map(json.loads, audit.tail(home.audit, 10_000)[0]) if line.get("event") == "hands.command"
-    ]
-    assert (command["outcome"], command["facts"]["outcome"]["type"]) == ("failed", "NotRunning")
-    assert (
-        command["error"]
-        == f"exited 1: hands was not restarted: hands has not run: there is no heartbeat at {home.status}."
-    )
-
-
-@pytest.mark.outside
-def test_a_daemon_still_starting_is_not_asked(tmp_path: Path) -> None:
-    # Its pid is this test's, which a restart signal would end: being refused, it is never sent.
-    home = Home(tmp_path / "home")
-    heartbeat.Heart(
-        home.status, os.getpid(), datetime.now(UTC), heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=SYSTEM
-    ).beat("starting", None, 0, listening=False, degraded=())
-    done = restart(home, tmp_path)
-    assert done.returncode == 1
-    assert done.stderr.startswith(f"hands was not restarted: hands is up: pid {os.getpid()}, ")
-    assert "pipeline starting" in done.stderr
 
 
 async def test_the_restart_signal_ends_a_run_as_a_restart_whose_last_heartbeat_says_starting(tmp_path: Path) -> None:

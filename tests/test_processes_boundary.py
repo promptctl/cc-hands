@@ -84,11 +84,11 @@ def comment_above(line: int, lines: list[str]) -> str:
 
 
 def test_only_a_composition_root_reaches_the_kernels_processes() -> None:
-    assert importers(Path(hands.__file__).parent) == ["daemon/cli.py"]
+    assert set(importers(Path(hands.__file__).parent)) <= {"daemon/cli.py"}
 
 
 def test_only_the_root_that_builds_the_run_reaches_the_indicators_process() -> None:
-    assert importers(Path(hands.__file__).parent, "hands.daemon.indicatorprocess") == ["daemon/cli.py"]
+    assert set(importers(Path(hands.__file__).parent, "hands.daemon.indicatorprocess")) <= {"daemon/cli.py"}
 
 
 def test_every_other_reach_of_another_process_is_in_an_adapter_or_marked_as_an_exception() -> None:

@@ -1,7 +1,6 @@
 """The wake word: saying it opens a turn with no push-to-talk, end-of-turn detection closes it, and the detector hears the
 room while hands speaks as while it is quiet."""
 
-import ast
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -26,7 +25,7 @@ from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import Files, WakeModels
-from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
+from hands.voice.wakeword import HEY_HANDS, Word
 
 
 class ScriptedEars:
@@ -214,9 +213,9 @@ async def test_the_model_hands_ships_wakes_on_hey_hands_and_not_on_hands_said_in
         assert not wakes(word, said(IN_PASSING))
         # The near miss its training was given most: its last word after another lead-in.
         assert not wakes(word, said("Okay Hands, what is the status of the build?"))
-    assert [
-        (event.event, event.outcome, model_facts(event)["phrase"], model_facts(event)["model"]) for event in events
-    ] == [("desk.wake_word_loaded", "ok", "Hey Hands", str(HEY_HANDS.model))]
+    assert [(event.event, event.outcome, model_facts(event)["phrase"]) for event in events] == [
+        ("desk.wake_word_loaded", "ok", "Hey Hands")
+    ]
 
 
 @pytest.mark.outside
@@ -313,14 +312,3 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
     assert [facts["complete"] for facts in judged] == [True], judged
     [desk] = [event for event in events if event.event == "desk" and event.facts["listening_mode"] == "wake word"]
     assert dict(desk.counts)["ended_on_silence"] == 0
-
-
-def test_wake_training_scores_its_models_at_the_threshold_hands_wakes_at() -> None:
-    # wake-training does not import hands, so it keeps hands' threshold as a copy; this is the copy's check.
-    source = Path(__file__).parent.parent / "wake-training" / "src" / "wake_training" / "evaluate.py"
-    copied = next(
-        node.value
-        for node in ast.parse(source.read_text()).body
-        if isinstance(node, ast.Assign) and [ast.unparse(target) for target in node.targets] == ["THRESHOLD"]
-    )
-    assert ast.literal_eval(copied) == THRESHOLD

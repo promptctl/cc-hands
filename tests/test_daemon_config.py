@@ -109,7 +109,6 @@ def test_the_file_names_how_hands_comes_across_in_the_users_words(fake_claude: P
 def test_the_file_names_the_wake_word_hey_hands_the_one_hands_ships_or_the_users_own_model() -> None:
     # Left out, it is Hey Hands, heard with the model in the package.
     assert config.parse("").wake == HEY_HANDS
-    assert HEY_HANDS.model.is_file()
     # The user's own is said as written, its spaces collapsed, and its model's path may start at the home directory.
     assert config.parse(
         '[talk]\nwake_word = "Hey Computer"\nwake_word_model = "~/wake/hey_computer.onnx"\n'
@@ -325,12 +324,6 @@ def test_a_claude_model_not_on_offer_is_refused_as_the_file_is_parsed() -> None:
     for model in ("opus", "claude-opus-9", "claude-sonnet-4-5-20250929"):
         with pytest.raises(Rejected, match=f"^hands runs Claude on {', '.join(OFFERED_MODELS)}, not {model!r}$"):
             config.parse(f'[llm]\nbackend = "claude"\nmodel = "{model}"\n')
-
-
-def test_the_readme_names_the_models_hands_offers_as_they_are_offered() -> None:
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
-    [named] = re.findall(r"the models hands offers that\s+`model` names: ([^.]*)\.", readme)
-    assert tuple(re.findall(r"`(claude-[^`]+)`", named)) == OFFERED_MODELS
 
 
 def test_a_model_flag_outranks_the_files_on_the_files_backend(tmp_path: Path) -> None:

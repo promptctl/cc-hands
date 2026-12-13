@@ -4,15 +4,13 @@ one's always are, and every one's under do not disturb. What a session asks is s
 
 import asyncio
 import json
-import os
-import subprocess
 import zlib
 from dataclasses import fields
 from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import PLUGIN_PATH, logged, new_sessions, patiently, skill_command
+from conftest import logged, new_sessions, patiently
 from pipecat.frames.frames import Frame
 from served import served_tools
 from test_narrator import heard, rendered
@@ -585,44 +583,3 @@ async def test_a_session_that_is_not_running_cannot_have_its_overlay_set(tmp_pat
     result = await set_overlay_tool(sessions, Overlays(Home(tmp_path))).body(session="../escape", overlay="watched")
     assert "error" in result
     assert not (tmp_path / "overlays").exists()
-
-
-def skill(home: Home, cwd: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
-    """`/hands:attention` as the skill runs it: the plugin's own command line, in the session's directory."""
-    environment = os.environ | {"HANDS_HOME": str(home.root), "PATH": PLUGIN_PATH}
-    return subprocess.run(
-        skill_command("attention", *arguments), shell=True, env=environment, cwd=cwd, capture_output=True, text=True
-    )
-
-
-@pytest.mark.outside
-def test_the_skill_sets_what_is_said_unprompted_and_says_what_is_set(tmp_path: Path) -> None:
-    home = Home(tmp_path / "home")
-    asked = skill(home, tmp_path)
-    assert (asked.returncode, asked.stderr) == (0, "")
-    assert asked.stdout.startswith("Finished turns wait until you ask")
-    turned_on = skill(home, tmp_path, "Do_Not_Disturb", "On", "progress", "brief")
-    assert (turned_on.returncode, turned_on.stderr) == (0, "")
-    assert "Do not disturb is on" in turned_on.stdout
-    assert attention(home) == Attention(progress="brief", do_not_disturb="on")
-
-
-@pytest.mark.outside
-@pytest.mark.parametrize(
-    ("arguments", "refused"),
-    [
-        (("do_not_disturb",), "hands attention: expected a kind and its level, in pairs, got 'do_not_disturb'\n"),
-        (
-            ("volume", "up"),
-            "hands attention: 'volume' is no kind of thing hands says unprompted; it is one of finished, progress, ended, do_not_disturb, permission_denied, subagent_start, subagent_stop, task_completed, config_change, pre_compact, clear\n",
-        ),
-    ],
-)
-def test_the_skill_refuses_what_is_no_setting_and_leaves_what_is_set_alone(
-    tmp_path: Path, arguments: tuple[str, ...], refused: str
-) -> None:
-    home = Home(tmp_path / "home")
-    set_attention(home, {"finished": "full"})
-    result = skill(home, tmp_path, *arguments)
-    assert (result.returncode != 0, result.stdout, result.stderr) == (True, "", refused)
-    assert attention(home) == Attention(finished="full")

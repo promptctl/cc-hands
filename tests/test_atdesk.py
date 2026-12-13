@@ -286,11 +286,8 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
         await serving
     assert len(beats) == 3, "each change of listening mode is beaten, so the indicator reads it at once"
     fetched = [event for event in events if event.event == "desk.fetched"]
-    # The files are the run's own, already kept, and the word's is the package's: none is said to have been fetched, or
-    # written over.
-    assert [
-        (event.outcome, event.facts["files"], event.facts["fetched"], event.facts["replaced"]) for event in fetched
-    ] == [("ok", "melspectrogram.onnx, embedding_model.onnx, hey_hands.onnx", "", "")]
+    # Changing modes reused the models without downloading or replacing any.
+    assert [(event.outcome, event.facts["fetched"], event.facts["replaced"]) for event in fetched] == [("ok", "", "")]
     changed = [
         (event.facts["was"], event.facts["now"], event.facts["by"])
         for event in events

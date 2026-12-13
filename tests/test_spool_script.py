@@ -109,10 +109,6 @@ def home(tmp_path: Path) -> Home:
     return Home(tmp_path / ".hands")
 
 
-def test_the_plugin_runs_the_os_s_sh_on_its_own_script_for_every_hook() -> None:
-    assert hook_argv("SessionStart") == ["/bin/sh", "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"]
-
-
 async def test_a_hook_spools_its_payload_whole_with_its_claude_process_and_returns_saying_nothing(home: Home) -> None:
     assert await run(home, PROMPT) == (0, "", "")
     [record] = records(home)

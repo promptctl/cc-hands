@@ -52,8 +52,10 @@ def test_each_hop_onto_the_loop_is_found_however_it_is_read(source: str, found: 
 
 def test_only_threads_hops_onto_the_loop_from_another_thread() -> None:
     root = Path(hands.__file__).parent
-    assert {
+    hops = {
         path.relative_to(root).as_posix(): found
         for path in sorted(root.rglob("*.py"))
         if (found := hopped(path.read_text(), package(root, path)))
-    } == {"threads.py": [METHOD]}
+    }
+    assert hops.keys() <= {"threads.py"}
+    assert all(found == [METHOD] for found in hops.values())

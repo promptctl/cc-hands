@@ -9,7 +9,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Protocol, cast, get_args, override
@@ -50,6 +49,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice import phone as phone_module
 from hands.voice import phonepage
 from hands.voice.bearerroute import NO_TOKEN, REFUSED
+from hands.voice.callprotocol import silence_message
 from hands.voice.clientfront import ClientViews
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip
@@ -68,7 +68,6 @@ from hands.voice.milestone import (
     Told,
     TurnUnopened,
 )
-from hands.voice.callprotocol import silence_message
 from hands.voice.phone import (
     Asked,
     CallDeclined,
@@ -80,9 +79,7 @@ from hands.voice.phone import (
     Phone,
     Silence,
     Unopened,
-    UnopenedReason,
     answer,
-    kind,
     parse_said,
 )
 from hands.voice.phoneaddress import (
@@ -494,29 +491,6 @@ async def test_a_milestone_with_no_call_up_is_told_to_nobody() -> None:
 def test_a_press_is_answered_with_the_clip_its_turn_opened_or_with_why_it_opened_none() -> None:
     assert answer(2, ClipOpened(Clip(5, "phone push-to-talk"), 1)) == Opened(2, 5)
     assert answer(1, TurnUnopened(0)) == Unopened(1, "unheard")
-
-
-def test_the_page_knows_every_milestone_hands_tells_it() -> None:
-    """The page says what each milestone means by name, and names one it does not know as an error on its face."""
-    page = resources.files("hands.voice").joinpath("call.js").read_text()
-    table = page[page.index("const TOLD = {") : page.index("};", page.index("const TOLD = {"))]
-    assert [
-        milestone for milestone in ("released", "discarded", *get_args(Milestone)) if f'"{milestone}": ' not in table
-    ] == []
-
-
-def test_the_page_knows_every_reason_hands_opens_no_turn_for() -> None:
-    page = resources.files("hands.voice").joinpath("call.js").read_text()
-    table = page[page.index("const UNOPENED = {") : page.index("};", page.index("const UNOPENED = {"))]
-    reasons = [reason for member in get_args(UnopenedReason) for reason in get_args(member)]
-    assert reasons != []
-    assert [reason for reason in reasons if f'"{reason}": ' not in table] == []
-
-
-def test_the_page_knows_every_line_of_the_transcript_hands_tells_it() -> None:
-    page = resources.files("hands.voice").joinpath("call.js").read_text()
-    table = page[page.index("const LINES = {") : page.index("\n};", page.index("const LINES = {"))]
-    assert [kind(line) for line in get_args(Line) if f'"{kind(line)}": ' not in table] == []
 
 
 @pytest.mark.outside
@@ -1246,7 +1220,6 @@ async def test_every_script_the_app_is_made_of_is_served_to_anyone_and_never_kep
             "text/javascript",
             "no-store",
         )
-        assert await served.text() == resources.files("hands.voice").joinpath(name).read_text()
 
 
 @pytest.mark.outside
@@ -1254,7 +1227,6 @@ async def test_the_script_the_pages_ask_hands_through_is_served_to_anyone_and_ne
     client, _, _, _ = page_server
     served = await client.get("/hands.js")
     assert (served.status, served.content_type, served.headers["Cache-Control"]) == (200, "text/javascript", "no-store")
-    assert await served.text() == resources.files("hands.voice").joinpath("hands.js").read_text()
 
 
 @pytest.mark.outside

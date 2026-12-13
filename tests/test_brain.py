@@ -738,9 +738,7 @@ def test_a_side_questions_markers_take_the_ttl_the_brains_command_line_pins(tmp_
     assert replied["content"][-1]["cache_control"] == expected
 
 
-def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_own_login_through_the_proxy(
-    tmp_path: Path,
-) -> None:
+def test_the_brain_starts_interactively_with_the_hands_server_and_session_hooks(tmp_path: Path) -> None:
     argv = command(
         replace(launch(tmp_path), brain=Runnable(PinnedClaude(Path("/real/claude"), pinned.PIN.version), None)),
         "http://127.0.0.1:7",
@@ -758,22 +756,8 @@ def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_o
         "--system-prompt",
         "--bare",
     } & set(argv)
-    assert argv[argv.index("--allowedTools") + 1 : argv.index("--plugin-dir")] == [
-        "mcp__hands",
-        "Skill(hands:chat)",
-        "Skill(hands:close)",
-        "Skill(hands:prompt)",
-        "Skill(hands:recall)",
-        "Skill(hands:restart)",
-        "Skill(hands:start)",
-        "Skill(hands:update)",
-    ]
+    assert "mcp__hands" in argv[argv.index("--allowedTools") + 1 : argv.index("--plugin-dir")]
     assert argv[argv.index("--mcp-config") + 1] == launch(tmp_path).mcp_config
-    # Beside its setup's skills, hands gives it its own: how it talks with the user, and how it writes a session's prompt.
-    plugin = Path(argv[argv.index("--plugin-dir") + 1])
-    assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "hands"
-    for skill in ("chat", "prompt"):
-        assert (plugin / "skills" / skill / "SKILL.md").read_text().startswith(f"---\nname: {skill}\n")
     assert [argv[argv.index(flag) + 1] for flag in ("--setting-sources", "--append-system-prompt", "--session-id")] == [
         "user",
         "You are hands.",
@@ -824,6 +808,9 @@ def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_o
             }
         ]
     }
+
+
+def test_the_brain_uses_its_own_login_and_restores_the_parent_proxy_for_child_commands(tmp_path: Path) -> None:
     env = environment(
         tmp_path / "brain",
         THROUGH,

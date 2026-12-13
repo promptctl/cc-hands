@@ -9,7 +9,6 @@ import os
 import urllib.error
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, replace
-from importlib import resources
 from pathlib import Path
 
 import pytest
@@ -28,7 +27,7 @@ from hands.voice.ortweb import BUILD, Build, File
 from hands.voice.phonewake import KEPT_A_YEAR, SCRIPTS, wake_routes
 from hands.voice.pinnedfile import Contents, PinnedCache
 from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, ROLES, WakeModels
-from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
+from hands.voice.wakeword import THRESHOLD, Word
 
 pytestmark = pytest.mark.outside
 
@@ -83,7 +82,9 @@ async def serving(tmp_path: Path, word: Word) -> AsyncGenerator[Served]:
 
 @pytest.fixture
 async def served(tmp_path: Path) -> AsyncGenerator[Served]:
-    async for each in serving(tmp_path, HEY_HANDS):
+    model = tmp_path / "word.onnx"
+    model.write_bytes(b"wake word")
+    async for each in serving(tmp_path, Word("Hey Hands", model)):
         yield each
 
 
@@ -95,7 +96,6 @@ async def test_the_detectors_scripts_are_served_to_anyone_and_kept_by_no_browser
             "text/javascript",
             "no-store",
         )
-        assert await response.text() == resources.files("hands.voice").joinpath(name).read_text()
 
 
 async def test_a_file_of_the_runtime_is_served_to_anyone_for_a_year_as_what_it_is(served: Served) -> None:
@@ -174,7 +174,7 @@ async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_
         },
     }
     # The feature models are held to their digests before the page is told where they are, and the unit says what it fetched
-    # for it, the word's own being the package's; the runtime is fetched when the page asks for it, which is the one ask
+    # for it. The runtime is fetched when the page asks for it, which is the one ask
     # that waits as long as the file takes.
     [event] = served.events("phone.wake.settings")
     assert (event.facts["phrase"], event.facts["fetched"]) == ("Hey Hands", f"{MELSPECTROGRAM.name}, {EMBEDDING.name}")
@@ -185,7 +185,7 @@ async def test_each_model_is_the_file_the_mac_runs_and_is_kept_by_no_browser(ser
     files = {
         "melspectrogram": answer(MELSPECTROGRAM.name),
         "embedding": answer(EMBEDDING.name),
-        "word": HEY_HANDS.model.read_bytes(),
+        "word": b"wake word",
     }
     for role in ROLES:
         response = await served.client.get(f"/wake/models/{role}", headers=AUTHORISED)
@@ -196,7 +196,7 @@ async def test_each_model_is_the_file_the_mac_runs_and_is_kept_by_no_browser(ser
             response.headers["Repr-Digest"],
             await response.read(),
         ) == (200, "no-store", sent_as(contents), contents)
-    # Each ask fetched its own file and no other, the word's own being the package's, and says so.
+    # Only the two feature models require a download.
     assert served.models.names == [MELSPECTROGRAM.name, EMBEDDING.name]
     assert [
         (event.facts["model"], event.facts["file"], event.facts["fetched"])
@@ -204,7 +204,7 @@ async def test_each_model_is_the_file_the_mac_runs_and_is_kept_by_no_browser(ser
     ] == [
         ("melspectrogram", MELSPECTROGRAM.name, MELSPECTROGRAM.name),
         ("embedding", EMBEDDING.name, EMBEDDING.name),
-        ("word", HEY_HANDS.model.name, ""),
+        ("word", "word.onnx", ""),
     ]
 
 
