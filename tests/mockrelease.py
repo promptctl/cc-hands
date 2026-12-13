@@ -13,13 +13,20 @@ MOCK = f"{MOCK_MODULE}@{MOCK_RELEASE}"
 EXECUTABLE = PurePosixPath(MOCK_MODULE).name
 
 
-def installed(executable: Path, environment: Mapping[str, str]) -> Path:
-    """`executable`, the mock as `go install` builds it into the directory it is in, unless it is there already: built
-    with `environment`, the machine's own toolchain and caches. [LAW:no-silent-failure] an install that leaves nothing
-    there raises, naming MOCK and where it looked."""
-    if not executable.is_file():
-        executable.parent.mkdir(parents=True, exist_ok=True)
-        _ = subprocess.run(["go", "install", MOCK], check=True, env={**environment, "GOBIN": str(executable.parent)})
-    if not executable.is_file():
-        raise FileNotFoundError(f"`go install {MOCK}` made no {executable}")
-    return executable
+def executable(directory: Path) -> Path:
+    """[LAW:single-enforcer] where the mock is kept under `directory`: in a directory of its own module and release, so
+    the build of one is never taken for another."""
+    return directory / MOCK / EXECUTABLE
+
+
+def installed(directory: Path, environment: Mapping[str, str]) -> Path:
+    """The mock, built by `go install` with `environment`, the machine's own toolchain and caches, where it is kept under
+    `directory`, unless it is there already. [LAW:no-silent-failure] an install that leaves nothing there raises, naming
+    MOCK and where it looked."""
+    kept = executable(directory)
+    if not kept.is_file():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        _ = subprocess.run(["go", "install", MOCK], check=True, env={**environment, "GOBIN": str(kept.parent)})
+    if not kept.is_file():
+        raise FileNotFoundError(f"`go install {MOCK}` made no {kept}")
+    return kept

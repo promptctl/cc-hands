@@ -35,7 +35,7 @@ import shards
 import timeouts
 from claudelogin import auth_status
 from doorbell import Watch
-from fetches import Fetches, fetched_apart
+from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, fetched_apart
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 from loguru import logger
@@ -872,7 +872,7 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     monkeypatch = stack.enter_context(pytest.MonkeyPatch.context())
     monkeypatch.setattr(huggingface_hub.constants, "HF_TOKEN_PATH", str(home / ".cache" / "huggingface" / "token"))
     fetches = Fetches.made(config.cache.mkdir, machine, unit=held(config))
-    sentences = PUNKT_TAB.data(fetches.nltk_data)
+    sentences = PUNKT_TAB.data(fetches.of(NLTK_DATA))
     # NLTK read its data's path, the developer's ~/nltk_data among it, as it was imported; a child reads NLTK_DATA before
     # its defaults.
     monkeypatch.setattr(nltk.data, "path", [str(sentences)])
@@ -880,7 +880,7 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     layer = config.getoption("layer", None)
     # The echo canceller's model is read by the outside tests of what it takes out, from a directory of the run's, not each
     # test's own HOME; the unit layer's tests give the canceller parts of no inference (tests/fakedtln.py).
-    monkeypatch.setattr(dtln, "CACHE", fetches.dtln)
+    monkeypatch.setattr(dtln, "CACHE", fetches.of(DTLN_AEC))
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
     fetched_apart(fetches)
@@ -892,8 +892,8 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
                 (
                     Path(huggingface_hub.constants.HF_HUB_CACHE),
                     Path(huggingface_hub.constants.HF_XET_CACHE),
-                    fetches.wake_word,
-                    fetches.dtln,
+                    fetches.of(WAKE_WORD),
+                    fetches.of(DTLN_AEC),
                 )
             )
         )
@@ -905,10 +905,10 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
         machine,
         tools,
         sentences,
-        fetches.wake_word,
-        pinned.PIN.claude(fetches.claude_code),
+        fetches.of(WAKE_WORD),
+        pinned.PIN.claude(fetches.of(CLAUDE_CODE)),
         fetches.mock_binary(),
-        fetches.runtime,
+        fetches.of(ONNXRUNTIME_WEB),
     )
 
 

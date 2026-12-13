@@ -14,7 +14,7 @@ import conftest
 import huggingface_hub
 import pytest
 from conftest import executable, hermetic, without_claude
-from fetches import CANNOT_FETCH, Fetches, failed, fetching
+from fetches import CANNOT_FETCH, IN_PYTEST_CACHE, Fetches, failed, fetching
 from huggingface_hub.errors import OfflineModeIsEnabled
 
 from hands.voice.deskdriver import SMART_TURN
@@ -189,13 +189,7 @@ def test_a_defect_in_a_fetch_is_raised_as_itself() -> None:
 
 def test_what_the_fetches_need_reaches_their_process_as_it_was_given() -> None:
     fetches = Fetches(
-        Path("/cache/nltk-data"),
-        Path("/cache/wake-word"),
-        Path("/cache/claude-code"),
-        Path("/cache/mock-anthropic"),
-        Path("/cache/dtln-aec"),
-        Path("/cache/onnxruntime-web"),
-        {"PATH": "/usr/bin", "GOPATH": "/go"},
+        {cache.name: Path("/cache", cache.name) for cache in IN_PYTEST_CACHE}, {"PATH": "/usr/bin", "GOPATH": "/go"}
     )
 
     assert Fetches.read(fetches.written()) == fetches

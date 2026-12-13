@@ -5,18 +5,24 @@ description: The tokenizer, the echo canceller's models, lit and a Claude Code p
 runs:
   using: composite
   steps:
-    # NLTK's punkt_tab, the sentence tokenizer pipecat splits a reply with, fetched by the run into pytest's cache at the pin
-    # tests/sentences.py holds; kept across runs, a download outage cannot fail a PR that never touched it.
+    # [LAW:one-source-of-truth] each cache below is one of tests/fetches.py's CACHES, where it is and keyed on the pins its
+    # fetch reads, read off them by import (tests/cacheoutputs.py).
+    - name: The fetches' caches
+      id: caches
+      shell: bash
+      run: uv run --locked python tests/cacheoutputs.py
+    # NLTK's punkt_tab, the sentence tokenizer pipecat splits a reply with, and the echo canceller's two models, which the
+    # unit layer's tests of it run for real: fetched by the run before its first test, and kept across runs, so a download
+    # outage cannot fail a PR that never touched them. [LAW:no-silent-failure] each takes its path and its key whole from the
+    # step above, so a name misspelled here is an input actions/cache refuses as missing, never a key that does not move.
     - uses: actions/cache@v4
       with:
-        path: .pytest_cache/d/nltk-data
-        key: nltk-data-${{ hashFiles('tests/sentences.py') }}
-    # The echo canceller's two models, which the unit layer's tests of it run for real (tests/fetches.py), fetched by the run at
-    # the revision src/hands/voice/dtln.py pins; kept the same way, for every shard.
+        path: ${{ steps.caches.outputs.nltk-data-path }}
+        key: ${{ steps.caches.outputs.nltk-data-key }}
     - uses: actions/cache@v4
       with:
-        path: .pytest_cache/d/dtln-aec
-        key: dtln-aec-${{ hashFiles('src/hands/voice/dtln.py') }}
+        path: ${{ steps.caches.outputs.dtln-aec-path }}
+        key: ${{ steps.caches.outputs.dtln-aec-key }}
     # The backlog tests that run lit itself skip without one; the release its own installer hands out is what hands
     # meets, so a lit release that changes what hands reads fails here, not days later in every brain's audit log.
     # gh names that release under the job's token, and the installer comes from the same tag as the archive it

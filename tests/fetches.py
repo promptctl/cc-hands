@@ -19,70 +19,89 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import TypedDict, cast
 
 import httpx
 import huggingface_hub.constants
 import pytest
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
-from mlx_audio.utils import get_model_path
-from mockrelease import EXECUTABLE, MOCK, installed
+from mlx_audio.utils import DEFAULT_ALLOW_PATTERNS, get_model_path
+from mockrelease import MOCK, executable, installed
 from npm_registry import REGISTRY
 from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
 from hands.brain import pinned
 from hands.clock import SYSTEM
-from hands.voice import deskdriver, dtln, ortweb, pinnedfile, streaming, transcription, voiceprints, wakemodels
+from hands.sessions.audit import jsonable
+from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints, wakemodels
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
 
 
 @dataclass(frozen=True)
-class Weights:
-    """A model's weights on the Hugging Face hub, at the revision hands pins it to: what is at `path` in the repository,
-    the whole of it at its root, "", as the hub's paths name it; and `fetch`, the call its load makes to fetch them, so
-    the run fetches what a load would."""
+class Snapshot:
+    """Files of a repository on the Hugging Face hub at a revision: those `patterns` match, as the hub's allow_patterns
+    matches them."""
 
     repo: str
     revision: str
-    path: str
+    patterns: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Weights:
+    """A model's weights on the Hugging Face hub, at the revision hands pins it to: the snapshot of them that is fetched,
+    and `fetch`, the call its load makes to fetch it, so the run fetches what a load would."""
+
+    snapshot: Snapshot
     fetch: Callable[[], object]
 
     @property
     def what(self) -> str:
-        at = f"{self.repo} at {self.revision}"
-        return f"{self.path} from {at}" if self.path else at
+        return f"{self.snapshot.repo} at {self.snapshot.revision}"
 
 
 def loaded_by_mlx_audio(repo: str, revision: str) -> Weights:
-    return Weights(repo, revision, "", partial(get_model_path, repo, revision=revision))
+    """Weights mlx_audio loads: the files its allow patterns match, fetched as its load fetches them."""
+    snapshot = Snapshot(repo, revision, tuple(DEFAULT_ALLOW_PATTERNS))
+    return Weights(
+        snapshot,
+        partial(get_model_path, snapshot.repo, revision=snapshot.revision, allow_patterns=list(snapshot.patterns)),
+    )
 
 
 # [LAW:one-source-of-truth] every speech weight a test loads from the Hugging Face hub, the one list the run fetches from
 # it and CI keys its cache of the hub on (CACHES).
+# [LAW:one-source-of-truth] exception: Whisper's and the voiceprint model's fetches are their loads' own, which read the
+# pins their modules hold, and their snapshots say what those fetches take: Whisper's whole repository, and the voiceprint
+# model's one file of a repository of many. A fetch built from the snapshot would be one no load makes.
 WEIGHTS = (
     loaded_by_mlx_audio(streaming.MODEL, streaming.REVISION),
     loaded_by_mlx_audio(streaming.DIARIZATION, streaming.DIARIZATION_REVISION),
     loaded_by_mlx_audio(deskdriver.SMART_TURN, deskdriver.SMART_TURN_REVISION),
-    Weights(transcription.MODEL, transcription.REVISION, "", transcription.weights),
-    # The voiceprint model is one file of a repository of many, so only it is fetched.
-    Weights(voiceprints.MODEL, voiceprints.REVISION, voiceprints.FILE, voiceprints.weights),
+    Weights(Snapshot(transcription.MODEL, transcription.REVISION, ("*",)), transcription.weights),
+    Weights(Snapshot(voiceprints.MODEL, voiceprints.REVISION, (voiceprints.FILE,)), voiceprints.weights),
 )
 
 
 @dataclass(frozen=True)
 class Cache:
-    """A directory the run's fetches go in, which CI keeps across runs (outside.yml): its name, where it is from the
-    checkout, and the pins of what it holds, which its key is a digest of, so a pin moved is a new key."""
+    """A directory the run fetches into, which CI keeps across runs (outside.yml, the testbed action): its name, where it
+    is from the checkout, and the key CI keeps it under."""
 
     name: str
     directory: str
-    holds: tuple[str, ...]
+    key: str
 
-    @property
-    def key(self) -> str:
-        return f"{self.name}-{hashlib.sha256(json.dumps(self.holds).encode()).hexdigest()[:16]}"
+
+def keyed(name: str, directory: str, *pins: object) -> Cache:
+    """The cache `name` at `directory`, keyed on a digest of the pins of what it holds, each whole, every field of it, as
+    the audit log encodes a value (jsonable): a pin that moves, or gains a field, is a new key, and the same pins are the
+    same key in every process. One that is not a value, a function among them, raises here, as the module is imported."""
+    digest = hashlib.sha256(json.dumps(jsonable(pins)).encode()).hexdigest()[:16]
+    return Cache(name, directory, f"{name}-{digest}")
 
 
 # Where pytest keeps a directory of its cache by name (`config.cache.mkdir`): `d` under its cache_dir, which this project
@@ -90,52 +109,49 @@ class Cache:
 PYTEST_CACHE = PurePosixPath(".pytest_cache", "d")
 
 
-def in_pytest_cache(name: str, *holds: str) -> Cache:
-    return Cache(name, str(PYTEST_CACHE / name), holds)
+def in_pytest_cache(name: str, *pins: object) -> Cache:
+    return keyed(name, str(PYTEST_CACHE / name), *pins)
 
 
-def pinned_files(*pins: pinnedfile.Pin) -> tuple[str, ...]:
-    return tuple(held for pin in pins for held in (pin.url, pin.digest))
-
-
-# [LAW:one-source-of-truth] every cache of what the run fetches, each read off its pins by import: a pin that moves, or is
-# written another way, takes its key with it, and one that cannot be imported fails `make check`, which imports this
-# module, on the change that broke it. conftest makes the directories in pytest's cache by these names.
-NLTK_DATA = in_pytest_cache("nltk-data", PUNKT_TAB.url, PUNKT_TAB.sha256)
-DTLN_AEC = in_pytest_cache("dtln-aec", dtln.REPOSITORY, dtln.REVISION, *(held for part in dtln.PARTS for held in part))
-WAKE_WORD = in_pytest_cache(
-    "wake-word", *pinned_files(wakemodels.OPENWAKEWORD.melspectrogram, wakemodels.OPENWAKEWORD.embedding)
-)
-ONNXRUNTIME_WEB = in_pytest_cache("onnxruntime-web", *pinned_files(*(file.pin for file in ortweb.BUILD.files)))
+# [LAW:one-source-of-truth] every cache of what the run fetches, each keyed on the pins its fetch reads, read by import: a
+# pin that moves takes its key with it, and one that cannot be imported fails `make check`, which imports this module, on
+# the change that broke it. conftest makes the directories in pytest's cache by these names, and CI keeps each under its
+# key (tests/cacheoutputs.py).
+NLTK_DATA = in_pytest_cache("nltk-data", PUNKT_TAB)
+DTLN_AEC = in_pytest_cache("dtln-aec", dtln.REPOSITORY, dtln.REVISION, dtln.PARTS)
+WAKE_WORD = in_pytest_cache("wake-word", wakemodels.OPENWAKEWORD)
+ONNXRUNTIME_WEB = in_pytest_cache("onnxruntime-web", ortweb.BUILD)
 # Claude Code's build and the mock's executable are each one platform's.
-CLAUDE_CODE = in_pytest_cache("claude-code", pinned.PIN.version, pinned.PIN.build(platform.machine()).checksum)
+CLAUDE_CODE = in_pytest_cache("claude-code", pinned.PIN.version, pinned.PIN.build(platform.machine()))
 MOCK_ANTHROPIC = in_pytest_cache("mock-anthropic", MOCK, platform.system(), platform.machine())
+IN_PYTEST_CACHE = (NLTK_DATA, DTLN_AEC, WAKE_WORD, ONNXRUNTIME_WEB, CLAUDE_CODE, MOCK_ANTHROPIC)
 # The whole hub: a model's directory holds only links into the hub's shared store of blobs, where its weights are.
-HUGGINGFACE_HUB = Cache(
-    "huggingface-hub",
-    huggingface_hub.constants.HF_HUB_CACHE,
-    tuple(held for weights in WEIGHTS for held in (weights.repo, weights.revision, weights.path)),
+HUGGINGFACE_HUB = keyed(
+    "huggingface-hub", huggingface_hub.constants.HF_HUB_CACHE, *(weights.snapshot for weights in WEIGHTS)
 )
-CACHES = (NLTK_DATA, DTLN_AEC, WAKE_WORD, ONNXRUNTIME_WEB, CLAUDE_CODE, MOCK_ANTHROPIC, HUGGINGFACE_HUB)
+CACHES = (*IN_PYTEST_CACHE, HUGGINGFACE_HUB)
 
 
 def outputs(caches: Iterable[Cache]) -> str:
-    """The step outputs CI's caches are given (outside.yml), as GITHUB_OUTPUT takes them: for each of `caches`,
-    `<name>-path` and `<name>-key`."""
+    """The step outputs CI's caches are given, as GITHUB_OUTPUT takes them: for each of `caches`, `<name>-path` and
+    `<name>-key`."""
     return "".join(f"{cache.name}-path={cache.directory}\n{cache.name}-key={cache.key}\n" for cache in caches)
+
+
+class Written(TypedDict):
+    """Fetches as `written` writes them, which `read` reads back."""
+
+    directories: dict[str, str]
+    machine: dict[str, str]
+    unit: bool
 
 
 @dataclass(frozen=True)
 class Fetches:
-    """What the run's fetches need: where each goes in pytest's cache, but the hub's weights, which go to the Hugging Face
-    cache the process's environment names; and the machine's environment, which the mock is built with."""
+    """What the run's fetches need: the directory of each cache in pytest's cache, by its name, the hub's weights going to
+    the Hugging Face cache the process's environment names; and the machine's environment, which the mock is built with."""
 
-    nltk_data: Path
-    wake_word: Path
-    claude_code: Path
-    mock: Path
-    dtln: Path
-    runtime: Path
+    directories: dict[str, Path]
     machine: dict[str, str]
     # The run is the unit layer's, held to nothing outside the process (tests/offline.py): of all this, its tests read only
     # the sentence tokenizer, so that is all it fetches. The rest is a weight it cannot read or a process it cannot start.
@@ -143,37 +159,24 @@ class Fetches:
 
     @staticmethod
     def made(mkdir: Callable[[str], Path], machine: dict[str, str], unit: bool) -> "Fetches":
-        """Each fetch's directory, made by `mkdir` (pytest's `config.cache.mkdir`) by its cache's name."""
-        return Fetches(
-            mkdir(NLTK_DATA.name),
-            mkdir(WAKE_WORD.name),
-            mkdir(CLAUDE_CODE.name),
-            mkdir(MOCK_ANTHROPIC.name),
-            mkdir(DTLN_AEC.name),
-            mkdir(ONNXRUNTIME_WEB.name),
-            machine,
-            unit,
-        )
+        """[LAW:one-source-of-truth] the directory of every cache IN_PYTEST_CACHE names, made by `mkdir` (pytest's
+        `config.cache.mkdir`) by that name."""
+        return Fetches({cache.name: mkdir(cache.name) for cache in IN_PYTEST_CACHE}, machine, unit)
+
+    def of(self, cache: Cache) -> Path:
+        return self.directories[cache.name]
 
     def mock_binary(self) -> Path:
-        """The mock, in a directory of its own module and release."""
-        return self.mock / MOCK / EXECUTABLE
+        return executable(self.of(MOCK_ANTHROPIC))
 
     def written(self) -> str:
         return json.dumps(asdict(self), default=str)
 
     @staticmethod
     def read(text: str) -> "Fetches":
-        read = json.loads(text)
+        read = cast("Written", json.loads(text))
         return Fetches(
-            Path(read["nltk_data"]),
-            Path(read["wake_word"]),
-            Path(read["claude_code"]),
-            Path(read["mock"]),
-            Path(read["dtln"]),
-            Path(read["runtime"]),
-            read["machine"],
-            read["unit"],
+            {name: Path(directory) for name, directory in read["directories"].items()}, read["machine"], read["unit"]
         )
 
 
@@ -203,7 +206,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"NLTK's punkt_tab sentence tokenizer at {PUNKT_TAB.sha256[:12]}",
         INSTALL_FAILURES,
-        partial(asyncio.run, install(PUNKT_TAB, fetches.nltk_data, partial(pinned.download, pinned.STALL_SECONDS))),
+        partial(asyncio.run, install(PUNKT_TAB, fetches.of(NLTK_DATA), partial(pinned.download, pinned.STALL_SECONDS))),
     )
     if fetches.unit:
         return
@@ -211,7 +214,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"DTLN-aec's models at {dtln.REVISION[:12]}",
         (Unserved,),
-        partial(dtln.fetched, fetches.dtln),
+        partial(dtln.fetched, fetches.of(DTLN_AEC)),
     )
     for weights in WEIGHTS:
         # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
@@ -226,26 +229,29 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"the {HEY_HANDS.phrase} wake word's models",
         (Unserved,),
-        partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(HEY_HANDS)),
+        partial(asyncio.run, WakeModels(fetches.of(WAKE_WORD), SYSTEM).ensured(HEY_HANDS)),
     )
     # The runtime the phone's page runs the wake word on, which its page test has the page fetch from hands.
     fetching(
         write,
         f"ONNX Runtime Web {ortweb.VERSION}",
         (Unserved,),
-        partial(asyncio.run, PinnedCache(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.BUILD.files)),
+        partial(
+            asyncio.run,
+            PinnedCache(fetches.of(ONNXRUNTIME_WEB), SYSTEM).ensured(file.pin for file in ortweb.BUILD.files),
+        ),
     )
     fetching(
         write,
         f"Claude Code {pinned.PIN.version} from npm",
         (pinned.Uninstallable,),
-        partial(asyncio.run, pinned.install(fetches.claude_code, pinned.PIN, REGISTRY)),
+        partial(asyncio.run, pinned.install(fetches.of(CLAUDE_CODE), pinned.PIN, REGISTRY)),
     )
     fetching(
         write,
         MOCK,
         (subprocess.CalledProcessError, OSError),
-        partial(installed, fetches.mock_binary(), fetches.machine),
+        partial(installed, fetches.of(MOCK_ANTHROPIC), fetches.machine),
     )
 
 
