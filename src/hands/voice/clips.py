@@ -44,6 +44,10 @@ PRE_ROLL = int(PRE_ROLL_SECONDS * SECOND)
 # A 10 ms slot of a clip, in samples at RATE: the unit the speaker's reference, and so what hands played, comes in.
 SLOT = RATE // 100
 
+# The microphone's buffer, in 10 ms slots at whatever rate its stream is opened at: 20 ms, as Pipecat opens it, and so
+# what each listener is given of a clip at a time.
+BUFFER_SLOTS = 2
+
 
 # [LAW:domain-language] a trigger is what moves the gate (docs/architecture.md, "The gate has one owner and several
 # triggers"). The desk has four (`hands.voice.desk`): Right Shift held alone, in every listening mode
