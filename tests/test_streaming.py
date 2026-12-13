@@ -818,7 +818,7 @@ def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker
 def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: streaming.Paired) -> None:
     # [LAW:one-source-of-truth] the diarizer's own count of the frames it committed, against `steps`, fed a buffer at a
     # time, each on the MLX thread: the pair's own diarizer, as `streaming.diarizer` set it to its preset, committing a
-    # step's encoder frames at each step.
+    # step's STEP mel frames at each step, its 10 ms frames before it subsamples them.
     model = paired.diarizer
     audio = np.concatenate(fixture_clips(READER)[:4])
     state = mlxthread.call(lambda _: model.init_streaming_state())
@@ -828,7 +828,7 @@ def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: streaming
         state = mlxthread.call(lambda _, buffer=buffer, state=state: model.feed(buffer, state)[1])
         committed.append(state.frames_processed)
     ends = [min(start + BUFFER, len(audio)) for start in range(0, len(audio), BUFFER)]
-    assert committed == [steps(end) * (STEP // streaming.SUBSAMPLING) for end in ends]
+    assert committed == [steps(end) * STEP for end in ends]
     assert steps(len(audio)) > 5
 
 
