@@ -19,7 +19,7 @@ from hands.voice.clips import RATE, SLOT, Clip, Sound
 from hands.voice.dtln import pretrained
 from hands.voice.whisper import Whisper
 
-pytestmark = [pytest.mark.outside, pytest.mark.loads(WHISPER)]
+pytestmark = [pytest.mark.outside, pytest.mark.loads(WHISPER), pytest.mark.usefixtures("whisper_loaded")]
 
 
 @pytest.fixture(autouse=True)

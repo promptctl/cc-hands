@@ -35,6 +35,7 @@ import offline
 import outsideplan
 import pytest
 import shards
+import soundfile
 import timeouts
 from _pytest.capture import CaptureManager
 from claudelogin import auth_status
@@ -42,6 +43,7 @@ from doorbell import Doorbell, Watch
 from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, Fetching, needs
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
+from listening import Live
 from loguru import logger
 from packaging.specifiers import SpecifierSet
 from pipecat.audio.turn.smart_turn import base_smart_turn
@@ -76,6 +78,7 @@ from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.hubmodels import WHISPER
 from hands.voice.mlxthread import OnMLX
 from hands.voice.turnlife import TurnDetector, TurnMetrics, Verdict
+from hands.voice.whisper import Whisper
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
 pytest_plugins = ["pagefixtures"]
@@ -586,12 +589,13 @@ class Pairs:
     _loaded: list[weakref.ref[streaming.Paired]] = field(default_factory=list[weakref.ref[streaming.Paired]])
 
     def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Paired]:
-        """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
+        """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is
+        held, and warms it there."""
         load = _FETCHED(hangover_chunks)
-        return lambda on: self._loaded_from(lambda: load(on))
+        return lambda on: self._loaded_from(on, load)
 
-    def _loaded_from(self, load: Callable[[], streaming.Paired]) -> streaming.Paired:
-        """The pair `load` gives, once no pair loaded before is held any more."""
+    def _loaded_from(self, on: OnMLX, load: Callable[[OnMLX], streaming.Paired]) -> streaming.Paired:
+        """The pair `load` gives, once no pair loaded before is held any more, warmed."""
         # pytest keeps a failed test's exception, and with it the frames that held its pair, until the next test's call,
         # which a pair loaded in that test's setup comes before: its own frames, and those of every exception it chains
         # or groups.
@@ -602,9 +606,29 @@ class Pairs:
         held = sum(pair() is not None for pair in self._loaded)
         assert held == 0, f"{held} pair(s) of streaming models still held as another is loaded"
         mx.clear_cache()
-        pair = load()
+        pair = load(on)
         self._loaded.append(weakref.ref(pair))
-        return pair
+        return warmed(on, pair)
+
+
+# A reader's first words, which each real pair decodes once as it loads (`warmed`).
+WARM_UP = Path(__file__).parent / "fixtures" / "one_reader_quiet.flac"
+WARM_UP_SECONDS = 3
+
+
+def warmed(on: OnMLX, pair: streaming.Paired) -> streaming.Paired:
+    """`pair` once it has decoded a reader's first words as the listener feeds a clip, then restarted as a run begins one.
+    [LAW:one-source-of-truth] a pair's first decode on a fresh GPU compiles its kernels and reads its weights in, 10 to 15 s
+    on a CI runner: work every test of its module shares, so it is done in the module's setup, where tests/prices.py prices
+    a module's shared work, and never in whichever of its tests decodes first."""
+    audio, rate = cast(
+        tuple[streaming.Samples, int],
+        soundfile.read(WARM_UP, frames=WARM_UP_SECONDS * streaming.RATE, dtype="float32"),  # (untyped in soundfile)
+    )
+    assert rate == streaming.RATE, f"{WARM_UP} is at {rate} Hz, not the pair's {streaming.RATE}"
+    _ = Live(pair, lambda work: work(on)).spoken(audio)
+    pair.reset(on)
+    return pair
 
 
 # The real fetch, bound before `no_streaming_weights` stands a pair that hears nothing in for it.
@@ -626,6 +650,15 @@ def no_streaming_weights(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def unprompted() -> None:
     """Whisper's prompt where no test is about its vocabulary: none, so it transcribes unprompted."""
+
+
+@pytest.fixture(scope="module")
+def whisper_loaded() -> None:
+    """Whisper's model loaded and run once, as a Whisper is built, in the setup of a module of tests that build their own:
+    MLX Whisper keeps the model for the process, so each of theirs is built on it. [LAW:one-source-of-truth] the load, 10
+    to 15 s on a CI runner, is work the module's tests share, so it is the module's setup, where tests/prices.py prices a
+    module's shared work, and never in whichever of its tests builds a Whisper first."""
+    _ = Whisper(clock=VirtualClock(), prompt=unprompted, record=lambda _: None)
 
 
 def speaker_writers() -> set[threading.Thread]:
