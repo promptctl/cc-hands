@@ -144,11 +144,11 @@ async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_o
         loads.append(asyncio.create_task(loaded("desk.loaded", events)))
         await handed.get()
         await held.inside.wait()
-        assert (ports.seen, mlxthread.waiting()) == ([("loaded", 0), ("in", 0)], 0)
+        assert (ports.seen, mlxthread.serving().waiting) == ([("loaded", 0), ("in", 0)], 0)
         loads.append(asyncio.create_task(loaded("phone.loaded", events)))
         await handed.get()
         # The phone's load waits behind the desk's warm-up, its detector built while it was held.
-        assert (ports.seen, mlxthread.waiting(), len(built)) == ([("loaded", 0), ("in", 0)], 1, 2)
+        assert (ports.seen, mlxthread.serving().waiting, len(built)) == ([("loaded", 0), ("in", 0)], 1, 2)
     finally:
         held.let_go.set()
     await asyncio.gather(*loads)
@@ -173,10 +173,10 @@ async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for
             judging.append(asyncio.create_task(desk.judge()))
             await handed.get()
             await held.inside.wait()
-            assert (ports.seen[warmed:], mlxthread.waiting()) == ([("in", 0)], 0)
+            assert (ports.seen[warmed:], mlxthread.serving().waiting) == ([("in", 0)], 0)
             judging.append(asyncio.create_task(phone.judge()))
             await handed.get()
-            assert (ports.seen[warmed:], mlxthread.waiting()) == ([("in", 0)], 1)
+            assert (ports.seen[warmed:], mlxthread.serving().waiting) == ([("in", 0)], 1)
         finally:
             held.let_go.set()
         await asyncio.gather(*judging)

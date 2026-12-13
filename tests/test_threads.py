@@ -2,15 +2,21 @@
 thread-safe queue: what any thread puts is received on the loop, in the order put."""
 
 import asyncio
+import concurrent.futures
+import signal
+import sys
 import threading
-from contextlib import aclosing
+from collections.abc import Generator
+from contextlib import aclosing, contextmanager
+from types import FrameType
 from typing import override
 
+import clockwatch
 import pytest
 from conftest import logged, settled, taken
 
 from hands.sessions.audit import Logged
-from hands.threads import SerialThread, ThreadsafeQueue, settles_off_loop, tell
+from hands.threads import SerialThread, Serving, ThreadsafeQueue, serial_threads, settles_off_loop, tell
 
 
 def named(name: str) -> list[threading.Thread]:
@@ -67,6 +73,124 @@ def test_work_that_raises_raises_on_the_thread_that_called_for_it_and_the_thread
     assert serial.call(lambda: "after") == "after"
 
 
+class BrokenOff(Exception):
+    """What a signal's handler raised into a wait, as pytest-timeout's raises its failure."""
+
+
+# The frames a wait for a future's result runs through below `Future.result`: threading's own, and the clock watch's.
+WAITING = (threading.__file__, clockwatch.__file__)
+
+
+def waiting_for_an_answer(frame: FrameType | None) -> bool:
+    """Whether a thread whose innermost frame is `frame` is inside a future's wait for its result, there and nowhere
+    further out: pytest's own stack runs through other waits."""
+    while frame is not None and frame.f_code.co_filename in WAITING:
+        frame = frame.f_back
+    return frame is not None and (frame.f_code.co_filename, frame.f_code.co_qualname) == RESULT
+
+
+# Where `Future.result` is defined, by name: the clock watch wraps the method, so its own code is not the frame's.
+RESULT = (sys.modules[concurrent.futures.Future.__module__].__file__, "Future.result")
+
+
+@contextmanager
+def broken_off_in_its_wait() -> Generator[None]:
+    """This thread's next wait for a future's result broken off by a signal whose handler raises, as pytest-timeout's does,
+    sent once the thread is inside that wait: the signal lands at that step, never by a bet on when it gets there."""
+    waiter = threading.main_thread()
+
+    def raised(_signum: int, _frame: FrameType | None) -> None:
+        raise BrokenOff
+
+    def send() -> None:
+        while not waiting_for_an_answer(sys._current_frames().get(waiter.ident or 0)):  # (sys documents it)
+            pass
+        signal.pthread_kill(waiter.ident or 0, signal.SIGUSR1)
+
+    previous = signal.signal(signal.SIGUSR1, raised)
+    sender = threading.Thread(target=send, name="breaks the wait off")
+    try:
+        sender.start()
+        yield
+    finally:
+        sender.join()
+        _ = signal.signal(signal.SIGUSR1, previous)
+
+
+def test_a_call_broken_off_before_its_work_begins_never_runs_it_and_the_work_behind_it_does() -> None:
+    serial, let_go, ran = SerialThread("broken off waiting"), threading.Event(), list[str]()
+    _ = serial.submit(let_go.wait)
+    try:
+        with broken_off_in_its_wait(), pytest.raises(BrokenOff):
+            serial.call(lambda: ran.append("broken off"))
+    finally:
+        let_go.set()
+    serial.call(lambda: ran.append("behind"))
+    assert ran == ["behind"]
+
+
+def test_a_call_broken_off_while_its_work_runs_lets_it_finish_and_says_the_failure_nobody_reads(
+    errors: list[str],
+) -> None:
+    serial, running, let_go = SerialThread("broken off running"), threading.Event(), threading.Event()
+
+    def fails() -> None:
+        running.set()
+        let_go.wait()
+        raise ValueError("no weights")
+
+    with broken_off_in_its_wait(), pytest.raises(BrokenOff):
+        serial.call(fails)
+    let_go.set()
+    serial.drain()
+    assert taken(errors) == ["work on broken off running failed after its waiter had gone"]
+
+
+def test_an_executors_future_cancelled_once_its_work_runs_says_the_failure_nobody_reads(errors: list[str]) -> None:
+    # As asyncio cancels one when the task awaiting `run_in_executor` is cancelled: Pipecat's Smart Turn verdicts.
+    serial, running, let_go = SerialThread("executor"), threading.Event(), threading.Event()
+
+    def fails() -> None:
+        running.set()
+        let_go.wait()
+        raise ValueError("no weights")
+
+    submitted = serial.submit(fails)
+    running.wait()
+    assert not submitted.cancel()
+    let_go.set()
+    serial.drain()
+    assert taken(errors) == ["work on executor failed after its waiter had gone"]
+
+
+def test_a_serial_thread_says_how_many_pieces_it_has_begun_whether_the_last_runs_and_how_many_wait() -> None:
+    serial, running, let_go = SerialThread("serving"), threading.Event(), threading.Event()
+    assert serial.serving() == Serving(0, False, 0)
+
+    def held() -> None:
+        running.set()
+        let_go.wait()
+
+    serial.give(held)
+    try:
+        running.wait()
+        serial.give(lambda: None)
+        assert serial.serving() == Serving(1, True, 1)
+    finally:
+        let_go.set()
+    # A waiter that has its answer finds the piece it waited for ended.
+    serial.call(lambda: None)
+    assert serial.serving() == Serving(3, False, 0)
+
+
+def test_every_serial_thread_alive_is_found_by_its_threads_and_a_drained_one_runs_nothing() -> None:
+    serial = SerialThread("found")
+    serial.give(lambda: None)
+    serial.drain()
+    assert serial in serial_threads()
+    assert serial.serving() == Serving(2, False, 0)
+
+
 def test_work_that_calls_for_more_work_on_its_own_thread_is_refused_rather_than_waiting_for_ever() -> None:
     serial = SerialThread("itself")
     with pytest.raises(RuntimeError, match="work on itself called for more work on itself"):
@@ -85,11 +209,11 @@ def test_the_work_waiting_is_what_was_given_behind_the_work_running() -> None:
         running.wait()
         serial.give(lambda: None)
         serial.give(lambda: None)
-        assert serial.waiting == 2
+        assert serial.serving().waiting == 2
     finally:
         let_go.set()
     serial.call(lambda: None)
-    assert serial.waiting == 0
+    assert serial.serving().waiting == 0
 
 
 def test_work_submitted_and_cancelled_before_its_turn_never_runs_and_the_work_behind_it_does() -> None:

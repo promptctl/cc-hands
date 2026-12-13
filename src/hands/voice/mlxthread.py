@@ -20,7 +20,7 @@ import threading
 from collections.abc import Callable
 from typing import final, override
 
-from hands.threads import SerialThread
+from hands.threads import SerialThread, Serving
 
 
 @final
@@ -52,9 +52,10 @@ def call[T](work: Callable[[OnMLX], T]) -> T:
     return _THREAD.call(lambda: work(OnMLX()))
 
 
-def waiting() -> int:
-    """How many pieces of MLX work wait behind the one running."""
-    return _THREAD.waiting
+def serving() -> Serving:
+    """What the MLX thread is doing now: how many pieces of MLX work it has begun, whether the last is running, and how
+    many wait behind it."""
+    return _THREAD.serving()
 
 
 @final

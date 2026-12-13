@@ -12,7 +12,7 @@ import pytest
 
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent
-from hands.threads import tell
+from hands.threads import Serving, tell
 from hands.virtualclock import VirtualClock
 from hands.voice import memory, mlxthread
 from hands.voice.memory import CACHE_LIMIT, SAMPLE_SECONDS, SAMPLED, SPLIT_SECONDS, Sampler, limit_cache
@@ -81,11 +81,27 @@ async def test_a_sample_is_one_event_saying_the_footprint_the_mlx_work_waiting_a
     kept = list[Entry]()
     held = {"mlx_active_mb": 2587.0, "mlx_cache_mb": 1024.0}
     await Sampler(
-        VirtualClock(), kept.append, read=lambda: 6354 * MEGABYTE, held=lambda _: held, waiting=lambda: 2
+        VirtualClock(),
+        kept.append,
+        read=lambda: 6354 * MEGABYTE,
+        held=lambda _: held,
+        serving=lambda: Serving(0, False, 2),
     ).sample()
     assert [(event.outcome, event.facts) for event in sampled(kept)] == [
         ("ok", {"footprint_mb": 6354.0, "mlx_waiting": 2, **held})
     ]
+
+
+async def test_a_piece_of_mlx_work_seen_running_by_an_earlier_sample_is_said_to_have_run_since_then() -> None:
+    clock, kept = VirtualClock(), list[Entry]()
+    # The MLX thread's 7th piece running at two samples a minute apart, then its 8th.
+    serving = iter([Serving(7, True, 0), Serving(7, True, 1), Serving(8, True, 0), Serving(8, False, 0)])
+    sampler = Sampler(clock, kept.append, read=lambda: 6354 * MEGABYTE, held=lambda _: {}, serving=lambda: next(serving))
+    for _ in range(4):
+        await sampler.sample()
+        clock.advance(SAMPLE_SECONDS)
+    # A piece first seen running has run some time nobody can say; one seen again has run at least since it was first seen.
+    assert [event.facts.get("mlx_running_seconds") for event in sampled(kept)] == [None, SAMPLE_SECONDS, None, None]
 
 
 async def test_a_footprint_the_kernel_refuses_is_said_on_the_sample() -> None:
@@ -94,7 +110,9 @@ async def test_a_footprint_the_kernel_refuses_is_said_on_the_sample() -> None:
     def refused() -> int:
         raise PermissionError(1, "Operation not permitted")
 
-    await Sampler(VirtualClock(), kept.append, read=refused, held=lambda _: {}, waiting=lambda: 0).sample()
+    await Sampler(
+        VirtualClock(), kept.append, read=refused, held=lambda _: {}, serving=lambda: Serving(0, False, 0)
+    ).sample()
     assert [(event.outcome, event.facts) for event in sampled(kept)] == [
         ("ok", {"footprint_error": "[Errno 1] Operation not permitted", "mlx_waiting": 0})
     ]
@@ -129,7 +147,14 @@ async def test_an_mlx_thread_that_does_not_answer_in_time_is_said_on_the_sample_
     holding = await held_up(go)
     try:
         await unanswered(
-            clock, Sampler(clock, kept.append, read=lambda: 6354 * MEGABYTE, held=memory.mlx_held, waiting=lambda: 1)
+            clock,
+            Sampler(
+                clock,
+                kept.append,
+                read=lambda: 6354 * MEGABYTE,
+                held=memory.mlx_held,
+                serving=lambda: Serving(0, False, 1),
+            ),
         )
     finally:
         go.set()
@@ -145,7 +170,11 @@ async def test_a_split_the_mlx_thread_has_yet_to_answer_is_the_one_the_next_samp
     # Each read of the split numbered, so the event that says one shows which.
     reads = itertools.count(1)
     sampler = Sampler(
-        clock, kept.append, read=lambda: 6354 * MEGABYTE, held=lambda _: {"mlx_read": next(reads)}, waiting=lambda: 0
+        clock,
+        kept.append,
+        read=lambda: 6354 * MEGABYTE,
+        held=lambda _: {"mlx_read": next(reads)},
+        serving=lambda: Serving(0, False, 0),
     )
     go = threading.Event()
     holding = await held_up(go)
@@ -153,7 +182,7 @@ async def test_a_split_the_mlx_thread_has_yet_to_answer_is_the_one_the_next_samp
         for _ in range(3):
             await unanswered(clock, sampler)
         # However long the thread is held, the sampler's one split waits there, and nothing more of the sampler's.
-        assert mlxthread.waiting() == 1
+        assert mlxthread.serving().waiting == 1
     finally:
         go.set()
     await holding
@@ -173,7 +202,7 @@ async def test_a_split_that_fails_once_its_sample_gave_up_on_it_fails_the_next_s
     def gone(_: OnMLX) -> Mapping[str, float]:
         raise RuntimeError("the Metal device is gone")
 
-    sampler = Sampler(clock, kept.append, read=lambda: 6354 * MEGABYTE, held=gone, waiting=lambda: 0)
+    sampler = Sampler(clock, kept.append, read=lambda: 6354 * MEGABYTE, held=gone, serving=lambda: Serving(0, False, 0))
     go = threading.Event()
     holding = await held_up(go)
     try:
