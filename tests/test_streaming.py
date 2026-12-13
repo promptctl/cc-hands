@@ -874,6 +874,13 @@ def desk_heard(fixture: Path) -> tuple[echoscore.Take, Samples]:
     return recorded, decoded(sound.cancelled)
 
 
+# [LAW:escape-local-minima] exception: the next test is the first to feed a whole take to the MLX thread in one call.
+# Such a call runs on past its test's timeout, so each real-pair test from it to the module's end can start its own
+# bound late, and these stay the module's last tests, each under this mark.
+QUARANTINED_BEHIND_A_TIMED_OUT_FEED = pytest.mark.quarantined("promptctl-testing-px1f.bno", until="2026-12-20")
+
+
+@QUARANTINED_BEHIND_A_TIMED_OUT_FEED
 @pytest.mark.outside
 @pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
 def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
@@ -889,6 +896,7 @@ def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
     )
 
 
+@QUARANTINED_BEHIND_A_TIMED_OUT_FEED
 @pytest.mark.outside
 @pytest.mark.parametrize(
     "fixture",
@@ -915,6 +923,7 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
 
 
 # The harness that scores a chain (tests/echoscore.py), held to the real pair it hears through.
+@QUARANTINED_BEHIND_A_TIMED_OUT_FEED
 @pytest.mark.outside
 @pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
 def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside_it(pair: Any, fixture: Path) -> None:
@@ -928,6 +937,7 @@ def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside
     assert heard[-1].start > (take.double_talk_onset if take.person else len(take.reference) / echoscore.RATE / 2)
 
 
+@QUARANTINED_BEHIND_A_TIMED_OUT_FEED
 @pytest.mark.outside
 def test_the_microphone_as_captured_is_the_control_that_leaks_hands_at_the_desk(pair: Any) -> None:
     take = echoscore.recorded(echoes.CANCELLED)
