@@ -60,10 +60,12 @@ def mlx_held(on: OnMLX) -> Mapping[str, float]:
 class Sampler:
     """The run's memory, sampled as one `memory.sampled` event at a time: the footprint and the MLX work waiting, now, and
     MLX's split, as the MLX thread reads it, or that it did not within SPLIT_SECONDS. A footprint the kernel refuses is on
-    the event as `footprint_error`. A piece of MLX work still running that an earlier sample saw running has run at least
-    since that sample, on this sampler's clock: `mlx_running_seconds`, so a hung piece shows its age within a sample. A split the thread has yet to answer is the one the next sample waits on, never asked
-    for again, so the sampler keeps one piece of work waiting there at most, however long the thread is held; one the
-    thread answers after its sample gave up is let go of, so every split an event says was read as that sample waited."""
+    the event as `footprint_error`. A piece of MLX work running has run at least since the first sample that saw it
+    running, on this sampler's clock: `mlx_running_seconds`, 0 at that first sample and absent while the thread runs
+    nothing, so a hung piece shows its age within a sample. A split the thread has yet to answer is the one the next sample
+    waits on, never asked for again, so the sampler keeps one piece of work waiting there at most, however long the thread
+    is held; one the thread answers after its sample gave up is let go of, so every split an event says was read as that
+    sample waited."""
 
     def __init__(
         self,
@@ -78,8 +80,8 @@ class Sampler:
         self._read = read
         self._held = held
         self._serving = serving
-        # The piece of MLX work running when a sample first saw it, by the count of pieces begun, and when.
-        self._seen: tuple[int, float] | None = None
+        # The MLX thread as the first sample to see its piece running saw it, and when: None while it runs nothing.
+        self._seen: tuple[Serving, float] | None = None
         # The split last asked of the MLX thread, until a sample has its answer.
         self._asked: asyncio.Future[Mapping[str, Fact]] | None = None
 
@@ -89,23 +91,26 @@ class Sampler:
             await self.sample()
             await self._clock.sleep(SAMPLE_SECONDS)
 
-    def _seen_running(self, serving: Serving) -> tuple[int, float] | None:
-        """The piece running and when a sample first saw it: one an earlier sample saw has run at least since then, which
-        the event says."""
+    def _first_seen(self, serving: Serving, now: float) -> tuple[Serving, float] | None:
+        """The running piece's first sighting: the one kept where it is the piece still running, now where it is new."""
         match self._seen, serving:
             case _, Serving(running=False):
                 return None
-            case (seen, since), Serving(begun=now) if seen == now:
-                annotate(mlx_running_seconds=round(self._clock.now() - since, 3))
+            case (seen, since), _ if serving.still(seen):
                 return seen, since
             case _:
-                return serving.begun, self._clock.now()
+                return serving, now
 
     async def sample(self) -> None:
         with unit(SAMPLED, self._record, begun(self._clock)):
-            serving = self._serving()
+            serving, now = self._serving(), self._clock.now()
             annotate(**footprint.size(footprint.measured(self._read)), mlx_waiting=serving.waiting)
-            self._seen = self._seen_running(serving)
+            self._seen = self._first_seen(serving, now)
+            match self._seen:
+                case None:
+                    pass
+                case _, since:
+                    annotate(mlx_running_seconds=round(now - since, 3))
             if self._asked is not None and self._asked.done():
                 # Answered after the sample that asked for it gave up: its split is old, so it is dropped and asked for
                 # again, and a failure in it is this sample's.

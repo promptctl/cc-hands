@@ -2,7 +2,8 @@
 bound fires while the pair decodes leaves at most that buffer's decode behind it (promptctl-testing-px1f.bno)."""
 
 import threading
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import override
 
 import pytest
@@ -19,12 +20,12 @@ from hands.voice.streaming import Decoded
 
 @dataclass
 class Held(Unspoken):
-    """A session that hears no words, counting the buffers it decodes, whose decode of buffer `held` says it got there and
-    waits at `gate`."""
+    """A session that hears no words, counting the buffers it decodes, whose decode of buffer `held` has the wait for it
+    broken off, then waits at `gate`."""
 
     held: int
-    reached: threading.Event = field(default_factory=threading.Event)
-    gate: threading.Event = field(default_factory=threading.Event)
+    break_off: Callable[[], None]
+    gate: threading.Event
     buffers: int = 0
 
     @override
@@ -33,7 +34,7 @@ class Held(Unspoken):
         if len(samples) == BUFFER:
             self.buffers += 1
         if self.buffers == self.held + 1:
-            self.reached.set()
+            self.break_off()
             _ = self.gate.wait()
         return super().decoded(on, samples)
 
@@ -43,12 +44,14 @@ HELD, BUFFERS = 50, 100
 
 
 def test_a_clip_whose_wait_is_broken_off_at_a_buffers_decode_has_no_later_buffer_decoded() -> None:
-    session = Held(HELD)
+    gate = threading.Event()
     try:
-        with broken_off_in_its_wait(session.reached), pytest.raises(BrokenOff):
-            _ = Live(session).spoken(decoded(silence(BUFFERS * BUFFER / RATE)))
+        with broken_off_in_its_wait() as break_off:
+            session = Held(HELD, break_off, gate)
+            with pytest.raises(BrokenOff):
+                _ = Live(session).spoken(decoded(silence(BUFFERS * BUFFER / RATE)))
     finally:
-        session.gate.set()
+        gate.set()
     # Behind the held buffer's decode on the MLX thread, and whatever was given it after.
     mlxthread.call(lambda _: None)
     assert session.buffers == HELD + 1

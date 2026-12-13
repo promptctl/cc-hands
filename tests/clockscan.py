@@ -76,6 +76,7 @@ WAITS = {
     "threading.Thread.join": Place(0, "timeout"),
     "queue.Queue.get": Place(1, "timeout"),
     "concurrent.futures.Future.result": Place(0, "timeout"),
+    "concurrent.futures.wait": Place(1, "timeout"),
     "hands.clock.SystemClock.sleep": Place(0, "seconds"),
     "hands.clock.SystemClock.sleep_blocking": Place(0, "seconds"),
     "hands.clock.SystemClock.take": Place(1, "seconds"),

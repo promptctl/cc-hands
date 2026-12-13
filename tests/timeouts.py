@@ -1,9 +1,9 @@
 """pytest-timeout's bound, scoped to the work it bounds: a fixture wider than one function is set up inside whichever test
 first asks for it and torn down inside the last, yet it is the work of every test that shares it, so its setup and its
 teardown run under the suite's bound and the test's own bound resumes with what it had left; and the test's bound runs
-only inside its phases, never while pytest reports one; once a failure or a firing has ended the test's bound, each phase
-left runs under the suite's afresh; and a bound that fires says where everything was. A plugin of its own, so a run in
-another process can load it by name with `-p timeouts`; conftest registers it for the suite."""
+only inside its phases, never while pytest reports one, and through what is left of them after one fails; and a bound
+that fires says where everything was, and is armed afresh for what its phase still runs. A plugin of its own, so a run
+in another process can load it by name with `-p timeouts`; conftest registers it for the suite."""
 
 import asyncio
 import gc
@@ -14,9 +14,9 @@ import time
 import traceback
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from _pytest.capture import CaptureManager
@@ -28,40 +28,54 @@ from hands.threads import SerialThread, Serving, serial_threads
 
 
 @dataclass(frozen=True)
+class Timer:
+    """[LAW:parse-dont-validate] the settings pytest-timeout arms a timer with, read once by their fields' order (timeout,
+    method, func_only, disable_debugger_detection), its seconds typed: what this plugin arms a timer with, for however
+    long it asks."""
+
+    seconds: float
+    method: object
+    func_only: object
+    debugger: object
+
+    @staticmethod
+    def read(settings: Settings) -> "Timer":
+        fields: tuple[object, ...] = tuple(settings)
+        match fields:
+            case (float(seconds), method, func_only, debugger):
+                return Timer(seconds, method, func_only, debugger)
+            case _:
+                raise pytest.UsageError(f"pytest-timeout armed a timer with {fields!r}, which this plugin cannot read")
+
+    @staticmethod
+    def suite(settings: Settings) -> "Timer | None":
+        """The suite's own timer, from the settings pytest-timeout resolves for it: none where the suite has no bound, as
+        `--timeout=0` gives it none."""
+        fields: tuple[object, ...] = tuple(settings)
+        match fields:
+            case (float(seconds), *_) if seconds > 0:
+                return Timer.read(settings)
+            case _:
+                return None
+
+    @property
+    def settings(self) -> Settings:
+        """The settings pytest-timeout arms this timer with."""
+        return Settings(self.seconds, self.method, self.func_only, self.debugger)
+
+
+@dataclass(frozen=True)
 class Armed:
     """The timer pytest-timeout armed for `item`, which fires at `deadline` on the monotonic clock."""
 
     item: pytest.Item
-    settings: Settings
+    timer: Timer
     deadline: float
 
 
-@dataclass(frozen=True)
-class Suite:
-    """The suite's own settings, as pytest-timeout resolves them, with the two this plugin reads typed: its bound, None
-    for none, and whether it bounds only a test's function."""
-
-    settings: Settings
-    bound: float | None
-    func_only: bool
-
-    @staticmethod
-    def read(settings: Settings) -> "Suite":
-        """[LAW:parse-dont-validate] pytest-timeout's untyped namedtuple read once, by its fields' order: (timeout, method,
-        func_only, disable_debugger_detection)."""
-        fields: tuple[object, ...] = tuple(settings)
-        match fields:
-            case (float() | None as bound, _, bool(func_only), _):
-                return Suite(settings, bound, func_only)
-            case _:
-                raise pytest.UsageError(
-                    f"pytest-timeout resolved its settings as {fields!r}, which this plugin cannot read"
-                )
-
-
-# The suite's own settings, resolved once as the run is configured: `--timeout`, PYTEST_TIMEOUT and the ini file, never a
-# test's marker, and never the environment as a test has left it.
-SUITE = pytest.StashKey[Suite]()
+# The suite's own timer, resolved once as the run is configured: `--timeout`, PYTEST_TIMEOUT and the ini file, never a
+# test's marker, and never the environment as a test has left it. None where the suite has no bound.
+SUITE = pytest.StashKey[Timer | None]()
 
 
 @dataclass(frozen=True)
@@ -69,27 +83,19 @@ class Paused:
     """`item`'s bound stopped between two of its phases with `left` of it still to run."""
 
     item: pytest.Item
-    settings: Settings
+    timer: Timer
     left: float
 
 
-@dataclass(frozen=True)
-class Ended:
-    """`item`'s bound ended by a failed phase, as pytest-timeout ends it for a post-mortem: each phase left runs under the
-    suite's bound afresh, so a teardown that hangs after a failure ends in a bound too (promptctl-testing-px1f.c31)."""
-
-    item: pytest.Item
-
-
 # [LAW:no-shared-mutable-globals] [LAW:one-source-of-truth] the test's bound right now: armed, paused between its phases,
-# ended by a failure, or none. Written only as the run is configured, by the two hooks that arm and cancel a timer, by
-# `resume`, as a phase fails, and with what `pause` returns as a test's protocol starts and as each of its phases ends.
-BOUND = pytest.StashKey[Armed | Paused | Ended | None]()
+# or none. Written only as the run is configured, by the two hooks that arm and cancel a timer, which every arming and
+# cancelling goes through, by `pause`, and by a failed phase's post-mortem, which keeps the bound it found.
+BOUND = pytest.StashKey[Armed | Paused | None]()
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    config.stash[SUITE] = Suite.read(get_env_settings(config))
+    config.stash[SUITE] = Timer.suite(get_env_settings(config))
     config.stash[BOUND] = None
 
 
@@ -97,33 +103,41 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_timeout_set_timer(item: pytest.Item, settings: Settings) -> Generator[None, object, object]:
     """[LAW:single-enforcer] pytest-timeout arms every timer, the ones this plugin asks for among them; this reads off what
     it armed, once it has: the deadline never comes before the timer's own, so a bound with nothing left by it has
-    expired. The signal it armed then says where everything was; the thread method's timer has no signal."""
+    expired. The handler it installs for a signal then says where everything was; the thread method installs none."""
+    before, timer = signal.getsignal(signal.SIGALRM), Timer.read(settings)
     armed = yield
-    item.config.stash[BOUND] = Armed(item, settings, time.monotonic() + settings.timeout)  # (untyped in pytest-timeout)
-    fires = signal.getsignal(signal.SIGALRM)
-    if callable(fires):
-        signal.signal(signal.SIGALRM, saying_where(item, fires))
+    item.config.stash[BOUND] = Armed(item, timer, time.monotonic() + timer.seconds)
+    match signal.getsignal(signal.SIGALRM):
+        case fires if callable(fires) and fires is not before:
+            _ = signal.signal(signal.SIGALRM, saying_where(item, fires))
+        case _:
+            pass
     return armed
 
 
 def saying_where(
     item: pytest.Item, fires: Callable[[int, FrameType | None], Any]
 ) -> Callable[[int, FrameType | None], None]:
-    """`fires`, pytest-timeout's handler, saying where everything was if it ends the test: under a debugger it returns, and
-    nothing timed out. Its failure's traceback ends where the signal landed: in an async test the loop's select, which names
-    no await."""
+    """`fires`, pytest-timeout's handler, saying where everything was if it ends the test, and arming the suite's bound
+    afresh for what its phase still runs: under a debugger it returns, and nothing timed out. Its failure's traceback ends
+    where the signal landed: in an async test the loop's select, which names no await.
+
+    [LAW:no-ambient-temporal-coupling] pytest-timeout's timer fires once, and what the phase runs after it, a `finally`
+    that waits or a teardown that drains the serial threads, would otherwise wait unbounded on the very work that ran
+    over: each wait after a firing ends in a bound too, and a test that catches the firing runs on under one."""
 
     def saying(signum: int, frame: FrameType | None) -> None:
         __tracebackhide__ = True
         try:
             fires(signum, frame)
         except pytest.fail.Exception as timeout:
-            # [LAW:nothing-unseen] a report that fails is chained onto the timeout, never in its place: the timer fires once,
-            # so a test that caught the report's error would run on with no bound.
+            # [LAW:nothing-unseen] a report that fails is chained onto the timeout, never in its place.
             try:
                 say_where(item, frame)
             except Exception as report:
                 raise timeout from report
+            finally:
+                arm(item, item.config.stash[SUITE])
             raise
 
     return saying
@@ -146,10 +160,31 @@ def say_where(item: pytest.Item, frame: FrameType | None) -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_timeout_cancel_timer(item: pytest.Item) -> Generator[None, object, object]:
-    """pytest-timeout ending the test's bound ends it paused or armed: after a failure, in pytest_exception_interact, the
-    phases left run unbounded, as pytest-timeout's own would."""
+    """pytest-timeout ending the test's bound ends it paused or armed, as the test's protocol ends."""
     item.config.stash[BOUND] = None
     return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> Generator[None, object, object]:
+    """A phase failed. pytest-timeout ends the test's bound here for a post-mortem, but the bound is paused between phases,
+    so no timer runs through the post-mortem anyway: the paused bound is kept, and the phases left resume with what it had
+    left, the way they would have had the phase passed (promptctl-testing-px1f.c31)."""
+    paused = node.config.stash[BOUND]
+    try:
+        return (yield)
+    finally:
+        node.config.stash[BOUND] = paused
+
+
+def arm(item: pytest.Item, timer: Timer | None) -> None:
+    """[LAW:single-enforcer] `timer` armed for `item`, as pytest-timeout arms every timer, or none where there is no
+    timer: the one way this plugin arms a bound, whatever it arms one for."""
+    match timer:
+        case None:
+            item.config.stash[BOUND] = None
+        case Timer(settings=settings):
+            item.config.hook.pytest_timeout_set_timer(item=item, settings=settings)
 
 
 @contextmanager
@@ -166,10 +201,8 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
     started = time.monotonic()
     paused = pause(config, armed)
     suite = config.stash[SUITE]
-    bound = suite.bound
     # A suite with no bound gives its shared fixtures none.
-    if bound:
-        config.hook.pytest_timeout_set_timer(item=armed.item, settings=suite.settings)
+    arm(armed.item, suite)
     try:
         yield
     finally:
@@ -183,30 +216,28 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
                 {
                     "phase": phase,
                     "fixture": fixture,
-                    "bound": bound,
+                    "bound": None if suite is None else suite.seconds,
                     "seconds": round(time.monotonic() - started, 3),
                     "left": round(paused.left, 3),
                 },
             )
         )
-        resume(config, paused)
+        resume(paused)
 
 
 def pause(config: pytest.Config, armed: Armed) -> Paused:
-    """[LAW:single-enforcer] `armed`'s timer cancelled, keeping what it had left for `resume`."""
+    """[LAW:single-enforcer] `armed`'s timer cancelled, keeping what it had left for `resume`: the bound, paused."""
     left = armed.deadline - time.monotonic()
     config.hook.pytest_timeout_cancel_timer(item=armed.item)
-    return Paused(armed.item, armed.settings, left)
+    paused = config.stash[BOUND] = Paused(armed.item, armed.timer, left)
+    return paused
 
 
-def resume(config: pytest.Config, paused: Paused) -> None:
-    """[LAW:single-enforcer] `paused`'s bound re-armed with what it had left. A bound with nothing left has fired, and
-    pytest-timeout's timer fires once: a timer re-armed with nothing left would fire at once, inside pytest's own machinery
-    rather than in any work it bounds, and report a second timeout for the one the test already has."""
-    if paused.left > 0:
-        config.hook.pytest_timeout_set_timer(item=paused.item, settings=paused.settings._replace(timeout=paused.left))
-    else:
-        config.stash[BOUND] = None
+def resume(paused: Paused) -> None:
+    """[LAW:single-enforcer] `paused`'s bound re-armed with what it had left. One paused as it came due, with nothing
+    left, is re-armed whole: a timer armed with nothing left would fire at once, inside pytest's own machinery rather than
+    in any work it bounds."""
+    arm(paused.item, replace(paused.timer, seconds=paused.left) if paused.left > 0 else paused.timer)
 
 
 # The name a rescoping is recorded under on a test's report.
@@ -232,52 +263,35 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     pytest-timeout's wrapper, it waits paused for the setup phase."""
     armed = item.config.stash[BOUND]
     if isinstance(armed, Armed):
-        item.config.stash[BOUND] = pause(item.config, armed)
-    WATCH.test = WATCH.phase = Seen.now("this test")
+        _ = pause(item.config, armed)
+    WATCH.test_began(looked())
     return (yield)
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> None:
-    """A phase failed, and pytest-timeout, which runs first, has ended the test's bound for a post-mortem: the phases left
-    are bounded afresh, after it."""
-    if isinstance(node, pytest.Item) and node.config.stash[BOUND] is None:
-        node.config.stash[BOUND] = Ended(node)
+# A phase of a test, as pytest names the three it runs.
+type When = Literal["setup", "call", "teardown"]
 
 
-def phase(item: pytest.Item, when: str) -> Generator[None, None, None]:
+def phase(item: pytest.Item, when: When) -> Generator[None, None, None]:
     """[LAW:single-enforcer] the test's bound runs only inside its phases. pytest-timeout arms one timer for the whole
     runtest protocol, so pytest's reporting of each phase runs under it, and a timer that fires there ends the run in
     INTERNALERROR. So the bound pauses as each phase ends, still inside pytest's call of it, where a timer that fires is
     that phase's error, and resumes with what it had left as the next phase starts: the reporting between counts against
-    no bound. A bound a failure ended, or a firing spent, is the suite's afresh for each phase left: one fired once, and
-    re-armed with nothing left would fire at once."""
+    no bound."""
     config = item.config
     match config.stash[BOUND]:
-        case Paused(left=left) as paused if left > 0:
-            resume(config, paused)
-        case Paused() | Ended():
-            afresh(config, item)
+        case Paused() as paused:
+            resume(paused)
         case Armed() | None:
             pass
-    WATCH.phase = Seen.now(f"its {when}")
+    WATCH.phase_began(when, looked())
     try:
         return (yield)
     finally:
         armed = config.stash[BOUND]
         # Under `timeout_func_only` pytest-timeout's own call hook has already ended the bound.
         if isinstance(armed, Armed):
-            config.stash[BOUND] = pause(config, armed)
-
-
-def afresh(config: pytest.Config, item: pytest.Item) -> None:
-    """[LAW:single-enforcer] the suite's bound armed for `item`'s phase, as pytest-timeout arms every timer: none where
-    the suite has no bound, or bounds only a test's function."""
-    suite = config.stash[SUITE]
-    if suite.bound and not suite.func_only:
-        config.hook.pytest_timeout_set_timer(item=item, settings=suite.settings)
-    else:
-        config.stash[BOUND] = None
+            _ = pause(config, armed)
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
@@ -296,54 +310,74 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
 
 
 @dataclass(frozen=True)
-class Seen:
-    """Every serial thread as a test, or one of its phases, began, on this plugin's clock: what lets a report say how long
-    a piece has run, which a serial thread, reading no clock, cannot (hands.threads.Serving)."""
+class Looked:
+    """Every serial thread as read at one moment, which lies between two readings of this plugin's clock."""
 
+    before: float
+    serving: Mapping[SerialThread, Serving]
+    after: float
+
+
+def looked() -> Looked:
+    before = time.monotonic()
+    serving = {line: line.serving() for line in serial_threads()}
+    return Looked(before, serving, time.monotonic())
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """A serial thread's piece seen running as a test or a phase began, read before `at`: it has run at least since."""
+
+    serving: Serving
     began: str
     at: float
-    serving: Mapping[SerialThread, Serving]
-
-    @staticmethod
-    def now(began: str) -> "Seen":
-        return Seen(began, time.monotonic(), {line: line.serving() for line in serial_threads()})
 
 
-@dataclass
 class Watch:
-    """The serial threads as the test now running began, and as its phase now running began."""
+    """The serial threads as the test now running began, and as each of its phases began: each piece seen running, at its
+    first sighting in the test, and the phase now running, as it began. What lets a report say how long a piece has run,
+    which a serial thread, reading no clock, cannot (hands.threads.Serving).
 
-    test: Seen | None = None
-    phase: Seen | None = None
+    [LAW:no-shared-mutable-globals] the process's, as the serial threads it watches are, and read where no run's config is
+    at hand (conftest's stall notes): written only as a test's protocol and each of its phases begin, through the two
+    methods that keep its sightings and its phase together."""
+
+    def __init__(self) -> None:
+        self._seen: Mapping[SerialThread, Sighting] = {}
+        self._phase = ("any test", 0.0)
+
+    def test_began(self, now: Looked) -> None:
+        self._seen = {}
+        self._began("this test", now)
+
+    def phase_began(self, when: When, now: Looked) -> None:
+        self._began(f"its {when}", now)
+
+    def _began(self, began: str, now: Looked) -> None:
+        # A piece not running as the threads were read began after `before`; one running had begun by `after`.
+        self._phase = (began, now.before)
+        self._seen = {
+            line: kept
+            if (kept := self._seen.get(line)) is not None and serving.still(kept.serving)
+            else Sighting(serving, began, now.after)
+            for line, serving in now.serving.items()
+        }
+
+    def aged(self, line: SerialThread, now: Looked) -> str:
+        """What `line` is doing as `now` read it, and how long its piece has run, as far as its sightings can say: a piece
+        running at a sighting has run at least since; one not running at any began since the phase did."""
+        serving, sighting = now.serving[line], self._seen.get(line)
+        match serving:
+            case Serving(running=False, waiting=waiting):
+                return f"serial thread {line.name}: idle, {waiting} waiting"
+            case Serving(begun=begun, waiting=waiting) if sighting is not None and serving.still(sighting.serving):
+                return f"serial thread {line.name}: piece {begun} running since before {sighting.began} began, at least {now.before - sighting.at:.1f} s, {waiting} waiting"
+            case Serving(begun=begun, waiting=waiting):
+                began, at = self._phase
+                return f"serial thread {line.name}: piece {begun} running since {began} began, at most {now.after - at:.1f} s, {waiting} waiting"
 
 
-# [LAW:no-shared-mutable-globals] the process's, as the serial threads are: written only as a test's protocol and each of
-# its phases begin, and read by `stalled`.
 WATCH = Watch()
-
-
-def serving(line: SerialThread, now: float) -> str:
-    """What `line` is doing, and how long its piece has run, as far as the serial threads seen as this test and its phase
-    began can say: a piece already running then has run at least since; one not yet begun began since."""
-    match line.serving():
-        case Serving(running=False, waiting=waiting):
-            return f"serial thread {line.name}: idle, {waiting} waiting"
-        case Serving(begun=begun, waiting=waiting):
-            return f"serial thread {line.name}: piece {begun} running {since(line, begun, now)}, {waiting} waiting"
-
-
-def since(line: SerialThread, begun: int, now: float) -> str:
-    # The test's first: a piece running since then has run longest.
-    for seen in filter(None, (WATCH.test, WATCH.phase)):
-        # A line made since this was seen is absent from it.
-        was = seen.serving.get(line)
-        if was is not None and (was.begun, was.running) == (begun, True):
-            return f"since before {seen.began} began, at least {now - seen.at:.1f} s"
-    match WATCH.phase:
-        case Seen(began=began, at=at):
-            return f"since {began} began, at most {now - at:.1f} s"
-        case None:
-            return "since before any test this run watched"
 
 
 def stalled() -> str:
@@ -352,12 +386,12 @@ def stalled() -> str:
     coroutine down to the one waiting. The loop's own thread is the stalled wait itself, which its task's chain shows.
     Task.print_stack stops at the task's own coroutine on 3.12, above the wait (asyncio.format_call_graph walks the chain
     from 3.14)."""
-    now = time.monotonic()
+    now = looked()
     # [LAW:nothing-unseen] what the process holds, as the run samples it: a refused read says so in its place.
-    held = ", ".join(
+    process = ", ".join(
         f"{name} {value}" for name, value in footprint.size(footprint.measured(footprint.footprint)).items()
     )
-    lines = [serving(line, now) for line in serial_threads()]
+    lines = [WATCH.aged(line, now) for line in now.serving]
     names = {thread.ident: thread.name for thread in threading.enumerate()}
     threads = [
         f"thread {names.get(ident, ident)}:\n{''.join(traceback.format_stack(frame))}"
@@ -369,7 +403,7 @@ def stalled() -> str:
     # isinstance() asks each object its __class__, which a dead weakref.proxy raises on.
     pending = [held for held in gc.get_objects() if issubclass(type(held), asyncio.Task) and not held.done()]
     tasks = [f"{task!r} on {task.get_loop()!r}:\n{''.join(awaits(task.get_coro()))}" for task in pending]
-    return "\n".join([f"process: {held}", *lines, *threads, *(tasks or ["no task is pending"])])
+    return "\n".join([f"process: {process}", *lines, *threads, *(tasks or ["no task is pending"])])
 
 
 async def _held() -> AsyncGenerator[None]:

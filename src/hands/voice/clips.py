@@ -41,12 +41,20 @@ SECOND = RATE * 2
 PRE_ROLL_SECONDS = 1.0
 PRE_ROLL = int(PRE_ROLL_SECONDS * SECOND)
 
-# A 10 ms slot of a clip, in samples at RATE: the unit the speaker's reference, and so what hands played, comes in.
-SLOT = RATE // 100
 
-# The microphone's buffer, in 10 ms slots at whatever rate its stream is opened at: 20 ms, as Pipecat opens it, and so
-# what each listener is given of a clip at a time.
-BUFFER_SLOTS = 2
+def slot(rate: int) -> int:
+    """A 10 ms slot of a clip, in samples at `rate`."""
+    return rate // 100
+
+
+# A 10 ms slot of a clip, in samples at RATE: the unit the speaker's reference, and so what hands played, comes in.
+SLOT = slot(RATE)
+
+
+def buffer(rate: int) -> int:
+    """The microphone's buffer, in samples at the `rate` its stream is opened at: two 10 ms slots, 20 ms, as Pipecat opens
+    it, and so what each listener is given of a clip at a time."""
+    return 2 * slot(rate)
 
 
 # [LAW:domain-language] a trigger is what moves the gate (docs/architecture.md, "The gate has one owner and several

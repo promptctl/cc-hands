@@ -7036,13 +7036,6 @@
       "severity": "error"
     },
     {
-      "column": 51,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 50,
       "path": "src/hands/sessions/launchservices.py",
       "name": "partially-unknown-type",
@@ -16017,13 +16010,6 @@
       "severity": "error"
     },
     {
-      "column": 12,
-      "path": "tests/echoes.py",
-      "name": "no-any-return-explicit",
-      "concise_description": "Returning Any from function declared to return \"float\"",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "tests/echoes.py",
       "name": "explicit-any-use",
@@ -16910,13 +16896,6 @@
       "path": "tests/listening.py",
       "name": "implicit-reexport",
       "concise_description": "`RATE` is not exported from module `hands.voice.streaming`",
-      "severity": "error"
-    },
-    {
-      "column": 56,
-      "path": "tests/listening.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `zeros` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -43821,13 +43800,6 @@
       "severity": "error"
     },
     {
-      "column": 58,
-      "path": "tests/test_microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "tests/test_microphone.py",
       "name": "unused-call-result",
@@ -64436,20 +64408,6 @@
       "severity": "error"
     },
     {
-      "column": 29,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 74,
       "path": "tests/test_streaming.py",
       "name": "partially-unknown-type",
@@ -64485,38 +64443,10 @@
       "severity": "error"
     },
     {
-      "column": 27,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/test_streaming.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `list[int]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -74803,38 +74733,10 @@
       "severity": "error"
     },
     {
-      "column": 54,
-      "path": "tests/timeouts.py",
-      "name": "unknown-argument-type",
-      "concise_description": "The type of this argument is unknown",
-      "severity": "error"
-    },
-    {
-      "column": 82,
-      "path": "tests/timeouts.py",
-      "name": "unknown-attribute-access",
-      "concise_description": "The type of attribute `timeout` is unknown; it is inferred as an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/timeouts.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `((int, FrameType | None) -> Any) | Handlers | int | None` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 65,
       "path": "tests/timeouts.py",
       "name": "explicit-any",
       "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 89,
-      "path": "tests/timeouts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_replace` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

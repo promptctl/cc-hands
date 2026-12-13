@@ -83,7 +83,7 @@ class LaunchServices:
                 return unread
             case Launched(bundle=str(bundle), name=name) if bundle in _FRONT_TAB:
                 try:
-                    tty = await self._applescript.run(lambda: self._asked(name, _FRONT_TAB[bundle]))
+                    tty = await self._applescript.settles(lambda: self._asked(name, _FRONT_TAB[bundle]))
                     return FrontTab(name, device(tty))
                 except _Unread as unread:
                     return FrontUnread(str(unread))

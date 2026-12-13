@@ -20,12 +20,10 @@ What a score counts, over one take:
 """
 
 import difflib
-import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
 import echoes
 import numpy as np
@@ -40,14 +38,6 @@ LATE = CHUNK * MEL_HOP / RATE
 
 
 @dataclass(frozen=True)
-class Line:
-    """A line the person said, `text` as the TTS was given it, from `start` seconds into the take."""
-
-    text: str
-    start: float
-
-
-@dataclass(frozen=True)
 class Take:
     """One recording: `capture` and `reference` mono 16-bit samples, as the canceller is handed them, the playheads of
     hands' sentences over each 10 ms of them, and the person's lines in the order said."""
@@ -56,7 +46,7 @@ class Take:
     capture: np.ndarray
     reference: np.ndarray
     playheads: tuple[tuple[Playhead, ...], ...]
-    person: tuple[Line, ...]
+    person: tuple[echoes.Line, ...]
 
     def __post_init__(self) -> None:
         # [LAW:types-are-the-program] a take is the same stretch of time three ways: samples captured, samples played, and 10 ms slots.
@@ -73,39 +63,13 @@ class Take:
     @property
     def double_talk_onset(self) -> float:
         """When the person first speaks, in seconds: infinity for a take where they never do."""
-        return min((line.start for line in self.person), default=float("inf"))
+        return echoes.onset(self.person)
 
 
 def recorded(fixture: Path) -> Take:
     """The take of scripts/record-double-talk.py at `fixture`, as it was recorded."""
     capture, reference, playheads = echoes.take(fixture)
-    return Take(fixture.name, capture, reference, playheads, person(fixture))
-
-
-def person(fixture: Path) -> tuple[Line, ...]:
-    """The person's lines in the take at `fixture`, in the order said: read from its .json alone, so a test parametrized
-    on them decodes no audio as it is collected. [LAW:parse-dont-validate] a line that is not a text and a start is refused
-    here, where the take is read."""
-    read: object = json.loads(fixture.with_suffix(".json").read_text())
-    match _mapping(read):
-        case {"other": [*lines]}:
-            return tuple(map(_line, lines))
-        case _:
-            raise ValueError(f"{fixture.name}.json holds no list of the person's lines under 'other'")
-
-
-def _line(read: object) -> Line:
-    match _mapping(read):
-        case {"text": str(text), "start": float(start) | int(start)}:
-            return Line(text, float(start))
-        case _:
-            raise ValueError(f"a person's line is a text and a start in seconds, not {read!r}")
-
-
-def _mapping(read: object) -> Mapping[str, object]:
-    # A mapping pattern checks its subject is a mapping as it matches: this only names the type it checks for, which
-    # pyrefly cannot match an `object` against.
-    return cast(Mapping[str, object], read)
+    return Take(fixture.name, capture, reference, playheads, echoes.person(fixture))
 
 
 # The takes recorded so far: hands out of the speaker, as at the desk, where the raw microphone hears hands' own words, and

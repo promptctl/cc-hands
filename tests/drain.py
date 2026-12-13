@@ -6,7 +6,7 @@ process can load it by name with `-p drain`; conftest registers it for the suite
 that times out while its MLX work runs leaves that work running, and the next test's MLX work waited behind it, its own
 bound already short (promptctl-testing-px1f.bno). The drain owns the idle thread a test begins on. It has no bound of its
 own: it runs inside the teardown phase, under that phase's bound (tests/timeouts.py), and a drain that bound ends stops
-the run there, since every later test would wait on the same work.
+the run after its test, since every later test would wait on the same work.
 """
 
 import time
@@ -53,12 +53,14 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, object, object
         started = time.monotonic()
         try:
             waited = drained()
-        except pytest.fail.Exception as fired:
-            # [LAW:no-silent-failure] the teardown's bound fired with work still on a line: every later test would wait on
-            # it, so the run stops here, once, its firing above saying what each serial thread was running and since when.
-            raise pytest.exit.Exception(
-                f"{item.nodeid} left work on the serial threads that its teardown's bound could not wait out", 1
-            ) from fired
-        # [LAW:nothing-unseen] what the test left, on its report: a test that left nothing has nothing recorded.
-        if waited:
-            item.user_properties.append((DRAINED, {"lines": waited, "seconds": round(time.monotonic() - started, 3)}))
+        except BaseException:
+            # [LAW:no-silent-failure] a drain that did not finish leaves work on a line that every later test would wait
+            # on: the run fails and stops after this test, once, as -x stops one, and the teardown fails with why, its own failure chained under it,
+            # and the bound's firing saying what each serial thread was running and since when.
+            item.session.shouldfail = (
+                f"{item.nodeid} left work on the serial threads that its teardown could not wait out"
+            )
+            raise
+        # [LAW:nothing-unseen] what the test left, on its report, nothing included: a test whose report has no drain on it
+        # was never drained.
+        item.user_properties.append((DRAINED, {"lines": waited, "seconds": round(time.monotonic() - started, 3)}))

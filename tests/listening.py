@@ -6,12 +6,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-import numpy as np
-
-from hands.voice import deskdriver, mlxthread, streaming
-from hands.voice.clips import BUFFER_SLOTS, SLOT, Samples
+from hands.voice import clips, deskdriver, mlxthread, streaming
+from hands.voice.clips import Samples
 from hands.voice.mlxthread import OnMLX
-from hands.voice.streaming import RATE, Ended, Paired, Session, Since, Spoken, steps, through
+from hands.voice.streaming import RATE, Ended, Fed, Paired, Session, Since, Spoken
 
 # A turn's clip opens LEAD before its first word and ends `after` past its last, in one of the two shapes a clip takes:
 # push-to-talk, let go RELEASE after it, or conversation mode, closed on the STOP_SECS of silence after it.
@@ -32,8 +30,8 @@ def turn(audio: Samples, start: float, end: float, after: float) -> Samples:
     return audio[first:last]
 
 
-# What the microphone hands each listener of a clip at a time, at RATE (hands.voice.clips.BUFFER_SLOTS).
-BUFFER = SLOT * BUFFER_SLOTS
+# What the microphone hands each listener of a clip at a time, at RATE.
+BUFFER = clips.buffer(RATE)
 
 
 @dataclass(frozen=True)
@@ -65,29 +63,29 @@ class Overheard:
 
 
 class Live:
-    """One stream of the real pair, fed clips as the listener feeds it: each buffer a call of its own on the MLX thread,
-    as `StreamingRecognizer` gives it, asked at each step a buffer completes, as a hearing asks, then the silence `through`
-    says, and closed. [LAW:no-ambient-temporal-coupling] no call holds the MLX thread longer than a buffer's decode, so a
-    test whose bound fires leaves at most that behind it."""
+    """One stream of the real pair, fed clips as the listener feeds it, on a session as a run begins one: each buffer a
+    call of its own on the MLX thread, as `StreamingRecognizer` gives it, asked at each step a buffer completes, as a
+    hearing asks, then given the silence that closes the clip, by the listener's own count (`streaming.Fed`).
+    [LAW:no-ambient-temporal-coupling] no call holds the MLX thread longer than one of the listener's, a buffer's decode
+    or a clip's close, so a test whose bound fires leaves at most that behind it."""
 
     def __init__(self, paired: Session) -> None:
         self.stream = streaming.Stream(paired)
-        self.fed = 0
+        self.fed = Fed()
 
     def spoken(self, samples: Samples) -> Overheard:
         """A clip of `samples`, heard as the listener hears one."""
-        stream, start = self.stream, self.fed
-        mlxthread.call(lambda on: stream.opened(on, np.zeros(0, np.float32), start))
+        stream, start = self.stream, self.fed.samples
+        # The clip opens with no pre-roll: nothing of it before its first buffer.
+        mlxthread.call(lambda on: stream.opened(on, samples[:0], start))
         asked = list[Asked]()
         for offset in range(0, len(samples), BUFFER):
             buffer = samples[offset : offset + BUFFER]
+            completed = self.fed.given(len(buffer))
             mlxthread.call(lambda on, buffer=buffer: stream.heard(on, buffer))
-            before, self.fed = self.fed, self.fed + len(buffer)
-            if steps(self.fed) > steps(before):
-                asked.append(Asked((offset + len(buffer)) / RATE, stream.said()))
-        silence = through(self.fed) - self.fed
+            asked += [Asked((offset + len(buffer)) / RATE, stream.said())] if completed else []
+        silence = self.fed.closing()
         mlxthread.call(lambda on: stream.silence(on, silence))
-        self.fed += silence
         return Overheard(tuple(asked), stream.ended())
 
 

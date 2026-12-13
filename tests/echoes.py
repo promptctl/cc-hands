@@ -18,7 +18,10 @@ two long sentences of hands' with no one speaking, and hands_then_a_person_alone
 the desk with the speaker up. Each .json also names the voice of each of hands' sentences."""
 
 import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from speech import audio
@@ -80,9 +83,49 @@ PERSON_ALONE = Path(__file__).parent / "fixtures" / "hands_then_a_person_alone"
 OVER_CANCELLED = ("No, the build is broken.", "Say the next step again.")
 
 
+@dataclass(frozen=True)
+class Line:
+    """A line the person said, `text` as the TTS was given it, from `start` seconds into the take."""
+
+    text: str
+    start: float
+
+
+def person(fixture: Path) -> tuple[Line, ...]:
+    """The person's lines in the take of scripts/record-double-talk.py at `fixture`, in the order said: read from its
+    .json alone, so a test parametrized on them decodes no audio as it is collected. [LAW:parse-dont-validate] a line that
+    is not a text and a start is refused here, where the take is read."""
+    read: object = json.loads(fixture.with_suffix(".json").read_text())
+    match _mapping(read):
+        case {"other": [*lines]}:
+            return tuple(map(_line, lines))
+        case _:
+            raise ValueError(f"{fixture.name}.json holds no list of the person's lines under 'other'")
+
+
+def _line(read: object) -> Line:
+    match _mapping(read):
+        # A bool is an int to Python, and no start in seconds.
+        case {"text": str(text), "start": float(start) | int(start)} if not isinstance(start, bool):
+            return Line(text, float(start))
+        case _:
+            raise ValueError(f"a person's line is a text and a start in seconds, not {read!r}")
+
+
+def _mapping(read: object) -> Mapping[str, object]:
+    # A mapping pattern checks its subject is a mapping as it matches: this only names the type it checks for, which
+    # pyrefly cannot match an `object` against.
+    return cast(Mapping[str, object], read)
+
+
+def onset(lines: Iterable[Line]) -> float:
+    """[LAW:one-source-of-truth] when the person first speaks, in seconds: infinity where they never do."""
+    return min((line.start for line in lines), default=float("inf"))
+
+
 def double_talk_onset(fixture: Path) -> float:
     """When the second voice first speaks on a take of scripts/record-double-talk.py, in seconds."""
-    return json.loads(fixture.with_suffix(".json").read_text())["other"][0]["start"]
+    return onset(person(fixture))
 
 
 def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, ...], ...]]:

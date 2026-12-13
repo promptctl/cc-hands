@@ -327,9 +327,19 @@ def errors() -> Iterator[list[str]]:
     sink = logger.add(lambda message: said.append(message.record["message"]), level="ERROR", filter="hands")
     try:
         yield said
+        # [LAW:no-ambient-temporal-coupling] what the test's work comes to is heard once that work has ended: the work it
+        # left on the serial threads, run out here, before the verdict (tests/drain.py).
+        _ = drain.drained()
         assert said == [], f"logged and never asserted: {said}"
     finally:
         logger.remove(sink)
+
+
+def beside_the_suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.Pytester:
+    """`pytester`, whose runs in a process of their own import this suite's modules by name, its plugins among them, and
+    the modules it makes."""
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), str(pytester.path)]))
+    return pytester
 
 
 @contextmanager

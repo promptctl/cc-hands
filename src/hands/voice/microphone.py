@@ -55,7 +55,7 @@ from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
 from hands.threads import SerialThread, off_loop, tell
 from hands.voice import coreaudio
-from hands.voice.clips import BUFFER_SLOTS, Playhead, Synthesis
+from hands.voice.clips import Playhead, Synthesis, buffer
 from hands.voice.cues import Cue, sound
 from hands.voice.devicechoice import (
     Auto,
@@ -553,7 +553,7 @@ class Speaker(RoutedSpeaker):
                 self.sounded_at = self._clock.now()
             opened.stream.write(frame.audio, synthesis)
 
-        await opened.writes.run(write)
+        await opened.writes.settles(write)
         if synthesis is not None:
             if isinstance(opened.device, Off):
                 self._delivered_to = "undelivered"
@@ -643,7 +643,7 @@ class GatedMicrophone(GateInput):
             format=py_audio.get_format_from_width(2),
             channels=self._params.audio_in_channels,
             rate=self._sample_rate,
-            frames_per_buffer=int(self._sample_rate / 100) * BUFFER_SLOTS,
+            frames_per_buffer=buffer(self._sample_rate),
             # [LAW:single-enforcer] a stream's buffers are heard through its own canceller alone: one still calling
             # back after a reopen has attached the next never touches the new one from a second thread.
             stream_callback=partial(self._captured, echo),

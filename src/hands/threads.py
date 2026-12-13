@@ -9,10 +9,9 @@ import concurrent.futures
 import queue
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import dataclass
-from functools import partial
+from dataclasses import dataclass, replace
 from types import TracebackType
-from typing import Self, final, override
+from typing import Self, cast, final, override
 
 from loguru import logger
 
@@ -28,23 +27,27 @@ def settles_off_loop[T](work: Callable[[], T], name: str) -> asyncio.Future[T]:
     Not a task, so the loop's shutdown does not cancel it: a caller cancelled while waiting can still wait for it.
     """
     loop = asyncio.get_running_loop()
-    done = _Answer[T](name)
+    done = _Future[T](name)
     settled = _awaited(loop, done)
-    threading.Thread(target=_complete, args=(done, work), name=name, daemon=True).start()
+    threading.Thread(target=_answered, args=(done, work), name=name, daemon=True).start()
     return settled
 
 
 @dataclass(frozen=True)
 class Serving:
     """What a serial thread is doing, said with no clock: how many pieces of work it has begun, whether the last of them
-    is still running, and how many wait behind it.
+    is still running, its waiter not yet told how it ended, and how many wait behind it.
 
-    [LAW:effects-at-boundaries] how long a piece has run is its reader's to say, on the reader's own clock: the piece a
-    thread has begun the same number of while it runs at two readings has run at least as long as lies between them."""
+    [LAW:effects-at-boundaries] how long a piece has run is its reader's to say, on the reader's own clock (`still`)."""
 
     begun: int
     running: bool
     waiting: int
+
+    def still(self, earlier: "Serving") -> bool:
+        """Whether the piece running now was already running at `earlier`: then it has run at least as long as lies
+        between the two readings, by whatever clock their reader read them on."""
+        return earlier.running and self.running and earlier.begun == self.begun
 
 
 class SerialThread:
@@ -56,39 +59,34 @@ class SerialThread:
 
     def __init__(self, name: str) -> None:
         self._name = name
-        # [LAW:one-source-of-truth] the queue counts every piece given until it has run to its end, its waiter told: what
-        # `idle` reads and `drain` waits out.
-        self._queue: queue.Queue[_Piece | None] = queue.Queue()
+        self._queue: queue.SimpleQueue[_Piece[object] | None] = queue.SimpleQueue()
+        # [LAW:one-source-of-truth] what the thread is doing, one value changed and read under `_changed` alone, by the
+        # thread as it takes and ends each piece and by whatever gives it one: what `serving` says and `drain` waits on.
+        self._changed = threading.Condition()
+        self._serving = Serving(0, False, 0)
         self._closed = False
-        # [LAW:no-shared-mutable-globals] pieces begun and whether the last is running, written only by the thread itself,
-        # as one value, so a reader on any thread never sees one of the two without the other.
-        self._now = (0, False)
         self._thread = _Serving(self, self._serve, name)
         self._thread.start()
 
     def _serve(self) -> None:
         while (piece := self._queue.get()) is not None:
             self._run(piece)
-            self._queue.task_done()
-        # The close's own, so a drain asked for after it waits for the end and no longer.
-        self._queue.task_done()
 
-    def _run(self, piece: "_Piece") -> None:
-        if not piece.begins():
-            # Cancelled before its turn: it never begins.
-            return
-        begun = self._now[0] + 1
-        self._now = (begun, True)
+    def _run(self, piece: "_Piece[object]") -> None:
+        # A piece cancelled before its turn never begins.
+        begins = piece.done.set_running_or_notify_cancel()
+        self._now(lambda now: Serving(now.begun + int(begins), begins, now.waiting - 1))
         try:
-            tell_waiter = piece.run()
-        except BaseException:
-            # [LAW:single-enforcer] work given without a waiter fails here, said, and the thread outlives it, however
-            # it failed: everything queued behind it, and everything given later, still runs.
-            logger.exception(f"work on {self._name} failed")
-            tell_waiter = _nobody
-        # Ended before its waiter wakes, so a waiter that has its answer finds this thread no longer running it.
-        self._now = (begun, False)
-        tell_waiter()
+            if begins:
+                _answered(piece.done, piece.work)
+        finally:
+            # Ended once its waiter is told: a drain that returns has every outcome said, or handed on.
+            self._now(lambda now: replace(now, running=False))
+
+    def _now(self, change: Callable[[Serving], Serving]) -> None:
+        with self._changed:
+            self._serving = change(self._serving)
+            self._changed.notify_all()
 
     @property
     def name(self) -> str:
@@ -102,18 +100,13 @@ class SerialThread:
 
     def serving(self) -> Serving:
         """What this thread is doing now."""
-        begun, running = self._now
-        return Serving(begun, running, self._queue.qsize())
+        with self._changed:
+            return self._serving
 
     def give(self, work: Callable[[], None]) -> None:
-        """Queue work behind everything given before it, and return without waiting for it to run."""
-        self._put(_Piece(_always, partial(_unwaited, work)))
-
-    def _put(self, piece: "_Piece") -> None:
-        if self._closed:
-            # [LAW:no-silent-failure] queued behind the end of the thread, it would never run, and a waiter never wake.
-            raise RuntimeError(f"{self._name} is closed")
-        self._queue.put(piece)
+        """Queue work behind everything given before it, and return without waiting for it to run: nothing waits for
+        what it comes to, so a failure it comes to is said."""
+        self._submitted(work).let_go()
 
     async def __aenter__(self) -> Self:
         return self
@@ -125,13 +118,15 @@ class SerialThread:
 
     async def close(self) -> None:
         """Once everything given before this has run and the thread has ended, whichever close asked first."""
-        self._closed = True
-        self._queue.put(None)
+        with self._changed:
+            if not self._closed:
+                self._closed = True
+                self._queue.put(None)
         await off_loop(self._thread.join, f"ending {self._name}")
 
     def idle(self) -> bool:
         """Whether every piece given this thread has run to its end, its waiter told."""
-        return self._queue.unfinished_tasks == 0
+        return _idle(self.serving())
 
     def drain(self) -> None:
         """Once every piece given this thread has run to its end, its waiter told, waited for on the calling thread:
@@ -139,11 +134,8 @@ class SerialThread:
         if self.here():
             # [LAW:no-silent-failure] this thread waiting for its own work to end would wait forever.
             raise RuntimeError(f"work on {self._name} waited for the work on {self._name} to end, which is forever")
-        self._queue.join()
-
-    async def run[T](self, work: Callable[[], T]) -> T:
-        """The result of work, once everything given before it has finished and it has run."""
-        return await self.settles(work)
+        with self._changed:
+            _ = self._changed.wait_for(lambda: _idle(self._serving))
 
     def here(self) -> bool:
         """Whether the thread asking is this one."""
@@ -155,15 +147,21 @@ class SerialThread:
         so a failure it comes to is said."""
         return self._submitted(work)
 
-    def _submitted[T](self, work: Callable[[], T]) -> "_Answer[T]":
-        done = _Answer[T](self._name)
-        self._put(_Piece(done.set_running_or_notify_cancel, partial(_answered, done, work)))
+    def _submitted[T](self, work: Callable[[], T]) -> "_Future[T]":
+        done = _Future[T](self._name)
+        with self._changed:
+            if self._closed:
+                # [LAW:no-silent-failure] queued behind the end of the thread, it would never run, and a waiter never wake.
+                raise RuntimeError(f"{self._name} is closed")
+            # Counted and queued as one, under the lock a close takes, so nothing given lands behind the end.
+            self._serving = replace(self._serving, waiting=self._serving.waiting + 1)
+            self._queue.put(cast(_Piece[object], _Piece(done, work)))
         return done
 
     def settles[T](self, work: Callable[[], T]) -> asyncio.Future[T]:
         """A future settled with work's outcome, the work queued now, behind everything given before it: what is given
-        after this returns runs after it, which a coroutine of `run` does not promise until it is first awaited. Cancelling
-        it stops only the wait: the work still runs in its turn, and a failure it comes to is said."""
+        after this returns runs after it. Cancelling it stops only the wait: the work still runs in its turn, and a
+        failure it comes to is said."""
         # The loop first: asked for where none runs, this raises before the work is queued with nobody to wait for it.
         loop = asyncio.get_running_loop()
         return _awaited(loop, self._submitted(work))
@@ -178,14 +176,18 @@ class SerialThread:
             raise RuntimeError(
                 f"work on {self._name} called for more work on {self._name}, which would wait for it forever"
             )
-        done = self.submit(work)
+        done = self._submitted(work)
         try:
-            return done.result()
-        except BaseException as error:
-            # The wait broken off, not the work's own failure, which `result` has just handed its one reader.
-            if not done.done() or done.exception() is not error:
-                _ = done.cancel()
+            # The wait alone: it raises only where it is broken off, never with what the work came to.
+            _ = concurrent.futures.wait((done,))
+        except BaseException:
+            _ = done.cancel()
             raise
+        return done.result()
+
+
+def _idle(serving: Serving) -> bool:
+    return not serving.running and serving.waiting == 0
 
 
 def serial_threads() -> list[SerialThread]:
@@ -203,53 +205,41 @@ class _Serving(threading.Thread):
 
 
 @dataclass(frozen=True)
-class _Piece:
-    """A piece of work given a serial thread: whether it begins in its turn, and running it, which gives back what tells
-    its waiter how it ended, so the thread marks it ended first."""
+class _Piece[T]:
+    """A piece of work given a serial thread, and the future its outcome completes."""
 
-    begins: Callable[[], bool]
-    run: Callable[[], Callable[[], None]]
-
-
-def _always() -> bool:
-    return True
+    done: "_Future[T]"
+    work: Callable[[], T]
 
 
-def _nobody() -> None:
-    """Tells nobody: the work had no waiter."""
-
-
-def _unwaited(work: Callable[[], None]) -> Callable[[], None]:
-    """Run work given with no waiter: its failure is the serving thread's to say."""
-    work()
-    return _nobody
-
-
-def _answered[T](done: "_Answer[T]", work: Callable[[], T]) -> Callable[[], None]:
-    """Run work and give back what hands its outcome to `done`'s waiter."""
+def _answered[T](done: "_Future[T]", work: Callable[[], T]) -> None:
+    """[LAW:single-enforcer] the one place work's outcome is taken: run it on this thread, and complete `done` with what
+    it returned or raised."""
     try:
         result = work()
     except BaseException as error:
-        # Bound now: the name `error` is gone once the handler ends.
-        return partial(done.set_exception, error)
-    return partial(done.set_result, result)
+        done.set_exception(error)
+    else:
+        done.set_result(result)
 
 
 @final
-class _Answer[T](concurrent.futures.Future[T]):
+class _Future[T](concurrent.futures.Future[T]):
     """Work's future, which knows when nobody will read it. [LAW:single-enforcer] the one place a failure with no reader
-    is said, however its waiter left: a `call` broken off, a `settles` whose waiter was cancelled or whose loop has closed,
-    or an executor's future cancelled once its work ran."""
+    is said, however its reader left or never was: work given with no waiter, a `call` broken off, a `settles` whose waiter
+    was cancelled or whose loop has closed, or an executor's future cancelled once its work ran."""
 
     def __init__(self, name: str) -> None:
         super().__init__()
         self._name = name
+        # Whether nobody will read this: set once, however many of the ways a reader leaves come to pass.
         self._let_go = False
         self._letting_go = threading.Lock()
 
     @override
     def cancel(self) -> bool:
-        """Cancelled before its work begins, the work never runs; once it has, its outcome is let go of."""
+        """Its reader leaving: work not yet begun never runs, and the outcome of work that has is let go of, as asyncio
+        leaves the future of `run_in_executor` when the task awaiting it is cancelled."""
         cancelled = super().cancel()
         if not cancelled:
             self.let_go()
@@ -265,17 +255,10 @@ class _Answer[T](concurrent.futures.Future[T]):
 
     def _said(self, done: concurrent.futures.Future[T]) -> None:
         if not done.cancelled() and (error := done.exception()) is not None:
-            logger.opt(exception=error).error(f"work on {self._name} failed after its waiter had gone")
+            logger.opt(exception=error).error(f"work on {self._name} failed with nothing waiting for its outcome")
 
 
-def _complete[T](done: _Answer[T], work: Callable[[], T]) -> None:
-    """Run work on this thread, unless its future was cancelled first, as an executor's worker does, and complete the
-    future with what it returned or raised."""
-    if done.set_running_or_notify_cancel():
-        _answered(done, work)()
-
-
-def _awaited[T](loop: asyncio.AbstractEventLoop, done: _Answer[T]) -> asyncio.Future[T]:
+def _awaited[T](loop: asyncio.AbstractEventLoop, done: _Future[T]) -> asyncio.Future[T]:
     """A future of `loop`'s, settled with `done`'s outcome once it has one: cancelling it lets go of the wait, never of
     the work."""
     settled: asyncio.Future[T] = loop.create_future()
@@ -284,7 +267,7 @@ def _awaited[T](loop: asyncio.AbstractEventLoop, done: _Answer[T]) -> asyncio.Fu
     return settled
 
 
-def _handed[T](loop: asyncio.AbstractEventLoop, done: _Answer[T], settled: asyncio.Future[T]) -> None:
+def _handed[T](loop: asyncio.AbstractEventLoop, done: _Future[T], settled: asyncio.Future[T]) -> None:
     """Hand `done`'s outcome to the loop `settled` is awaited on, from the thread that completed it: where the loop has
     closed, nobody is left to read it, so it is let go of. A result is let go of with the loop."""
     if not tell(loop, _copied, done, settled):

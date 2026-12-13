@@ -47,7 +47,6 @@ CLOCK_TESTS = ("test_clock.py", "test_clock_boundary.py", "test_clockwatch.py")
 # at all.
 TO_MOVE = frozenset({
     "conftest.py",
-    "drain.py",
     "fixtures/standin_daemon.py",
     "fixtures/watched_run.py",
     "test_answer_permission.py",
@@ -71,7 +70,6 @@ TO_MOVE = frozenset({
     "test_delta.py",
     "test_devices.py",
     "test_display.py",
-    "test_drain.py",
     "test_echoscore.py",
     "test_filing.py",
     "test_focus.py",
@@ -123,7 +121,6 @@ TO_MOVE = frozenset({
     "test_system.py",
     "test_tail.py",
     "test_talking_over.py",
-    "test_timeouts.py",
     "test_tool_runs.py",
     "test_transcript.py",
     "test_transcription_weights.py",
@@ -140,13 +137,13 @@ TO_MOVE = frozenset({
     "test_whisper.py",
     "test_wide.py",
     "test_wrapper.py",
-    "timeouts.py",
 })  # fmt: skip
 
 REAL_CLAUDE_CODE = "it runs a real Claude Code, and nothing tells it when Claude Code has done what it waits on"
 REAL_CHROME = (
     "its verdict waits on a real Chrome drawing the pages on the machine's time, as the routes behind them run on it"
 )
+PYTEST_TIMEOUT = "it bounds each test's work by pytest-timeout's timer, which runs on the machine's time, and says by the same clock how long the work ran"
 REAL_WHISPER = (
     "numba compiles the real Whisper's word timing as the model loads, and times each compile by the machine's clock"
 )
@@ -156,6 +153,9 @@ REAL_WHISPER = (
 # for it. They are never moved, and a run that collects a test of one not marked outside fails: the unit layer would run it,
 # off the watch.
 PERMANENT = {
+    "drain.py": PYTEST_TIMEOUT,
+    "test_timeouts_contract_spawned.py": "it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires",
+    "timeouts.py": PYTEST_TIMEOUT,
     "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started",
     "fixtures/lifeline_dies.py": "it arms a real lifeline, waiting on the machine's clock for the real shell to say its trap is set, as a hands that dies before it asks tmux for the session, and only the lifeline's read, ended as the real terminal hands held closes, takes the claim",
     "test_children_contract_spawned.py": "its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time",

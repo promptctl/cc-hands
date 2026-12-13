@@ -85,6 +85,28 @@ def through(samples: int) -> int:
     return (STEP * step + AHEAD - 1) * MEL_HOP + N_FFT // 2
 
 
+@dataclass
+class Fed:
+    """[LAW:one-source-of-truth] how far a run's stream has been fed, the silence after each clip included, kept by whoever
+    gives it its samples, as each is given: the diarizer steps a feed completes are where the stream's words change, so a
+    hearing is asked at each, and a clip's close is fed the silence `through` its last sample. The listener keeps one, and
+    so does anything that feeds the pair as the listener does."""
+
+    samples: int = 0
+
+    def given(self, more: int) -> int:
+        """How many of the diarizer's steps `more` samples complete, given now."""
+        completed = steps(self.samples + more) - steps(self.samples)
+        self.samples += more
+        return completed
+
+    def closing(self) -> int:
+        """The silence that takes the clip open through its last sample, given now."""
+        silence = through(self.samples) - self.samples
+        self.samples += silence
+        return silence
+
+
 @dataclass(frozen=True)
 class Said:
     """Text one speaker's stream decoded: the speaker, by when the run first heard them, 0 the first."""
@@ -318,10 +340,9 @@ class StreamingRecognizer:
         # The models are fetched and load on the line first, so clips spoken meanwhile wait behind them, and nothing else does.
         self._line = SerialThread("Streaming")
         self._line.give(lambda: self._load(model))
-        # [LAW:one-source-of-truth] the samples the run's stream has been given, the silence after each clip included:
-        # the diarizer's steps they complete are where the stream's words change, and where a frame falls in a clip. Kept by
-        # the thread that gives the line its work and never read on the line: what a piece needs of it is taken as it is given.
-        self._fed = 0
+        # Kept by the thread that gives the line its work and never read on the line: what a piece needs of it is taken as
+        # it is given.
+        self._fed = Fed()
 
     def _load(self, model: Callable[[int], Callable[[OnMLX], Session]]) -> None:
         """The run's stream, on the pair made with HANGOVER_CHUNKS; or, where it fails to load, one that fails each clip with why.
@@ -345,7 +366,7 @@ class StreamingRecognizer:
 
     def opened(self, clip: Clip, before: Sound) -> Hearings:
         """`clip` opens: what it kept from before it opened is the start of its words."""
-        samples, start = decoded(before.cancelled), self._fed
+        samples, start = decoded(before.cancelled), self._fed.samples
         self._line.give(lambda: self._moved(lambda on, stream: stream.opened(on, samples, start)))
         return self._fed_with(len(samples))
 
@@ -375,9 +396,7 @@ class StreamingRecognizer:
     def _fed_with(self, samples: int) -> Hearings:
         """A hearing of the clip open where `samples` more complete a step of the diarizer's, and none where they do not:
         only a step committed decodes a word."""
-        completed = steps(self._fed + samples) - steps(self._fed)
-        self._fed += samples
-        match completed:
+        match self._fed.given(samples):
             case 0:
                 return ()
             case _:
@@ -394,9 +413,8 @@ class StreamingRecognizer:
     def ended(self, clip: Clip, fate: Fate, sound: Sound) -> Hearings:
         """The clip open ends, sent or dropped: every word each speaker said in it, the last of them after it closed,
         which cut nothing; told so what hands heard live can be read beside what the transcriber heard of the same clip."""
-        silence = through(self._fed) - self._fed
+        silence = self._fed.closing()
         ended = self._line.settles(lambda: self._ended(silence))
-        self._fed += silence
 
         async def close() -> Heard:
             # [LAW:nothing-unseen] the silence after a clip differs with where on the grid it ended, and costs decode.

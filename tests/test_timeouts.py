@@ -1,498 +1,65 @@
-"""tests/timeouts.py, in runs of their own: a fixture shared by many tests is set up under the suite's bound and counts
-against none of them, and each test's own work stays bounded by its own. In another process, as pytest-timeout's timer
-and its signal are the whole process's, and its thread method ends the process it fires in."""
+"""tests/timeouts.py's own reckoning, in this process: what a firing's report says each serial thread has run and for how
+long, from the threads as each test and phase began, and the chains it walks. Its runs under pytest-timeout are in
+tests/test_timeouts_contract_spawned.py."""
 
-import ast
-import os
-import re
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass
-from pathlib import Path
-from typing import cast
-from xml.etree import ElementTree
 
-import pytest
 import timeouts
+from pytest_timeout import Settings  # (untyped in pytest-timeout)
+from timeouts import Looked, Timer, Watch
 
-# Each unit sleeps longer than half the bound, so two of them together overrun it and either alone does not.
-BOUND = ["--timeout=2"]
-# A bound past any setup, for a run whose firing the test drives itself.
-UNFIRED = ["--timeout=30"]
+from hands.threads import SerialThread, Serving
 
-SHARED = """
-import time
-import pytest
+LINE = SerialThread("watched")
 
-@pytest.fixture(scope="module")
-def shared():
-    time.sleep(1.3)
-    yield
-    time.sleep(1.3)
 
-def test_between_a_shared_setup_and_teardown(shared):
-    time.sleep(1.3)
-"""
+def looked(at: float, serving: Serving) -> Looked:
+    """The watched line doing `serving`, read at `at`."""
+    return Looked(at, {LINE: serving}, at)
 
-ASYNC_SHARED = """
-import asyncio
-import pytest
-import pytest_asyncio
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def shared():
-    await asyncio.sleep(1.3)
-
-@pytest.mark.asyncio(loop_scope="module")
-async def test_after_a_shared_async_setup(shared):
-    await asyncio.sleep(1.3)
-"""
-
-MARKED = """
-import time
-import pytest
-
-@pytest.fixture(scope="module")
-def shared():
-    time.sleep(1.3)
-
-@pytest.mark.timeout(1)
-def test_with_a_shorter_bound_of_its_own(shared):
-    pass
-"""
-
-# A session-scoped fixture first set up after a function-scoped one, as pytest-asyncio's runner is: the test's time spent
-# before it stays spent.
-LATE = """
-import time
-import pytest
-
-@pytest.fixture(scope="session")
-def late():
-    pass
-
-@pytest.fixture
-def first(request):
-    time.sleep(1.3)
-    request.getfixturevalue("late")
-
-def test_overruns_with_its_own_setup(first):
-    time.sleep(1.3)
-"""
-
-# The test's own bound is shorter than the suite's, so the bound that ends the setup says which one it ran under: the
-# marker is written past the test's bound and short of the suite's.
-SUITE_MARKER = "past the test's own bound"
-HANGS = f"""
-import sys
-import time
-import pytest
-
-@pytest.fixture(scope="module")
-def shared_never_returns():
-    time.sleep(1.5)
-    print({SUITE_MARKER!r}, file=sys.stderr, flush=True)
-    time.sleep(60)
-
-@pytest.mark.timeout(1)
-def test_after_a_shared_setup_that_hangs(shared_never_returns):
-    pass
-"""
-
-OVERRUNS = """
-import time
-
-def test_that_never_returns():
-    time.sleep(60)
-"""
-
-# Past the 0.7 s a bound never rescoped would have left after the shared setup, and short of the 2 s a re-armed one has.
-MARKER = "past the unrescoped bound"
-REARMED = f"""
-import sys
-import time
-import pytest
-
-@pytest.fixture(scope="module")
-def shared():
-    time.sleep(1.3)
-
-def test_overruns_its_own_bound(shared):
-    time.sleep(1.0)
-    print({MARKER!r}, file=sys.stderr, flush=True)
-    time.sleep(60)
-"""
-
-# Each phase's report takes longer to build than its test has left, as on a loaded machine: a shared setup that raises
-# after the test's own setup spent 1.3 s of its 2, a test that fails after 1.3 s of its 2, and a test that passes though
-# pytest's logging of its start alone takes longer than its whole bound.
-REPORTED = """
-import time
-import pytest
-
-@pytest.fixture(scope="session")
-def shared_raises():
-    raise RuntimeError("the shared setup failed")
-
-@pytest.fixture
-def first(request):
-    time.sleep(1.3)
-    request.getfixturevalue("shared_raises")
-
-def test_after_a_shared_setup_that_raises(first):
-    pass
-
-def test_that_fails():
-    time.sleep(1.3)
-    assert False
-
-@pytest.mark.timeout(0.5)
-def test_that_passes():
-    pass
-"""
-
-# Skipped as its setup runs, after a fixture whose teardown never returns and with a shared one torn down after it.
-SKIPS = """
-import time
-import pytest
-
-@pytest.fixture(scope="module")
-def shared():
-    yield
-
-@pytest.fixture
-def never_torn_down(shared):
-    yield
-    time.sleep(60)
-
-@pytest.fixture
-def skips(never_torn_down):
-    pytest.skip("skipped as its setup runs")
-
-def test_that_skips(skips):
-    pass
-"""
-
-# The bound is driven by its signal, with the main thread in the loop's select where a stuck async test sits, so what is
-# reported depends on no clock.
-AWAITS = """
-import asyncio
-import signal
-import sys
-import threading
-import time
-
-import pytest
-
-def fire_in_select():
-    main = threading.main_thread().ident
-    while sys._current_frames()[main].f_code.co_name != "select":
-        time.sleep(0.001)
-    signal.pthread_kill(main, signal.SIGALRM)
-
-async def deepest():
-    threading.Thread(target=fire_in_select, daemon=True).start()
-    await asyncio.Event().wait()
-
-async def outermost():
-    await deepest()
-
-@pytest.mark.asyncio
-async def test_that_awaits():
-    await outermost()
-"""
-
-# One frame of each stack: a report short of the stdout file's buffer, which only a flush gets out of a run ended early.
-BLOCKS = """
-import signal
-import sys
-
-def test_that_blocks(monkeypatch):
-    monkeypatch.setattr(sys, "tracebacklimit", 1, raising=False)
-    signal.raise_signal(signal.SIGALRM)
-"""
-
-# A task on another thread's loop, with the main thread in a sync wait.
-ELSEWHERE = """
-import asyncio
-import signal
-import threading
-
-async def parked_off_the_main_thread(parked):
-    parked.set()
-    await asyncio.Event().wait()
-
-def test_that_waits_on_a_thread():
-    parked = threading.Event()
-    threading.Thread(target=lambda: asyncio.run(parked_off_the_main_thread(parked)), daemon=True).start()
-    parked.wait()
-    signal.raise_signal(signal.SIGALRM)
-"""
-
-# A sync wait on a task whose loop is stopped between its runs, as a module-scoped loop is between async tests.
-STOPPED = """
-import asyncio
-import signal
-
-async def left_on_a_stopped_loop():
-    await asyncio.Event().wait()
-
-def test_that_waits_on_a_stopped_loop():
-    loop = asyncio.new_event_loop()
-    task = loop.create_task(left_on_a_stopped_loop())
-    loop.run_until_complete(asyncio.sleep(0))
-    signal.raise_signal(signal.SIGALRM)
-"""
-
-# The bound fires inside a step, with the test's coroutine running in `await anext(...)`, whose `SEND` has run 126 times: on
-# 3.12 that count leaves its inline cache reading as a suspended frame's, where cr_await segfaults.
-RUNNING = """
-import signal
-
-import pytest
-
-async def steps():
-    for _ in range(125):
-        yield
-    signal.raise_signal(signal.SIGALRM)
-    yield
-
-@pytest.mark.asyncio
-async def test_with_a_coroutine_running_as_it_fires():
-    stepping = steps()
-    while True:
-        await anext(stepping)
-"""
-
-DEBUGGED = """
-import signal
-
-def test_under_a_debugger(request):
-    request.config.hook.pytest_enter_pdb(config=request.config, pdb=None)
-    signal.raise_signal(signal.SIGALRM)
-"""
-
-# A test that fails, and teardowns after it that never return: one of a fixture it shares, one of its own, and one after a
-# test whose bound fired and failed nothing, as a quarantined test's does.
-HANGS_AFTER = """
-import time
-import pytest
-
-@pytest.fixture(scope="module")
-def shared_hangs_after():
-    yield
-    time.sleep(60)
-
-def test_that_fails_before_a_shared_teardown_that_hangs(shared_hangs_after):
-    raise AssertionError("failed")
-"""
-
-HANGS_AFTER_ITS_OWN = """
-import time
-import pytest
-
-@pytest.fixture
-def own_hangs_after():
-    yield
-    time.sleep(60)
-
-def test_that_fails_before_its_own_teardown_hangs(own_hangs_after):
-    raise AssertionError("failed")
-
-@pytest.mark.xfail(strict=False)
-def test_whose_bound_fires_before_its_own_teardown_hangs(own_hangs_after):
-    time.sleep(60)
-"""
-
-# A serial thread whose piece runs on past the test that gave it, and one given its piece inside the test the bound ends.
-SERIAL = """
-import threading
-import time
-
-from hands.threads import SerialThread
-
-LEFT, HELD = SerialThread("left running"), threading.Event()
-
-def test_that_leaves_a_piece_running():
-    LEFT.give(HELD.wait)
-
-def test_whose_bound_fires_while_pieces_run():
-    SerialThread("its own").give(HELD.wait)
-    time.sleep(60)
-"""
-
-# A run ended before pytest reports anything of the failure, as a job cancelled at its limit is. Ending it at the report's
-# logging would be too late: pytest flushes each test's outcome there, and with it whatever the timeout left unflushed.
-ENDED_BEFORE_ITS_REPORT = """
-import os
-
-def pytest_runtest_makereport(call):
-    if call.excinfo:
-        os._exit(99)
-"""
-
-# A report that cannot be made.
-UNREPORTABLE = """
-import timeouts
-
-def stalled():
-    raise {raised}
-
-timeouts.stalled = stalled
-"""
-
-# pytest's own logging of a test's start and its reports of each phase, each slow, as on a loaded machine.
-SLOW_REPORTING = """
-import time
-import pytest
-
-def pytest_runtest_logstart(nodeid, location):
-    time.sleep(0.8)
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_makereport(item, call):
-    report = yield
-    time.sleep(0.8)
-    return report
-"""
-
-
-@pytest.fixture
-def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.Pytester:
-    """A run's directory holding each suite above as a module of its own, beside the plugin loaded by name from this
-    directory, with the test modules it imports."""
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(timeouts.__file__).parent), str(pytester.path)]))
-    _ = pytester.makepyfile(
-        test_shared=SHARED,
-        test_async_shared=ASYNC_SHARED,
-        test_marked=MARKED,
-        test_late=LATE,
-        test_hangs=HANGS,
-        test_overruns=OVERRUNS,
-        test_rearmed=REARMED,
-        test_reported=REPORTED,
-        test_skips=SKIPS,
-        test_awaits=AWAITS,
-        test_blocks=BLOCKS,
-        test_elsewhere=ELSEWHERE,
-        test_stopped=STOPPED,
-        test_running=RUNNING,
-        test_debugged=DEBUGGED,
-        test_hangs_after=HANGS_AFTER,
-        test_hangs_after_its_own=HANGS_AFTER_ITS_OWN,
-        test_serial=SERIAL,
-    )
-    return pytester
-
-
-def run(suite: pytest.Pytester, method: str, *args: str) -> pytest.RunResult:
-    # A timer the plugin never restored hangs the run: the run's own bound ends it, failing this test.
-    return suite.runpytest_subprocess("-p", "timeouts", *BOUND, f"--timeout-method={method}", *args, timeout=60)
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_shared_setup_counts_against_no_test_and_each_test_is_bounded_by_its_own_work(
-    suite: pytest.Pytester,
-) -> None:
-    # -vv: the summary's lines whole, not cut to the terminal's width.
-    ran = run(
-        suite,
-        "signal",
-        "-vv",
-        "test_shared.py",
-        "test_async_shared.py",
-        "test_marked.py",
-        "test_late.py",
-        "test_hangs.py",
-        "test_overruns.py",
-    )
-    ran.assert_outcomes(passed=3, failed=2, errors=1)
-    ran.stdout.fnmatch_lines_random(
-        [
-            "ERROR test_hangs.py::test_after_a_shared_setup_that_hangs - Failed: Timeout (>2.0s)*",
-            # What the test had left once its own setup had run.
-            "FAILED test_late.py::test_overruns_with_its_own_setup - Failed: Timeout (>0.*s)*",
-            "FAILED test_overruns.py::test_that_never_returns - Failed: Timeout (>1.*s)*",
-        ]
+def test_a_piece_running_as_its_test_began_is_said_to_have_run_at_least_since_then() -> None:
+    watch = Watch()
+    watch.test_began(looked(10.0, Serving(3, True, 0)))
+    watch.phase_began("call", looked(11.0, Serving(3, True, 0)))
+    assert watch.aged(LINE, looked(14.0, Serving(3, True, 1))) == (
+        "serial thread watched: piece 3 running since before this test began, at least 4.0 s, 1 waiting"
     )
 
 
-@pytest.mark.outside
-def test_under_a_signal_no_timer_runs_while_a_phase_is_reported(suite: pytest.Pytester) -> None:
-    # pytest-timeout's one timer spans the whole protocol, reporting and all, so a timer that fires while pytest logs or
-    # reports fires inside pytest's own code, and the run ends in INTERNALERROR with outcomes uncounted.
-    _ = suite.makeconftest(SLOW_REPORTING)
-    ran = run(suite, "signal", "test_hangs.py", "test_reported.py")
-    ran.assert_outcomes(passed=1, failed=1, errors=2)
-    assert "INTERNALERROR" not in ran.stdout.str()
+def test_a_piece_first_seen_running_as_a_phase_began_is_said_to_have_run_at_least_since_that_phase() -> None:
+    watch = Watch()
+    watch.test_began(looked(10.0, Serving(3, False, 0)))
+    watch.phase_began("teardown", looked(12.0, Serving(4, True, 0)))
+    assert watch.aged(LINE, looked(14.5, Serving(4, True, 0))) == (
+        "serial thread watched: piece 4 running since before its teardown began, at least 2.5 s, 0 waiting"
+    )
 
 
-@pytest.mark.outside
-def test_under_a_signal_a_test_skipped_in_its_setup_is_bounded_through_its_teardown(suite: pytest.Pytester) -> None:
-    # The bound fires once: the shared teardown after it re-arms nothing, so the error is the one timeout, not a group.
-    ran = run(suite, "signal", "-rsE", "test_skips.py")
-    ran.assert_outcomes(skipped=1, errors=1)
-    ran.stdout.fnmatch_lines_random(["ERROR test_skips.py::test_that_skips - Failed: Timeout (>1.*s)*"])
+def test_a_piece_no_sighting_saw_running_is_said_to_have_begun_since_the_phase_did() -> None:
+    watch = Watch()
+    # The piece seen as the test began has ended, and the one running now is another.
+    watch.test_began(looked(10.0, Serving(3, True, 0)))
+    watch.phase_began("call", looked(11.0, Serving(3, True, 0)))
+    assert watch.aged(LINE, looked(13.0, Serving(5, True, 0))) == (
+        "serial thread watched: piece 5 running since its call began, at most 2.0 s, 0 waiting"
+    )
 
 
-def outermost_first(said: str) -> bool:
-    return said.index("in test_that_awaits") < said.index("in outermost") < said.index("in deepest")
+def test_a_line_running_nothing_is_said_idle_with_what_waits() -> None:
+    watch = Watch()
+    watch.test_began(looked(10.0, Serving(3, True, 0)))
+    assert watch.aged(LINE, looked(13.0, Serving(3, False, 2))) == "serial thread watched: idle, 2 waiting"
 
 
-@pytest.mark.outside
-def test_under_a_signal_a_timeouts_failure_says_where_everything_was_and_its_summary_stays_one_line(
-    suite: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # CI: pytest's summary then carries a failure's whole message, not the terminal's width of it.
-    monkeypatch.setenv("CI", "true")
-    ran = run(suite, "signal", *UNFIRED, "test_awaits.py", "test_blocks.py")
-    ran.assert_outcomes(failed=2)
-    said = ran.stdout.str()
-    failures, summary = said[said.index("FAILURES") :].split("short test summary info")
-    assert outermost_first(failures)
-    assert "  awaiting <" in failures
-    assert ("in test_that_blocks" in failures, "no task is pending" in failures) == (True, True)
-    assert "timed out" not in summary
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_timeout_says_where_each_task_waited_in_a_run_ended_before_its_report(
-    suite: pytest.Pytester,
-) -> None:
-    _ = suite.makeconftest(ENDED_BEFORE_ITS_REPORT)
-    said = run(suite, "signal", *UNFIRED, "test_awaits.py").stdout.str()
-    assert "FAILURES" not in said
-    assert outermost_first(said[said.index("\ntest_awaits.py::test_that_awaits timed out") :])
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_timeout_in_a_sync_test_says_where_its_thread_was_and_that_no_loop_runs(
-    suite: pytest.Pytester,
-) -> None:
-    _ = suite.makeconftest(ENDED_BEFORE_ITS_REPORT)
-    said = run(suite, "signal", *UNFIRED, "test_blocks.py").stdout.str()
-    assert "FAILURES" not in said
-    where = said[said.index("\ntest_blocks.py::test_that_blocks timed out") :]
-    assert ("in test_that_blocks" in where, "no task is pending" in where) == (True, True)
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_timeout_says_where_a_task_on_another_threads_loop_waited(suite: pytest.Pytester) -> None:
-    said = run(suite, "signal", *UNFIRED, "test_elsewhere.py").stdout.str()
-    assert "in parked_off_the_main_thread" in said[said.index("parked_off_the_main_thread() running at") :]
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_timeout_says_where_a_task_on_a_stopped_loop_waited(suite: pytest.Pytester) -> None:
-    said = run(suite, "signal", *UNFIRED, "test_stopped.py").stdout.str()
-    chain = said[said.index("left_on_a_stopped_loop() running at") :]
-    assert chain.index("running=False") < chain.index("in left_on_a_stopped_loop")
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_timeout_fires_with_a_coroutine_running_and_the_run_survives_its_report(
-    suite: pytest.Pytester,
-) -> None:
-    run(suite, "signal", *UNFIRED, "test_running.py").assert_outcomes(failed=1)
+def test_a_suite_bound_of_nothing_is_no_timer_and_any_other_is_one_armed_as_it_was_resolved() -> None:
+    bounded = Settings(120.0, "signal", False, False)
+    assert (
+        Timer.suite(Settings(0.0, "signal", False, False)),
+        Timer.suite(Settings(None, "signal", False, False)),
+        Timer.suite(bounded),
+    ) == (None, None, Timer(120.0, "signal", False, False))
+    assert Timer.read(bounded).settings == bounded
 
 
 def test_a_step_whose_async_generator_is_no_longer_running_ends_its_chain() -> None:
@@ -502,123 +69,3 @@ def test_a_step_whose_async_generator_is_no_longer_running_ends_its_chain() -> N
     assert [line.strip().split()[:2] for line in timeouts.awaits(generator().asend(None))] == [
         ["awaiting", "<async_generator_asend"]
     ]
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_timer_that_fires_under_a_debugger_says_nothing_timed_out(suite: pytest.Pytester) -> None:
-    ran = run(suite, "signal", *UNFIRED, "test_debugged.py")
-    ran.assert_outcomes(passed=1)
-    assert "timed out" not in ran.stdout.str()
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_report_that_fails_is_chained_onto_the_timeout(suite: pytest.Pytester) -> None:
-    _ = suite.makeconftest(UNREPORTABLE.format(raised='RuntimeError("no report")'))
-    ran = run(suite, "signal", *UNFIRED, "test_blocks.py")
-    ran.assert_outcomes(failed=1)
-    ran.stdout.fnmatch_lines(["*RuntimeError: no report", "FAILED test_blocks.py::test_that_blocks - Failed: Timeout*"])
-
-
-@pytest.mark.outside
-def test_under_a_signal_an_interrupt_during_a_report_ends_the_run(suite: pytest.Pytester) -> None:
-    _ = suite.makeconftest(UNREPORTABLE.format(raised="KeyboardInterrupt"))
-    assert run(suite, "signal", *UNFIRED, "test_blocks.py").ret == pytest.ExitCode.INTERRUPTED
-
-
-@pytest.mark.outside
-def test_a_shared_setup_and_teardown_are_on_the_report_of_the_test_they_ran_in(suite: pytest.Pytester) -> None:
-    run(suite, "signal", "--junitxml=report.xml", "test_shared.py").assert_outcomes(passed=1)
-    properties = ElementTree.parse(suite.path / "report.xml").iterfind(".//property")
-    rescoped = [rescoping(p.attrib["value"]) for p in properties if p.attrib["name"] == timeouts.RESCOPED]
-    # pytest-asyncio's session-scoped fixtures are rescoped too.
-    recorded = [r for r in rescoped if r.fixture == "shared"]
-    assert [(r.phase, r.bound) for r in recorded] == [("setup", 2.0), ("teardown", 2.0)]
-    # Each took its 1.3 s outside the test's bound, which at teardown had what setup left it less the call's own 1.3 s.
-    assert all(r.seconds >= 1.3 for r in recorded)
-    setup, teardown = recorded
-    assert (setup.left <= 2.0, teardown.left <= setup.left - 1.3) == (True, True)
-
-
-@dataclass(frozen=True)
-class Rescoping:
-    """A shared fixture's setup or teardown as the plugin recorded it on the test's report."""
-
-    fixture: str
-    phase: str
-    bound: float
-    seconds: float
-    left: float
-
-
-def rescoping(value: str) -> Rescoping:
-    """[LAW:parse-dont-validate] a rescoping as junitxml carries it, the dict the plugin recorded, written out."""
-    read: object = ast.literal_eval(value)
-    # A mapping pattern reads only a mapping: `object` has none of its methods.
-    match cast(dict[str, object], read) if isinstance(read, dict) else None:
-        case {
-            "fixture": str(fixture),
-            "phase": str(phase),
-            "bound": float(bound),
-            "seconds": float(seconds),
-            "left": float(left),
-        }:
-            return Rescoping(fixture, phase, bound, seconds, left)
-        case _:
-            raise AssertionError(f"a rescoping recorded as {read!r}")
-
-
-@pytest.mark.outside
-def test_under_the_thread_method_a_shared_setup_and_teardown_count_against_no_test(suite: pytest.Pytester) -> None:
-    run(suite, "thread", "test_shared.py").assert_outcomes(passed=1)
-
-
-@pytest.mark.outside
-def test_under_the_thread_method_a_shared_setup_that_hangs_ends_the_run_in_its_own_bound(
-    suite: pytest.Pytester,
-) -> None:
-    ran = run(suite, "thread", "test_hangs.py")
-    assert ran.ret == 1
-    ran.stdout.fnmatch_lines_random(["*+ Timeout +*", "*in shared_never_returns*", SUITE_MARKER])
-
-
-@pytest.mark.outside
-def test_under_the_thread_method_a_test_is_bounded_by_its_own_work_after_a_shared_setup(suite: pytest.Pytester) -> None:
-    ran = run(suite, "thread", "test_rearmed.py")
-    assert ran.ret == 1
-    # The timer writes what the test had written by the time it fired, the marker among it.
-    ran.stdout.fnmatch_lines_random(["*+ Timeout +*", "*in test_overruns_its_own_bound*", MARKER])
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_shared_teardown_that_hangs_after_a_failure_ends_in_the_suites_bound(
-    suite: pytest.Pytester,
-) -> None:
-    ran = run(suite, "signal", "test_hangs_after.py")
-    ran.assert_outcomes(failed=1, errors=1)
-    ran.stdout.fnmatch_lines(["*shared_hangs_after*", "E*Failed: Timeout (>2.0s) from pytest-timeout."])
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_tests_own_teardown_that_hangs_after_a_failure_or_a_firing_ends_in_a_bound(
-    suite: pytest.Pytester,
-) -> None:
-    ran = run(suite, "signal", "test_hangs_after_its_own.py")
-    # Each teardown ended in the suite's bound: the failed test's is its error, and pytest counts the expected failure's
-    # as an expected failure too.
-    ran.assert_outcomes(failed=1, errors=1, xfailed=2)
-
-
-@pytest.mark.outside
-def test_under_a_signal_a_timeout_says_what_each_serial_thread_runs_and_how_long_since_a_test_or_phase_began(
-    suite: pytest.Pytester,
-) -> None:
-    ran = run(suite, "signal", "test_serial.py")
-    ran.assert_outcomes(passed=1, failed=1)
-    said = ran.stdout.str()
-    where = said[said.index("test_serial.py::test_whose_bound_fires_while_pieces_run timed out") :]
-    said_of = [
-        r"serial thread left running: piece 1 running since before this test began, at least 2\.\d s, 0 waiting",
-        r"serial thread its own: piece 1 running since its call began, at most 2\.\d s, 0 waiting",
-        r"process: footprint_mb \d",
-    ]
-    assert [bool(re.search(pattern, where)) for pattern in said_of] == [True] * len(said_of), where

@@ -92,7 +92,9 @@ async def test_a_sample_is_one_event_saying_the_footprint_the_mlx_work_waiting_a
     ]
 
 
-async def test_a_piece_of_mlx_work_seen_running_by_an_earlier_sample_is_said_to_have_run_since_then() -> None:
+async def test_a_piece_of_mlx_work_running_is_said_to_have_run_since_the_first_sample_that_saw_it_and_none_is_said_idle() -> (
+    None
+):
     clock, kept = VirtualClock(), list[Entry]()
     # The MLX thread's 7th piece running at two samples a minute apart, then its 8th.
     serving = iter([Serving(7, True, 0), Serving(7, True, 1), Serving(8, True, 0), Serving(8, False, 0)])
@@ -102,8 +104,8 @@ async def test_a_piece_of_mlx_work_seen_running_by_an_earlier_sample_is_said_to_
     for _ in range(4):
         await sampler.sample()
         clock.advance(SAMPLE_SECONDS)
-    # A piece first seen running has run some time nobody can say; one seen again has run at least since it was first seen.
-    assert [event.facts.get("mlx_running_seconds") for event in sampled(kept)] == [None, SAMPLE_SECONDS, None, None]
+    # A piece has run at least since the first sample that saw it running, 0 at that sample: none is said while nothing runs.
+    assert [event.facts.get("mlx_running_seconds") for event in sampled(kept)] == [0.0, SAMPLE_SECONDS, 0.0, None]
 
 
 async def test_a_footprint_the_kernel_refuses_is_said_on_the_sample() -> None:

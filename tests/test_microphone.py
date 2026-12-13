@@ -182,7 +182,7 @@ class Rig:
 
     async def written(self) -> None:
         """Once the speaker's writer has done everything given to it."""
-        await cast(Attached, self.speaker.opened).writes.run(lambda: None)
+        await cast(Attached, self.speaker.opened).writes.settles(lambda: None)
 
     async def capture(self, at: float) -> None:
         self.clock.at = at
@@ -992,7 +992,8 @@ async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devic
     drained: asyncio.Future[bool] = loop.create_future()
 
     async def playback(destination: ClientCall, pcm: bytes, rate: int) -> bool:
-        assert destination == call and rate == 16000
+        assert destination == call
+        assert rate == 16000
         heard.set_result(pcm)
         return await drained
 
@@ -1029,7 +1030,9 @@ async def test_long_native_choices_play_in_segments_before_the_list_becomes_sele
         return destination == call
 
     async def play(destination: ClientCall, pcm: bytes, rate: int) -> bool:
-        assert destination == call and rate == 16000 and not receipt.played
+        assert destination == call
+        assert rate == 16000
+        assert not receipt.played
         counts.append(len(pcm))
         return True
 
@@ -1042,7 +1045,8 @@ async def test_long_native_choices_play_in_segments_before_the_list_becomes_sele
         assert len(counts) == second + 1
     await devices.tts(bytes(400), at=61)
     await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 61.0125, None)))
-    assert counts == [32000] * 61 + [400] and receipt.played
+    assert counts == [32000] * 61 + [400]
+    assert receipt.played
 
 
 async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wrote_the_start_of_and_a_cue_as_nobody_s(

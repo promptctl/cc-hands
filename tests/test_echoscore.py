@@ -7,11 +7,11 @@ import echoes
 import numpy as np
 import pytest
 from conftest import PAIRS
+from echoes import Line
 from echoscore import (
     CHAINS,
     LATE,
     TAKES,
-    Line,
     Take,
     Word,
     erle,
