@@ -12,14 +12,18 @@ import json
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 # Default report path for a plain pytest run. Make targets pass their own log paths.
 REPORT_LOG = Path(".pytest_cache/report-log.jsonl")
 # [LAW:single-enforcer] a test's row of the report below, and the one reader of it: a line of a job's log, whatever CI put before it.
 ROW = re.compile(r"(\d+\.\d{3}) +(\d+\.\d{3}) +(\d+\.\d{3}) +(\d+\.\d{3})  (\S+\.py::.*)$")
+# [LAW:single-enforcer] the report's line of when the run's tests ran, from the first's start to the last's end in seconds
+# since the epoch, and the one reader of it: what a job spent around its tests is read off it (tests/prices.py).
+TESTS_RAN = re.compile(r"tests ran from (\d+\.\d{3}) to (\d+\.\d{3})$")
 
 
 def module(test: str) -> str:
@@ -49,6 +53,15 @@ def seconds(costs: list[Cost]) -> float:
     return sum(cost.total for cost in costs)
 
 
+def span(record: Mapping[str, object]) -> tuple[float, float] | None:
+    """When the test phase a record reports started and stopped, in seconds since the epoch; none for any other record."""
+    match record:
+        case {"$report_type": "TestReport", "start": float(start), "stop": float(stop)}:
+            return start, stop
+        case _:
+            return None
+
+
 def report(log: str) -> str:
     """The report of a report log's text, which a cancelled run's pytest may still be writing: only a line its writer
     finished is a record, so a partial last line is one more way for the log to stop short."""
@@ -65,8 +78,11 @@ def report(log: str) -> str:
         modules[cost.module].append(cost)
     status = next((record["exitstatus"] for record in records if record["$report_type"] == "SessionFinish"), None)
     ended = "the log stops before the run ended" if status is None else f"the run ended with exit status {status}"
+    spans = [each for record in cast(list[Mapping[str, object]], records) if (each := span(record)) is not None]
+    ran = [f"tests ran from {min(spans)[0]:.3f} to {max(stop for _, stop in spans):.3f}"] if spans else []
     lines = [
         f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}",
+        *ran,
         "",
         f"{'seconds':>9} {'share':>5} {'tests':>5}  module",
     ]
@@ -87,6 +103,11 @@ def rows(text: str) -> list[Cost]:
         for line in text.splitlines()
         if (found := ROW.search(line))
     ]
+
+
+def ran(text: str) -> list[tuple[float, float]]:
+    """When the run of each report a text holds ran its tests, from the first's start to the last's end."""
+    return [(float(found[1]), float(found[2])) for line in text.splitlines() if (found := TESTS_RAN.search(line))]
 
 
 if __name__ == "__main__":

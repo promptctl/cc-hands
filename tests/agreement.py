@@ -1,10 +1,15 @@
-"""Whether the shards of a run collected the same tests, which is what puts each test in exactly one of them: every shard cuts
-the collection alone (tests/shards.py), so a collection that differs between jobs loses or doubles a test and no job fails.
+"""Whether CI's jobs ran what they were to run between them, each test in exactly one of them, for the verdict of a run.
 
-Each shard records its number, the number of shards, and a digest of the test ids it collected; test.yml's verdict job holds
-what they recorded to one with
+test.yml's unit shards each cut the collection alone (tests/shards.py), so a collection that differs between jobs loses or
+doubles a test and no job fails: each shard records its number, the number of shards, and a digest of the test ids it
+collected, and the verdict holds what they recorded to one.
 
-    python3 -I tests/agreement.py RECORD...
+outside.yml's jobs each run the tests a plan gave them (tests/outsideplan.py), so a test the plan gave no job, or one whose
+job never reached it, is a test no job failed: each job keeps its report log, and the verdict holds every test of the plan to
+exactly one outcome among them, naming each test with none, each with two, and each that failed.
+
+    python3 -I tests/agreement.py shards RECORD...
+    python3 -I tests/agreement.py outside PLAN REPORTLOG...
 
 It reads only the standard library, since the verdict job runs on a runner with no environment built.
 """
@@ -12,7 +17,8 @@ It reads only the standard library, since the verdict job runs on a runner with 
 import hashlib
 import json
 import sys
-from collections.abc import Iterable, Mapping
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +45,77 @@ def held_to_one(records: Mapping[str, Mapping[str, Any]]) -> None:
         raise ValueError(f"the shards collected different tests, so one may run in none:\n{listing}")
 
 
+def outcomes(log: str) -> dict[str, str]:
+    """Each test a report log has a record of, and how it came out: failed if any of its phases failed, else passed (a
+    quarantined test's expected failure among them). Only a line its writer finished is a record."""
+    found: dict[str, str] = {}
+    for line in log.split("\n")[:-1]:
+        record: dict[str, object] = json.loads(line)
+        match record:
+            case {
+                "$report_type": "TestReport",
+                "nodeid": str(test),
+                "when": "setup" | "call" | "teardown",
+                "outcome": str(outcome),
+            }:
+                found[test] = "failed" if "failed" in (found.get(test), outcome) else "passed"
+            case _:
+                pass
+    return found
+
+
+def collection(plan: str) -> list[str]:
+    """Every test a plan's text says was collected (tests/outsideplan.py)."""
+    planned: dict[str, object] = json.loads(plan)
+    match planned:
+        case {"collection": [*tests]} if all(isinstance(test, str) for test in tests):
+            return [str(test) for test in tests]
+        case _:
+            raise ValueError("a plan names every test collected, as `collection`")
+
+
+def ran_as_planned(collection: Sequence[str], logs: Mapping[str, str]) -> list[str]:
+    """What keeps `logs`, each job's report log by its name, from being every test of `collection` passed in exactly one
+    job: one line a test, for each test with no outcome, with outcomes in two jobs, that failed, or that no job was to
+    run. [LAW:nothing-unseen] every such test is named, not the first."""
+    where: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for name, log in logs.items():
+        for test, outcome in outcomes(log).items():
+            where[test].append((name, outcome))
+    planned = set(collection)
+    return [
+        *(f"{test}: no job reports it" for test in sorted(planned - set(where))),
+        *(
+            f"{test}: reported by {', '.join(name for name, _ in each)}"
+            for test, each in sorted(where.items())
+            if len(each) > 1
+        ),
+        *(
+            f"{test}: failed in {name}"
+            for test, each in sorted(where.items())
+            for name, outcome in each
+            if outcome == "failed"
+        ),
+        *(
+            f"{test}: in no job's plan, reported by {each[0][0]}"
+            for test, each in sorted(where.items())
+            if test not in planned
+        ),
+    ]
+
+
 if __name__ == "__main__":
+    command, *paths = sys.argv[1:]
     try:
-        held_to_one({each: json.loads(Path(each).read_text()) for each in sys.argv[1:]})
+        if command == "shards":
+            held_to_one({each: json.loads(Path(each).read_text()) for each in paths})
+        elif command == "outside":
+            plan, *logs = paths
+            if problems := ran_as_planned(
+                collection(Path(plan).read_text()), {each: Path(each).read_text() for each in logs}
+            ):
+                sys.exit("\n".join(problems))
+        else:
+            sys.exit(f"usage: agreement.py shards RECORD... | agreement.py outside PLAN REPORTLOG..., not {command!r}")
     except (ValueError, KeyError, TypeError) as error:
         sys.exit(f"{type(error).__name__}: {error}")

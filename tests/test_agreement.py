@@ -1,7 +1,11 @@
-"""tests/agreement.py holds the shards of a run to one collection: every shard of the run, each once, and one digest among them."""
+"""tests/agreement.py holds the shards of a run to one collection: every shard of the run, each once, and one digest among
+them; and the outside jobs of a run to their plan: every test of it passed in exactly one of them."""
+
+import json
 
 import pytest
-from agreement import digest, held_to_one
+from agreement import digest, held_to_one, outcomes, ran_as_planned
+from reportlogs import FINISHED, STARTED, phase, spent
 
 
 def recorded(shard: int, total: int, collected: str) -> dict[str, object]:
@@ -36,3 +40,43 @@ def test_anything_but_every_shard_once_with_one_digest_is_refused_naming_what_ea
 ) -> None:
     with pytest.raises(ValueError, match=said):
         held_to_one(records)
+
+
+def failed_in(test: str, when: str) -> str:
+    return phase(test, when, 0.1, outcome="failed")
+
+
+def passed(*tests: str) -> str:
+    return STARTED + "".join(spent(test, 0, 0, 0) for test in tests) + FINISHED
+
+
+def test_a_test_s_outcome_is_failed_when_any_of_its_phases_failed() -> None:
+    log = passed("tests/a.py::t") + failed_in("tests/b.py::t", "teardown")
+
+    assert outcomes(log) == {"tests/a.py::t": "passed", "tests/b.py::t": "failed"}
+
+
+def test_jobs_that_passed_every_test_of_the_plan_once_between_them_ran_it_as_planned() -> None:
+    logs = {"report-1": passed("tests/a.py::t", "tests/b.py::t"), "report-2": passed("tests/c.py::t")}
+
+    assert ran_as_planned(["tests/a.py::t", "tests/b.py::t", "tests/c.py::t"], logs) == []
+
+
+def test_every_test_no_job_reports_two_report_or_that_failed_is_named() -> None:
+    logs = {
+        "report-1": passed("tests/a.py::t", "tests/b.py::t") + failed_in("tests/d.py::t", "call"),
+        "report-2": passed("tests/b.py::t", "tests/e.py::t"),
+    }
+
+    assert ran_as_planned(["tests/a.py::t", "tests/b.py::t", "tests/c.py::t", "tests/d.py::t"], logs) == [
+        "tests/c.py::t: no job reports it",
+        "tests/b.py::t: reported by report-1, report-2",
+        "tests/d.py::t: failed in report-1",
+        "tests/e.py::t: in no job's plan, reported by report-2",
+    ]
+
+
+def test_a_log_a_cancelled_job_left_short_is_read_to_its_last_whole_line() -> None:
+    whole = passed("tests/a.py::t")
+
+    assert outcomes(whole + json.dumps({"$report_type": "TestReport"})[:12]) == {"tests/a.py::t": "passed"}

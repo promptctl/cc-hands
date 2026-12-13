@@ -32,6 +32,7 @@ import mlx.core as mx
 import mlx_whisper
 import nltk
 import offline
+import outsideplan
 import pytest
 import shards
 import timeouts
@@ -51,6 +52,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.workers.runner import WorkerRunner
+from prices import PRICES, Prices
 from sentences import PUNKT_TAB
 
 from hands.brain import pinned
@@ -120,6 +122,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=shards.WHOLE,
         metavar="K/N",
         help="run the Kth of N shards of the tests this run would run (tests/shards.py): CI's jobs each run one, and the N of them are the whole",
+    )
+    parser.addoption(
+        "--plan-to",
+        type=Path,
+        metavar="PLAN",
+        help="plan the tests this run collects into CI's outside jobs, and write the plan to PLAN (tests/outsideplan.py): a run that only collects",
+    )
+    parser.addoption(
+        "--job",
+        metavar="PLAN:K",
+        help="run the tests of the Kth job of the plan at PLAN (tests/outsideplan.py): each of outside.yml's jobs runs one",
     )
     parser.addoption(
         "--record-decodes",
@@ -748,16 +761,26 @@ def pytest_configure(config: pytest.Config) -> None:
         config.option.timeout = AUDIT_TIMEOUT
     config.pluginmanager.register(timeouts, "timeouts")
     config.pluginmanager.register(drain, "drain")
-    # The cost file prices the unit layer's tests and no others', so the unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a cost file it never read would be one only CI's jobs find broken.
+    # The unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a price list it never read would be one only CI's jobs find broken.
     if config.getoption("layer", None) == "unit":
         config.pluginmanager.register(
-            shards.Sharding(
-                cast(shards.Shard, config.getoption("shard", shards.WHOLE)), shards.Costs.load(shards.COSTS)
-            ),
+            shards.Sharding(cast(shards.Shard, config.getoption("shard", shards.WHOLE)), Prices.load(PRICES)),
             "shards",
         )
     elif config.getoption("shard", shards.WHOLE) != shards.WHOLE:
-        raise pytest.UsageError("--shard cuts the unit layer, which the cost file prices: run it with --layer=unit")
+        raise pytest.UsageError("--shard cuts the unit layer: run it with --layer=unit")
+    # [LAW:one-source-of-truth] the outside layer's cut into CI's jobs is planned from what a run collects, and each job
+    # runs the tests the plan gave it (tests/outsideplan.py).
+    plan_to: object = config.getoption("plan_to")
+    if isinstance(plan_to, Path):
+        if config.getoption("collectonly") is not True:
+            raise pytest.UsageError("--plan-to plans what a run collects: run it with --collect-only")
+        config.pluginmanager.register(
+            outsideplan.Planning(plan_to, Prices.load(PRICES), huggingface_hub.constants.HF_HUB_CACHE), "outsideplan"
+        )
+    job: object = config.getoption("job")
+    if isinstance(job, str):
+        config.pluginmanager.register(outsideplan.chosen(job), "outsidejob")
     clockwatch.register(config, clockwatch.TO_MOVE, clockwatch.PERMANENT, marks.needs_the_outside)
     if not config.pluginmanager.has_plugin("cacheprovider"):
         raise pytest.UsageError(

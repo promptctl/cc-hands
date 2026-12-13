@@ -24,13 +24,14 @@ def test_fails():
 def test_a_report_gives_the_run_then_each_module_then_each_test_slowest_first() -> None:
     log = (
         STARTED
-        + spent("tests/test_a.py::test_quick", 0.5, 0.25, 0.25)
-        + spent("tests/test_b.py::test_slow", 2, 4, 1)
-        + spent("tests/test_a.py::test_slower", 0.5, 1, 0.5)
+        + spent("tests/test_a.py::test_quick", 0.5, 0.25, 0.25, start=100)
+        + spent("tests/test_b.py::test_slow", 2, 4, 1, start=101)
+        + spent("tests/test_a.py::test_slower", 0.5, 1, 0.5, start=108)
         + FINISHED
     )
     assert report(log) == (
         "3 tests, 10.000 s: the run ended with exit status 0\n"
+        "tests ran from 100.000 to 110.000\n"
         "\n"
         "  seconds share tests  module\n"
         "    7.000   70%     1  tests/test_b.py\n"
