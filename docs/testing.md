@@ -145,7 +145,8 @@ shards' digests are one: a test is in exactly one shard when they collected the 
 runner whose tests run up to twice as slow as typical still fits. A test says which speech models it loads with
 `@pytest.mark.loads` (tests/marks.py): a run fetches only the models its tests load, and a job restores only those, each
 model's cache kept by a fill job before any test job restores it (tests/caches.py). fritter's Go tests and wake-training's
-suite run in a job of their own, and the installed Linux hub in another. The check `outside` passes when every job did and
+suite run in a job of their own, and the installed Linux hub in another, its models' cache kept by a fill job of its own
+too (scripts/fill-linux-hub-cache.sh). The check `outside` passes when every job did and
 every test of the plan passed in exactly one of them (tests/agreement.py). It is not on the path a merge waits on: its jobs
 are many times the five runners.
 

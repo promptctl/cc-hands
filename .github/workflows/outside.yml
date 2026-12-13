@@ -209,8 +209,45 @@ jobs:
       - name: make check-subprojects
         run: make check-subprojects
 
+  # The Linux hub check's model cache (scripts/fill-linux-hub-cache.sh), filled when no run has kept it: by a job of its
+  # own, as the speech models are, so the check's job fetches nothing and a job cancelled at its limit keeps nothing.
+  linux-fill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # [LAW:one-source-of-truth] the cache's key, which the check's job restores by: keyed on what its fill fetches.
+      - name: The cache's key
+        id: key
+        run: echo "key=linux-hub-${{ runner.arch }}-${{ hashFiles('scripts/fill-linux-hub-cache.sh', 'src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'tests/sentences.py', 'uv.lock') }}" >> "$GITHUB_OUTPUT"
+      - name: Whether a run kept it
+        id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/hands-linux-test
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup
+      - name: Fill it
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          uv build --wheel
+          uv pip install --no-deps --reinstall dist/*.whl
+          PATH="$PWD/.venv/bin:$PATH" scripts/fill-linux-hub-cache.sh "$HOME/.cache/hands-linux-test"
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/hands-linux-test
+          key: ${{ steps.key.outputs.key }}
+
   linux:
     name: Installed Linux hub and session hosts
+    needs: linux-fill
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -238,10 +275,11 @@ jobs:
           PYTHONPATH=tests .venv/bin/python -c 'import os, pathlib, mockrelease
           mock = mockrelease.installed(pathlib.Path(os.environ["RUNNER_TEMP"], "mock"), os.environ)
           open(os.environ["GITHUB_OUTPUT"], "a").write(f"executable={mock}\n")'
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/hands-linux-test
-          key: linux-hub-${{ runner.arch }}-${{ hashFiles('src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'uv.lock') }}
+          key: ${{ needs.linux-fill.outputs.key }}
+          fail-on-cache-miss: true
       - name: Start the packaged hub and call it as a remote client
         env:
           MOCK: ${{ steps.mock.outputs.executable }}
@@ -250,7 +288,7 @@ jobs:
   # The verdict: every job passed, and the plan's tests each passed in exactly one of them. On ubuntu for the same reason as
   # test.yml's.
   outside:
-    needs: [plan, models, fill, tests, subprojects, linux]
+    needs: [plan, models, fill, tests, subprojects, linux-fill, linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
