@@ -47,6 +47,7 @@ CLOCK_TESTS = ("test_clock.py", "test_clock_boundary.py", "test_clockwatch.py")
 # at all.
 TO_MOVE = frozenset({
     "conftest.py",
+    "drain.py",
     "fixtures/standin_daemon.py",
     "fixtures/watched_run.py",
     "test_answer_permission.py",
@@ -70,6 +71,7 @@ TO_MOVE = frozenset({
     "test_delta.py",
     "test_devices.py",
     "test_display.py",
+    "test_drain.py",
     "test_echoscore.py",
     "test_filing.py",
     "test_focus.py",

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import cast, override
 
 import clockwatch
+import drain
 import huggingface_hub.constants
 import mlx.core as mx
 import mlx_whisper
@@ -720,7 +721,8 @@ def hook_argv(event: str) -> list[str]:
 def pytest_configure(config: pytest.Config) -> None:
     """[LAW:single-enforcer] SYSTEM_PATH holds what it is said to, proven once before any test gives it to a child: a
     machine whose system directories break it stops the suite, naming what they hold. And pytest's cache is there for
-    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py).
+    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py),
+    and the work a test gives the process's serial threads ends inside that test (tests/drain.py).
 
     [LAW:one-source-of-truth] MLX runs here as a run runs it: its cache of freed buffers bounded as `hands run` bounds it
     as it starts (src/hands/daemon/cli.py), before any test's MLX work, so no test's bound turns on which module ran first.
@@ -732,6 +734,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if config.getoption("layer", None) == "audit":
         config.option.timeout = AUDIT_TIMEOUT
     config.pluginmanager.register(timeouts, "timeouts")
+    config.pluginmanager.register(drain, "drain")
     # The cost file prices the unit layer's tests and no others', so the unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a cost file it never read would be one only CI's jobs find broken.
     if config.getoption("layer", None) == "unit":
         config.pluginmanager.register(

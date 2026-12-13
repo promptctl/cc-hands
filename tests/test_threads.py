@@ -183,12 +183,14 @@ def test_a_serial_thread_says_how_many_pieces_it_has_begun_whether_the_last_runs
     assert serial.serving() == Serving(3, False, 0)
 
 
-def test_every_serial_thread_alive_is_found_by_its_threads_and_a_drained_one_runs_nothing() -> None:
-    serial = SerialThread("found")
+def test_every_serial_thread_alive_is_found_by_its_threads_and_a_drained_one_has_run_all_it_was_given() -> None:
+    serial, let_go = SerialThread("found"), threading.Event()
+    _ = serial.submit(let_go.wait)
     serial.give(lambda: None)
+    assert (serial in serial_threads(), serial.idle()) == (True, False)
+    let_go.set()
     serial.drain()
-    assert serial in serial_threads()
-    assert serial.serving() == Serving(2, False, 0)
+    assert (serial.idle(), serial.serving()) == (True, Serving(2, False, 0))
 
 
 def test_work_that_calls_for_more_work_on_its_own_thread_is_refused_rather_than_waiting_for_ever() -> None:

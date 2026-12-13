@@ -56,7 +56,9 @@ class SerialThread:
 
     def __init__(self, name: str) -> None:
         self._name = name
-        self._queue: queue.SimpleQueue[_Piece | None] = queue.SimpleQueue()
+        # [LAW:one-source-of-truth] the queue counts every piece given until it has run to its end, its waiter told: what
+        # `idle` reads and `drain` waits out.
+        self._queue: queue.Queue[_Piece | None] = queue.Queue()
         self._closed = False
         # [LAW:no-shared-mutable-globals] pieces begun and whether the last is running, written only by the thread itself,
         # as one value, so a reader on any thread never sees one of the two without the other.
@@ -66,21 +68,27 @@ class SerialThread:
 
     def _serve(self) -> None:
         while (piece := self._queue.get()) is not None:
-            if not piece.begins():
-                # Cancelled before its turn: it never begins.
-                continue
-            begun = self._now[0] + 1
-            self._now = (begun, True)
-            try:
-                tell_waiter = piece.run()
-            except BaseException:
-                # [LAW:single-enforcer] work given without a waiter fails here, said, and the thread outlives it, however
-                # it failed: everything queued behind it, and everything given later, still runs.
-                logger.exception(f"work on {self._name} failed")
-                tell_waiter = _nobody
-            # Ended before its waiter wakes, so a waiter that has its answer finds this thread no longer running it.
-            self._now = (begun, False)
-            tell_waiter()
+            self._run(piece)
+            self._queue.task_done()
+        # The close's own, so a drain asked for after it waits for the end and no longer.
+        self._queue.task_done()
+
+    def _run(self, piece: "_Piece") -> None:
+        if not piece.begins():
+            # Cancelled before its turn: it never begins.
+            return
+        begun = self._now[0] + 1
+        self._now = (begun, True)
+        try:
+            tell_waiter = piece.run()
+        except BaseException:
+            # [LAW:single-enforcer] work given without a waiter fails here, said, and the thread outlives it, however
+            # it failed: everything queued behind it, and everything given later, still runs.
+            logger.exception(f"work on {self._name} failed")
+            tell_waiter = _nobody
+        # Ended before its waiter wakes, so a waiter that has its answer finds this thread no longer running it.
+        self._now = (begun, False)
+        tell_waiter()
 
     @property
     def name(self) -> str:
@@ -121,13 +129,17 @@ class SerialThread:
         self._queue.put(None)
         await off_loop(self._thread.join, f"ending {self._name}")
 
+    def idle(self) -> bool:
+        """Whether every piece given this thread has run to its end, its waiter told."""
+        return self._queue.unfinished_tasks == 0
+
     def drain(self) -> None:
-        """Once everything given before this has run, waited for on the calling thread: on a thread that has been closed,
-        once it has ended."""
-        if self._closed:
-            self._thread.join()
-        else:
-            self.call(_nobody)
+        """Once every piece given this thread has run to its end, its waiter told, waited for on the calling thread:
+        those given while it waits too."""
+        if self.here():
+            # [LAW:no-silent-failure] this thread waiting for its own work to end would wait forever.
+            raise RuntimeError(f"work on {self._name} waited for the work on {self._name} to end, which is forever")
+        self._queue.join()
 
     async def run[T](self, work: Callable[[], T]) -> T:
         """The result of work, once everything given before it has finished and it has run."""
