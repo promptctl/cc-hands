@@ -22,8 +22,8 @@ CHORD = tmux_key(SUBMIT)
 # What the permission dialog of a command Claude Code will not run unless allowed asks: the claim both parties are held to.
 QUESTION = "Do you want to proceed?"
 # The command the pinned case waits on a permission dialog for: a symlink, which no setting of the brain's allows, so Claude
-# Code asks about it in default mode. The machine's policy CI writes allows it (tests/test_workflows.py holds that), so a Claude
-# Code that applied that policy would run it without asking, and the case would wait for a dialog that never comes.
+# Code asks about it in default mode. The machine's policy CI writes allows it (the testbed action), so a Claude Code that
+# applied that policy would run it without asking, and the case would wait for a dialog that never comes.
 LINK = "ln -s target"
 
 

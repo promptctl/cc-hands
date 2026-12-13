@@ -72,16 +72,24 @@ def test_a_step_whose_async_generator_is_no_longer_running_ends_its_chain() -> N
     ]
 
 
-def test_a_setup_or_call_ends_no_later_than_the_session_and_a_teardown_keeps_its_own_bound() -> None:
+def test_a_setup_or_call_ends_no_later_than_the_session_and_a_teardown_the_release_past_it() -> None:
+    end = timeouts.Ending(30.0, 20.0)
     assert [
         timeouts.capped(120.0, None, "call"),
-        timeouts.capped(120.0, 30.0, "setup"),
-        timeouts.capped(10.0, 30.0, "call"),
-        timeouts.capped(120.0, 30.0, "teardown"),
-        timeouts.capped(120.0, -1.0, "teardown"),
-    ] == [120.0, 30.0, 10.0, 120.0, 120.0]
+        timeouts.capped(120.0, end, "setup"),
+        timeouts.capped(10.0, end, "call"),
+        timeouts.capped(120.0, end, "teardown"),
+        timeouts.capped(120.0, timeouts.Ending(-5.0, 20.0), "teardown"),
+    ] == [120.0, 30.0, 10.0, 50.0, 15.0]
 
 
-def test_a_setup_or_call_that_starts_once_the_sessions_time_is_out_fails_saying_so() -> None:
-    with pytest.raises(pytest.fail.Exception, match=r"session-timeout: the run's time was out"):
-        _ = timeouts.capped(120.0, -1.0, "call")
+@pytest.mark.parametrize(
+    ("end", "when"), [(timeouts.Ending(-1.0, 20.0), "call"), (timeouts.Ending(-21.0, 20.0), "teardown")]
+)
+def test_work_that_starts_once_the_session_has_no_time_left_for_it_fails_saying_so(
+    end: timeouts.Ending, when: timeouts.When
+) -> None:
+    with pytest.raises(
+        pytest.fail.Exception, match=rf"session-timeout: the run's time was out before this {when} started"
+    ):
+        _ = timeouts.capped(120.0, end, when)

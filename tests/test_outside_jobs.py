@@ -1,49 +1,104 @@
-"""How tests/outside_jobs.py sizes outside.yml's jobs from the outside tests and what they cost: no job outlasts LIMIT, and every
-outside test is in exactly one job.
+"""How tests/outside_jobs.py plans outside.yml's jobs from the outside tests and what they cost: every outside test in exactly one
+job, no job's tests past what its session holds, and each job given the cache of the weights its tests load."""
 
-The tests are the outside ones the unit run collects before its layer drops them (conftest's OUTSIDE_TESTS), and what each costs
-is tests/shard-costs-outside.json, which names every test a run measured and prices a new one at their mean."""
-
+import json
 from collections import Counter, defaultdict
 
 import pytest
-from conftest import OUTSIDE_TESTS
+from caches import weights
 from costs import module
-from outside_jobs import LIMIT, RESTORING, Entry, room, session, sized
-from shards import OUTSIDE_COSTS, Costs, Shard
+from outside_jobs import LIMIT, RESTORING, SLOWER, Entry, filled, github_output, planned, room, session, sized
+from shards import Costs, Shard, partition
 
 from hands.voice import hub
 from hands.voice.hub import Group
-
-
-def outside_tests(pytestconfig: pytest.Config) -> dict[frozenset[Group], list[str]]:
-    """Each set of groups of weights, and the outside tests collected that load exactly those."""
-    if pytestconfig.args_source == pytest.Config.ArgsSource.ARGS:
-        pytest.skip(
-            "a run given its paths collects part of the suite, and the jobs are held to every outside test collected"
-        )
-    by_set: dict[frozenset[Group], list[str]] = defaultdict(list)
-    for test, held in pytestconfig.stash[OUTSIDE_TESTS].items():
-        by_set[held].append(test)
-    return by_set
 
 
 def test_the_restoring_costs_are_of_the_groups_the_pins_name() -> None:
     assert set(RESTORING) == set(hub.GROUPS)
 
 
-def test_every_outside_test_is_in_exactly_one_job(pytestconfig: pytest.Config) -> None:
-    by_set = outside_tests(pytestconfig)
-    entries = sized(by_set, Costs.load(OUTSIDE_COSTS))
+# Outside tests of three sets of weights, one module of them too big for a job, and what each costs.
+OUTSIDE: dict[str, frozenset[Group]] = {
+    **{f"tests/a.py::t{n}": frozenset() for n in range(3)},
+    **{f"tests/b.py::t{n}": frozenset() for n in range(2)},
+    **{f"tests/w.py::t{n}": frozenset({"whisper"}) for n in range(6)},
+    **{f"tests/s.py::t{n}": frozenset({"streaming", "whisper"}) for n in range(2)},
+}
+PRICED = Costs(
+    {
+        **{f"tests/a.py::t{n}": room(frozenset()) * 0.3 for n in range(3)},
+        **{f"tests/b.py::t{n}": room(frozenset()) * 0.1 for n in range(2)},
+        **{f"tests/w.py::t{n}": room(frozenset({"whisper"})) * 0.3 for n in range(6)},
+    },
+    {"tests/w.py": room(frozenset({"whisper"})) * 0.1},
+    room(frozenset({"streaming", "whisper"})) * 0.2,
+    0.0,
+)
+
+
+def test_every_outside_test_is_in_exactly_one_job() -> None:
+    entries = planned(OUTSIDE, PRICED)
     # A collection is the tests of its paths that load its groups, which its shards cut between them, each once.
     shards: dict[tuple[tuple[Group, ...], tuple[str, ...]], list[int]] = defaultdict(list)
     for entry in entries:
         shards[(entry.weights, entry.paths)].append(entry.shard.index)
     assert [collection for collection, held in shards.items() if sorted(held) != list(range(1, len(held) + 1))] == []
-    held = Counter((weights, path) for weights, paths in shards for path in paths)
-    wanted = Counter((tuple(sorted(groups)), module(test)) for groups, tests in by_set.items() for test in tests)
-    assert {each: count for each, count in held.items() if count != 1} == {}
-    assert set(held) == set(wanted)
+    ran = Counter(
+        test
+        for (names, paths), held in shards.items()
+        for index in held
+        for test in partition(
+            [test for test, its in OUTSIDE.items() if module(test) in paths and its == frozenset(names)],
+            PRICED,
+            len(held),
+        )[index - 1].tests
+    )
+    assert ran == Counter(list(OUTSIDE))
+
+
+def test_no_jobs_tests_and_setups_are_priced_past_what_its_session_holds_at_the_slowest_a_runner_has_run_them() -> None:
+    for entry in planned(OUTSIDE, PRICED):
+        held = frozenset(entry.weights)
+        tests = [test for test, its in OUTSIDE.items() if module(test) in entry.paths and its == held]
+        packed = partition(tests, PRICED, entry.shard.total)[entry.shard.index - 1]
+        assert packed.seconds * SLOWER <= session(held), (entry, packed)
+
+
+def test_a_job_is_given_the_cache_of_the_weights_its_tests_load_and_one_whose_tests_load_none_none() -> None:
+    rows = {(row["weights"], row["cache_key"]) for row in (entry.row() for entry in planned(OUTSIDE, PRICED))}
+    assert rows == {
+        ("none", None),
+        ("whisper", weights(frozenset({"whisper"})).key),
+        ("streaming,whisper", weights(frozenset({"streaming", "whisper"})).key),
+    }
+
+
+def test_the_weights_jobs_fill_each_cache_the_test_jobs_restore_once() -> None:
+    entries = planned(OUTSIDE, PRICED)
+    assert [(each["groups"], each["key"]) for each in filled(entries)] == [
+        ("streaming,whisper", weights(frozenset({"streaming", "whisper"})).key),
+        ("whisper", weights(frozenset({"whisper"})).key),
+    ]
+
+
+def test_the_plan_reaches_the_workflow_as_a_line_of_json_for_each_matrix() -> None:
+    entries = planned(OUTSIDE, PRICED)
+    lines = github_output(entries).splitlines()
+    assert [line.split("=", 1)[0] for line in lines] == ["tests", "weights"]
+    assert json.loads(lines[0].split("=", 1)[1]) == [entry.row() for entry in entries]
+    assert json.loads(lines[1].split("=", 1)[1]) == filled(entries)
+
+
+def test_a_cache_of_weights_is_kept_where_the_hubs_client_keeps_each_of_its_repositories_and_keyed_on_their_pins() -> (
+    None
+):
+    pair = weights(frozenset({"streaming"}))
+    assert [path.rsplit("/", 1)[1] for path in pair.paths] == [
+        "models--nvidia--nemotron-speech-streaming-en-0.6b",
+        "models--mlx-community--Nemotron-3-Diarization",
+    ]
+    assert pair.key != weights(frozenset({"streaming", "whisper"})).key != weights(frozenset({"whisper"})).key
 
 
 def test_whole_modules_are_packed_largest_first_into_the_fewest_jobs_that_hold_them() -> None:

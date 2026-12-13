@@ -1,10 +1,11 @@
-"""What an outside job spends of its minutes, and the jobs outside.yml's matrix has to have for the tests to fit them.
+"""What an outside job spends of its minutes, and the jobs outside.yml runs for the outside tests to fit them.
 
-A job pays for its checkout, environment and caches before its tests' step, the restore of the groups of weights its tests
-load, the start of uv and pytest inside the step, the session's fetches and the collection of its own modules, and after the step
-the report and the post steps. Its tests' step is bounded in seconds by `--session-timeout`, which tests/timeouts.py holds every
-test's setup and call to: a test that outgrew its price is stopped there and named, and the report still prints each finished
-test's seconds, where the job's own limit would cancel everything and leave a cancellation to read.
+A job pays for its checkout, environment and caches before its tests' step, the restore of the weights its tests load, the start
+of uv and pytest inside the step, the session's fetches and the collection of its own modules, and after the session the stopped
+test's release, the process's exit, the report and the post steps. Its tests' step is bounded in seconds by
+`--session-timeout`, which tests/timeouts.py holds every test's setup and call to, and its teardown to the release past it: a
+test that outgrew its price is stopped there and named, and the report still prints each finished test's seconds, where the
+job's own limit would cancel everything and leave a cancellation to read.
 
 A job collects only the modules it runs: each set of tests that load the same groups of weights is cut along module lines, whole
 modules packed into as few jobs as hold them, and a module too big for one job cut by test across as few jobs as hold it, every
@@ -12,26 +13,39 @@ one of them collecting that module alone.
 
 Every fixed cost is the median the runs docs/testing.md names measured, where it also says which step times each one is, and
 MARGIN covers a runner slower than the median at all of them at once. A test and a module's setup are priced at the most any run
-measured them (tests/shard-costs-outside.json), which is already the slowest runner's: so the margin is applied to the fixed
-costs alone, and a slow runner is counted once. tests/test_outside_jobs.py holds outside.yml's matrix to `sized` of the outside
-tests a run collects, and prints the one it asks for.
+measured them (tests/shard-costs-outside.json), and SLOWER covers a job whose tests all ran slower than that.
+
+[LAW:one-source-of-truth] the jobs are planned as the run starts (`--outside-plan`, outside.yml's `plan` job), from the outside
+tests the tree collects and their costs, so the workflow holds no copy of them that could part from the suite.
 """
 
+import json
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
 
+import pytest
+from caches import Cache, weights
 from costs import module
-from shards import Costs, Shard, partition
+from shards import OUTSIDE_COSTS, Costs, Shard, partition
+from timeouts import RELEASE
 
 from hands.voice.hub import Group
 
+# Each outside test the run collected, by id, and the groups of weights it loads: conftest's collection writes it, whichever
+# layer the run takes, and the plan reads it.
+OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[Group]]]()
 # The limit every job is held to, in minutes: a job that does not fit is a slow job to make faster, not a limit to raise.
 LIMIT = 5
 # Seconds on a runner for each second of a fixed cost's median: the slowest job of run 47809739124 paid 1.26 times the medians
 # before its session (1.43 times on a job with no weights, whose fixed costs are smaller: about 40 s past them in either).
 MARGIN = 1.25
+# Seconds a job's tests take for each second they are packed at: a job's session ran up to 1.36 times them (run 48012571705,
+# cold), though each test and setup is priced at the most any run measured it.
+SLOWER = 1.4
 # Setting up the job, the checkout, the environment (prepare), the testbed and the small caches: what a job pays before it
 # restores weights.
 BEFORE = 55.0
@@ -42,9 +56,9 @@ RESTORING: Mapping[Group, float] = {"streaming": 51.0, "smart_turn": 2.0, "whisp
 STARTING = 25.0
 # Inside the session, before the first test: the session's fetches and the collection of the job's own modules.
 COLLECTING = 5.5
-# After the session's bound, when a test runs into it: the bound firing in the middle of the test's work, the stopped test's
-# teardown, the process's exit, the cost report, the upload and the post steps.
-AFTER = 38.0
+# After the stopped test's release, when a test runs into the session's bound: pytest's summary, the process's exit, the cost
+# report, the upload and the post steps.
+EXITING = 25.0
 
 
 def restoring(held: frozenset[Group]) -> float:
@@ -53,35 +67,37 @@ def restoring(held: frozenset[Group]) -> float:
 
 def session(held: frozenset[Group]) -> int:
     """The seconds a job's pytest session is given, `--session-timeout`: what LIMIT leaves once everything the job spends
-    outside the session is paid at MARGIN, to the whole second below."""
-    return math.floor(LIMIT * 60 - (BEFORE + restoring(held) + STARTING + AFTER) * MARGIN)
+    outside the session is paid at MARGIN, and the release a stopped test's teardown is given past it (tests/timeouts.py),
+    which is a bound and so no slower on a slow runner, to the whole second below."""
+    return math.floor(LIMIT * 60 - (BEFORE + restoring(held) + STARTING + EXITING) * MARGIN - RELEASE)
 
 
 def room(held: frozenset[Group]) -> float:
-    """The measured seconds of setups and tests a job's session holds once it has fetched and collected, at MARGIN."""
-    return session(held) - COLLECTING * MARGIN
+    """The priced seconds of setups and tests a job's session holds once it has fetched and collected, each at SLOWER."""
+    return (session(held) - COLLECTING * MARGIN) / SLOWER
 
 
 @dataclass(frozen=True)
 class Entry:
-    """An entry of outside.yml's matrix: the tests of `paths` that load exactly the groups `weights`, cut as `shard`."""
+    """A job of outside.yml's `tests`: the tests of `paths` that load exactly the groups `weights`, cut as `shard`."""
 
     weights: tuple[Group, ...]
     paths: tuple[str, ...]
     shard: Shard
 
     def row(self) -> dict[str, object]:
-        """The entry as outside.yml writes it: the groups comma-joined, `none` for no group, and the paths space-joined."""
+        """The job as outside.yml's matrix gives it: the groups comma-joined, `none` for no group, the paths space-joined, its
+        session's seconds, and the cache of the weights it restores, none for a job whose tests load none."""
+        held = frozenset(self.weights)
+        cache = weights(held) if held else None
         return {
             "weights": ",".join(self.weights) or "none",
             "paths": " ".join(self.paths),
             "shard": str(self.shard),
-            "session": session(frozenset(self.weights)),
+            "session": session(held),
+            "cache_path": None if cache is None else "\n".join(cache.paths),
+            "cache_key": None if cache is None else cache.key,
         }
-
-    def line(self) -> str:
-        row = self.row()
-        return f'          - {{ weights: "{row["weights"]}", paths: "{row["paths"]}", shard: {row["shard"]}, session: {row["session"]} }}'
 
 
 def sized(tests_by_set: Mapping[frozenset[Group], Sequence[str]], costs: Costs) -> list[Entry]:
@@ -90,7 +106,7 @@ def sized(tests_by_set: Mapping[frozenset[Group], Sequence[str]], costs: Costs) 
     the fewest that hold it."""
     entries: list[Entry] = []
     for held, tests in tests_by_set.items():
-        weights = tuple(sorted(held))
+        names = tuple(sorted(held))
         fits = room(held)
         by_module: dict[str, list[str]] = defaultdict(list)
         for test in tests:
@@ -99,18 +115,18 @@ def sized(tests_by_set: Mapping[frozenset[Group], Sequence[str]], costs: Costs) 
         bins: list[tuple[float, list[str]]] = []
         for name in sorted(whole, key=lambda name: (-whole[name], name)):
             if whole[name] > fits:
-                entries += cut(weights, name, by_module[name], costs, fits)
+                entries += cut(names, name, by_module[name], costs, fits)
                 continue
             index = next((index for index, (load, _) in enumerate(bins) if load + whole[name] <= fits), len(bins))
             if index == len(bins):
                 bins.append((0.0, []))
-            load, names = bins[index]
-            bins[index] = (load + whole[name], [*names, name])
-        entries += [Entry(weights, tuple(sorted(names)), Shard(1, 1)) for _, names in bins]
+            load, packed = bins[index]
+            bins[index] = (load + whole[name], [*packed, name])
+        entries += [Entry(names, tuple(sorted(packed)), Shard(1, 1)) for _, packed in bins]
     return sorted(entries, key=lambda entry: (entry.weights, entry.paths, entry.shard.index))
 
 
-def cut(weights: tuple[Group, ...], name: str, tests: Sequence[str], costs: Costs, fits: float) -> list[Entry]:
+def cut(names: tuple[Group, ...], name: str, tests: Sequence[str], costs: Costs, fits: float) -> list[Entry]:
     """A module too big for one job, cut by test (shards.partition) across the fewest jobs whose every one holds its share and
     the module's setup.
 
@@ -118,7 +134,7 @@ def cut(weights: tuple[Group, ...], name: str, tests: Sequence[str], costs: Cost
     shortens its job, so it is a test to make cheaper."""
     if alone := [test for test in sorted(tests) if costs.setup(name) + costs.of(test) > fits]:
         raise ValueError(
-            f"{alone} each need more than the {fits:.0f} s a {LIMIT}-minute job of the weights {list(weights)} holds, with their module's setup: make them cheaper"
+            f"{alone} each need more than the {fits:.0f} priced seconds a {LIMIT}-minute job of the weights {list(names)} holds, with their module's setup: make them cheaper"
         )
     # One test a job always fits, so the count is found by len(tests) at the latest.
     total = next(
@@ -126,4 +142,45 @@ def cut(weights: tuple[Group, ...], name: str, tests: Sequence[str], costs: Cost
         for total in range(2, len(tests) + 1)
         if all(packed.tests and packed.seconds <= fits for packed in partition(tests, costs, total))
     )
-    return [Entry(weights, (name,), Shard(index, total)) for index in range(1, total + 1)]
+    return [Entry(names, (name,), Shard(index, total)) for index in range(1, total + 1)]
+
+
+def planned(outside: Mapping[str, frozenset[Group]], costs: Costs) -> list[Entry]:
+    """The jobs that run the `outside` tests, each id by the groups of weights it loads."""
+    by_set: dict[frozenset[Group], list[str]] = defaultdict(list)
+    for test, held in outside.items():
+        by_set[held].append(test)
+    return sized(by_set, costs)
+
+
+def filled(entries: Sequence[Entry]) -> list[dict[str, str]]:
+    """The cache of each set of weights `entries` restore, as outside.yml's `weights` jobs fill it: the groups, comma-joined,
+    and the cache's paths and key."""
+    held = sorted({entry.weights for entry in entries if entry.weights})
+    caches: list[tuple[tuple[Group, ...], Cache]] = [(names, weights(frozenset(names))) for names in held]
+    return [{"groups": ",".join(names), "path": "\n".join(cache.paths), "key": cache.key} for names, cache in caches]
+
+
+def github_output(entries: Sequence[Entry]) -> str:
+    """The plan as GITHUB_OUTPUT takes it: `tests`, the matrix of the test jobs, and `weights`, the caches the `weights` jobs
+    fill, each a line of JSON."""
+    return f"tests={json.dumps([entry.row() for entry in entries])}\nweights={json.dumps(filled(entries))}\n"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--outside-plan",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="append the outside jobs this run's collection asks for to PATH, as GITHUB_OUTPUT takes them: run with --collect-only",
+    )
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """[LAW:single-enforcer] the one place the outside jobs are planned, run as a plugin of its own (`-p outside_jobs`): from
+    every outside test the run collected, whatever its layer takes, and what each costs."""
+    # (pytest types an option's value as Any: --outside-plan parses to a Path)
+    path = cast(Path, session.config.getoption("outside_plan"))
+    with path.open("a") as output:
+        _ = output.write(github_output(planned(session.config.stash[OUTSIDE_TESTS], Costs.load(OUTSIDE_COSTS))))

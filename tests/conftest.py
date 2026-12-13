@@ -44,6 +44,7 @@ from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 from listening import begun, tapped
 from loguru import logger
+from outside_jobs import OUTSIDE_TESTS
 from packaging.specifiers import SpecifierSet
 from pipecat.audio.turn.smart_turn import base_smart_turn
 from pipecat.audio.vad.vad_analyzer import VADState
@@ -179,8 +180,6 @@ def weights_of(item: pytest.Item) -> frozenset[Group]:
 
 
 CALLED = pytest.StashKey[pytest.TestReport]()
-# Each outside test collected, by id, and the groups of weights it loads.
-OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[Group]]]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -311,8 +310,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if stops:
         # pytest prints each argument of a UsageError as its own ERROR line.
         raise pytest.UsageError(*(stop.line for stop in stops))
-    # [LAW:one-source-of-truth] the outside tests collected, whichever layer takes them: tests/test_outside_jobs.py holds each one
-    # to a job and a price from here, in the run that cannot take them.
+    # [LAW:one-source-of-truth] the outside tests collected, whichever layer takes them: outside.yml's jobs are planned from them
+    # (tests/outside_jobs.py), in the run that cannot take them.
     config.stash[OUTSIDE_TESTS] = {item.nodeid: weights_of(item) for item in items if needs_the_outside(item)}
     if (layer := layer_of(config)) is not None:
         layered(config, items, layer)

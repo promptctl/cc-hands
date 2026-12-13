@@ -1,8 +1,8 @@
 """What CI keeps of the run's fetches across runs: each cache's name, where it is, and the key it is kept under, a digest of
 the pins of what it holds, read off them by import.
 
-It imports the pins and nothing that loads a model, so the step that writes the keys (tests/cacheoutputs.py) costs what
-reading the pins costs: the voice stack's import, seconds on a runner, is no part of working out which weights a job gets."""
+It imports the pins and nothing that loads a model, so the step that writes each job's keys (tests/cacheoutputs.py) costs
+what reading the pins costs, and not the voice stack's import, seconds on a runner."""
 
 import hashlib
 import json
@@ -50,16 +50,30 @@ def in_pytest_cache(name: str, *pins: object) -> Cache:
     return keyed(name, (str(PYTEST_CACHE / name),), *pins)
 
 
-def weights(group: Group, *taken: object) -> Cache:
-    """The cache of a group of the hub's weights (hub.GROUPS): the directory of each of its repositories in the hub's
-    cache, each holding its own blobs and the snapshots that link into them, so a group is kept and restored apart from
-    every other. Keyed on the group's pins and on `taken`, what decides which of their files the group's fetch takes."""
-    pins = hub.GROUPS[group]
+# What of each pin a group's fetch takes (fetches.LOADS, each the call its loading module fetches by), as the hub's allow
+# patterns match: mlx_audio's fetch takes the files its own patterns match, Whisper's its whole repository, and the voiceprint
+# model's its pin's one file.
+TAKEN: Mapping[Group, tuple[str, ...]] = {
+    "streaming": tuple(DEFAULT_ALLOW_PATTERNS),
+    "smart_turn": tuple(DEFAULT_ALLOW_PATTERNS),
+    "whisper": ("*",),
+    "voiceprint": (hub.VOICEPRINT.file,),
+}
+
+
+def weights(held: frozenset[Group]) -> Cache:
+    """The cache of the weights a job's tests load, the groups `held` (hub.GROUPS): the directory of each of their repositories
+    in the hub's cache, each holding its own blobs and the snapshots that link into them, so a job restores its own weights
+    and no others. Keyed on each group's pins and what of them its fetch takes."""
+    names = sorted(held)
+    pins = [pin for name in names for pin in hub.GROUPS[name]]
     return keyed(
-        f"weights-{group}",
-        tuple(f"{huggingface_hub.constants.HF_HUB_CACHE}/{repo_folder_name(repo_id=pin.repo, repo_type='model')}" for pin in pins),
-        *pins,
-        *taken,
+        "weights-" + "-".join(names),
+        tuple(
+            f"{huggingface_hub.constants.HF_HUB_CACHE}/{repo_folder_name(repo_id=pin.repo, repo_type='model')}"
+            for pin in pins
+        ),
+        *((name, hub.GROUPS[name], TAKEN[name]) for name in names),
     )
 
 
@@ -75,15 +89,9 @@ ONNXRUNTIME_WEB = in_pytest_cache("onnxruntime-web", ortweb.BUILD)
 CLAUDE_CODE = in_pytest_cache("claude-code", pinned.PIN.version, pinned.PIN.build(platform.machine()))
 MOCK_ANTHROPIC = in_pytest_cache("mock-anthropic", MOCK, platform.system(), platform.machine())
 IN_PYTEST_CACHE = (NLTK_DATA, DTLN_AEC, WAKE_WORD, ONNXRUNTIME_WEB, CLAUDE_CODE, MOCK_ANTHROPIC)
-# What of each pin a group's fetch takes (fetches.LOADS, each the call its loading module fetches by): mlx_audio's fetch
-# takes the files its allow patterns match, Whisper's its whole repository, and the voiceprint model's its pin's one file.
-WEIGHTS: Mapping[Group, Cache] = {
-    "streaming": weights("streaming", DEFAULT_ALLOW_PATTERNS),
-    "smart_turn": weights("smart_turn", DEFAULT_ALLOW_PATTERNS),
-    "whisper": weights("whisper"),
-    "voiceprint": weights("voiceprint"),
-}
-CACHES = (*IN_PYTEST_CACHE, *WEIGHTS.values())
+# The caches every job that runs the suite's tests keeps (the testbed action, outside.yml's test jobs). The weights each
+# outside job restores are its own (`weights`), given it by the job's plan (tests/outside_jobs.py).
+CACHES = IN_PYTEST_CACHE
 
 
 def outputs(caches: Iterable[Cache]) -> str:

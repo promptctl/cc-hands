@@ -101,6 +101,15 @@ class Paused:
 BOUND = pytest.StashKey[Armed | Paused | None]()
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addini(
+        "session_release",
+        "seconds past the run's --session-timeout a teardown, or the work after a bound fired, has to let go of what its test held",
+        type="float",
+        default=RELEASE,
+    )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     config.stash[SUITE] = Timer.suite(get_env_settings(config))
@@ -190,7 +199,7 @@ def arm(item: pytest.Item, timer: Timer | None, spent: bool, when: When) -> None
         case None:
             item.config.stash[BOUND] = None
         case Timer(seconds=seconds):
-            settings = replace(timer, seconds=capped(seconds, session_left(item.config), when)).settings
+            settings = replace(timer, seconds=capped(seconds, ending(item.config), when)).settings
             item.config.hook.pytest_timeout_set_timer(item=item, settings=settings)
             match item.config.stash[BOUND]:
                 case Armed() as armed:
@@ -278,25 +287,53 @@ def resume(paused: Paused, when: When) -> None:
         spend(paused.item)
 
 
-def session_left(config: pytest.Config) -> float | None:
-    """The seconds left of the run's `--session-timeout`, None for a run given none. pytest-timeout itself only stops the run
+# The seconds past the run's `--session-timeout` a teardown is given to let go of what its test held, the default of the
+# `session_release` ini option: the stopped test's teardown measured 12 s on a CI runner (run 47826708031).
+RELEASE = 20.0
+
+
+@dataclass(frozen=True)
+class Ending:
+    """The run's `--session-timeout` as a bound reads it: the seconds `left` of it, and the seconds past it a teardown has
+    to let go of what its test held (`release`)."""
+
+    left: float
+    release: float
+
+    def deadline(self, when: When) -> float:
+        """The seconds the work `when` it runs has from now: a setup or call to the session's end, so a test still running
+        then is ended there and named, as its own bound would end it, and the run stops and reports (pytest-timeout); a
+        teardown, and the work after a bound fired, `release` past it, so what the work holds is let go however it ended
+        and the run still ends a known time after the session does."""
+        match when:
+            case "teardown":
+                return self.left + self.release
+            case "setup" | "call":
+                return self.left
+
+
+def ending(config: pytest.Config) -> Ending | None:
+    """The run's `--session-timeout` as it stands now, None for a run given none. pytest-timeout itself only stops the run
     once a test ends past it, so a test still running then would run on to its own bound."""
     expires = cast(float | None, config.stash[SESSION_EXPIRE_KEY])  # (untyped in pytest-timeout)
-    return expires - time.time() if expires else None
+    # (pytest types an ini value as Any: `session_release` is registered as a float)
+    return Ending(expires - time.time(), cast(float, config.getini("session_release"))) if expires else None
 
 
-def capped(bound: float, left: float | None, when: When) -> float:
-    """A bound armed for a test's setup or call, or a shared fixture's setup, ending no later than the session's `left`: a
-    test still running as the session's time runs out is ended there and named, as its own bound would end it, and the
-    run then stops and reports (pytest-timeout), so the run ends inside its step's limit with each finished test's
-    seconds. A teardown keeps its own bound, so what the work holds is let go however the work ended.
-    [LAW:no-silent-failure] work that starts once the session's time is out fails at once, saying so: pytest-timeout's
-    timer cannot be armed for no time."""
-    if left is None or when == "teardown":
-        return bound
-    if left <= 0:
-        pytest.fail(f"session-timeout: the run's time was out before this work started ({-left:.1f} s past it)")
-    return min(bound, left)
+def capped(bound: float, end: Ending | None, when: When) -> float:
+    """[LAW:single-enforcer] a bound armed for work `when` it runs, ending no later than the session lets that work run
+    (`Ending.deadline`). [LAW:no-silent-failure] work that starts once that is out fails at once, saying so:
+    pytest-timeout's timer cannot be armed for no time."""
+    match end:
+        case None:
+            return bound
+        case Ending():
+            deadline = end.deadline(when)
+            if deadline <= 0:
+                pytest.fail(
+                    f"session-timeout: the run's time was out before this {when} started ({-deadline:.1f} s past it)"
+                )
+            return min(bound, deadline)
 
 
 # The name a rescoping is recorded under on a test's report.

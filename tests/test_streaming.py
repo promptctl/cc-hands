@@ -677,25 +677,31 @@ def test_a_clip_with_no_speech_in_it_has_no_words_so_it_cuts_nothing(pair_sessio
     assert [(clip.open, clip.ended.words) for clip in map(live.spoken, clips)] == [((), ())] * len(clips)
 
 
-def each_word_is_its_speakers(run: Session) -> None:
-    # Clips of two women, each speaking alone, in the order they spoke: AMI Meeting Corpus ES2004a, mixed headsets,
-    # speakers FEE013 and FEE016 (CC BY 4.0, University of Edinburgh). Each clip's speaker is the one the transformers
-    # path diarizing on the CPU gave it, which every word's speaker matched over all 16 clips, the run started at five
-    # phases of the grid (promptctl-voice-i15t.qg8.5yl). The first six, so it stays inside the test timeout on a CPU: a
-    # run's start is fed as the whole run's is, so it decides as the whole did. A later stretch alone does not: with less
-    # of each voice heard, both paths take both speakers to be speaking in clip 15, and both speakers' streams say it.
+AMI = "two_speakers_ami.flac"
+# Clips of two women, each speaking alone, in the order they spoke: AMI Meeting Corpus ES2004a, mixed headsets, speakers
+# FEE013 and FEE016 (CC BY 4.0, University of Edinburgh). Each clip's speaker is the one the transformers path diarizing on
+# the CPU gave it, which every word's speaker matched over all 16 clips, the run started at five phases of the grid
+# (promptctl-voice-i15t.qg8.5yl).
+SPEAKERS = [{0}, {0}, {0}, {1}, {0}, {0}]
+# A clip where one person speaks closes their stream alone: one made from gate history carried across the close before it
+# would show here. In clips 4 and 5 the diarizer also marks, for a moment, a speaker who decodes no word.
+CLOSED = [{0}, {0}, {0}, {0, 1}, {0, 2}, {0}]
+
+
+def each_word_is_its_speakers(run: Session, clips: int) -> None:
+    """The first `clips` of the two women heard as a run's start: a run's start is fed as the whole run's is, so it decides as
+    the whole did. A later stretch alone does not: with less of each voice heard, both paths take both speakers to be
+    speaking in clip 15, and both speakers' streams say it."""
     live = Live(run)
-    ended = [clip.ended for clip in map(live.spoken, fixture_clips("two_speakers_ami.flac")[:6])]
-    assert [{said.speaker for said in clip.words} for clip in ended] == [{int(who)} for who in "000100"]
-    # A clip where one person speaks closes their stream alone: one made from gate history carried across the close
-    # before it would show here. In clips 4 and 5 the diarizer also marks, for a moment, a speaker who decodes no word.
-    assert [clip.closed.speakers for clip in ended] == [{0}, {0}, {0}, {0, 1}, {0, 2}, {0}]
+    ended = [clip.ended for clip in map(live.spoken, fixture_clips(AMI)[:clips])]
+    assert [{said.speaker for said in clip.words} for clip in ended] == SPEAKERS[:clips]
+    assert [clip.closed.speakers for clip in ended] == CLOSED[:clips]
 
 
 def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speakers_streams(
     pair_session: Callable[[str], Session],
 ) -> None:
-    each_word_is_its_speakers(pair_session("ami-6"))
+    each_word_is_its_speakers(pair_session("ami-6"), 6)
 
 
 @pytest.mark.outside
@@ -703,14 +709,14 @@ def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speak
 def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speakers_streams_on_the_real_pair(
     real: Callable[[], Session],
 ) -> None:
-    each_word_is_its_speakers(real())
+    # The adapter's part of the claim, what no recording can hold: a second speaker numbered and a clip closing both their
+    # streams, which the fourth clip has. Four clips are 9.8 s of the six's 19.4 s, about half of the 32.5 s the six cost the
+    # real pair on a CI runner; the six are held on their recording above.
+    each_word_is_its_speakers(real(), 4)
 
 
 # Who says each clip of two_speakers_ami.flac that these cases hear.
 WOMAN = {1: "FEE013", 2: "FEE013", 3: "FEE013", 4: "FEE016", 12: "FEE016"}
-
-
-AMI = "two_speakers_ami.flac"
 
 
 def spoken_alone(live: Live, alone: tuple[int, ...]) -> None:
@@ -779,7 +785,7 @@ def test_a_newcomer_first_in_a_clip_after_one_of_the_voice_the_run_knows_is_give
     # measured again: after FEE013's clip 1 and FEE016's clip 4, 12 then 3 gives FEE016's words, heard first, FEE013's
     # speaker. What becomes of FEE013's few words after them differs between Metal and MLX's CPU.
     live = Live(pair_session("ami-newcomer"))
-    clips = fixture_clips("two_speakers_ami.flac")
+    clips = fixture_clips(AMI)
     for number in (1, 4):
         _ = live.spoken(concatenate([clips[number - 1], STOP]))
     whole = live.spoken(concatenate([clips[12 - 1], clips[3 - 1], STOP])).ended
@@ -873,8 +879,9 @@ def test_the_real_pair_keeps_no_more_of_what_it_frees_than_a_run_bounds_it_to(pa
     # The longest take, which with no bound grew MLX's cache to 4.8 GB over the takes and the process past a CI runner's
     # 7 GB, heard under the bound the run sets as it starts (conftest's pytest_configure). MLX trims the cache to the bound
     # as it next allocates, so it can stand past the bound by what was freed since: under twice the bound tells a bounded
-    # cache from that unbounded one.
-    _ = Live(paired).spoken(echoscore.desk(echoscore.recorded(echoes.LONG_AND_SLOW)))
+    # cache from that unbounded one. Its first 20 s: with no bound the cache passed twice the bound there, at 2.8 GB, and
+    # not at 15 s, at 1.5 GB (measured on a Mac, the cache cleared before each length); the whole take is 26 s.
+    _ = Live(paired).spoken(echoscore.desk(echoscore.recorded(echoes.LONG_AND_SLOW))[: 20 * streaming.RATE])
     assert mlxthread.call(memory.mlx_held)["mlx_cache_mb"] < footprint.megabytes(2 * memory.CACHE_LIMIT)
 
 

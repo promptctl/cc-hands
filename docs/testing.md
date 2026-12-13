@@ -149,14 +149,15 @@ of the jobs did and the shards' digests are one: a test is in exactly one shard 
 
 `.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: the tests marked `outside`, as shards of
 `make check-outside`, and fritter's Go tests and wake-training's suite, a job each. Every job ends inside 5 minutes: a job that
-does not fit is a slow job to make faster, not a limit to raise. A shard holds tests that load the same groups of weights
-(src/hands/voice/hub.py), from the modules its entry names and no others, and its job restores those weights and no others,
-which a `weights` job per group has cached first. Its tests run inside a pytest session bounded in seconds
-(`--session-timeout`, which tests/timeouts.py holds every test's setup and call to), all the job's limit leaves it: a test
-that outgrew its price is stopped there and named, and the job still prints what each finished test cost, where a
-cancellation would name nothing. tests/test_outside_jobs.py holds outside.yml's matrix, on every PR, to the shards the outside
-tests collected and tests/shard-costs-outside.json ask for (tests/outside_jobs.py), and prints that matrix when the two
-differ; a test too long for a job alone fails it by name. The check `outside` passes when every job did and the shards'
+does not fit is a slow job to make faster, not a limit to raise. The run's first job, `plan` (`make outside-plan`), collects
+the suite as the unit layer does, which collects every outside test with the groups of weights it loads, and cuts them into
+the jobs they need from tests/shard-costs-outside.json (tests/outside_jobs.py): the workflow holds no list of jobs that could
+part from the suite, and a test too long for a job alone stops the plan by name. A shard holds tests that load the same groups
+of weights (src/hands/voice/hub.py), from the modules its entry names and no others, and its job restores those weights and no
+others, from the cache a `weights` job has filled first. Its tests run inside a pytest session bounded in seconds
+(`--session-timeout`, which tests/timeouts.py holds every test's setup and call to, and its teardown to `RELEASE` past it),
+all the job's limit leaves it: a test that outgrew its price is stopped there and named, and the job still prints what each
+finished test cost, where a cancellation would name nothing. The check `outside` passes when every job did and the shards'
 digests are one; it is on no path a merge waits on.
 
 A job pays for more than its tests, and what it pays is measured on dispatched runs, each fixed cost the median over the
@@ -169,11 +170,13 @@ job's log for the lines inside its step):
 | `RESTORING` | streaming 51 s, whisper 33 s, smart_turn and voiceprint 2 s | each group's weights step |
 | `STARTING` | 25 s | `make check-outside`'s start to pytest's header, where the session's bound starts: uv and the suite's imports |
 | `COLLECTING` | 5.5 s | the header to the shard's line: the session's fetches and the collection of the job's own modules |
-| `AFTER` | 38 s | the session's bound to the job's end, in the jobs whose bound fired: the stopped test's teardown, the process's exit, the cost report and the post steps |
+| `RELEASE` (tests/timeouts.py) | 20 s, a bound | the session's bound to the end of the stopped test's teardown, which measured 12 s (47826708031); a teardown that hung past it held a job until its limit cancelled it (48015765232) |
+| `EXITING` | 25 s | the stopped test's release to the job's end: pytest's summary, the process's exit, the cost report and the post steps (47826708031) |
 
 The slowest job of 47809739124 paid 1.26 times those medians before its session, about 40 s past them, so `MARGIN`, 1.25,
-applies to every fixed cost. A test, and a module's setup, are priced at the most a run of these jobs measured, which is the
-slowest runner's already, so the margin is not applied to them again. On a runner the streaming pair is about ten times
+applies to every fixed cost but `RELEASE`, which is a bound. A test, and a module's setup, are priced at the most a run of
+these jobs measured, and a job's session still ran up to 1.36 times the seconds it was packed at (48012571705), so `SLOWER`,
+1.4, applies to them. On a runner the streaming pair is about ten times
 slower than on a Mac, and a streaming job's session holds about 80 s, the pair's load among them: one desk take on the real
 pair alone needed more (47826708031). So what hands does with the pair's answers runs on their recordings ("The real pair,
 and its recordings" above), and the streaming jobs hold the four cases of its adapter's contract.

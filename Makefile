@@ -1,4 +1,4 @@
-.PHONY: check check-unit check-types check-outside check-fritter check-wake-training fetch-weights audit
+.PHONY: check check-unit check-types check-outside check-fritter check-wake-training outside-plan fetch-weights audit
 
 # Each target below that runs pytest writes the report log `.pytest_cache/<target>-log.jsonl`: a run of one does not replace
 # another's, and CI's cost report reads the log of the target its job ran (tests/costs.py).
@@ -25,7 +25,13 @@ check-types:
 check-outside:
 	uv run pytest $(PATHS) --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) $(if $(SESSION),--session-timeout=$(SESSION)) --report-log=.pytest_cache/$@-log.jsonl
 
-# outside.yml's `weights` job: the weights of one group, into the hub's cache, which the job saves for the jobs that restore it.
+# outside.yml's `plan` job: the outside jobs the tree's outside tests and their costs ask for (tests/outside_jobs.py), appended to
+# PLAN as GITHUB_OUTPUT takes them, from a collection of the unit layer, which fetches only the tokenizer.
+outside-plan:
+	PYTHONPATH=tests uv run pytest --layer=unit --collect-only -qq -p outside_jobs --outside-plan=$(PLAN)
+
+# outside.yml's `weights` job: the weights of the groups GROUP names, comma-separated, into the hub's cache, which the job saves
+# for the jobs that restore them.
 fetch-weights:
 	uv run python tests/fetches.py --weights=$(GROUP)
 
