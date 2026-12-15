@@ -1640,19 +1640,12 @@ def reported(was: LoginExpired | None, running: ClaudeTurn, ending: TurnEnding |
             return was
 
 
-# The brain's model, as the brain builds it of its own clock, the record its events go to, and the two sinks it hears the
-# model through: each turn told, and where each prompt's words went (`Brain._told`, `Brain._took`).
-type SessionsOn = Callable[[Clock, Record, Callable[[Story], None], Callable[[Submitted], None]], Sessions]
-# The brain's reader, as the brain builds it of its model and the step it applies what is read through (`Brain._apply`).
-type ReaderOn = Callable[[Sessions, Callable[[Event], "asyncio.Future[None]"]], Reader]
-
-
 def model(
     changes: Changes, clock: Clock, record: Record, told: Callable[[Story], None], took: Callable[[Submitted], None]
 ) -> Sessions:
     """The brain's Claude Code session, as the one model of a Claude Code turn reads every working session, in a registry
     of its own: where each prompt's words went handed to `took`, and each turn it tells to `told`, in the order the model
-    decided them; what each turn changed in its repository read by `changes`. Bound to its `changes`, it is a `SessionsOn`.
+    decided them; what each turn changed in its repository read by `changes`.
 
     [LAW:one-type-per-behavior] the registry working sessions live in, another of it: its effects are the same, and of
     them only the summaries are the brain's to hear. What its turns say is the brain's stage's to say, from the wire,
@@ -1675,7 +1668,8 @@ def model(
 
 class BrainReader(Reader):
     """[LAW:single-enforcer] the one reader of the brain's Claude Code, its status and transcript, into its model, as
-    every working session's is read: what it reads applied through `apply`. The class is its own `ReaderOn`."""
+    every working session's is read: what it reads applied through `apply`. The brain builds it of its own model and
+    apply step, as it builds any reader it is given of this kind (`Brain.__init__`)."""
 
     def __init__(self, sessions: Sessions, apply: Callable[[Event], "asyncio.Future[None]"]) -> None:
         super().__init__(sessions, Tails(sessions), apply)
@@ -1747,8 +1741,8 @@ class Brain:
         record: Record,
         launched: Span,
         clock: Clock,
-        model: SessionsOn,
-        reader: ReaderOn,
+        changes: Changes,
+        reader: type[BrainReader],
         reading: Callable[[Reader], Awaitable[None]],
     ) -> None:
         self._claude = claude
@@ -1778,7 +1772,7 @@ class Brain:
         self._clock = clock
         # [LAW:one-source-of-truth] Claude Code's turns in the brain, as the one model of a turn reads them: which runs,
         # which waits in its queue, and which is over. Built on the brain's one clock and record, heard through its sinks.
-        self._sessions = model(clock, record, self._told, self._took)
+        self._sessions = model(changes, clock, record, self._told, self._took)
         # [LAW:single-enforcer] the brain's status and transcript, read as every working session's are, on the same period.
         self._reader = reader(self._sessions, self._apply)
         # [LAW:single-enforcer] the input is the user's, and only two things are ever typed into it: a turn, and the
@@ -2484,8 +2478,10 @@ class Brain:
                     self._unheard(event, why)
                     match hook.happened:
                         case Joined():
-                            # A start opens no turn, so no order is lost by it, and the brain entered the session it names
-                            # all the same (`_moved_by`, in the `finally` above).
+                            # The model decided the start as it was applied (Sessions.apply): what failed is only the
+                            # performing of what it called for. A start opens and ends no turn, a Stop it let go says on
+                            # its own hook whether it was answered (`_ordered`), and the brain entered the session it
+                            # names first of all (`_entered`, by the `finally` above).
                             logger.opt(exception=error).error(why)
                         case _:
                             self._lost(why, error)
@@ -2512,9 +2508,10 @@ class Brain:
         """The brain's start step: Claude Code is in `session` now, and the next hands to start the brain resumes it. A
         conversation that cannot be held leaves the brain adrift: the brain is in it all the same, since Claude Code moved
         it there, but the next start would resume the one held before."""
+        # Entered before anything that could fail: where Claude Code is, the brain is, whatever its start says after.
+        left = self._session.enter(session)
         # [LAW:nothing-unseen] each start is one event: the session left, the one entered, and whether it was held.
         with unit("brain.session", self._record, begun(self._clock)):
-            left = self._session.enter(session)
             annotate(left=left, entered=session, source=source)
             try:
                 hold(self._config_dir, session)
@@ -2972,8 +2969,9 @@ async def start(
                     record,
                     here(),
                     clock,
-                    # [LAW:effects-at-boundaries] it works in an empty directory, so its model reads no repository.
-                    partial(model, NoChanges()),
+                    # [LAW:effects-at-boundaries] its turns are told from the wire, never by what they changed (`model`),
+                    # so its model reads no repository.
+                    NoChanges(),
                     BrainReader,
                     read_every(READ_SECONDS),
                 )

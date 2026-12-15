@@ -10,7 +10,6 @@ import shutil
 import signal
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast, override
@@ -67,8 +66,6 @@ from hands.brain.process import (
     KilledByHands,
     NeverRan,
     NoStatus,
-    ReaderOn,
-    SessionsOn,
     StoppedByHands,
     Unfinished,
     Unkilled,
@@ -93,7 +90,6 @@ from hands.core.events import (
     Abandoned,
     Dequeued,
     Ending,
-    Event,
     Interrupted,
     Located,
     Prompted,
@@ -105,13 +101,13 @@ from hands.core.events import (
 from hands.core.runningon import NoReport, RunningOn
 from hands.core.session import (
     DenyAndInterrupt,
-    Held,
     Keystroke,
     Membership,
     Permission,
     PromptId,
     RequestId,
     Runnable,
+    Session,
     SessionId,
 )
 from hands.core.status import Busy, Idle, Report, Stamp
@@ -121,14 +117,14 @@ from hands.core.wire import MainTurn, Sent
 from hands.daemon import readiness
 from hands.sessions import heartbeat, statusfile
 from hands.sessions.audit import Entry, LoginReported, Record
-from hands.sessions.delta import NoChanges
+from hands.sessions.delta import Changes, NoChanges
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS
 from hands.sessions.hooks import Hook, PermissionHook, hook_output
 from hands.sessions.payload import Rejected
 from hands.sessions.reader import Reader
-from hands.sessions.registry import Sessions, StopHeld
+from hands.sessions.registry import StopHeld
 from hands.sessions.terminals import Untyped
 from hands.sessions.tmux import tmux_key
 from hands.sessions.waitstatus import Exited, Signalled
@@ -420,7 +416,7 @@ class _UnhearingReader(BrainReader):
         raise RuntimeError("the model broke")
 
 
-def _heard_late(clock: VirtualClock) -> ReaderOn:
+def _heard_late(clock: VirtualClock) -> type[BrainReader]:
     """A reader under which every hook is heard a second past the bound hands has to answer it in, counted from the hook's
     arrival: how long the hook took, as `_ordered` reads it, whatever point of its hearing the clock moved at."""
 
@@ -435,18 +431,13 @@ def _heard_late(clock: VirtualClock) -> ReaderOn:
     return Late
 
 
-def _watched(held: list[tuple[Held, ...]]) -> ReaderOn:
-    """A reader that keeps, in `held`, the dialogs the brain's model holds as each of its reads through now begins."""
+def _watched(held: list[Session | None]) -> type[BrainReader]:
+    """A reader that keeps, in `held`, the brain's session as its model holds it as each of its reads through now begins."""
 
     class Watched(BrainReader):
-        def __init__(self, sessions: Sessions, apply: Callable[[Event], "asyncio.Future[None]"]) -> None:
-            super().__init__(sessions, apply)
-            self._model = sessions
-
         @override
         async def read(self) -> None:
-            session = self._model.live_session(SessionId(SESSION))
-            held.append(() if session is None else session.dialogs)
+            held.append(self._sessions.live_session(SessionId(SESSION)))
             await super().read()
 
     return Watched
@@ -489,8 +480,8 @@ def _envelope(config_dir: Path = CONFIG) -> dict[str, str]:
     }
 
 
-# The brain's model as `start` builds it, reading no repository.
-_MODEL = partial(process.model, NoChanges())
+# What the brain's model reads of the repository its turns ran in, unless a test gates it: nothing.
+_NO_CHANGES = NoChanges()
 
 
 def _built(
@@ -501,13 +492,13 @@ def _built(
     sockets: Path = Path("/brain/sockets"),
     config_dir: Path = CONFIG,
     launched: Span | None = None,
-    model: SessionsOn = _MODEL,
-    reader: ReaderOn = BrainReader,
+    changes: Changes = _NO_CHANGES,
+    reader: type[BrainReader] = BrainReader,
     reading: Callable[[Reader], Awaitable[None]] = _unread,
 ) -> tuple[Brain, "_Keys"]:
     """A brain built as `start` builds it, of fakes: its terminal and typist the test's, fritter 4241 wrapping Claude
-    Code PID in session SESSION, working in CWD; its model and reader `model`'s and `reader`'s, as `start`'s are unless a
-    test faults them; read as `reading` reads it, on `clock`, which only the test moves."""
+    Code PID in session SESSION, working in CWD; its model reading `changes` of its turns' repository, and read by
+    `reader`, `start`'s own unless a test faults it; read as `reading` reads it, on `clock`, which only the test moves."""
     keys = _Keys()
     # What the brain lets go of as it stops beside its terminal: a listener and a socket dir the test can see go.
     taken = contextlib.AsyncExitStack()
@@ -524,7 +515,7 @@ def _built(
         record,
         _launch(clock) if launched is None else launched,
         clock,
-        model,
+        changes,
         reader,
         reading,
     )
@@ -955,7 +946,7 @@ def _permission_hook(prompt: str, path: str = "/tmp/x") -> bytes:
 
 
 async def _in_turn(
-    record: Record, asks: Callable[[Asked], None], config_dir: Path = CONFIG, reader: ReaderOn = BrainReader
+    record: Record, asks: Callable[[Asked], None], config_dir: Path = CONFIG, reader: type[BrainReader] = BrainReader
 ) -> tuple[Brain, _Turn]:
     """A brain (`_built`, read by `reader`) with a turn in flight that Claude Code took as p1, which the model holds
     running."""
@@ -974,8 +965,8 @@ async def test_a_permission_request_is_held_in_the_model_before_anything_is_awai
     for its record is held in the model while the Stop's post is still open, before its own read of Claude Code."""
     recorded: list[Entry] = []
     asked: list[Asked] = []
-    # What the model holds as each read of Claude Code through now begins.
-    seen: list[tuple[Held, ...]] = []
+    # The brain's session as the model holds it as each read of Claude Code through now begins.
+    seen: list[Session | None] = []
     brain, _ = await _in_turn(recorded.append, asked.append, reader=_watched(seen))
     # A Stop under an id no record names yet, with the turn read busy: held until the transcript says whose it is.
     await brain._apply(StatusReported(SessionId(SESSION), Report(Busy(), Stamp(2000)), 2.0))
@@ -988,7 +979,8 @@ async def test_a_permission_request_is_held_in_the_model_before_anything_is_awai
     asking = asyncio.ensure_future(brain.posted("PermissionRequest", _permission_hook("p1")))
     await until(lambda: len(asked) == 1)
     [held] = seen[before:]
-    assert [dialog.on for dialog in held] == [Permission("Write", {"file_path": "/tmp/x"})]
+    assert held is not None
+    assert [dialog.on for dialog in held.dialogs] == [Permission("Write", {"file_path": "/tmp/x"})]
     asked[0].settle(Allow())
     assert await asking == hook_output(Allow())
     # Still open once the dialog was answered, so open as its read began: a post that is done stays done.
@@ -1058,7 +1050,7 @@ async def test_a_permission_the_model_could_not_hold_is_refused_at_its_hook_and_
     assert permissions(recorded) == [("p1", "Write", Deny(BROKEN))]
 
 
-async def test_a_dialog_of_a_turn_hands_broke_is_refused_and_never_put_to_the_user(errors: list[str]) -> None:
+async def test_a_dialog_asked_once_hands_broke_its_turn_is_refused_and_never_put_to_the_user(errors: list[str]) -> None:
     recorded: list[Entry] = []
     asked: list[Asked] = []
 
@@ -1219,7 +1211,7 @@ def _owning(
     clock: VirtualClock,
     record: Record = lambda _entry: None,
     launched: Span | None = None,
-    reader: ReaderOn = BrainReader,
+    reader: type[BrainReader] = BrainReader,
 ) -> Brain:
     """A brain built on `clock` (`_built`, read by `reader`), heard only through what its model hands over: the words each
     prompt hook filed (`_took`), and each telling (`_told`)."""
@@ -1301,13 +1293,14 @@ async def test_words_claude_code_takes_before_a_turn_pasted_its_own_are_never_th
     brain, keys = _built(clock)
     keys.claude_code.at_dialog()
     asking = asyncio.ensure_future(brain.ask("hello", unasked))
-    asking.add_done_callback(lambda done: done.cancelled() or done.exception())
     await until(lambda: keys.looked == 1)
     turn = brain._turn
     assert turn is not None
     assert not turn.pasted
     _took(brain, "p1", "hello")
     assert (turn.taken.done(), [running.opener for running in brain._claude_turns.open]) == (False, ["other"])
+    # Its asker still waits on it at the dialog: nothing it raised went unseen.
+    assert not asking.done()
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -2030,7 +2023,7 @@ def _session_hook(event: str, session: str, **fields: object) -> bytes:
     ).encode()
 
 
-async def _moving(config_dir: Path, recorded: list[Entry], reader: ReaderOn = BrainReader) -> Brain:
+async def _moving(config_dir: Path, recorded: list[Entry], reader: type[BrainReader] = BrainReader) -> Brain:
     """A brain launched in b1 long since, holding its conversation under `config_dir`, with a turn in flight as p1, read
     by `reader`."""
     brain, _ = await _in_turn(recorded.append, unasked, config_dir, reader)
@@ -2778,7 +2771,7 @@ async def test_a_stopped_turn_ends_with_the_id_it_was_told_under_however_far_the
     recorded: list[Entry] = []
     # A telling the model decided is performed only once the test lets it, and what is decided after it waits.
     performing = asyncio.Event()
-    brain, keys = _built(VirtualClock(), recorded.append, model=partial(process.model, _ComparedOnGate(performing)))
+    brain, keys = _built(VirtualClock(), recorded.append, changes=_ComparedOnGate(performing))
     # Each stop key as it is pressed, with whether the telling was performed by then.
     pressed: list[tuple[Keystroke, bool]] = []
     keys.before["escape"] = lambda: pressed.append(("escape", performing.is_set()))
