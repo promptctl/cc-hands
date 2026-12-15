@@ -536,7 +536,8 @@ async def run(
                 home, player.lines, voices.fetched, Library(clock), config.voice, SampleLines(home, read.settings)
             )
             selections = ConversationSelections(
-                lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_readback
+                lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_readback,
+                application=home.application,
             )
             directed = DirectedActions(
                 call_spans.reply_address,

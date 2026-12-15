@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -221,3 +222,25 @@ def test_no_typing_into_a_draft_shell_or_dialog_and_no_screen_in_the_refusal(
     with pytest.raises(Untyped) as error:
         _ = typist(Path("/socket")).screen()
     assert "private" not in str(error.value)
+
+
+@pytest.mark.outside
+def test_read_only_probe_distinguishes_old_and_connected_helpers_at_the_same_address(short_dir: Path) -> None:
+    address = short_dir / "helper.sock"
+    request = {"pid": 4242, "kind": "screen", "session": SID}
+
+    def old(client: Typist) -> None:
+        with pytest.raises(Untyped, match="Start claude in a new window"):
+            _ = replace(client, session=SID).screen()
+
+    def ready(client: Typist) -> None:
+        box, token = replace(client, session=SID).screen()
+        assert not box.drafted
+        assert token == "visible"
+
+    rejected = {"ok": False, "reason": 'no request kind named "screen"'}
+    assert asked(address, (json.dumps(rejected) + "\n").encode(), old) == request
+    address.unlink(missing_ok=True)
+    rule = "─" * 40
+    answer = {"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "visible"}
+    assert asked(address, (json.dumps(answer) + "\n").encode(), ready) == request

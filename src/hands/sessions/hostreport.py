@@ -126,10 +126,18 @@ class HostSession:
     cwd: Path
     name: str | None
     standing: WireStanding
+    # Older hosts report no generation. New ones use the same value as Detail.membership.
+    generation: str | None = None
+
+    def same_choice(self, other: "HostSession") -> bool:
+        """Activity can change between an offer and its answer. The named session cannot."""
+        return (self.id, self.cwd, self.name, self.generation) == (other.id, other.cwd, other.name, other.generation)
 
 
 def host_session(session: Session, name: str | None) -> HostSession:
-    return HostSession(session.membership.id, session.membership.cwd, name, host_standing(standing_of(session)))
+    return HostSession(
+        session.membership.id, session.membership.cwd, name, host_standing(standing_of(session)), str(session.generation)
+    )
 
 
 @dataclass(frozen=True)
@@ -198,6 +206,7 @@ def _session_fields(session: HostSession) -> dict[str, object]:
         "cwd": str(session.cwd),
         "name": session.name,
         "standing": _standing_fields(session.standing),
+        **({"generation": session.generation} if session.generation is not None else {}),
     }
 
 
@@ -208,7 +217,8 @@ def _session(value: object) -> HostSession:
         # Path("") is PosixPath("."): a session would be said to work wherever the hub runs.
         raise Rejected("a session says where it works")
     return HostSession(
-        fields.session_id(), Path(cwd), fields.optional_text("name"), _standing(fields.mapping("standing"))
+        fields.session_id(), Path(cwd), fields.optional_text("name"), _standing(fields.mapping("standing")),
+        fields.optional_text("generation"),
     )
 
 

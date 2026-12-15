@@ -174,7 +174,7 @@ def acts(
     )
     return [
         session_overview_tool(hosts, current_selection),
-        follow_session_tool(read_detail, current_selection),
+        follow_session_tool(read_detail, current_selection, hosts),
         session_detail_tool(read_detail, current_selection),
         *directed_tools(directed),
         host_start_tool(directed),
@@ -660,8 +660,8 @@ def tell_turn_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Re
     async def tell_turn(session: str) -> Result:
         """What a session's last finished turn did, as hands tells a turn when it finishes, and how it stands now.
 
-        Call this when the user asks what a session just did or how its last turn went. Tell them as the returned turn
-        says to. `now` is how the session stands at this moment, as list_sessions says it: a question the turn ended
+        This moves working focus to the session whose turn you tell. For a question about a session from the
+        spoken list use follow_session. Otherwise tell the user how the last turn went as the returned turn says to. `now` is how the session stands at this moment, as list_sessions says it: a question the turn ended
         on may have been answered at the keyboard since, and a session working again is no longer waiting on it.
 
         Args:

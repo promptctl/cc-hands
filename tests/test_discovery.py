@@ -1,5 +1,6 @@
 """Setup consent, interruption and ownership through the ordinary user's plugin commands."""
 
+import asyncio
 import json
 from collections.abc import Awaitable, Mapping
 from pathlib import Path
@@ -17,10 +18,16 @@ from hands.daemon import desktop, discovery, terminal
 from hands.daemon.guidance import Page
 from hands.sessions import hookconfig
 from hands.sessions.child import Outcome
+from hands.sessions.home import Home
+from hands.sessions.hostlistener import HostOrder, HostReport
+from hands.sessions.hostregistry import HostRegistry
+from hands.sessions.hostreport import HostName, HostSnapshot
 from hands.sessions.liveness import sweep
 from hands.sessions.marketplace import Catalog
 from hands.sessions.payload import Payload
+from hands.sessions.reporter import Reporter
 from hands.virtualclock import VirtualClock
+from hands.voice.selection import ConversationSelections, session_overview_tool
 
 
 class Account(FakeChildren):
@@ -306,3 +313,46 @@ def test_repair_does_not_follow_a_replacement_link(tmp_path: Path) -> None:
     with pytest.raises(terminal.Conflict):
         pair.install()
     assert foreign.read_text() == "untouched"
+
+
+async def test_only_the_project_terminal_joins_the_application_directory_at_a_shared_root(tmp_path: Path) -> None:
+    app = desktop.application_home(tmp_path)
+    development = Home(app.root)
+    table = processes(Running(401), Running(402))
+    clock = VirtualClock()
+    sessions = new_sessions(clock=clock)
+    registry = HostRegistry()
+    reporter = Reporter(sessions, asyncio.Event(), clock, 5)
+    choices = ConversationSelections(
+        lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard(), application=True
+    )
+    show = session_overview_tool(registry.snapshot, choices.current)
+
+    def report(sequence: int) -> None:
+        registry.reported(
+            HostReport(
+                HostName("desk"),
+                HostOrder(1, sequence),
+                clock.wall(),
+                HostSnapshot(tuple(reporter.standing().values())),
+            )
+        )
+
+    project = {"cwd": "/work/Shop", "hook_event_name": "SessionStart", "source": "startup"}
+    _ = spool(development, {**project, "session_id": "dev", "transcript_path": "/logs/dev.jsonl"}, pid=401)
+    async with listening(app, sessions, processes=table) as heard:
+        _ = await sweep(table, app, sessions, frozenset())
+        # The second process exists but has not completed the folder trust prompt. No SessionStart yet.
+        report(0)
+        empty = await show.body(include_quiet=True)
+        assert empty["sessions"] == []
+        assert "Project Terminal" in str(empty["says"])
+        await emit(heard, {**project, "session_id": "app", "transcript_path": "/logs/app.jsonl"}, pid=402)
+        report(1)
+        active = await show.body(include_quiet=True)
+        assert str(active["says"]).count("Shop") == 1
+        assert [m.id for m in sessions.live_members()] == ["app"]
+    ordinary = new_sessions(clock=clock)
+    async with listening(development, ordinary, processes=table):
+        _ = await sweep(table, development, ordinary, frozenset())
+        assert [m.id for m in ordinary.live_members()] == ["dev"]

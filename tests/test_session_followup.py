@@ -4,10 +4,14 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
+from conftest import new_sessions
+from served import served_tools
+
 from hands.brain.mcp import CallSpans
 from hands.core.place import ClientCall
 from hands.core.session import SessionId
 from hands.core.standing import AtRest
+from hands.sessions.audit import Entry
 from hands.sessions.focus import focused, set_focus
 from hands.sessions.home import Home
 from hands.sessions.hostaction import Operation, Outcome
@@ -18,15 +22,19 @@ from hands.sessions.hostreport import HostName, HostSession, HostSnapshot, Statu
 from hands.sessions.overview import SessionRef, selected_reader
 from hands.sessions.wide import root
 from hands.virtualclock import VirtualClock
+from hands.voice.braindoor import brain_door
 from hands.voice.clips import ReplyAddress
 from hands.voice.directed import DirectedActions, SpokenActions, directed_tools
+from hands.voice.modelswitch import Switches
+from hands.voice.player import Player
+from hands.voice.refocus import Refocus
 from hands.voice.selection import (
     ConversationSelections,
     follow_session_tool,
     session_detail_tool,
     session_overview_tool,
 )
-from hands.voice.tool import said_back
+from hands.voice.tool import Result, result_of, said_back
 
 EAST, WEST = HostName("east"), HostName("west")
 WAIT = HostSession(SessionId("same"), Path("/src/site"), "review", StatusDialog("permission prompt"))
@@ -39,6 +47,7 @@ class Hosts:
         self.registry = HostRegistry()
         self.epochs = {EAST: 1, WEST: 2}
         self.reads: list[SessionRef] = []
+        self.member = "host-member"
         self.hold: asyncio.Future[None] | None = None
         self.reading: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
@@ -56,7 +65,7 @@ class Hosts:
             if not self.reading.done():
                 self.reading.set_result(None)
             await self.hold
-        return Detail("dialog", f"{host} asks about {session}", membership="host-member")
+        return Detail("dialog", f"{host} asks about {session}", membership=self.member)
 
 
 async def test_follow_the_wait_then_reread_the_same_ref_as_the_overview_changes(tmp_path: Path) -> None:
@@ -71,7 +80,9 @@ async def test_follow_the_wait_then_reread_the_same_ref_as_the_overview_changes(
         lambda: spans.reply_address().destination, lambda _: asyncio.Future(), lambda heard: heard()
     )
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
     with spans.running("desk"):
         said = await show.body()
         assert "site, review on west" in str(said["says"])
@@ -113,7 +124,9 @@ async def test_desk_and_successive_calls_keep_their_own_choices_during_a_read() 
         lambda: spans.reply_address().destination, lives.__getitem__, lambda heard: heard()
     )
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
     with spans.running("desk"):
         await show.body()
         assert (await follow.body(which="listed", host="west"))["text"] == "west asks about same"
@@ -149,7 +162,7 @@ async def test_ordinals_follow_delivery_and_an_explicit_read_becomes_the_followu
     )
     read = selected_reader(hosts.registry, hosts, hosts.clock)
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(read, selections.current)
+    follow = follow_session_tool(read, selections.current, hosts.registry.snapshot)
     explicit = session_detail_tool(read, selections.current)
     spans.opened("first", root(hosts.clock), ReplyAddress("desk"))
     with spans.running("first"):
@@ -178,7 +191,9 @@ async def test_homophones_remain_ambiguous_and_a_named_choice_can_leave_clarific
     )
     selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
     words = (await show.body(include_quiet=True))["says"]
     assert "choice 1, red team" in str(words)
     assert "choice 2, red team" in str(words)
@@ -207,14 +222,19 @@ async def test_qualification_uses_the_freshness_in_the_question_and_numbers_in_t
     hosts.report(WEST, 0, replace(WAIT, cwd=Path("/red_team"), name=None))
     selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
-    await show.body()
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
+    inventory = await show.body()
     question = await follow.body(which="listed", name="red team")
-    assert str(question["says"]).count("choice 2") == 1
-    assert "choice 1" in str(question["says"])
+    for label in ("choice 2, red team", "choice 3, red team"):
+        assert label in str(inventory["says"])
+        assert label in str(question["says"])
     assert (await follow.body(which="listed", position=2))["text"] == "west asks about same"
     assert await follow.body(which="listed", name="red team") == question
-    assert (await follow.body(which="listed", name="choice 2, red team"))["text"] == "west asks about same"
+    for name in ("choice 3, red team", "choice three, red team", "choice three"):
+        assert (await follow.body(which="listed", name=name))["text"] == "west asks about same"
+    assert (await follow.body(which="listed", name="choice 2, red team"))["text"] == "east asks about b"
     hosts.report(EAST, 1, WAIT, replace(WAIT, id=SessionId("b")))
     hosts.report(WEST, 1, WAIT)
     hosts.registry.lost(WEST, 2, dropped("offline"))
@@ -233,7 +253,10 @@ async def test_a_qualified_read_does_not_discard_an_overview_still_being_spoken(
     )
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
     read = selected_reader(hosts.registry, hosts, hosts.clock)
-    explicit, follow = session_detail_tool(read, selections.current), follow_session_tool(read, selections.current)
+    explicit, follow = (
+        session_detail_tool(read, selections.current),
+        follow_session_tool(read, selections.current, hosts.registry.snapshot),
+    )
     for call in ("overview", "detail"):
         spans.opened(call, root(hosts.clock), ReplyAddress("desk"))
     with spans.running("overview"):
@@ -343,3 +366,198 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
         assert "replacement" in str(refreshed["says"])
         live.set_result(None)
         assert "error" in await latest.body()
+
+
+async def test_the_names_heard_outlive_a_change_in_activity_without_stealing_focus(tmp_path: Path) -> None:
+    hosts = Hosts()
+    home = Home(tmp_path)
+    set_focus(home, SessionId("editor"))
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    sessions = new_sessions(clock=hosts.clock)
+    events: list[Entry] = []
+    player = Player(events.append)
+    turn = brain_door(sessions, home, player, Refocus(sessions, home, events.append), lambda: None, Switches(player))
+    served = served_tools(turn, [show, follow])
+
+    async def inventory() -> str:
+        answer = result_of(await served["session_overview"].tool.body(include_quiet=True))
+        return str(answer["says"])
+
+    async def by_name(name: str) -> Result:
+        return result_of(await served["follow_session"].tool.body(which="listed", name=name))
+
+    empty = await inventory()
+    assert "new terminal" in empty
+    assert "run Claude" in empty
+    shop = HostSession(SessionId("shop"), Path("/work/Shop"), None, AtRest())
+    billing = HostSession(SessionId("bill"), Path("/work/Billing"), "Shop", AtRest())
+    hosts.report(EAST, 0, shop, billing)
+    heard = await inventory()
+    assert "Billing, Shop, idle" in heard
+    assert "choice 2, Shop, idle" in heard
+    hosts.report(EAST, 1, replace(shop, standing=WAIT.standing), billing)
+    ask = await by_name("Shop")
+    assert "Which session" in str(ask["says"])
+    assert hosts.reads == []
+    answer = await by_name("Choice two Shop.")
+    assert answer["project"] == "Shop"
+    assert answer["text"] == "east asks about shop"
+    assert (await by_name("choice 2, Shop"))["text"] == "east asks about shop"
+    assert (await by_name("billing shop"))["text"] == "east asks about bill"
+    assert (await by_name("Billing"))["text"] == "east asks about bill"
+    assert hosts.reads == [SessionRef(host=EAST, session_id=s.id) for s in (shop, shop, billing, billing)]
+    assert focused(home) == SessionId("editor")
+    assert not events
+
+
+async def test_similar_work_names_need_a_choice_and_accept_transcribed_separators() -> None:
+    hosts = Hosts()
+    one = HostSession(SessionId("one"), Path("/work/Shop"), "unit-tests", AtRest())
+    two = replace(one, id=SessionId("two"), name="integration_tests")
+    hosts.report(EAST, 0, one, two)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body(include_quiet=True)
+    for fragment in ("shop", "tests"):
+        question = await follow.body(which="listed", name=fragment)
+        assert "Which session" in str(question["says"])
+        assert "Shop, integration tests" in str(question["says"])
+    assert not hosts.reads
+    assert (await follow.body(which="listed", name="Shop unit tests."))["text"] == "east asks about one"
+    assert (await follow.body(which="listed", name="Shop unit-tests"))["text"] == "east asks about one"
+    assert (await follow.body(which="listed", name="integration-tests"))["text"] == "east asks about two"
+
+
+async def test_same_id_replacement_before_use_is_offered_again_and_a_rename_during_read_discards_the_answer() -> None:
+    hosts = Hosts()
+    shop = HostSession(SessionId("shop"), Path("/work/Shop"), "expenses", AtRest(), "0")
+    hosts.report(EAST, 0, shop)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body(include_quiet=True)
+    resumed = replace(shop, generation="host-member")
+    hosts.report(EAST, 1, resumed)
+    changed = await follow.body(which="listed", name="Shop")
+    assert changed["kind"] == "absent"
+    assert "Shop, expenses" in str(changed["says"])
+    assert "text" not in changed
+    assert not hosts.reads
+    assert "error" in await follow.body(which="selected")
+    hosts.hold = asyncio.get_running_loop().create_future()
+    reading = asyncio.ensure_future(follow.body(which="listed", name="Shop expenses"))
+    await hosts.reading
+    hosts.report(EAST, 2, replace(resumed, name="returns"))
+    hosts.hold.set_result(None)
+    renamed = await reading
+    assert "Shop, returns" in str(renamed["says"])
+    assert "text" not in renamed
+    assert "error" in await follow.body(which="selected")
+    assert (await follow.body(which="listed", name="returns"))["text"] == "east asks about shop"
+    hosts.report(EAST, 3)
+    closed = await follow.body(which="selected")
+    assert "No sessions are open" in str(closed["says"])
+    assert len(hosts.reads) == 2
+
+
+async def test_an_outdated_clarification_and_an_older_read_cannot_replace_the_latest_choice() -> None:
+    hosts = Hosts()
+    hosts.report(EAST, 0, WAIT)
+    hosts.report(WEST, 0, WAIT)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body()
+    assert "Which session" in str((await follow.body(which="listed", name="review"))["says"])
+    hosts.report(EAST, 1, replace(WAIT, name="release"))
+    refreshed = await follow.body(which="selected")
+    assert "release" in str(refreshed["says"])
+    assert hosts.reads == []
+    gate = hosts.hold = asyncio.get_running_loop().create_future()
+    old = asyncio.ensure_future(follow.body(which="listed", name="release"))
+    await hosts.reading
+    hosts.hold = None
+    hosts.report(EAST, 2)
+    assert (await follow.body(which="listed", name="review"))["text"] == "west asks about same"
+    gate.set_result(None)
+    assert (await old)["kind"] == "absent"
+    assert (await follow.body(which="selected"))["text"] == "west asks about same"
+
+
+async def test_an_interrupted_stale_answer_leaves_the_last_audible_list_in_place() -> None:
+    hosts = Hosts()
+    hosts.report(EAST, 0, replace(IDLE, name="store"))
+    spans = CallSpans()
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), spans.on_readback)
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+
+    async def play(turn: str) -> None:
+        spans.opened(turn, root(hosts.clock), ReplyAddress("desk"))
+        with spans.running(turn):
+            _ = await show.body(include_quiet=True)
+        receipt = spans.readback_receipt(turn)
+        assert receipt is not None
+        receipt.confirm()
+
+    await play("initial")
+    spans.opened("old", root(hosts.clock), ReplyAddress("desk"))
+    with spans.running("old"):
+        gate = hosts.hold = asyncio.get_running_loop().create_future()
+        old = asyncio.ensure_future(follow.body(which="listed", name="store"))
+        await hosts.reading
+        hosts.report(EAST, 1, replace(IDLE, id=SessionId("new"), name="invoices"))
+        await play("new")
+        gate.set_result(None)
+        assert (await old)["kind"] == "absent"
+    spans.ended(["old"])
+    with spans.running("new"):
+        assert (await follow.body(which="listed", name="invoices"))["text"] == "east asks about new"
+
+
+async def test_an_older_host_can_identify_a_restart_by_its_first_answer() -> None:
+    hosts = Hosts()
+    hosts.report(EAST, 0, IDLE)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    read = selected_reader(hosts.registry, hosts, hosts.clock)
+    follow = follow_session_tool(read, choices.current, snapshot)
+    _ = await show.body(include_quiet=True)
+    assert (await follow.body(which="listed", name="review"))["text"] == "east asks about same"
+    hosts.member = "second"
+    changed = await follow.body(which="selected")
+    assert changed["kind"] == "absent"
+    assert "text" not in changed
+    explicit = session_detail_tool(read, choices.current)
+    assert (await explicit.body(host=EAST, session_id=IDLE.id))["text"] == "east asks about same"
+    hosts.member = "third"
+    assert (await follow.body(which="selected"))["kind"] == "absent"
+
+
+async def test_repeating_a_name_after_visiting_another_project_keeps_the_first_answer_on_an_older_host() -> None:
+    hosts = Hosts()
+    hosts.report(EAST, 0, IDLE)
+    hosts.report(WEST, 0, replace(IDLE, name="release"))
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body(include_quiet=True)
+    assert (await follow.body(which="listed", name="review"))["text"] == "east asks about same"
+    assert (await follow.body(which="listed", name="release"))["text"] == "west asks about same"
+    hosts.member = "restart"
+    repeated = await follow.body(which="listed", name="review")
+    assert repeated["kind"] == "absent"
+    assert "text" not in repeated
+    assert (await follow.body(which="listed", name="review"))["text"] == "east asks about same"
+    hosts.member = "another restart"
+    assert (await follow.body(which="listed", position=2))["kind"] == "absent"
