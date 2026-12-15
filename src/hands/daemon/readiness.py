@@ -29,9 +29,11 @@ from hands.core.reach import Unwrapped, through, writer
 from hands.core.session import Membership, Runnable
 from hands.core.stopfailure import LOGIN_EXPIRY, LOGIN_RENEWAL
 from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
+from hands.daemon import registration, terminal
 from hands.daemon.backend import backend as resolve
 from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
+from hands.daemon.terminal import config_dir as config_dir
 from hands.sessions import child, heartbeat, liveness, marketplace, waitstatus, wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children
@@ -99,6 +101,7 @@ def check(
     reached: Finding,
     running: Finding,
     keyboards: Keyboards,
+    machine: configdir.Machine,
 ) -> list[Finding]:
     """Every step, in the README's order. `path` is the PATH sessions are started from; `granted`, this terminal's grant;
     `reached`, whether the brain has its login; `running`, whether hands is up; `keyboards`, what
@@ -112,7 +115,7 @@ def check(
         tmux(path),
         installed(children, path),
         shim(home, path),
-        plugin(children, home, path),
+        app_plugin(children, home, machine) if home.application else plugin(children, home, path),
         reached,
         grant(granted),
         running,
@@ -321,27 +324,26 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
     }
 
 
+def app_plugin(children: Children, home: Home, machine: configdir.Machine) -> Finding:
+    """Use the ordinary Terminal login even though the app runs with a private PATH."""
+    try:
+        app = Path(sys.prefix).parents[1] / "MacOS/Hands"
+        catalog = marketplace.Catalog.bundled(home, app)
+        with terminal.commands(terminal.Login.of(os.environ, home), children) as client:
+            mode = registration.Listing.read(client, client.found.config, machine).action(catalog)
+    except (terminal.Conflict, registration.Restricted) as error:
+        return Missing("plugin unavailable", str(error), "Review plugin access in Hands setup")
+    except (OSError, Rejected):
+        return Unknown("plugin", "Couldn’t verify the app’s plugin. Check access in Hands setup.")
+    if mode == registration.Action.CONNECTED:
+        return Ready("plugin installed", "The app’s plugin is enabled. Start a session or use /reload-plugins.")
+    if mode == registration.Action.SEPARATE:
+        return Missing("separate plugin", "Ordinary terminals use another plugin", "Use Hands’ test terminal")
+    return Missing("plugin unavailable", "Terminal needs the app’s plugin", f"Open Hands setup and choose {mode}")
+
+
 def plugin(children: Children, home: Home, path: str) -> Finding:
     """Whether Claude Code, as `claude` on this PATH runs it, has hands' plugin installed and enabled."""
-    if home.application_marker.is_file():
-        # The app runs with a private PATH. Use precisely the ordinary login inspected by setup.
-        from hands.daemon import discovery, terminal
-
-        try:
-            app = Path(sys.prefix).parents[1] / "MacOS/Hands"
-            catalog = marketplace.Catalog.bundled(home, app)
-            with terminal.commands(terminal.Login.of(os.environ, home), children) as client:
-                mode = discovery.Listing.read(client, client.found.config).action(catalog)
-        except (terminal.Conflict, discovery.Restricted) as error:
-            return Missing("plugin unavailable", str(error), "Review plugin access in Hands setup")
-        except (OSError, Rejected):
-            return Unknown("plugin", "Couldn’t verify the app’s plugin. Check access in Hands setup.")
-        if mode == discovery.Action.CONNECTED:
-            return Ready("plugin installed", "The app’s plugin is enabled. Start a session or use /reload-plugins.")
-        if mode == discovery.Action.SEPARATE:
-            return Missing("separate plugin", "Ordinary terminals use another plugin", "Use Hands’ test terminal")
-        return Missing("plugin unavailable", "Terminal needs the app’s plugin", f"Open Hands setup and choose {mode}")
-
     match _text(
         children.run_blocking(
             *PLUGIN_LIST, env={**plugin_environment(home, os.environ), "PATH": path}, limit=LIST_TIMEOUT_SECONDS
@@ -560,14 +562,6 @@ def claude_code(claude: Path | None) -> Path | Uninstalled:
             "`claude install` puts in the native one, whose sessions hands can tell",
         )
     return executable
-
-
-def config_dir(environment: Mapping[str, str], cwd: Path) -> Path:
-    """The Claude Code config a process with this environment, working in `cwd`, runs under: its plugins, and so whether
-    hands' is one. It is the directory itself, by whatever path or link it was named, read as that process reads it."""
-    named = environment.get("CLAUDE_CONFIG_DIR") or Path(environment.get("HOME") or Path.home()) / ".claude"
-    # realpath, not Path.resolve: on Python 3.12 resolve raises RuntimeError on a link loop, where realpath stops.
-    return Path(os.path.realpath(cwd / named))
 
 
 def unjoined(

@@ -14,6 +14,8 @@ from hands.sessions.home import Home
 from hands.sessions.payload import Payload, Rejected
 
 NAME = hookconfig.PLUGIN_ID.split("@")[1]
+REPOSITORY = "promptctl/cc-hands"
+LIST = ("plugin", "marketplace", "list", "--json")
 PLUGIN = Path("plugin")
 MANIFEST = PLUGIN / ".claude-plugin/plugin.json"
 INDEX = Path(".claude-plugin/marketplace.json")
@@ -29,8 +31,20 @@ def user_installs(raw: bytes) -> list[Payload]:
     return [plugin for plugin in registrations(raw) if plugin.text("scope") == "user"]
 
 
-def source_install(raw: bytes) -> bool:
-    """A source updater does not own another installation's local marketplace."""
+def sources(raw: bytes) -> list[Payload]:
+    return [item for item in Payload.parse_list(raw, "marketplace") if item.text("name") == NAME]
+
+
+def upstream(raw: bytes) -> bool:
+    """[LAW:parse-dont-validate] A plugin ID also names local installations and forks."""
+    match sources(raw):
+        case [entry] if entry.text("source") == "github":
+            return entry.text("repo") == REPOSITORY and entry.optional_text("ref") is None
+        case _:
+            return False
+
+
+def remote_install(raw: bytes) -> bool:
     match user_installs(raw):
         case [entry] if entry.flag("enabled"):
             return entry.optional_text("readFromFolder") is None

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import override
 
+from hands.brain.configdir import this_machine
 from hands.clock import SYSTEM
 from hands.daemon import desktop, discovery, terminal
 from hands.sessions import hookconfig, spool
@@ -51,7 +52,9 @@ def received(home: Home) -> Counter[str]:
 
 def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], *, existing: bool) -> None:
     development = Home(root / ".hands")
-    development.root.mkdir(parents=True)
+    root.mkdir(parents=True)
+    if not existing:
+        development.root.mkdir()
     home = desktop.application_home(root)
     ordinary = root / "ordinary"
     project = root / "Shop Project"
@@ -59,8 +62,9 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     login = terminal.Login.of({"HOME": str(root), "SHELL": "/bin/zsh"}, home)
     login.command.parent.mkdir(parents=True)
     login.command.symlink_to(executable)
+    _ = (root / ".zshrc").write_text('export CLAUDE_CODE_PLUGIN_DIRS=""\n')
     _ = (root / ".zlogin").write_text(
-        'export PATH="$HOME/.local/bin:/usr/bin:/bin" CLAUDE_CONFIG_DIR="$HOME/ordinary"\n'
+        'export PATH="$HOME/.local/bin:/usr/bin:/bin" CLAUDE_CONFIG_DIR="$HOME/ordinary/"\n'
         "export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1\n"
     )
     env = {**login.environment, **network, "CFFIXED_USER_HOME": str(root)}
@@ -76,9 +80,11 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     app = Path(sys.prefix).parents[1] / "MacOS/Hands"
     catalog = Catalog.bundled(home, app)
     windows = Windows(SYSTEM, lambda _: None)
-    guide = discovery.Setup(catalog, login, windows, lambda _: None)
+    guide = discovery.Setup(catalog, login, windows, lambda _: None, this_machine())
     if existing:
-        # Another version of the plugin, deliberately using the development default destination.
+        # The developer registered a plugin but has never created ~/.hands by using it.
+        assert home.root == development.root
+        assert home.spool != development.spool
         other = root / "Development source"
         for relative, contents in catalog.files.items():
             target = other / relative

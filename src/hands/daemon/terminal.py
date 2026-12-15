@@ -18,7 +18,6 @@ from pathlib import Path
 
 from hands.brain import pinned
 from hands.brain.pinned import install as download_release
-from hands.daemon.readiness import config_dir
 from hands.sessions import wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children, Ran
@@ -173,6 +172,14 @@ class Resolution:
     config: Path
     directory_setting: str
     profile: Path
+
+
+def config_dir(environment: Mapping[str, str], cwd: Path) -> Path:
+    """The Claude Code config a process with this environment, working in `cwd`, runs under: its plugins, and so whether
+    hands' is one. It is the directory itself, by whatever path or link it was named, read as that process reads it."""
+    named = environment.get("CLAUDE_CONFIG_DIR") or Path(environment.get("HOME") or Path.home()) / ".claude"
+    # realpath, not Path.resolve: on Python 3.12 resolve raises RuntimeError on a link loop, where realpath stops.
+    return Path(os.path.realpath(cwd / named))
 
 
 def resolution(login: Login, output: bytes) -> Resolution:
@@ -337,6 +344,24 @@ def check_command(
     return Ready(source, found.config, match[1].decode(), signed_in)
 
 
+class PluginFailure(Conflict):
+    """Only the operation, exit and recovery leave the private login."""
+
+    def __init__(self, arguments: tuple[str, ...], code: int, output: bytes) -> None:
+        self.code = code
+        self.operation = " ".join(arguments[:3] if arguments[:2] == ("plugin", "marketplace") else arguments[:2])
+        if re.search(rb"unknown (?:option|command)|unrecognized argument", output, re.I):
+            self.reason = "unsupported"
+            remedy = "Update Terminal’s Claude Code and try again."
+        elif re.search(rb"managed settings|not allowed|blocked by|policy|strictKnownMarketplaces", output, re.I):
+            self.reason = "policy"
+            remedy = "Check your organization’s plugin restrictions in Claude Code."
+        else:
+            self.reason = "interrupted" if code >= 128 else "failed"
+            remedy = "Check the plugin in Claude Code, then try again. Hands will check what was saved."
+        super().__init__(f"Claude Code couldn’t finish {self.operation} (exit {code}). {remedy}")
+
+
 @dataclass(frozen=True)
 class Commands:
     """One action in a verified ordinary login. The helper and the brain never run plugin commands."""
@@ -354,21 +379,20 @@ class Commands:
         if real is None or real.stat() != self.original or resolve(self.login, self.children) != self.found:
             raise Conflict("The Terminal installation changed. Check it again before connecting sessions.")
         argv = shlex.join([str(self.executable), *arguments])
+        error = self.executable.parent / "stderr"
         prefix = " ".join(f"{key}={value}" for key, value in UPDATER_OFF.items())
         code, answer = self.login.run(
             self.children,
             f"""{same_account(self.login, self.found)} || exit 1
 result=0
-response=$({prefix} {argv} </dev/null 2>/dev/null) || result=$?
+response=$({prefix} {argv} </dev/null 2>{shlex.quote(str(error))}) || result=$?
 {BEGIN}
+if [ "$result" -ne 0 ]; then /bin/cat {shlex.quote(str(error))}; fi
 builtin printf '%s' "$response"
 exit "$result" """,
         )
         if code:
-            raise Conflict(
-                "Claude Code didn’t accept this plugin command. Check the plugin and your organization’s "
-                "marketplace restrictions in Claude Code, then try again."
-            )
+            raise PluginFailure(arguments, code, answer)
         return answer
 
 

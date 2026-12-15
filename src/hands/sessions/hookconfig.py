@@ -118,7 +118,7 @@ def installed(home: Home) -> str:
     """Bind the app's hook to the home chosen at installation, even when the desktop is closed.
     The shell remains Claude's direct child so each permission and close have their original owner.
     """
-    heading, body = script().split("\n", 1)
+    heading, body = script(home.spool.name).split("\n", 1)
     return f"""{heading}
 {HOME_VARIABLE}={shlex.quote(str(home.root))}
 if [ -L "${HOME_VARIABLE}" ] || [ ! -f {shlex.quote(str(home.application_marker))} ] || [ -L {shlex.quote(str(home.spool))} ]; then
@@ -128,7 +128,7 @@ fi
 {body}"""
 
 
-def script() -> str:
+def script(spool_name: str = spool.SPOOL) -> str:
     """The script every hook runs, byte for byte as it is checked in: what it writes is what hands.sessions.spool reads."""
     started = {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}
     values = {
@@ -136,7 +136,7 @@ def script() -> str:
         "default_home": DEFAULT_HOME,
         "session_id": SESSION_ID_CHARACTERS,
         "unnamed": spool.UNNAMED,
-        "spool": spool.SPOOL,
+        "spool": spool_name,
         "events": spool.EVENTS,
         "replies": spool.REPLIES,
         "title": spool.TITLE,

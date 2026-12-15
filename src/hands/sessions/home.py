@@ -12,6 +12,13 @@ from hands.sessions.spool import SPOOL
 @dataclass(frozen=True)
 class Home:
     root: Path
+    application: bool = False
+
+    @classmethod
+    def named(cls, root: Path) -> "Home":
+        """An explicit --home or HANDS_HOME, including an app restart on its saved home."""
+        home = cls(root)
+        return cls(root, application=True) if home.application_marker.is_file() else home
 
     @property
     def application_marker(self) -> Path:
@@ -96,12 +103,14 @@ class Home:
     def memberships(self) -> Path:
         """One file per session, written by the daemon from what the session's hooks spooled: the set of sessions hands is
         attached to."""
-        return self.root / "sessions"
+        return self.root / ("app-sessions" if self.application else "sessions")
 
     @property
     def spool(self) -> Path:
         """Every working session's hooks, written by the plugin's hook script whether or not hands runs (hands.sessions.spool)."""
-        return self.root / SPOOL
+        # Development hooks may be installed before their first session ever creates ~/.hands.
+        # [LAW:one-source-of-truth] The app's hook and receiver share this distinct destination.
+        return self.root / (f"app-{SPOOL}" if self.application else SPOOL)
 
     @property
     def bin(self) -> Path:
@@ -173,4 +182,4 @@ def default_home(environment: Mapping[str, str]) -> Home:
     # home in every project; it is refused here, where every reader of the home gets it.
     if not root.is_absolute():
         raise Rejected(f"HANDS_HOME must be an absolute path, got {str(root)!r}")
-    return Home(root)
+    return Home.named(root) if environment.get(HOME_VARIABLE) else Home(root)

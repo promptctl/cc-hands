@@ -129,7 +129,7 @@ def read(config_dir: Path, pin: pinned.Pin, machine: Machine) -> ConfigDir:
         claude,
         _settings(config_dir / SETTINGS),
         read_state(config_dir / STATE, here),
-        _policies(machine),
+        tuple(Policy(p.path, _env(p.settings) if isinstance(p.settings, Payload) else p.settings) for p in policies(machine)),
     )
 
 
@@ -177,7 +177,13 @@ def _key(env: Payload) -> str | Unread | None:
     return key.strip()[-20:] if key else None
 
 
-def _policies(machine: Machine) -> tuple[Policy, ...]:
+@dataclass(frozen=True)
+class Managed:
+    path: Path
+    settings: Payload | Unread
+
+
+def policies(machine: Machine) -> tuple[Managed, ...]:
     # Claude Code reads every one of them, the plist of the account the brain runs as among them; a variable any of them
     # sets is put over hands' way to the API.
     files = (
@@ -190,14 +196,14 @@ def _policies(machine: Machine) -> tuple[Policy, ...]:
     return (*common, *_policy(machine.preferences / _PLIST), *_account_policy(machine.preferences, machine.account))
 
 
-def _account_policy(preferences: Path, user: str | Unread | None) -> tuple[Policy, ...]:
+def _account_policy(preferences: Path, user: str | Unread | None) -> tuple[Managed, ...]:
     match user:
         case None:
             return ()
         case Unread(reason=reason):
             # [LAW:no-silent-failure] an account that cannot be told is a plist that cannot be read.
             return (
-                Policy(
+                Managed(
                     preferences, Unread(f"the plist of the account the brain runs as is under it, and {reason}")
                 ),
             )
@@ -205,19 +211,19 @@ def _account_policy(preferences: Path, user: str | Unread | None) -> tuple[Polic
             return _policy(preferences / account / _PLIST)
 
 
-def _policy(path: Path) -> tuple[Policy, ...]:
+def _policy(path: Path) -> tuple[Managed, ...]:
     """The policy at `path`, or none where there is no file."""
     try:
         held = path.read_bytes()
     except FileNotFoundError:
         return ()
     except OSError as error:
-        return (Policy(path, Unread(str(error))),)
+        return (Managed(path, Unread(str(error))),)
     try:
         said = Payload.of(plistlib.loads(held), "the plist") if path.suffix == ".plist" else Payload.parse(held)
     except (Rejected, ValueError, ExpatError) as error:
-        return (Policy(path, Unread(str(error))),)
-    return (Policy(path, _env(said)),)
+        return (Managed(path, Unread(str(error))),)
+    return (Managed(path, said),)
 
 
 def unread_policy(config: ConfigDir) -> tuple[str, ...]:

@@ -41,14 +41,14 @@ def application_home(account: Path) -> Home:
                 root.mkdir(mode=0o700)
             except FileExistsError:
                 root = Path(tempfile.mkdtemp(dir=support, prefix="Data-"))
-            home = Home(root)
+            home = Home(root, application=True)
             home.application_marker.touch(mode=0o600, exist_ok=False)
             replace_whole(location, root.name, 0o600)
             return home
         if selected == DEFAULT_HOME:
-            home = Home(account / DEFAULT_HOME)
+            home = Home(account / DEFAULT_HOME, application=True)
         elif selected.startswith("Data-") and selected == Path(selected).name:
-            home = Home(support / selected)
+            home = Home(support / selected, application=True)
         else:
             raise OSError(f"Hands cannot read its data location in {location}. Restore it before reopening Hands.")
         marker = home.application_marker
@@ -281,7 +281,7 @@ def main() -> int:
                 private = parties.children_on(PROCESS_CLOCK, lambda _: None)
 
                 def sessions() -> Page:
-                    return discovery.Setup(Catalog.bundled(home, app), shell, private, record).page()
+                    return discovery.Setup(Catalog.bundled(home, app), shell, private, record, parties.machine).page()
 
                 local = speech.setup(
                     home,

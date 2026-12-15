@@ -9,6 +9,7 @@ import pytest
 from conftest import executable, new_sessions
 from fakechildren import FakeChildren, exited
 from fakeprocesses import Running, processes
+from fixtures.fakemachine import managed
 from spooled import Waiting, listening, spool
 
 from hands.core.session import Opened, PromptId, Told
@@ -48,7 +49,8 @@ class Account(FakeChildren):
                 }
             ),
         )
-        self.setup = discovery.Setup(self.catalog, self.login, self, lambda _: None)
+        self.machine = managed(root / "policies")
+        self.setup = discovery.Setup(self.catalog, self.login, self, lambda _: None, self.machine)
 
     def plugin(self) -> dict[str, object]:
         return {
@@ -106,6 +108,7 @@ def test_interruption_resumes_at_install_and_a_second_setup_is_read_only(tmp_pat
     assert account.edits == []
     account.interrupt = True
     retry = click(prompt, "Connect sessions")
+    assert "plugin install (exit 1)" in retry.detail
     assert account.edits == ["add", "install"]
     account.interrupt = False
     repair = click(retry, "Try again")
@@ -146,7 +149,9 @@ def test_no_mutation_without_an_unambiguous_enabled_owner(tmp_path: Path, choice
         case "duplicate":
             account.plugins.append(account.plugin())
         case "policy":
-            _ = (account.config / "settings.json").write_text('{"allowManagedHooksOnly":true}')
+            folder = account.machine.folder / "managed-settings.d"
+            folder.mkdir(parents=True)
+            _ = (folder / "access.json").write_text('{"allowManagedHooksOnly":true}')
         case "missing source":
             account.sources.clear()
         case _:
@@ -154,6 +159,31 @@ def test_no_mutation_without_an_unambiguous_enabled_owner(tmp_path: Path, choice
     problem = account.setup.page()
     assert problem.title == "Check plugin access"
     assert account.edits == []
+
+
+def test_plugin_diagnostics_keep_account_output_private() -> None:
+    issue = terminal.PluginFailure(("plugin", "marketplace", "add", "/private"), 1, b"blocked by policy on private")
+    assert "private" not in str(issue)
+    assert issue.reason == "policy"
+    unsupported = terminal.PluginFailure(("plugin", "list", "--json"), 1, b"unknown option --json")
+    assert unsupported.reason == "unsupported"
+
+
+def test_contradictory_source_paths_cannot_authorize_an_update(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    _ = click(account.setup.page(), "Connect sessions")
+    account.plugins[0]["readFromFolder"] = "/other/development"
+    assert "different sources" in account.setup.page().detail
+    assert account.edits == ["add", "install"]
+
+
+def test_organization_restrictions_also_apply_to_an_enabled_plugin(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    _ = click(account.setup.page(), "Connect sessions")
+    account.machine.folder.mkdir(parents=True)
+    _ = (account.machine.folder / "managed-settings.json").write_text('{"disableAllHooks":true}')
+    assert "organization" in account.setup.page().detail
+    assert account.edits == ["add", "install"]
 
 
 def test_repair_verifies_the_version_and_the_hook_loaded_by_the_session(tmp_path: Path) -> None:

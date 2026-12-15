@@ -457,7 +457,8 @@ def main(
     try:
         # HANDS_HOME is read only when --home is not given, so a bad one never stands in the way of an explicit home.
         # A relative --home is this directory's, made absolute here, since the home is written into the shim.
-        home = default_home(os.environ) if arguments.home is None else Home(arguments.home.absolute())
+        named_home = cast(Path | None, vars(arguments)["home"])
+        home = default_home(os.environ) if named_home is None else Home.named(named_home.absolute())
     except Rejected as error:
         print(f"hands: {error}", file=sys.stderr)
         return 2
@@ -1219,7 +1220,7 @@ def loaded(
                 reached = readiness.unstartable(str(error))
         survey(
             readiness.check(
-                children, processes, home, path, True if screen is not None else None, reached, running, partial(keyboards, terminals, processes)
+                children, processes, home, path, True if screen is not None else None, reached, running, partial(keyboards, terminals, processes), machine
             )
         )
 
@@ -1308,6 +1309,7 @@ def check(
         reached,
         readiness.daemon(running, now),
         partial(keyboards, terminals_on(children, os.environ), processes),
+        machine,
     )
     wide.annotate(findings=tuple(findings))
     print(checklist(findings, verbose))
