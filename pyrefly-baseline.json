@@ -15912,7 +15912,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 40,
       "path": "tests/conftest.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",

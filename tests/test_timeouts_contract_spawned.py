@@ -19,8 +19,12 @@ from conftest import beside_the_suite
 
 # Each unit sleeps longer than half the bound, so two of them together overrun it and either alone does not.
 BOUND = ["--timeout=2"]
-# A bound past any setup, for a run whose firing the test drives itself.
-UNFIRED = ["--timeout=30"]
+# How long a spawned run may take before it fails the test that ran it.
+RUN_LIMIT = 60
+# A bound past any setup, for a run whose firing the test drives itself: as long as the run's limit and armed after the run
+# starts, so its clock never fires inside a run, and a drive that never fires fails the test at the limit rather than
+# passing on a clock that fired in its place.
+UNFIRED = [f"--timeout={RUN_LIMIT}"]
 # A suite with no bound: nothing is re-armed once a firing spends a test's own.
 UNBOUNDED = ["--timeout=0"]
 
@@ -197,26 +201,45 @@ async def test_that_awaits():
     await outermost()
 """
 
-# A test stopped by its bound inside conftest's pipeline, the bound fired where AWAITS's is, and a test after it that reads
-# whether that pipeline ended with it.
+# Tests stopped by their bound inside conftest's pipeline, one as it runs and one as it starts, the bound fired in the
+# loop's select as AWAITS's is, and a test after them that reads whether they left anything on the loop they share: a
+# loop closed with each test would end what its test left as it closed.
 IN_A_PIPELINE = """
 import asyncio
+import signal
 
 import pytest
-from breakoff import fired_in_select
+from breakoff import fired_in_select, in_select, signalled_inside
 from conftest import running
+from pipecat.frames.frames import StartFrame
+from pipecat.processors.frame_processor import FrameProcessor
 
-WORKERS = []
+class FiredAsItStarts(FrameProcessor):
+    def __init__(self, fire):
+        super().__init__()
+        self._fire = fire
 
-@pytest.mark.asyncio
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, StartFrame):
+            await asyncio.to_thread(self._fire)
+        await self.push_frame(frame, direction)
+
+@pytest.mark.asyncio(loop_scope="module")
 async def test_stopped_inside_a_running_pipeline():
-    async with running([]) as run:
-        WORKERS.append(run.worker)
+    async with running([]):
         with fired_in_select():
             await asyncio.Event().wait()
 
-def test_that_begins_after_it():
-    assert [worker.has_finished() for worker in WORKERS] == [True]
+@pytest.mark.asyncio(loop_scope="module")
+async def test_stopped_as_its_pipeline_starts():
+    with signalled_inside(in_select, signal.SIGALRM) as fire:
+        async with running([FiredAsItStarts(fire)]):
+            pass
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_that_begins_after_them():
+    assert asyncio.all_tasks() == {asyncio.current_task()}
 """
 
 # One frame of each stack: a report short of the stdout file's buffer, which only a flush gets out of a run ended early.
@@ -689,7 +712,7 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
 
 def run(suite: pytest.Pytester, method: str, *args: str) -> pytest.RunResult:
     # A timer the plugin never restored hangs the run: the run's own bound ends it, failing this test.
-    return suite.runpytest_subprocess("-p", "timeouts", *BOUND, f"--timeout-method={method}", *args, timeout=60)
+    return suite.runpytest_subprocess("-p", "timeouts", *BOUND, f"--timeout-method={method}", *args, timeout=RUN_LIMIT)
 
 
 @pytest.mark.outside
@@ -839,17 +862,17 @@ def test_under_a_signal_a_firing_ends_its_own_tests_work_alone_by_its_timeout_wh
 
 
 @pytest.mark.outside
-def test_under_a_signal_a_test_stopped_inside_a_running_pipeline_fails_by_its_timeout_and_the_next_begins_with_it_ended(
+def test_under_a_signal_a_test_stopped_inside_its_pipeline_running_or_starting_fails_by_its_timeout_leaving_it_ended(
     suite: pytest.Pytester,
 ) -> None:
-    # No error: the pipeline's own teardown, cancelling its worker and awaiting its runner, returned, not ended by a bound
+    # No error: each pipeline's own teardown, cancelling its worker and awaiting its runner, returned, not ended by a bound
     # of its own. -vv: the summary's lines whole.
     ran = run(suite, "signal", *UNFIRED, "-vv", "test_in_a_pipeline.py")
-    ran.assert_outcomes(failed=1, passed=1)
-    ran.stdout.fnmatch_lines(
+    ran.assert_outcomes(failed=2, passed=1)
+    ran.stdout.fnmatch_lines_random(
         [
-            "FAILED test_in_a_pipeline.py::test_stopped_inside_a_running_pipeline"
-            " - Failed: Timeout (>*s) from pytest-timeout."
+            f"FAILED test_in_a_pipeline.py::{test} - Failed: Timeout (>*s) from pytest-timeout."
+            for test in ("test_stopped_inside_a_running_pipeline", "test_stopped_as_its_pipeline_starts")
         ]
     )
 
@@ -989,10 +1012,10 @@ def test_under_a_signal_a_timeout_says_what_each_serial_thread_runs_and_how_long
     assert [bool(re.search(pattern, where)) for pattern in said_of] == [True] * len(said_of), where
 
 
-def drained(report: Path) -> dict[str, list[list[object]]]:
+def drained(report: Path) -> dict[str, list[list[str]]]:
     """Each drained test's drains as junitxml carries them, by the test's name, in the order they ran: the lines each
     waited on. A test that uses `errors` is drained by its verdict and again by its teardown, and each is recorded."""
-    drains: dict[str, list[list[object]]] = {}
+    drains: dict[str, list[list[str]]] = {}
     for case in ElementTree.parse(report).getroot().iter("testcase"):
         for prop in case.iter("property"):
             if prop.attrib["name"] == drain.DRAINED:
@@ -1000,13 +1023,13 @@ def drained(report: Path) -> dict[str, list[list[object]]]:
     return drains
 
 
-def lines(value: str) -> list[object]:
-    """[LAW:parse-dont-validate] the lines a drain waited on, from the dict it recorded, written out."""
+def lines(value: str) -> list[str]:
+    """[LAW:parse-dont-validate] the lines a drain waited on, by name, from the dict it recorded, written out."""
     read: object = ast.literal_eval(value)
-    # A mapping pattern reads only a mapping: `object` has none of its methods.
+    # A mapping pattern reads only a mapping: `object` has none of its methods. A list's items are read by the guard.
     match cast(dict[str, object], read) if isinstance(read, dict) else None:
-        case {"lines": [*waited], "seconds": float(), "ended": True}:
-            return list[object](waited)
+        case {"lines": [*waited], "seconds": float(), "ended": True} if all(isinstance(line, str) for line in waited):
+            return cast(list[str], waited)
         case _:
             raise AssertionError(f"a drain recorded as {read!r}")
 

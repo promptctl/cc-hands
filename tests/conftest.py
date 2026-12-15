@@ -967,7 +967,9 @@ class Running:
 
 @asynccontextmanager
 async def running(processors: list[FrameProcessor], observers: Sequence[BaseObserver] = ()) -> AsyncGenerator[Running]:
-    """Runs the processors as one pipeline, watched by the observers, from its start until the block ends, then cancels it."""
+    """Runs the processors as one pipeline, watched by the observers, from its start until the block ends, then cancels it:
+    [LAW:no-ambient-temporal-coupling] a start that fails or is stopped is cancelled the same, so a test ended as its
+    pipeline starts leaves none running on a loop the next test shares."""
     worker = PipelineWorker(Pipeline(processors), observers=list(observers), idle_timeout_secs=None)
     started = asyncio.Event()
     errors: list[ErrorFrame] = []
@@ -985,8 +987,8 @@ async def running(processors: list[FrameProcessor], observers: Sequence[BaseObse
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     task = asyncio.create_task(runner.run())
-    await asyncio.wait_for(started.wait(), STARTUP_SECS)
     try:
+        await asyncio.wait_for(started.wait(), STARTUP_SECS)
         yield Running(worker, errors, bell)
     finally:
         await worker.cancel()
