@@ -90,6 +90,8 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
         "HF_HOME": str(cache / "huggingface"),
         # Setup transfers pinned files explicitly. A default speech load must not try gated cloning weights.
         "HF_HUB_OFFLINE": "1",
+        # The hub builds headers before looking in its offline cache. Public speech needs no credential.
+        "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
         "XDG_CACHE_HOME": str(cache),
         "NLTK_DATA": str(cache / "nltk_data"),
     }

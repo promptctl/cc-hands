@@ -143,7 +143,8 @@ fresh Mac needs about 4.61 GB for the current [speech files](../src/hands/voice/
 Setup checks free space and shows the current download. Reopen Hands after
 an interruption. It checks each completed file, keeps the good ones and
 offers to download what’s missing. This step can resume without contacting
-Claude or repeating the sign-in check.
+Claude or repeating the sign-in check. Choose **Check sign-in** on
+the speech page to reconnect an expired account.
 
 **Local speech is ready** means Hands recognized a built-in recording and
 made a spoken reply without using your microphone or playing audio. The

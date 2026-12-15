@@ -19,6 +19,13 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
     environment = desktop.environment(os.environ, home, Path(sys.prefix))
     os.environ.clear()
     os.environ.update(environment)
+    if cold:
+        # A token lookup would try to decode the developer's data, even in offline mode.
+        sentinel = root / ".hands/foreign"
+        _ = sentinel.write_bytes(bytes([255]))
+        hub = Path(environment["HF_HOME"])
+        hub.mkdir(parents=True)
+        (hub / "token").symlink_to(sentinel)
     seen: set[str] = set()
 
     def progress(title: str, detail: str) -> bool:
@@ -64,6 +71,7 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
         assert list(model.path.parent.glob("*.safetensors")) == [model.path]
         print("Voice startup isolated extra weights and loaded English sentences offline", flush=True)
     assert (root / ".hands" / "keep").read_text() == "development"
+    assert (root / ".hands/foreign").read_bytes() == bytes([255])
     assert (root / "nltk_data/tokenizers/punkt_tab/english/abbrev_types.txt").read_text() == "development"
     assert home.root != root / ".hands"
     print(f"{len(guide.assets)} verified files, {sum(file.size for file in guide.assets)} bytes", flush=True)
