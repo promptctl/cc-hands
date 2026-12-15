@@ -52,30 +52,22 @@ def delivery(package: Path, temp: Path) -> None:
     print("Verified the rehearsal transfer and rejected changed bytes", expected)
 
 
-def handoff(scripts: Path, app: Path, home: Path) -> str:
-    # The fixture receives the real handoff arguments in place of launchctl. It can only run the unprivileged app.
-    launcher = home / "session"
-    _ = launcher.write_text("""#!/bin/sh
-set -eu
-uid=$(/usr/bin/id -u)
-[ "$uid" != 0 ]
-[ "$#" = 9 ] && [ "$1" = asuser ] && [ "$2" = "$uid" ] && [ "$3" = /usr/bin/sudo ] &&
-    [ "$4" = -n ] && [ "$5" = -H ] && [ "$6" = -u ] && [ "$7" = "#$uid" ] &&
-    [ "$8" = /usr/bin/open ] && [ "$9" = "$APP" ] || exit 2
-exec "$9/Contents/MacOS/Hands" --setup-status
+def handoff(component: Path, app: Path, home: Path) -> str:
+    # Replace only the expanded rehearsal's console and launchctl adapters. The actual package
+    # chooses when to launch, which account, how to drop privileges and which app to open.
+    scripts = component / "Scripts"
+    _ = (scripts / "system.sh").write_text("""console_uid() { /usr/bin/id -u; }
+free_kb() { /bin/df -k "$1" | /usr/bin/awk 'END {print $4}'; }
+join_session() {
+    uid=$(/usr/bin/id -u)
+    [ "$uid" != 0 ] && [ "$#" = 9 ] && [ "$1" = asuser ] && [ "$2" = "$uid" ] &&
+        [ "$3" = /usr/bin/sudo ] && [ "$4" = -n ] && [ "$5" = -H ] && [ "$6" = -u ] &&
+        [ "$7" = "#$uid" ] && [ "$8" = /usr/bin/open ] && [ "$9" = /Applications/Hands.app ] || exit 2
+    exec "$APP/Contents/MacOS/Hands" --setup-status
+}
 """)
-    launcher.chmod(0o700)
     return subprocess.check_output(
-        [
-            "/bin/sh",
-            "-ec",
-            '. "$1"; open_setup "$2" "$3" "$4"',
-            "sh",
-            scripts / "policy.sh",
-            str(os.getuid()),
-            app,
-            launcher,
-        ],
+        [scripts / "postinstall", component, "/Applications", app.parent.parent],
         env={"PATH": "/usr/bin:/bin", "APP": str(app), "HOME": str(home), "HANDS_HOME": str(home / ".hands")},
         text=True,
         timeout=60,
@@ -92,15 +84,19 @@ def exercise(package: Path, temp: Path) -> None:
     _ = run("/usr/sbin/pkgutil", "--expand-full", package, expanded)
     component = expanded / "local.pkg"
     scripts = component / "Scripts"
-    policy = scripts / "policy.sh"
+    system = scripts / "system.sh"
     payload = component / "Payload/Hands.app"
     _ = run("/usr/bin/codesign", "--verify", "--strict", payload)
     target = temp / "startup"
     app = target / "Applications/Hands.app"
     app.parent.mkdir(parents=True)
     preflight = (scripts / "preinstall", package, "/Applications", target)
-    assert "Free at least" in refused("/bin/sh", "-ec", '. "$1"; check_destination "$2" 1 2048 none', "sh", policy, app)
-    assert "Sign in" in refused("/bin/sh", "-ec", '. "$1"; open_setup 0 "$2" /usr/bin/false', "sh", policy, app)
+    original = system.read_text()
+    _ = system.write_text("free_kb() { echo 0; }\nconsole_uid() { echo 0; }\njoin_session() { exit 2; }\n")
+    assert "Free at least" in refused(*preflight)
+    absent = subprocess.run([scripts / "postinstall", *preflight[1:]], capture_output=True, text=True, check=True)
+    assert "Sign in" in absent.stderr
+    _ = system.write_text(original)
     _ = app.write_text("someone else's app")
     assert "backup" in refused(*preflight)
     assert app.read_text() == "someone else's app"
@@ -115,11 +111,25 @@ def exercise(package: Path, temp: Path) -> None:
     _ = (dev / "voice").write_text("Original")
     _ = (dev / "history").write_text("Earlier project")
     with (dev / "hands.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _ = run(*preflight)
-        # Emulate Installer's payload placement in a private Applications directory.
+        # Exercise denied write authority on a disposable target before retrying. No system receipt is created.
+        app.parent.chmod(0o500)
+        try:
+            _ = refused("/bin/mv", payload, app)
+            assert not list(app.parent.iterdir())
+            assert (dev / "voice").read_text() == "Original"
+        finally:
+            app.parent.chmod(0o700)
         _ = run("/usr/bin/ditto", payload, app)
-        first = handoff(scripts, app, home)
+        first = handoff(component, app, home)
+        holder = run(
+            sys.executable,
+            "-c",
+            "import sys; from hands.daemon.cli import holder; lock = open(sys.argv[1], 'r+'); print(holder(lock.fileno()))",
+            dev / "hands.lock",
+        )
+        assert int(holder) == os.getpid()
         assert str(home / "Library/Application Support") in first
         _ = subprocess.run(
             [app / "Contents/Resources/runtime/bin/hands-attention", "finished", "full"],
@@ -131,7 +141,7 @@ def exercise(package: Path, temp: Path) -> None:
     _ = run(*preflight)
     backup = app.rename(temp / "first")
     _ = payload.rename(app)
-    again = handoff(scripts, app, home)
+    again = handoff(component, app, home)
     assert first.split("stay in ")[1] == again.split("stay in ")[1]
     settings = subprocess.check_output(
         [app / "Contents/Resources/runtime/bin/hands-attention"],

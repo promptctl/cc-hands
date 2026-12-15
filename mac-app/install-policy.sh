@@ -1,5 +1,5 @@
 # Shared by the signed package's preinstall and postinstall scripts.
-# The package supplies the destination, identity and handoff executable as literals.
+# The package supplies the destination and identity as literals.
 check_destination() {
     local app="$1" free="$2" required="$3" identity="$4"
     case "$free" in
@@ -16,10 +16,10 @@ check_destination() {
 }
 
 open_setup() {
-    local uid="$1" app="$2" launch="$3"
+    local uid="$1" app="$2"
     case "$uid" in
         ''|0|*[!0-9]*) echo 'Sign in and open Hands in Applications to continue setup.' >&2; return 1 ;;
     esac
     # [LAW:effects-at-boundaries] asuser selects the GUI session. sudo drops installer credentials.
-    "$launch" asuser "$uid" /usr/bin/sudo -n -H -u "#$uid" /usr/bin/open "$app"
+    join_session asuser "$uid" /usr/bin/sudo -n -H -u "#$uid" /usr/bin/open "$app"
 }

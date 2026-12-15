@@ -11,9 +11,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from macapp import binaries
+from macapp import APP_ID, binaries
 
-APP_ID = "com.promptctl.hands"
 PACKAGE_ID = APP_ID + ".installer"
 INSTALL = Path("/Applications/Hands.app")
 
@@ -93,15 +92,19 @@ def accepted(receipt: bytes) -> str:
 def installation_scripts(folder: Path, requirement: str, size_kb: int) -> None:
     folder.mkdir()
     _ = shutil.copyfile(Path(__file__).resolve().parents[1] / "mac-app/install-policy.sh", folder / "policy.sh")
+    _ = (folder / "system.sh").write_text("""console_uid() { /usr/bin/stat -f %u /dev/console; }
+join_session() { /bin/launchctl "$@"; }
+free_kb() { /bin/df -k "$1" | /usr/bin/awk 'END {print $4}'; }
+""")
     start = """#!/bin/sh
 set -eu
-. "$(/usr/bin/dirname "$0")/policy.sh"
+scripts=$(/usr/bin/dirname "$0")
+. "$scripts/system.sh"
+. "$scripts/policy.sh"
 """
-    before = f"""free=$(/bin/df -k "$3" | /usr/bin/awk 'END {{print $4}}')
-check_destination "${{3%/}}{INSTALL}" "$free" {size_kb} {shlex.quote(requirement)}
+    before = f"""check_destination "${{3%/}}{INSTALL}" "$(free_kb "$3")" {size_kb} {shlex.quote(requirement)}
 """
-    after = f"""uid=$(/usr/bin/stat -f %u /dev/console)
-if ! open_setup "$uid" "{INSTALL}" /bin/launchctl; then
+    after = f"""if ! open_setup "$(console_uid)" "{INSTALL}"; then
     echo 'Hands is installed. Open Hands in Applications to continue setup.' >&2
 fi
 """
@@ -134,7 +137,7 @@ Your settings and history stay in your home folder.</p>
   <title>Hands</title>
   <options customize="never" hostArchitectures="arm64" rootVolumeOnly="true" require-scripts="false"/>
   <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
-  <allowed-os-versions><os-version min="{minimum}"/></allowed-os-versions>
+  <volume-check script="true"><allowed-os-versions><os-version min="{minimum}"/></allowed-os-versions></volume-check>
   <welcome file="welcome.html" mime-type="text/html"/>
   <conclusion file="finish.html" mime-type="text/html"/>
   <choices-outline><line choice="local"/></choices-outline>
@@ -147,7 +150,6 @@ Your settings and history stay in your home folder.</p>
 
 def rehearsal_requirement(app: Path) -> str:
     """An ad hoc build can only replace its own exact build during a rehearsal."""
-    _ = run("/usr/bin/codesign", "--verify", "--strict", app)
     description = subprocess.run(["/usr/bin/codesign", "-dvvv", app], capture_output=True, check=True, text=True)
     match = re.search(r"^CDHash=([a-f0-9]{40})$", description.stderr, re.MULTILINE)
     if not match:
@@ -161,12 +163,14 @@ def build(source: Path, stage: Path, developer: Developer | None) -> Path:
     payload.mkdir()
     app = payload / "Hands.app"
     _ = run("/usr/bin/ditto", source, app)
+    # Never replace a damaged application’s signature with a distribution signature.
+    _ = run("/usr/bin/codesign", "--verify", "--strict", "--deep", app)
     match plistlib.loads((app / "Contents/Info.plist").read_bytes()):
         case {
-            "CFBundleIdentifier": "com.promptctl.hands",
+            "CFBundleIdentifier": bundle_id,
             "CFBundleVersion": str(version),
             "LSMinimumSystemVersion": str(minimum),
-        }:
+        } if bundle_id == APP_ID:
             pass
         case _:
             raise ValueError("Expected a versioned local Hands app.")
