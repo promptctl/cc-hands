@@ -1545,6 +1545,10 @@ def install_fritter(clock: Clock, home: Home, record: audit.Record) -> exits.Exi
     # beside it, and whether PATH finds that claude.
     with wide.unit("fritter.install", record, wide.begun(clock)):
         wide.annotate(packaged=wrapper.PACKAGED)
+        if home.application:
+            detail = "Open Hands in Applications and connect Terminal commands in setup."
+            wide.fail(detail)
+            return refused("hands install-fritter", wrapper.Installing.BROKEN, detail)
         try:
             installed = wrapper.install(home)
         except (wrapper.Uninstallable, wrapper.Unpackaged) as error:

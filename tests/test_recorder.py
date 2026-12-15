@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from hands.sessions.audit import Entry
+from hands.sessions.home import Home
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice import recorder as recorders
@@ -210,6 +211,20 @@ async def test_a_store_taken_over_its_cap_deletes_whole_runs_oldest_first_and_ne
     await kept(clock, recorder, Clip(1, "push-to-talk"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
     assert await asyncio.to_thread(_names, tmp_path) == ["2026-10-04T00-00-00Z"]
     assert (tmp_path / "2026-10-04T00-00-00Z" / "1.cancelled.wav").exists()
+
+
+async def test_development_pruning_keeps_an_app_recording_in_the_same_default_home(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    recorded: list[Entry] = []
+    app = Home(tmp_path, application=True)
+    old = Home(tmp_path)
+    older(app.clips, "app-run", 1000)
+    older(old.clips, "old-run", 1000)
+    recorder = Recorder(clock, old.clips, "new-run", recorded.append, cap=100)
+    await kept(clock, recorder, Clip(1, "push-to-talk"), Sound(tone(1), tone(1), ()), recorded)
+    [pruned] = events(recorded, "clips.pruned")
+    assert pruned.facts["runs"] == ("old-run",)
+    assert (app.clips / "app-run" / "1.cancelled.wav").read_bytes() == bytes(1000)
 
 
 async def test_a_store_under_its_cap_deletes_nothing(tmp_path: Path) -> None:

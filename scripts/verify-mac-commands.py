@@ -38,13 +38,17 @@ if not os.isatty(0) or not os.isatty(1):
     sys.exit(23)
 tty.setraw(0)
 name = Path.cwd().name.split()[0]
-def hook(kind):
-    payload = json.dumps(dict(hook_event_name=kind,session_id=name,cwd=os.getcwd()),separators=(",",":"))
+def hook(kind,prompt=""):
+    payload = json.dumps(dict(hook_event_name=kind,session_id=name,cwd=os.getcwd(),prompt=prompt),separators=(",",":"))
     subprocess.run(["/bin/sh",os.environ["TEST_HOOK"]],input=payload,text=True,capture_output=True,check=True)
 
 def draw(value=""):
     print("\x1b[2J\x1b[H\x1b[?2004h──────\r\n❯\u00a0"+value+"\r\n──────\r\nREADY",end="",flush=True)
 
+if name=="Shop":
+    for expected in [b"login\r",b"\x1b[A\r"]:
+        print("CHOOSE",end="",flush=True)
+        assert b"".join(os.read(0,1) for byte in expected)==expected
 hook("SessionStart")
 draw("\x1b[2mTry asking\x1b[0m")
 if name=="Pane":
@@ -58,7 +62,8 @@ while True:
     if record==b"pa": draw("pa")
     if key==b"\r":
         Path("received").write_bytes(record)
-        hook("UserPromptSubmit")
+        prompt=record[:-1].removeprefix(b"\x1b[200~").removesuffix(b"\x1b[201~")
+        hook("UserPromptSubmit",prompt.decode())
         if name=="Pane":
             subprocess.run([os.environ["TEST_TMUX"],"wait-for","-S","received"],check=True)
         print("RECEIVED",end="",flush=True)
@@ -98,13 +103,13 @@ def receiver(home: Home, name: str) -> Fritter:
     return Fritter(event.fritter, event.pid)
 
 
-def send(target: Fritter, message: str, *, refuse: str = "") -> None:
+def send(target: Fritter, session: str, message: str, *, refuse: str = "") -> None:
     try:
         terminals = found_in(SpawnedChildren(SYSTEM, lambda _: None), {})
         task: Coroutine[object, object, None] = type_into(
             terminals,
             FritterSockets(guard=SYSTEM),
-            Type(SessionId("controlled"), target, Text(PromptText(message))),
+            Type(SessionId(session), target, Text(PromptText(message))),
             require_wrapper=True,
         )
         asyncio.run(task)
@@ -130,7 +135,12 @@ def window(login: terminal.Login, project: Path, separate: Path | None) -> Gener
         try:
             if separate:
                 _ = os.write(controller, start.encode() + b"\n")
-            greeting = until(controller, b"READY")
+            greeting = b""
+            if project.name == "Shop Project":
+                for answer in (b"login\r", b"\x1b[A\r"):
+                    greeting += until(controller, b"CHOOSE")
+                    _ = os.write(controller, answer)
+            greeting += until(controller, b"READY")
             assert str(login.home.commands / "claude").encode() in greeting, greeting
             assert b"app recording" in greeting, greeting
             assert b"development recording" not in greeting, greeting
@@ -156,7 +166,7 @@ def existing_pane(login: terminal.Login, program: Path) -> None:
     try:
         tmux("send-keys", "exec claude", "Enter")
         tmux("wait-for", "prompt")
-        send(receiver(login.home, "Pane"), "pane only")
+        send(receiver(login.home, "Pane"), "Pane", "pane only")
         tmux("wait-for", "received")
         assert (project / "received").read_bytes() == b"\x1b[200~ pane only\x1b[201~\r"
         print("The existing pane received one guarded paste through its own wrapper.", flush=True)
@@ -195,6 +205,15 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
     assert found.separate(home) == developer
     assert found.real == login.command
     pair = Pair(catalog)
+    bypass = subprocess.run(
+        [catalog.app, "hands", "install-fritter"],
+        cwd=root,
+        env={**login.environment, "CFFIXED_USER_HOME": str(root)},
+        capture_output=True,
+        timeout=20,
+    )
+    assert bypass.returncode == 1
+    assert b"setup" in bypass.stderr
     if developer:
         separate = discovery.terminal_window(catalog, login, root)
     else:
@@ -207,25 +226,26 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
     billing = root / "Billing"
     with window(login, shop, separate) as (first, selected), window(login, billing, separate) as (second, other):
         assert selected.socket != other.socket
-        send(Fritter(selected.socket, other.pid), "wrong", refuse="request is for")
+        send(Fritter(selected.socket, other.pid), "Shop", "wrong", refuse="request is for")
         os.mkfifo(shop / "release")
-        send(selected, "shop only")
+        send(selected, "Billing", "wrong session", refuse="conversation")
+        send(selected, "Shop", "shop only")
         _ = until(first, b"READY")
         assert (shop / "received").read_bytes() == b"\x1b[200~ shop only\x1b[201~\r"
-        send(selected, "wrong foreground", refuse="keyboard")
+        send(selected, "Shop", "wrong foreground", refuse="keyboard")
         _ = (shop / "release").write_bytes(b"go")
         _ = until(first, b"RETURNED")
-        _ = Typist(selected.socket, selected.pid).screen()
+        _ = Typist(selected.socket, selected.pid, session="Shop").screen()
         _ = os.write(second, b"p")
         _ = until(second, b"HELD")
-        send(other, "stale", refuse="Finish")
+        send(other, "Billing", "stale", refuse="Finish")
         _ = os.write(second, b"a")
         _ = until(second, b"READY")
-        send(other, "occupied", refuse="Finish")
+        send(other, "Billing", "occupied", refuse="Finish")
         _ = os.write(second, b"rent\r")
         _ = until(second, b"READY")
         assert (billing / "received").read_bytes() == b"parent\r"
-        send(other, "billing only")
+        send(other, "Billing", "billing only")
         _ = until(second, b"READY")
         assert (billing / "received").read_bytes() == b"\x1b[200~ billing only\x1b[201~\r"
     if developer:

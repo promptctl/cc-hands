@@ -19,6 +19,8 @@ import (
 // kind, and the kind says which, so there is no request that names both and no reader
 // that has to guess.
 type request struct {
+	Session string `json:"session,omitempty"`
+	Digest  string `json:"digest,omitempty"`
 	Token   string `json:"token,omitempty"`
 	Pid     int    `json:"pid"`     // the process the caller means to type into; see inject
 	Kind    string `json:"kind"`    // "text", "command", "key", or "pasting", which types nothing
@@ -29,10 +31,11 @@ type request struct {
 }
 
 type response struct {
-	Screen string `json:"screen,omitempty"`
-	Token  string `json:"token,omitempty"`
-	OK     bool   `json:"ok"`
-	Reason string `json:"reason,omitempty"`
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+	Screen      string `json:"screen,omitempty"`
+	Token       string `json:"token,omitempty"`
+	OK          bool   `json:"ok"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // The named chords hands can ask for, and the bytes a terminal sends for each.
@@ -152,10 +155,7 @@ func (w *Wrapped) send(asked request) response {
 	if err != nil {
 		return refuse(err.Error())
 	}
-	if err := w.typeIn(keys); err != nil {
-		return refuse(fmt.Sprintf("cannot write to the session: %v", err))
-	}
-	return response{OK: true}
+	return w.typeIn(keys)
 }
 
 // How long keys that end in ESC keep the child's input to themselves. Claude Code
@@ -170,14 +170,17 @@ const loneEscape = 100 * time.Millisecond
 // and the Escape that was to stop a turn stops nothing. fritter is the one writer into the
 // child's input, so it owns that silence: whatever comes next, a request or the user's own
 // keys, waits behind the ESC until it has been read alone.
-func (w *Wrapped) typeIn(keys []byte) error {
-	if _, err := w.master.Write(keys); err != nil {
-		return err
+func (w *Wrapped) typeIn(keys []byte) response {
+	if n, err := w.master.Write(keys); err != nil {
+		if n > 0 {
+			return response{Unconfirmed: true, Reason: "Some input reached the terminal. Check the session before trying again."}
+		}
+		return refuse(fmt.Sprintf("cannot write to the session: %v", err))
 	}
 	if keys[len(keys)-1] == esc {
 		time.Sleep(loneEscape)
 	}
-	return nil
+	return response{OK: true}
 }
 
 // keys is a request as the bytes a terminal sends for it.

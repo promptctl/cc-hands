@@ -169,7 +169,7 @@ type TerminalsOn = Callable[[Children, Mapping[str, str]], Terminals]
 class Fritters(Protocol):
     """The fritters that wrapped sessions, each at its control socket."""
 
-    async def type(self, fritter: Fritter, input: Input) -> None:
+    async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:
         """Type `input` into the session `fritter` wrapped, as someone at its keyboard would. Raises Untyped saying why
         nothing was typed, or Unconfirmed where fritter was asked and gave no answer, so it may have been."""
         ...
@@ -181,7 +181,7 @@ async def type_into(
     """Type `typed`'s input into its session by its writer: the fritter that wrapped it, or the tmux pane it runs in."""
     match typed.writer:
         case Fritter() as fritter:
-            await fritters.type(fritter, typed.input)
+            await fritters.type(fritter, typed.input, session=typed.session)
         case Pane() as pane:
             if require_wrapper:
                 raise Untyped("Open a new terminal connected by Hands setup and run claude in the project.")

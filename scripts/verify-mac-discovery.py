@@ -101,7 +101,7 @@ def interactive(home: Home, env: dict[str, str], separate: Path | None) -> None:
                         if sent or event.hook.text("hook_event_name") != "SessionStart":
                             continue
                         try:
-                            _ = Typist(event.fritter, event.pid).screen()
+                            _ = Typist(event.fritter, event.pid, session=event.hook.session_id()).screen()
                         except Untyped as error:
                             reason = str(error)
                             continue
@@ -214,14 +214,14 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         print("A test terminal reached the app alone. The next ordinary login reached development alone.")
     else:
         interactive(home, env, None)
-        connected = guide.page()
-        assert connected.alternative
-        removed = connected.alternative[1]()
-        assert removed.title == "Terminal commands removed", (removed.title, removed.detail)
-        assert profile.read_text() == original
         assert shell("claude plugin disable hands@cc-hands --scope user") == 0
         disabled = settings.read_bytes()
-        assert "disabled" in guide.page().detail
+        recovery = guide.page()
+        assert "disabled" in recovery.detail
+        assert recovery.alternative
+        removed = recovery.alternative[1]()
+        assert removed.title == "Terminal commands removed", (removed.title, removed.detail)
+        assert profile.read_text() == original
         assert settings.read_bytes() == disabled
         print("New and repeated setup delivered each hook once to the stopped app and respected Disable.", flush=True)
     assert disabled_choice.read_bytes() == preserved

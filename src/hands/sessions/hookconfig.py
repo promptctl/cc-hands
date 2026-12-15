@@ -128,16 +128,23 @@ fi
 {body}"""
 
 
-# Only the directly wrapped child can release a pending keyboard submission.
-# The acknowledgment carries neither the prompt nor the session's identity.
+# Bind the guard to the current conversation, even across /clear in the same process.
+# A submission can come from Claude itself. Send only a digest of its prompt to the
+# local keyboard owner. The shell and the helper both discard it after use.
 _ACCEPTANCE = r"""
 case $event in
     SessionStart) accepted=started ;;
+    SessionEnd) accepted=ended ;;
     UserPromptSubmit) accepted=submitted ;;
     *) accepted= ;;
 esac
 if [ -n "$accepted" ] && [ -S "${FRITTER_SOCKET-}" ]; then
-    printf '{"pid":%s,"kind":"%s"}\n' "$PPID" "$accepted" | /usr/bin/nc -w 1 -U "$FRITTER_SOCKET" >/dev/null
+    digest=
+    if [ "$accepted" = submitted ]; then
+        digest=$(printf '%s' "$payload" | /usr/bin/plutil -extract prompt raw -n -o - - | /usr/bin/shasum -a 256)
+    fi
+    printf '{"pid":%s,"kind":"%s","session":"%s","digest":"%s"}\n' "$PPID" "$accepted" "$session" "${digest%% *}" |
+        /usr/bin/nc -w 1 -U "$FRITTER_SOCKET" >/dev/null
 fi
 """
 

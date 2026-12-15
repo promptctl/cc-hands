@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"hash"
 	"io"
 	"regexp"
 	"sync"
@@ -20,12 +21,14 @@ type guard struct {
 	sized    bool
 
 	// Held under Wrapped.writing. A screen repaint cannot acknowledge a key.
-	generation      uint64
-	pending         bool
-	returns         int
-	endedWithReturn bool
-	started         bool
-	initialReturn   bool
+	generation  uint64
+	pending     bool
+	session     string
+	started     bool
+	choice      bool
+	startupText bool
+	line        hash.Hash
+	expected    string
 }
 
 func observe() *guard {
@@ -34,7 +37,7 @@ func observe() *guard {
 	// Only the real terminal answers requests. A virtual answer reaching
 	// the child would be indistinguishable from someone typing.
 	go func() { _, _ = io.Copy(io.Discard, terminal) }()
-	return &guard{emulator: terminal}
+	return &guard{emulator: terminal, line: sha256.New()}
 }
 
 func (g *guard) close() {
@@ -71,50 +74,87 @@ func (d display) Write(output []byte) (int, error) {
 // not a draft. Treat an ambiguous or incomplete sequence as keyboard input.
 var reports = regexp.MustCompile("^(?:\\x1b(?:\\[(?:[IO]|[0-9]+;[0-9]+R|[?>][0-9;]*c|\\?[0-9]+;[0-9]+\\$y)|\\](?:10|11);rgb:[0-9a-fA-F/]+(?:\\x07|\\x1b\\\\)))+$")
 
+var arrows = regexp.MustCompile("^(?:\\x1b\\[[ABCD])*$")
+
 func (g *guard) keyboard(input []byte) {
 	if len(input) == 0 || reports.Match(input) {
 		return
 	}
-	g.initialReturn = g.generation == 0 && bytes.Equal(input, []byte{'\r'})
 	g.generation++
 	g.pending = true
-	g.returns += bytes.Count(input, []byte{'\r'})
-	g.endedWithReturn = input[len(input)-1] == '\r'
-}
-
-// The first SessionStart can follow a trust decision. It cannot acknowledge
-// later drafts or a queued prompt. A delayed submit pays off only one Return,
-// never input that arrived after it. Ambiguous edits stay with the keyboard.
-func (g *guard) acknowledge(kind string) {
-	if kind == "started" {
-		if g.started {
-			return
+	g.expected = ""
+	if !g.started {
+		// Sign-in and the trust menu precede the first session. Never hash a
+		// login response. A final menu selection can include navigation.
+		for len(input) > 0 {
+			part, rest, enter := bytes.Cut(input, []byte{'\r'})
+			g.startupText = g.startupText || !arrows.Match(part)
+			g.choice = enter && !g.startupText
+			if enter {
+				g.startupText = false
+			}
+			input = rest
 		}
-		g.started = true
-		if !g.initialReturn || g.generation != 1 {
-			return
-		}
-	}
-	if g.returns == 0 {
 		return
 	}
-	g.returns--
-	if g.returns == 0 && g.endedWithReturn {
-		g.pending = false
+	// [LAW:parse-dont-validate] Only an accepted prompt with the actual
+	// submitted words can release the keyboard. Repaints and background
+	// prompts say nothing about edits still in the terminal. Discard the
+	// digest on every subsequent key, even if the display has yet to move.
+	for len(input) > 0 {
+		part, rest, enter := bytes.Cut(input, []byte{'\r'})
+		_, _ = g.line.Write(part)
+		if enter {
+			if len(rest) == 0 {
+				g.expected = fmt.Sprintf("%x", g.line.Sum(nil))
+			}
+			g.line.Reset()
+		}
+		input = rest
+	}
+}
+
+func (g *guard) acknowledge(asked request) {
+	switch asked.Kind {
+	case "started":
+		if !g.started && g.choice {
+			g.pending = false
+		}
+		g.started = true
+		g.session = asked.Session
+		g.generation++
+	case "ended":
+		if asked.Session == g.session {
+			g.session = ""
+			g.generation++
+		}
+	case "submitted":
+		if g.session == asked.Session && g.expected != "" && asked.Digest == g.expected {
+			g.pending = false
+			g.expected = ""
+		}
 	}
 }
 
 func (w *Wrapped) guarded(asked request) response {
 	g := w.guard
+	if asked.Session == "" {
+		return refuse("Start a new connected session from Hands setup.")
+	}
 	switch asked.Kind {
-	case "started", "submitted":
-		g.acknowledge(asked.Kind)
+	case "started", "submitted", "ended":
+		g.acknowledge(asked)
 		return response{OK: true}
+	}
+	if g.session != asked.Session {
+		return refuse("The session in this terminal changed. Check the intended conversation.")
+	}
+	switch asked.Kind {
 	case "guarded_key":
 		asked.Kind = "key"
 	case "screen", "guarded_text", "guarded_command":
 		if g.pending {
-			return refuse("Finish the current input in Terminal before asking Hands to type. If it was cancelled, start a fresh session.")
+			return refuse("Finish the current input in Terminal. If the prompt is already empty, start a fresh session.")
 		}
 	default:
 		return refuse("This session requires the Terminal connection in Hands.app.")
@@ -154,12 +194,8 @@ func (w *Wrapped) guarded(asked request) response {
 	}
 	g.generation++
 	if asked.Kind == "text" {
-		g.returns++
 		g.pending = true
-		g.endedWithReturn = true
+		g.expected = fmt.Sprintf("%x", sha256.Sum256([]byte(asked.Text)))
 	}
-	if err := w.typeIn(keys); err != nil {
-		return refuse(fmt.Sprintf("cannot write to the session: %v", err))
-	}
-	return response{OK: true}
+	return w.typeIn(keys)
 }

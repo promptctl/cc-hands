@@ -137,6 +137,7 @@ def test_a_no_is_raised_as_untyped_with_what_fritter_said(short_dir: Path) -> No
 @pytest.mark.parametrize(
     ("answer", "says"),
     [
+        (b'{"ok":false,"unconfirmed":true,"reason":"partial write"}\n', "partial write"),
         (b'{"ok":"sure"}\n', "answered {'ok': 'sure'}, which says neither"),
         (b"not json\n", "answered b'not json\\n', which says neither"),
         (b"", "hung up without saying whether it did"),
@@ -194,6 +195,14 @@ def test_a_fritter_that_never_answers_does_not_hold_the_daemon(short_dir: Path) 
         fritter.close()
 
 
+async def test_the_writer_receives_the_intended_conversation_as_well_as_the_process() -> None:
+    recipient = Fritter(Path("/live"), 4242)
+    fritters = FakeFritters({recipient.socket: recipient.pid})
+    typed = Type(SID, recipient, Text(PromptText("hello")))
+    await type_into(FakeTerminals(), fritters, typed, require_wrapper=True)
+    assert fritters.recipients == [SID]
+
+
 def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
     typed = Type(SID, Pane(Path("/tmux"), "%2", "shop", 1), Text(PromptText("keep this draft")))
     with pytest.raises(Untyped, match="new terminal"):
@@ -205,7 +214,7 @@ def test_no_typing_into_a_draft_shell_or_dialog_and_no_screen_in_the_refusal(
     screen: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def reply(self: Typist, request: dict[str, object]) -> object:
-        assert request == {"pid": 4242, "kind": "screen"}
+        assert request == {"pid": 4242, "kind": "screen", "session": ""}
         return {"ok": True, "screen": screen, "token": "seen"}
 
     monkeypatch.setattr(Typist, "_exchange", reply)

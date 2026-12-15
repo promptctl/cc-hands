@@ -89,24 +89,28 @@ class Setup:
     machine: configdir.Machine
     proceed: Callable[[], Page] | None = None
 
-    def page(self, consent: Offer | None = None, *, disconnect: bool = False) -> Page:
+    def page(self, consent: Offer | None = None, *, disconnect: Path | None = None) -> Page:
         home = self.catalog.home
         clock = self.children.clock
+        profile: Path | None = None
         with wide.unit("setup.discovery", self.record, wide.begun(clock)):
             try:
                 with cli.during_setup(clock, home, self.record) as owner:
                     if owner:
                         return self.retry("Hands is busy", "Wait for voice or the other setup window to finish.")
+                    if disconnect:
+                        return self.disconnect(disconnect)
                     with terminal.commands(self.login, self.children) as client:
+                        profile = client.found.profile
                         config = client.found.config
                         listing = Listing.read(client, config, self.machine)
                         action = listing.select(self.catalog, client.found)
                         offer = Offer(client.found, client.original, listing, action)
                         wide.annotate(connection=action.name, consent=offer == consent)
                         if action == Action.CONNECTED:
-                            return self.commands(offer, consent, disconnect)
-                        if consent != offer or disconnect:
-                            return self.ask(offer)
+                            return self.commands(offer, consent)
+                        if consent != offer:
+                            return self.with_removal(self.ask(offer), profile)
                         if action == Action.SEPARATE:
                             release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
                             if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (
@@ -120,14 +124,16 @@ class Setup:
                             return self.separate(offer)
                         connected = connect(client, self.catalog, offer, self.machine)
                         updated = replace(offer, listing=connected, action=Action.CONNECTED)
-                        return self.commands(updated, None, False)
+                        return self.commands(updated, None)
             except (wrapper.Unpackaged, wrapper.Uninstallable):
                 return self.retry("Can’t prepare Terminal", "Check the app installation and available space.")
             except Restricted as error:
-                return self.retry("Check plugin access", f"{error} Hands left that choice in place.")
+                return self.with_removal(
+                    self.retry("Check plugin access", f"{error} Hands left that choice in place."), profile
+                )
             except terminal.PluginFailure as error:
                 wide.annotate(operation=error.operation, exit_code=error.code, reason=error.reason)
-                return self.retry("Check the session connection", str(error))
+                return self.with_removal(self.retry("Check the session connection", str(error)), profile)
             except terminal.Conflict as error:
                 return self.retry("Check Claude Code in Terminal", str(error))
             except (OSError, Rejected, UnicodeError) as error:
@@ -157,38 +163,52 @@ class Setup:
             lambda: self.page(offer),
         )
 
-    def commands(self, offer: Offer, consent: Offer | None, disconnect: bool) -> Page:
+    def with_removal(self, page: Page, profile: Path | None) -> Page:
+        if profile and profile.is_file() and not profile.is_symlink():
+            try:
+                if Pair(self.catalog).entry in profile.read_bytes():
+                    return replace(page, alternative=("Remove commands", lambda: self.page(disconnect=profile)))
+            except (OSError, terminal.Conflict):
+                wide.annotate(profile_unreadable=True)
+        return page
+
+    def disconnect(self, profile: Path) -> Page:
+        # Removal revokes an earlier choice. It needs no plugin permissions or registration.
+        home = self.catalog.home
+        found = terminal.resolve(self.login, self.children)
+        if found.profile != profile:
+            raise terminal.Conflict("The login file changed. Check Terminal again.")
+        Pair(self.catalog).remove(self.login, profile)
+        observed = terminal.resolve(self.login, self.children)
+        if observed.real != found.real or observed.config != found.config:
+            raise terminal.Conflict("The underlying Claude Code command or account changed. Check Terminal again.")
+        if observed.fritter == home.fritter or observed.hands_path == str(home.commands / "hands"):
+            raise terminal.Conflict("Terminal still selects these commands. Check your login settings.")
+        wide.annotate(commands_removed=True)
+        return Page(
+            "Terminal commands removed",
+            "New windows use your original commands. Your plugin settings haven’t changed.",
+            "Set up again",
+            self.page,
+        )
+
+    def commands(self, offer: Offer, consent: Offer | None) -> Page:
         pair = Pair(self.catalog)
         found = offer.found
         profile = found.profile
         active = pair.selected(found)
-        wide.annotate(connected=True, commands_active=active, disconnect=disconnect)
+        wide.annotate(connected=True, commands_active=active)
         if consent == offer:
-            if disconnect:
-                pair.remove(self.login, profile)
-            elif not active:
+            if not active:
                 pair.connect(self.login, profile)
             observed = terminal.resolve(self.login, self.children)
             if observed.real != found.real or observed.config != found.config:
                 raise terminal.Conflict("The underlying Claude Code command or account changed. Check Terminal again.")
             active = pair.selected(observed)
-            if disconnect:
-                if observed.fritter == self.catalog.home.fritter or observed.hands_path == str(
-                    self.catalog.home.commands / "hands"
-                ):
-                    raise terminal.Conflict("Terminal still selects these commands. Check your login settings.")
-                wide.annotate(commands_removed=True)
-                return Page(
-                    "Terminal commands removed",
-                    "New windows use your original commands. The plugin can still report session activity.",
-                    "Set up again",
-                    self.page,
-                )
             if not active:
                 raise terminal.Conflict(
                     f"Your login shell didn’t load the Hands commands from {profile}. Check its startup settings."
                 )
-            offer = replace(offer, found=observed)
             wide.annotate(commands_verified=True)
         if active:
             return Page(
@@ -197,7 +217,7 @@ class Setup:
                 "Run hands recall for this app’s history. Older sessions can be visible but need a fresh start for typing.",
                 "Continue" if self.proceed else "Check again",
                 self.proceed or self.page,
-                ("Remove commands", lambda: self.page(offer, disconnect=True)),
+                ("Remove commands", lambda: self.page(disconnect=profile)),
             )
         return Page(
             "Session discovery is set up",

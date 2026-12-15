@@ -40,6 +40,7 @@ class Typist:
     pid: int
     # How long fritter has to answer each ask.
     answer: float = ANSWER_TIMEOUT
+    session: str = ""
 
     def type(self, text: PromptText, submit: Submit) -> None:
         """Type text into the session's input and press `submit`, the chord that sends it: Return at Claude Code's
@@ -88,7 +89,9 @@ class Typist:
     def screen(self) -> tuple[Box, str]:
         # A lost response to a read is a definite refusal. No typing request has been made.
         try:
-            reply = Payload.of(self._exchange({"pid": self.pid, "kind": "screen"}), "Terminal response")
+            reply = Payload.of(
+                self._exchange({"pid": self.pid, "kind": "screen", "session": self.session}), "Terminal response"
+            )
             if not reply.flag("ok"):
                 reason = reply.text("reason")
                 if "no request kind" in reason:
@@ -108,16 +111,24 @@ class Typist:
         # Old helpers ignore unknown fields, so a guarded write has its own request kind.
         match input:
             case Key(key=key):
-                self._ask({"pid": self.pid, "kind": "guarded_key", "key": key})
+                self._ask({"pid": self.pid, "kind": "guarded_key", "session": self.session, "key": key})
             case Text() as text:
                 self._ask(
-                    {"pid": self.pid, "kind": "guarded_text", "text": text.typed, "submit": "enter", "token": token}
+                    {
+                        "pid": self.pid,
+                        "kind": "guarded_text",
+                        "session": self.session,
+                        "text": text.typed,
+                        "submit": "enter",
+                        "token": token,
+                    }
                 )
             case Command() as command:
                 self._ask(
                     {
                         "pid": self.pid,
                         "kind": "guarded_command",
+                        "session": self.session,
                         "command": command.word,
                         "text": command.args or "",
                         "token": token,
@@ -128,6 +139,8 @@ class Typist:
         match self._exchange(request):
             case {"ok": True}:
                 return
+            case {"unconfirmed": True}:
+                raise Unconfirmed("A partial write reached Terminal. Check the session before trying again.")
             case {"ok": False, "reason": str() as reason}:
                 raise Untyped(f"the fritter wrapping {self.pid} did not type: {reason}")
             case b"":
@@ -155,8 +168,8 @@ class FritterSockets:
         self._answer = answer
         self._guard = guard
 
-    async def type(self, fritter: Fritter, input: Input) -> None:
-        typist = Typist(fritter.socket, fritter.pid, self._answer)
+    async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:
+        typist = Typist(fritter.socket, fritter.pid, self._answer, session)
         if self._guard is None:
             await to_thread(_by_fritter, typist, input)
             return

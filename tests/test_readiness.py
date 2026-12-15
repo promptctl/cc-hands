@@ -38,6 +38,7 @@ from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.daemon import readiness
 from hands.daemon.cli import VERBOSE_HINT
 from hands.daemon.readiness import Missing, Ready, Unknown
+from hands.daemon.terminal import Login, resolution
 from hands.sessions import audit, child, heartbeat, liveness, wrapper
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.delivery import Reached
@@ -505,6 +506,23 @@ def test_a_session_that_never_ran_a_hook_is_named_by_cwd_and_pid_with_the_fix(ro
     found = readiness.sessions(processes(at_a_terminal(pid, root / "install" / "9.9.9", project)), home, path, untmuxed)
     assert isinstance(found, Missing)
     assert f"{project} (pid {pid}) is a session hands has no record of" in found.said
+
+
+def test_packaged_check_searches_the_ordinary_login_and_explains_an_old_pane(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = Home(root / "app", application=True)
+    login = Login.of({"HOME": str(root)}, home)
+    path = installed(root)
+    fields = ("command", str(root / "bin/claude"), path, CLAUDE_CONFIG, str(root), "none", "", "")
+    search = resolution(login, "\0".join(fields).encode())
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home.brain))
+    table = processes(at_a_terminal(4001, root / "install/9.9.9", root))
+    found = readiness.sessions(table, home, search, lambda _: [PANE])
+    assert isinstance(found, Missing)
+    assert "4001" in found.detail
+    assert "new window" in found.fix
 
 
 def test_a_claude_printing_or_piped_into_at_a_terminal_is_no_session(root: Path) -> None:
