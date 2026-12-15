@@ -571,6 +571,7 @@ async def run(
                 environment,
                 record,
                 directed,
+                local_host=this_host,
                 local_sessions=hearing is not None,
             )
             # The page's own reads and choices, each the one its tool makes: the same chooser, listening mode, key, model, and speaker.

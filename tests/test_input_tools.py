@@ -26,15 +26,17 @@ from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.core.turn import AgentId
 from hands.sessions.audit import AuditLog, Entry, Record, Typing, TypingFailed, TypingUnconfirmed, tail
 from hands.sessions.home import Home
+from hands.sessions.hostreport import HostName
 from hands.sessions.registry import Sessions
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.wide import begun, unit
 from hands.voice.braindoor import BrainDoor
 from hands.voice.conversation import record_turns, turns
+from hands.voice.drafts import draft_tools
 from hands.voice.modelswitch import Switches
 from hands.voice.player import Player
 from hands.voice.tool import Result, Tool, audited, tool
-from hands.voice.tools import draft_tools, keyboard_tools
+from hands.voice.tools import keyboard_tools
 
 
 def unrecorded(_: object) -> None:
@@ -88,7 +90,7 @@ def kind(line: dict[str, Any]) -> str:
 
 async def test_a_draft_staged_amended_and_discarded_is_read_back_at_each_step(tmp_path: Path) -> None:
     sessions, id = await joined(tmp_path)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     resolved = [{"heard": "auth middleware", "meant": "authMiddleware.ts"}]
 
     staged = await call(
@@ -101,7 +103,7 @@ async def test_a_draft_staged_amended_and_discarded_is_read_back_at_each_step(tm
     amended = await call(
         tools,
         "amend_draft",
-        session=id,
+        draft=id,
         text="refactor authMiddleware.ts to use the new token helper",
         resolutions=resolved,
     )
@@ -109,22 +111,28 @@ async def test_a_draft_staged_amended_and_discarded_is_read_back_at_each_step(tm
         "says": "New draft for cc-hands: refactor auth Middleware dot ts to use the new token helper",
         "as": "the amended draft for cc-hands read back",
     }
-    assert await call(tools, "discard_draft", session=id) == {"readback": "Discarded the draft for cc-hands."}
-    assert await call(tools, "discard_draft", session=id) == {"readback": "There is no draft for cc-hands."}
+    assert await call(tools, "discard_draft", draft=id) == {
+        "says": "Discarded the draft for cc-hands.",
+        "as": "discarded the draft for cc-hands",
+    }
+    assert await call(tools, "discard_draft", draft=id) == {"error": "There is no draft for cc-hands."}
 
 
 async def test_an_ended_session_is_told_its_draft_cannot_change_and_the_draft_can_still_be_discarded(
     tmp_path: Path,
 ) -> None:
     sessions, id = await joined(tmp_path)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
     await sessions.apply(Ended(id, "other"))
     # Nothing changed, so it is the model's to answer.
-    assert await call(tools, "amend_draft", session=id, text="run the linter", resolutions=[]) == {
+    assert await call(tools, "amend_draft", draft=id, text="run the linter", resolutions=[]) == {
         "error": "cc-hands has ended, so its draft cannot be staged, changed, or sent."
     }
-    assert await call(tools, "discard_draft", session=id) == {"readback": "Discarded the draft for cc-hands."}
+    assert await call(tools, "discard_draft", draft=id) == {
+        "says": "Discarded the draft for cc-hands.",
+        "as": "discarded the draft for cc-hands",
+    }
 
 
 @pytest.mark.parametrize(
@@ -142,7 +150,9 @@ async def test_arguments_that_do_not_parse_are_refused_to_the_model(
     text: str, resolutions: object, error: str, tmp_path: Path
 ) -> None:
     sessions, id = await joined(tmp_path)
-    result = await call(draft_tools(sessions), "stage_draft", session=id, text=text, resolutions=resolutions)
+    result = await call(
+        draft_tools(sessions, HostName("desk")), "stage_draft", session=id, text=text, resolutions=resolutions
+    )
     assert error in str(result["error"])
 
 
@@ -150,19 +160,19 @@ async def test_a_draft_for_no_session_or_with_none_staged_is_refused_to_the_mode
     tmp_path: Path,
 ) -> None:
     sessions, id = await joined(tmp_path)
-    [stage, amend, *_] = draft_tools(sessions)
+    [stage, amend, *_] = draft_tools(sessions, HostName("desk"))
     assert await call([stage], "stage_draft", session="cc-hands", text="run the tests", resolutions=[]) == {
         "error": "There is no session cc-hands."
     }
-    assert await call([amend], "amend_draft", session=id, text="run the tests", resolutions=[]) == {
+    assert await call([amend], "amend_draft", draft=id, text="run the tests", resolutions=[]) == {
         "error": "There is no draft for cc-hands."
     }
 
 
 async def test_the_draft_tools_say_their_arguments_and_complete_through_a_barge_in(tmp_path: Path) -> None:
     sessions, _ = await joined(tmp_path)
-    tools = draft_tools(sessions)
-    assert [tool.name for tool in tools] == ["stage_draft", "amend_draft", "discard_draft", "send_draft"]
+    tools = draft_tools(sessions, HostName("desk"))
+    assert [tool.name for tool in tools] == ["stage_draft", "amend_draft", "read_draft", "discard_draft", "send_draft"]
     assert tools[0].required == ("session", "text", "resolutions")
     assert tools[0].properties["resolutions"]["items"] == {
         "type": "object",
@@ -185,7 +195,7 @@ async def test_a_dictation_is_traced_in_the_audit_log_from_what_the_user_said_to
     path = tmp_path / "audit"
     record = AuditLog(path, clock=lambda: datetime.now(UTC)).record
     sessions, id = await joined(tmp_path, record)
-    tools = [audited(SYSTEM, tool, record) for tool in draft_tools(sessions)]
+    tools = [audited(SYSTEM, tool, record) for tool in draft_tools(sessions, HostName("desk"))]
     user, assistant = turns(LLMUserAggregatorParams())
     record_turns(user, assistant, record)
 
@@ -264,10 +274,10 @@ async def wrapped(
 async def test_a_sent_draft_is_typed_into_its_session_once_and_is_gone(tmp_path: Path) -> None:
     typed: list[Type[Input]] = []
     sessions, id = await wrapped(tmp_path, typed.append)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="/compact the tests", resolutions=[])
-    assert await call(tools, "send_draft", session=id) == {"readback": "Sent the draft to cc-hands."}
-    assert await call(tools, "send_draft", session=id) == {"readback": "There is no draft for cc-hands."}
+    assert await call(tools, "send_draft", draft=id) == {"readback": "Sent the draft to cc-hands."}
+    assert await call(tools, "send_draft", draft=id) == {"error": "There is no draft for cc-hands."}
     [effect] = typed
     assert (effect.writer, effect.input) == (Fritter(tmp_path / "f.sock", 4242), Text(PromptText("/compact the tests")))
 
@@ -278,9 +288,9 @@ async def test_a_send_fritter_could_not_type_is_said_with_the_draft_it_was(tmp_p
 
     recorded: list[Entry] = []
     sessions, id = await wrapped(tmp_path, refused, recorded.append)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(tools, "send_draft", session=id) == {
+    assert await call(tools, "send_draft", draft=id) == {
         "readback": "The draft for cc-hands was not sent, and is no longer staged: "
         "fritter did not type into session s1: cannot write to the session. It said: run the tests"
     }
@@ -299,9 +309,9 @@ async def test_a_send_fritter_never_answered_for_is_said_to_have_maybe_been_sent
 
     recorded: list[Entry] = []
     sessions, id = await wrapped(tmp_path, unanswered, recorded.append)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(tools, "send_draft", session=id) == {
+    assert await call(tools, "send_draft", draft=id) == {
         "readback": "The draft for cc-hands may have been sent, and is no longer staged: the fritter wrapping 4242 was asked to type and "
         "never said whether it did: timed out. Read cc-hands before sending it again, which may send it twice. It said: run the tests"
     }
@@ -320,10 +330,10 @@ async def test_a_send_cancelled_while_it_is_typed_is_logged_as_maybe_typed_and_s
 
     recorded: list[Entry] = []
     sessions, id = await wrapped(tmp_path, cancelled, recorded.append)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
     with pytest.raises(asyncio.CancelledError):
-        await call(tools, "send_draft", session=id)
+        await call(tools, "send_draft", draft=id)
     [typing] = [entry for entry in recorded if isinstance(entry, Typing)]
     assert [entry for entry in recorded if isinstance(entry, TypingUnconfirmed | TypingFailed)] == [
         TypingUnconfirmed(
@@ -334,12 +344,15 @@ async def test_a_send_cancelled_while_it_is_typed_is_logged_as_maybe_typed_and_s
 
 async def test_a_session_nobody_wrapped_is_refused_by_name_and_its_draft_survives(tmp_path: Path) -> None:
     sessions, id = await joined(tmp_path)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(tools, "send_draft", session=id) == {
+    assert await call(tools, "send_draft", draft=id) == {
         "readback": "cc-hands is visible, but Hands can’t type there. Open a new terminal connected to Hands and run claude in that project. The draft is still staged."
     }
-    assert await call(tools, "discard_draft", session=id) == {"readback": "Discarded the draft for cc-hands."}
+    assert await call(tools, "discard_draft", draft=id) == {
+        "says": "Discarded the draft for cc-hands.",
+        "as": "discarded the draft for cc-hands",
+    }
 
 
 async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command_and_an_interrupt_through_it(
@@ -349,8 +362,10 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
     typed: list[Type[Input]] = []
     sessions, id = await joined(tmp_path, typed=typed.append, pane=pane)
     await sessions.apply(StatusReported(id, Report(Busy(), Stamp(1)), 0.0))
-    await call(draft_tools(sessions), "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(draft_tools(sessions), "send_draft", session=id) == {"readback": "Sent the draft to cc-hands."}
+    await call(draft_tools(sessions, HostName("desk")), "stage_draft", session=id, text="run the tests", resolutions=[])
+    assert await call(draft_tools(sessions, HostName("desk")), "send_draft", draft=id) == {
+        "readback": "Sent the draft to cc-hands."
+    }
     assert await call(keyboard_tools(sessions), "send_command", session=id, command="compact") == {
         "readback": "Typed /compact into cc-hands."
     }
@@ -389,11 +404,11 @@ async def test_only_a_send_waits_on_its_pane_so_staging_and_amending_are_decided
             "startup",
         )
     )
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session="s1", text="run the tests", resolutions=[])
-    await call(tools, "amend_draft", session="s1", text="run the tests again", resolutions=[])
+    await call(tools, "amend_draft", draft="s1", text="run the tests again", resolutions=[])
     assert read == []
-    await call(tools, "send_draft", session="s1")
+    await call(tools, "send_draft", draft="s1")
     assert read == [[4242]]
 
 
@@ -411,11 +426,11 @@ async def test_a_session_nobody_wrapped_behind_another_program_in_its_pane_is_re
 async def test_a_session_waiting_at_a_permission_dialog_is_sent_nothing(tmp_path: Path) -> None:
     typed: list[Type[Input]] = []
     sessions, id = await wrapped(tmp_path, typed.append)
-    tools = draft_tools(sessions)
+    tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
     # Claude Code says it waits at a dialog, whether or not hands holds the dialog's hook.
     await sessions.apply(StatusReported(id, Report(Waiting("permission prompt"), Stamp(1)), 0.0))
-    assert await call(tools, "send_draft", session=id) == {
+    assert await call(tools, "send_draft", draft=id) == {
         "readback": "cc-hands is waiting at a dialog, which would take the draft as its answer. The draft is still staged."
     }
     assert typed == []
@@ -425,9 +440,9 @@ async def test_what_is_typed_is_in_the_audit_log_before_the_readback(tmp_path: P
     path = tmp_path / "audit"
     record = AuditLog(path, clock=lambda: datetime.now(UTC)).record
     sessions, id = await wrapped(tmp_path, lambda _: None, record)
-    tools = [audited(SYSTEM, tool, record) for tool in draft_tools(sessions)]
+    tools = [audited(SYSTEM, tool, record) for tool in draft_tools(sessions, HostName("desk"))]
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    await call(tools, "send_draft", session=id)
+    await call(tools, "send_draft", draft=id)
     written = [json.loads(line) for line in tail(path, 1000)[0]]
     # Written before it is typed, and its end after: here, that its typist said it typed it.
     assert [kind(line) for line in written][-3:] == ["Typing", "TypingConfirmed", "tool.run"]

@@ -442,15 +442,32 @@ class Staged:
 
 
 @dataclass(frozen=True)
+class DraftName:
+    """The spoken destination and the names that referred to it at dictation."""
+
+    label: str
+    aliases: frozenset[str]
+
+
+@dataclass(frozen=True)
+class PendingDraft:
+    """One reviewable version, addressed to the run and name the listener heard."""
+
+    words: Staged
+    generation: int
+    name: DraftName
+
+
+@dataclass(frozen=True)
 class Registry:
     sessions: Mapping[SessionId, Known]
     # [LAW:types-are-the-program] a session with no entry has nothing staged; there is no empty draft.
-    drafts: Mapping[SessionId, Staged]
+    drafts: Mapping[SessionId, PendingDraft]
 
     def put(self, session: Known) -> Self:
         return replace(self, sessions={**self.sessions, session.membership.id: session})
 
-    def stage(self, session: SessionId, draft: Staged) -> Self:
+    def stage(self, session: SessionId, draft: PendingDraft) -> Self:
         return replace(self, drafts={**self.drafts, session: draft})
 
     def unstage(self, session: SessionId) -> Self:

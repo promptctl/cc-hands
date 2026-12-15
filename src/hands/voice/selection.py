@@ -8,9 +8,10 @@ from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
+from hands.core.session import SessionId
 from hands.core.spoken import spoken, spoken_count
 from hands.sessions.hostregistry import HostView
-from hands.sessions.hostreport import HostSession
+from hands.sessions.hostreport import HostName, HostSession
 from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
 from hands.sessions.payload import Rejected
 from hands.voice.tool import Body, Result, Tool, read_back, tool
@@ -48,7 +49,7 @@ class Choice:
         return self.session.name or ""
 
     def names(self) -> set[str]:
-        aliases = {_as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
+        aliases = {as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
         number = f"choice {self.position}"
         if self.label.startswith(f"{number}, "):
             aliases.add(number)
@@ -66,13 +67,13 @@ class Choice:
     def matches(self, which: Which, name: str, host: str) -> bool:
         if which != "listed" and (not self.row["waiting"] or self.row["stale"] != (which == "last_seen_waiting")):
             return False
-        return (not host or _as_heard(self.row["ref"]["host"]) == host) and (not name or name in self.names())
+        return (not host or as_heard(self.row["ref"]["host"]) == host) and (not name or name in self.names())
 
 
 _NUMBERS = {"zero": "0", **{spoken_count(i): str(i) for i in range(1, 13)}}
 
 
-def _as_heard(words: str) -> str:
+def as_heard(words: str) -> str:
     """Use the words that survive playback and transcription, including numbered qualifiers."""
     tokens = re.sub(r"[\W_]+", " ", spoken(words).text.casefold()).split()
     return " ".join(_NUMBERS.get(word, word) for word in tokens)
@@ -93,11 +94,11 @@ def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
     presented: list[Choice] = []
     for choice in choices:
         label = choice.label
-        if not _as_heard(label) or counts[_as_heard(label)] > 1:
+        if not as_heard(label) or counts[as_heard(label)] > 1:
             label = f"choice {choice.position}, {label or choice.row['ref']['host']}"
-            while _as_heard(label) in occupied:
+            while as_heard(label) in occupied:
                 label = f"choice {choice.position}, {label}"
-            occupied.add(_as_heard(label))
+            occupied.add(as_heard(label))
         presented.append(replace(choice, label=label))
     return tuple(presented)
 
@@ -137,6 +138,11 @@ class Selection:
         self._offered: tuple[Choice, ...] = ()
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
+        self.last_draft: SessionId | None = None
+
+    def offered(self, host: HostName, session: SessionId) -> Choice | None:
+        ref = SessionRef(host=host, session_id=session)
+        return next((c for c in self._offered if c.row["ref"] == ref), None)
 
     @property
     def chosen(self) -> Picked | None:
@@ -219,9 +225,9 @@ class Selection:
             if self._selected and self._selected.choice and not self._selected.choice.current(hosts):
                 return self.changed(hosts)
             return self._selected or {"error": "No session has been selected in this conversation."}
-        if (name and not _as_heard(name)) or (host and not _as_heard(host)):
+        if (name and not as_heard(name)) or (host and not as_heard(host)):
             return {"error": "Please repeat the project or session name."}
-        name, host = _as_heard(name), _as_heard(host)
+        name, host = as_heard(name), as_heard(host)
         available = self._clarifying or self._offered
         choices = tuple(c for c in available if c.matches(which, name, host))
         if not choices and self._clarifying and (name or host or which != "listed"):

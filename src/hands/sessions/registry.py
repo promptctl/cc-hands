@@ -2,8 +2,9 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Literal, get_args
 
 from loguru import logger
@@ -68,6 +69,7 @@ from hands.core.session import (
     Instant,
     Known,
     Membership,
+    PendingDraft,
     PromptId,
     Registry,
     RequestId,
@@ -437,6 +439,11 @@ class Sessions:
                 result = await apply_directed(self, action)
             annotate(status=result.status)
             return result
+
+    @property
+    def pending_drafts(self) -> Mapping[SessionId, PendingDraft]:
+        """The current reviewable versions. Each edit replaces an entry."""
+        return MappingProxyType(self._registry.drafts)
 
     async def draft(self, request: DraftRequest) -> DraftOutcome:
         """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""

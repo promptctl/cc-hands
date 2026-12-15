@@ -18,12 +18,10 @@ from typing import Literal, TypedDict
 from loguru import logger
 
 from hands import spotify
-from hands.spotify import osascript
 from hands.brain.usage import Usage
 from hands.clock import Clock
 from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld
 from hands.core.delta import Delta
-from hands.core.drafts import AmendDraft, DiscardDraft, DraftAmended, DraftOutcome, DraftStaged, SendDraft, StageDraft
 from hands.core.drilldown import drill
 from hands.core.effects import Allow, Answers, Approve, Command, Decision, Deny, KeepPlanning, ModeAfterPlan
 from hands.core.keyboard import Interrupt, SendCommand
@@ -33,10 +31,8 @@ from hands.core.session import (
     Membership,
     PromptText,
     RequestId,
-    Resolution,
     Session,
     SessionId,
-    Staged,
 )
 from hands.core.standing import phase, spoken_state, standing_of
 from hands.core.summaries import Due, cut, turn_digest
@@ -66,22 +62,25 @@ from hands.sessions.backlog import (
 from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
+from hands.sessions.hostreport import HostName
 from hands.sessions.overlays import Overlays
 from hands.sessions.overview import ReadDetail, ReadHosts
 from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
+from hands.spotify import osascript
 from hands.voice.directed import ActionTools, directed_tools, host_start_tool
+from hands.voice.drafts import draft_tools
 from hands.voice.listening import Listening, ListeningMode
 from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
 from hands.voice.offeredmodels import OfferedModel
-from hands.voice.readback import identifier, keyboard_readback, readback, spoken_mode, spoken_name
+from hands.voice.readback import identifier, keyboard_readback, spoken_mode, spoken_name
 from hands.voice.selection import Selection, follow_session_tool, session_detail_tool, session_overview_tool
 from hands.voice.speech import answer_readback, told
 from hands.voice.summaries import Sighted, SummaryStore, sighted
-from hands.voice.tool import Answer, Result, Tool, read_back, tool
+from hands.voice.tool import Answer, Result, Tool, tool
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
 from hands.voice.voicechoice import VOICES, parse_voice, spoken
 from hands.voice.voices import Voices
@@ -133,6 +132,7 @@ def acts(
     record: Record,
     directed: ActionTools | None = None,
     *,
+    local_host: HostName,
     local_sessions: bool = True,
 ) -> list[Tool[Answer]]:
     """hands' own tools, in the order its schema lists them, each the act alone: [LAW:types-are-the-program] built with
@@ -155,7 +155,7 @@ def acts(
             tell_turn_tool(sessions, held_summaries),
             expand_tool(sessions, held_summaries),
             *backlog_tools(sessions, store, Lit(children, environment)),
-            *draft_tools(sessions),
+            *draft_tools(sessions, local_host, hosts, current_selection),
             *keyboard_tools(sessions),
             read_screen_tool(sessions, terminals, processes, environment),
             set_overlay_tool(sessions, overlays),
@@ -1270,71 +1270,6 @@ def _overlay_readback(name: str, attention: Attention, overlay: Overlay) -> str:
             }[why]
 
 
-class Resolved(TypedDict):
-    heard: str
-    meant: str
-
-
-def draft_tools(sessions: Sessions) -> list[Tool[Result]]:
-    """stage_draft, amend_draft, discard_draft, send_draft: a prompt dictated for a session, read back until it is right, then sent."""
-
-    def aloud(outcome: DraftOutcome, name: str) -> Result:
-        """A staged or amended draft is read back by hands, as written: what the user checks it by is spelled for the
-        ear, and a model asked to say it would say it in its own words. Any other outcome changed nothing, so it is the
-        model's to answer, as a refusal: to retry, as with the session's id, or to say what went wrong."""
-        match outcome:
-            case DraftStaged():
-                return read_back(readback(outcome, name), f"the draft for {name} read back")
-            case DraftAmended():
-                return read_back(readback(outcome, name), f"the amended draft for {name} read back")
-            case _:
-                return {"error": readback(outcome, name)}
-
-    async def stage_draft(session: str, text: str, resolutions: list[Resolved]) -> Result:
-        """Stage a prompt the user dictated for a session. It is not sent until the user says to send it.
-
-        Args:
-            session: The session's id, from list_sessions.
-            text: The prompt.
-            resolutions: Each spoken phrase you turned into something exact, such as a file name, with what you made of it. Empty when you resolved nothing.
-        """
-        return await _answer(
-            sessions, session, lambda id: StageDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud
-        )
-
-    async def amend_draft(session: str, text: str, resolutions: list[Resolved]) -> Result:
-        """Replace a session's staged draft with a corrected one when the user changes it.
-
-        Args:
-            session: The session's id, from list_sessions.
-            text: The whole corrected prompt, not only the changed words.
-            resolutions: Every resolution the corrected prompt relies on.
-        """
-        return await _answer(
-            sessions, session, lambda id: AmendDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud
-        )
-
-    async def discard_draft(session: str) -> Result:
-        """Throw away a session's staged draft without sending it.
-
-        Args:
-            session: The session's id, from list_sessions.
-        """
-        return await _answer(sessions, session, DiscardDraft, sessions.draft, _for_the_model(readback))
-
-    async def send_draft(session: str) -> Result:
-        """Type a session's staged draft into it and press Return. Call it only once the user has said to send it.
-
-        Say the returned readback to the user.
-
-        Args:
-            session: The session's id, from list_sessions.
-        """
-        return await _answer(sessions, session, SendDraft, sessions.draft, _for_the_model(readback))
-
-    return [tool(stage_draft), tool(amend_draft), tool(discard_draft), tool(send_draft)]
-
-
 def _for_the_model[O](say: Callable[[O, str], str]) -> Callable[[O, str], Result]:
     """An outcome's readback handed to the model, which says it."""
     return lambda outcome, name: {"readback": say(outcome, name)}
@@ -1479,15 +1414,6 @@ def _request_id(request: str) -> RequestId:
     if not request:
         raise Rejected(f"request should be the request id string, got {request!r}")
     return RequestId(request)
-
-
-def parse_draft(text: str, resolutions: list[Resolved]) -> Staged:
-    """The model's arguments, parsed once into a draft whose text is safe to type."""
-    # [LAW:parse-dont-validate] PromptText is made here and nowhere else.
-    return Staged(
-        prompt_text(text, "the draft text"),
-        tuple(Resolution(heard=item["heard"], meant=item["meant"]) for item in resolutions),
-    )
 
 
 def parse_command(name: str, args: str) -> Command:

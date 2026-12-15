@@ -31,7 +31,7 @@ def as_sent(sessions: Sessions, home: Home) -> str:
 
 
 def _focus_said(listed: Sequence[Mapping[str, str]], focus: Focus) -> str:
-    """The focus in a sentence: the session the user's words go to when they name none."""
+    """The default destination for a new prompt."""
     match focus:
         case None:
             return "No session is focused."
@@ -41,7 +41,7 @@ def _focus_said(listed: Sequence[Mapping[str, str]], focus: Focus) -> str:
         case session:
             match [listing["name"] for listing in listed if listing["id"] == session]:
                 case [name]:
-                    return f'The focused session, the one the user\'s words go to when they name none, is "{name}" (id {session}).'
+                    return f'The focused session for new prompts is "{name}" (id {session}).'
                 case _:
                     return f"The focused session (id {session}) is not running now."
 
