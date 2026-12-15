@@ -54,7 +54,7 @@ from hands.core.wire import (
 )
 from hands.daemon.run import wire_to
 from hands.sessions import proxy
-from hands.sessions.audit import Entry, encoded
+from hands.sessions.audit import Entry, Logged, encoded, logged_to
 from hands.sessions.bound import bound
 from hands.sessions.proxy import Proxy, serve_proxy
 from hands.sessions.replies import sent_of, spent
@@ -1035,6 +1035,13 @@ def test_the_daemon_keeps_one_audit_line_per_exchange_and_nothing_per_event() ->
     assert lines[-1] == replace(exchange, reply=Reached(401, 2.0, 3.0, 42, Unkept()))
     assert "private@example.org" not in json.dumps(encoded(lines[-1]))
     assert rejected.reply == Reached(401, 2.0, 3.0, 42, failure)
+    observe(replace(exchange, reply=Reached(200, 2.0, 3.0, 42, failure)))
+    assert lines[-1] == replace(exchange, reply=Reached(200, 2.0, 3.0, 42, Unkept()))
+    count = replace(exchange, kind=CountTokens())
+    observe(
+        replace(count, reply=Reached(200, 2.0, 3.0, 42, Answered({"input_tokens": 10, "extra": "private@example.org"})))
+    )
+    assert lines[-1] == replace(count, reply=Reached(200, 2.0, 3.0, 42, Answered({"input_tokens": 10})))
 
 
 def test_a_request_hands_cannot_read_is_warned_about_with_all_it_said() -> None:
@@ -1050,7 +1057,7 @@ def test_a_request_hands_cannot_read_is_warned_about_with_all_it_said() -> None:
     assert logged[0].endswith(body.decode())
 
 
-MALFORMED = b'{"type":"error","error":{"type":"invalid_request_error","message":"messages.0: role \'system\' must precede an \'assistant\' message or end the array"}}'
+MALFORMED = b'{"type":"error","error":{"type":"invalid_request_error","message":"private@example.org messages.0: role \'system\' must precede an \'assistant\' message or end the array"}}'
 TOO_LONG = b'{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}'
 
 
@@ -1063,14 +1070,14 @@ TOO_LONG = b'{"type":"error","error":{"type":"invalid_request_error","message":"
             Send((Tail("tail"),), span=root(SYSTEM)),
             400,
             MALFORMED,
-            "hands' bug: hands changed (1 changes) exchange req-1 and the API refused it 400 (request-id req_9): messages.0 is role 'user';",
+            "hands' bug: hands changed (1 changes) exchange req-1 and the API refused it 400 (request-id req_9): messages.0 is role 'user'; invalid_request_error",
         ),
         # hands wrote all of it: hands' bug, whether or not the 400 names a message.
         (
             Send(built=True, span=root(SYSTEM)),
             400,
             TOO_LONG,
-            "hands' bug: hands built exchange req-1 and the API refused it 400 (request-id req_9): ",
+            "hands' bug: hands built exchange req-1 and the API refused it 400 (request-id req_9): invalid_request_error",
         ),
         # A 4xx that is not a 400 (a spent limit, expired auth) says nothing of the request's shape.
         (Send(built=True, span=root(SYSTEM)), 429, TOO_LONG, None),
@@ -1095,15 +1102,43 @@ async def test_a_400_on_a_request_hands_built_or_changed_is_logged_as_hands_bug(
 
     _, wire = await serve(refused)
     wire.route = lambda _sent: route
-    errors: list[str] = []
-    sink = logger.add(lambda message: errors.append(message.record["message"]), level="ERROR")
+    entries: list[Entry] = []
+    sink = logged_to(entries.append, lambda _: True)
     try:
-        await post(wire.proxy)
+        actual, _, body = await post(wire.proxy)
     finally:
         logger.remove(sink)
-    exchange = only_exchange(wire).exchange
-    assert [error.replace(exchange, "req-1", 1)[: len(told or "")] for error in errors] == (
-        [] if told is None else [told]
-    )
-    # A refusal that names no message is not given one.
-    assert all(("is role" in error) == ("is role" in (told or "")) for error in errors)
+    assert (actual, body) == (status, said)
+    exchange = only_exchange(wire)
+    wire_to(entries.append)(exchange)
+    assert "private@example.org" not in json.dumps([encoded(entry) for entry in entries])
+    errors = [entry.message.replace(exchange.exchange, "req-1", 1) for entry in entries if isinstance(entry, Logged)]
+    assert errors == ([] if told is None else [told])
+
+
+@pytest.mark.outside
+@pytest.mark.parametrize("cut", [False, True], ids=["stream-error", "interrupted-frame"])
+async def test_a_failed_stream_reaches_the_client_but_keeps_account_text_out_of_the_audit(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], cut: bool
+) -> None:
+    error = sse("error", '{"type":"error","error":{"type":"authentication_error","message":"private@example.org"}}')
+    sent = STREAM[0] + (error.rstrip() if cut else error)
+
+    async def refusal(_request: web.Request) -> web.Response:
+        return web.Response(body=sent, content_type="text/event-stream")
+
+    _, wire = await serve(refusal)
+    entries: list[Entry] = []
+    sink = logged_to(entries.append, lambda _: True)
+    try:
+        status, _, body = await post(wire.proxy)
+    finally:
+        logger.remove(sink)
+    assert (status, body) == (200, sent)
+    exchange = only_exchange(wire)
+    wire_to(entries.append)(exchange)
+    assert entries == [exchange]
+    assert isinstance(exchange.reply, Reached)
+    assert isinstance(exchange.reply.body, Garbled)
+    assert ("mid-frame" if cut else "authentication_error") in exchange.reply.body.reason
+    assert "private@example.org" not in json.dumps([encoded(entry) for entry in entries])

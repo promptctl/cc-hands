@@ -897,6 +897,10 @@ class Answered:
 
     body: object
 
+    def field(self, name: str) -> object:
+        body = self.body
+        return cast(Mapping[str, object], body).get(name) if isinstance(body, Mapping) else None
+
 
 @dataclass(frozen=True)
 class Unkept:
@@ -906,6 +910,37 @@ class Unkept:
 
 
 Body = Written | Garbled | Answered | Unkept
+
+
+def _error_category(error: Mapping[str, object]) -> str:
+    """[LAW:single-enforcer] Only known provider categories are safe to repeat in diagnostics.
+    The rest of a refusal, including arbitrary text in a type field, can identify an account."""
+    match error:
+        case {
+            "type": (
+                "invalid_request_error"
+                | "authentication_error"
+                | "billing_error"
+                | "permission_error"
+                | "not_found_error"
+                | "request_too_large"
+                | "rate_limit_error"
+                | "api_error"
+                | "overloaded_error"
+                | "timeout_error"
+            ) as kind
+        }:
+            return kind
+        case _:
+            return "unknown API error"
+
+
+def refusal_category(reply: Body) -> str:
+    match reply:
+        case Answered() if isinstance(error := reply.field("error"), Mapping):
+            return _error_category(cast(Mapping[str, object], error))
+        case _:
+            return "unrecognized refusal"
 
 
 # A block not yet stopped: what it holds so far, and the pieces of a tool call's input not yet joined.
@@ -978,7 +1013,7 @@ def _fold(events: Sequence[WireEvent]) -> Message:
             case Ping():
                 pass
             case StreamError(error=error):
-                raise _Broken(f"the API sent an error mid-stream: {json.dumps(error)}")
+                raise _Broken(f"the API sent an error mid-stream: {_error_category(error)}")
             case Unparsed(frame=frame, reason=reason):
                 raise _Broken(f"a {frame.event!r} frame was not read: {reason}")
     if message is None:

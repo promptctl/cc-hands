@@ -2047,7 +2047,7 @@ def broken_then_asked_again(
     rig.stream(broken, *heard)
     overloaded = {"type": "overloaded_error", "message": "Overloaded"}
     rig.stage.hear(Heard(broken, StreamError(overloaded)))
-    reply = Reached(200, 0.0, 0.0, 9, Garbled(f"the API sent an error mid-stream: {json.dumps(overloaded)}"))
+    reply = Reached(200, 0.0, 0.0, 9, Garbled("the API sent an error mid-stream: overloaded_error"))
     rig.stage.hear(
         Exchanged(
             broken, BRAIN, MainTurn(None), None, "POST", "/v1/messages", 2, (), 0.0, 0.0, reply, False, root(rig.clock)

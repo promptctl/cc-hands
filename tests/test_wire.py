@@ -654,11 +654,15 @@ def test_text_arrives_as_its_own_event_for_whatever_speaks_it() -> None:
     assert Ping() in events
 
 
-def test_an_error_mid_stream_garbles_the_reply() -> None:
+@pytest.mark.parametrize(
+    ("category", "diagnostic"),
+    [("overloaded_error", "overloaded_error"), ("private@example.org", "unknown API error")],
+)
+def test_an_error_mid_stream_garbles_the_reply(category: str, diagnostic: str) -> None:
     cut = STREAM.split(b"event: content_block_start", 1)[0]
-    error = sse("error", {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})
+    error = sse("error", {"type": "error", "error": {"type": category, "message": "private@example.org"}})
     assert assemble([parse(frame) for frame in frames(cut + error)[0]], streamed=True) == Garbled(
-        'the API sent an error mid-stream: {"type": "overloaded_error", "message": "Overloaded"}'
+        f"the API sent an error mid-stream: {diagnostic}"
     )
 
 

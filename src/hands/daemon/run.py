@@ -51,7 +51,9 @@ from hands.core.runningon import FoundOn
 from hands.core.session import Runnable, SessionId
 from hands.core.wire import (
     UPSTREAM,
+    Answered,
     Answering,
+    CountTokens,
     Exchanged,
     Heard,
     Observed,
@@ -1081,7 +1083,11 @@ def wire_to(record: Record) -> Callable[[Observed], None]:
 
     def observe(observed: Observed) -> None:
         match observed:
-            case Exchanged(reply=Reached(status=status) as response) if status >= 400:
+            case Exchanged(kind=CountTokens(), reply=Reached(status=200, body=Answered() as answer) as response) if (
+                isinstance(count := answer.field("input_tokens"), int)
+            ):
+                record(replace(observed, reply=replace(response, body=Answered({"input_tokens": count}))))
+            case Exchanged(reply=Reached() as response) if response.status >= 400 or isinstance(response.body, Answered):
                 # [LAW:effects-at-boundaries] The brain still gets the failure as sent. The audit keeps status
                 # and timing without a provider error body that could identify the account.
                 record(replace(observed, reply=replace(response, body=Unkept())))

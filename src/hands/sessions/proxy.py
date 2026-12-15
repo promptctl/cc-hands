@@ -62,6 +62,7 @@ from hands.core.wire import (
     is_stream,
     proxy_authorization,
     read_request,
+    refusal_category,
     refused_message,
     serialized,
     streams,
@@ -483,13 +484,12 @@ def _hands_bug(
     reply: Body,
 ) -> None:
     """Say loudly that the API refused a request hands built or changed: hands must never send one it refuses."""
-    said = str(reply)
     # hands' changes never add, drop, or re-role a message, so the request as it came names the same one.
-    named = refused_message(request, said)
+    named = refused_message(request, str(reply))
     made = "built" if built else f"changed ({len(changes)} changes)"
     where = "" if named is None else f" {named};"
     logger.error(
-        f"hands' bug: hands {made} exchange {exchange} and the API refused it {status} (request-id {request_id}):{where} {said}"
+        f"hands' bug: hands {made} exchange {exchange} and the API refused it {status} (request-id {request_id}):{where} {refusal_category(reply)}"
     )
 
 
