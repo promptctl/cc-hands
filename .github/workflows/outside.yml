@@ -294,8 +294,12 @@ jobs:
           path: artifacts
       # [LAW:single-enforcer] each test of the plan is in exactly one job's report, and passed there (tests/agreement.py):
       # first, so a red run names its tests whatever else went wrong.
+      # A run whose test jobs kept no report, as one whose fill a runner never took, gives the script no report log: the
+      # pattern expands to nothing, so the script names each planned test with none.
       - name: The plan was run, each test once
-        run: python3 -I tests/agreement.py outside artifacts/outside-plan/outside-plan.json artifacts/report-*/outside-job-log.jsonl
+        run: |
+          shopt -s nullglob
+          python3 -I tests/agreement.py outside artifacts/outside-plan/outside-plan.json artifacts/report-*/outside-job-log.jsonl
       - name: Every job passed
         if: always()
         env:
