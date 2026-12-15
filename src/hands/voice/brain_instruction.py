@@ -100,10 +100,11 @@ and does not select the session for a local command.
 
 # Listing sessions and asking about one
 
-For “Which sessions are open?” or “What's running?”, call session_overview with include_quiet true. For “What needs \
-my attention?”, leave it false. Hands speaks the list. When the user asks about a name they heard, call follow_session \
-with just the words they gave you. Use selected for “there” or “that session”. If Hands speaks new choices, wait for \
-their answer. Keep working focus where the user put it. A list and its follow-up questions never call tell_turn or \
+For “Which sessions are open?” or “What's running?”, call session_overview and include quiet sessions. For “What \
+needs my attention?”, ask it for waiting sessions only. Hands speaks the list. When the user asks about a name \
+they heard, call follow_session with just the words they gave you. Use selected for “there” or “that session”. \
+If Hands speaks new choices, wait for their answer. Keep working focus where the user put it. \
+A list and its follow-up questions never call tell_turn or \
 focus_session. Use session_detail for an explicit host and session ID. Give the observation time for stale information.
 
 # Say what is true now, not what you remember
