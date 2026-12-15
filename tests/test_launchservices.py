@@ -3,9 +3,11 @@ command `launched` reads, on the macOS release its test id names. The real lsapp
 test_launchservices_lsappinfo.py."""
 
 import pytest
+from fakechildren import ByArguments, FakeChildren, exited
 
 from hands.core.front import FrontUnread
-from hands.sessions.launchservices import Launched, launched, serial_of
+from hands.sessions.launchservices import Launched, launched, launched_in_front, serial_of
+from hands.virtualclock import VirtualClock
 
 SERIAL = "ASN:0x0-0x3d03d:"
 
@@ -64,3 +66,25 @@ def test_an_app_is_its_pid_bundle_and_name_and_one_with_no_bundle_is_still_named
 def test_an_app_gone_since_it_was_named_in_front_is_left_unread(gone: str) -> None:
     # lsappinfo answers a serial it no longer knows with no value for any field asked, and exits 0.
     assert launched(SERIAL, gone) == FrontUnread(f"lsappinfo did not say which app {SERIAL} is: {gone!r}")
+
+
+ASKED = ("info", "-only", "pid", "-only", "bundleid", "-only", "name")
+# lsappinfo on macOS 27.3 with ChatGPT in front: what it answers `front`, and the fields asked, with -long and without.
+ON_27_3 = ByArguments(
+    {
+        ("front",): exited(0, f"{SERIAL}\n".encode()),
+        (*ASKED, "-long", SERIAL): exited(
+            0,
+            b'"CFBundleIdentifier"="com.openai.codex"\n"LSASN"=ASN:0x0-0x3d03d:\n"LSDisplayName"="ChatGPT"\n"pid"=1434\n',
+        ),
+        (*ASKED, SERIAL): exited(
+            0,
+            b'"ChatGPT" ASN:0x0-0x3d03d: (in front) \n    bundleID="com.openai.codex"\n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n    pid = 1434 !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n',
+        ),
+    }
+)
+
+
+async def test_the_app_in_front_is_read_from_lsappinfo_as_macos_27_3_answers() -> None:
+    children = FakeChildren(VirtualClock(), {"/usr/bin/lsappinfo": ON_27_3})
+    assert await launched_in_front(children) == Launched(1434, "com.openai.codex", "ChatGPT")

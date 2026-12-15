@@ -80,8 +80,17 @@ class Answers:
     answer: Callable[[Asked], Awaitable[Answer]]
 
 
+@dataclass(frozen=True)
+class ByArguments:
+    """A program whose every run ends as `answers` says for its arguments, the argv after the program, as a tool answers
+    each command it is given. Its answers are values, so one program answers two commands differently with no coroutine
+    to write; a run with arguments it has no answer for is the test's mistake, raised as one."""
+
+    answers: Mapping[tuple[str, ...], Answer]
+
+
 # A program a test stands in for: how every run of it ends, or one of the ways a program behaves above.
-type Program = Answer | Hung | Answers
+type Program = Answer | Hung | Answers | ByArguments
 
 
 def exited(code: int, out: bytes = b"", err: bytes = b"") -> Ran:
@@ -142,13 +151,20 @@ class FakeChildren:
                     f"{asked.argv[0]} answers a run in a coroutine, which a blocking run cannot wait on: give it as the Answer it ends in"
                 )
 
-    def _asked(self, asked: Asked) -> tuple[Asked, Program]:
+    def _asked(self, asked: Asked) -> tuple[Asked, Answer | Hung | Answers]:
         self.asked.append(asked)
-        if (program := self.programs.get(asked.argv[0])) is None:
-            raise AssertionError(
-                f"the test stands in for no program {asked.argv[0]!r}: give it in `programs`, as NOT_THERE where the test means it to be missing"
-            )
-        return asked, program
+        program, *arguments = asked.argv
+        match self.programs.get(program):
+            case None:
+                raise AssertionError(
+                    f"the test stands in for no program {program!r}: give it in `programs`, as NOT_THERE where the test means it to be missing"
+                )
+            case ByArguments(answers=answers):
+                if (answer := answers.get(tuple(arguments))) is None:
+                    raise AssertionError(f"{program} has no answer for {arguments!r}: give it in its ByArguments")
+                return asked, answer
+            case behaves:
+                return asked, behaves
 
 
 class Programs:

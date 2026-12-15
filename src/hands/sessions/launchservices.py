@@ -68,6 +68,31 @@ def _known[T](read: T | FrontUnread) -> T:
     return read
 
 
+async def launched_in_front(children: Children) -> Launched | FrontUnread:
+    """The app in front, as LaunchServices names it: read through lsappinfo alone, run by `children`, which asks no app
+    anything. [LAW:decomposition] a read of its own, apart from the AppleScript ask, whose thread and scripts it needs
+    none of."""
+    try:
+        serial = _known(serial_of(await _ran(children, _LSAPPINFO, "front")))
+        return launched(
+            serial,
+            await _ran(
+                children, _LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", "-long", serial
+            ),
+        )
+    except _Unread as unread:
+        return FrontUnread(str(unread))
+
+
+async def _ran(children: Children, *argv: str) -> str:
+    ran = await children.run(*argv, limit=2)
+    match ran:
+        case child.Ran(ending=waitstatus.Exited(code=0), out=out):
+            return out.text()
+        case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
+            raise _Unread(f"{' '.join(argv)} {child.said(ran)}")
+
+
 class LaunchServices:
     """The screen, read through lsappinfo, run by `children`, and the app in front's AppleScript."""
 
@@ -80,7 +105,7 @@ class LaunchServices:
         self._scripts: dict[str, NSAppleScript] = {}
 
     async def front(self) -> FrontTab | FrontApp | FrontUnread:
-        match await self.launched():
+        match await launched_in_front(self._children):
             case FrontUnread() as unread:
                 return unread
             case Launched(bundle=str(bundle), name=name) if bundle in _FRONT_TAB:
@@ -93,27 +118,6 @@ class LaunchServices:
                     return FrontUnread(f"the terminal {name} named its front tab's could not be read: {error}")
             case Launched(pid=pid, name=name):
                 return FrontApp(pid, name)
-
-    async def launched(self) -> Launched | FrontUnread:
-        """The app in front, as LaunchServices names it: read through lsappinfo alone, which asks no app anything."""
-        try:
-            serial = _known(serial_of(await self._ran(_LSAPPINFO, "front")))
-            return launched(
-                serial,
-                await self._ran(
-                    _LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", "-long", serial
-                ),
-            )
-        except _Unread as unread:
-            return FrontUnread(str(unread))
-
-    async def _ran(self, *argv: str) -> str:
-        ran = await self._children.run(*argv, limit=2)
-        match ran:
-            case child.Ran(ending=waitstatus.Exited(code=0), out=out):
-                return out.text()
-            case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
-                raise _Unread(f"{' '.join(argv)} {child.said(ran)}")
 
     def _asked(self, app: str, source: str) -> str:
         if source not in self._scripts:

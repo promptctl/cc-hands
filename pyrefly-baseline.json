@@ -7032,27 +7032,6 @@
       "column": 26,
       "path": "src/hands/sessions/launchservices.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `launched` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 50,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_ran` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_ran` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
       "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
@@ -42726,13 +42705,6 @@
       "path": "tests/test_input_tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 52,
-      "path": "tests/test_launchservices_lsappinfo.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `launched` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
