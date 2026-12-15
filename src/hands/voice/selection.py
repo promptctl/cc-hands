@@ -130,6 +130,13 @@ class Picked:
         return True
 
 
+@dataclass
+class DraftChoice:
+    name: DraftName
+    number: int
+    heard: bool = False
+
+
 class Selection:
     def __init__(self, on_readback: Callable[[Callable[[], None]], None], *, application: bool = False) -> None:
         self._on_readback = on_readback
@@ -139,24 +146,29 @@ class Selection:
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
         self.last_draft: DraftName | None = None
-        self._drafts_at = 0
-        self._drafts: tuple[DraftName, ...] = ()
+        self._drafts: dict[DraftName, DraftChoice] = {}
+        self._last_number = 0
 
-    def number_drafts(self, names: tuple[DraftName, ...]) -> None:
-        """Keep numbers tied to the drafts in the last clarification this listener heard."""
-        version = self._next()
+    def number_drafts(self, names: list[DraftName], active: list[DraftName]) -> list[DraftChoice]:
+        """Numbers survive interrupted clarifications, repeats and edits. A new dictation gets a new name object."""
+        self._drafts = {name: self._drafts[name] for name in active if name in self._drafts}
+        choices: list[DraftChoice] = []
+        for name in names:
+            if name not in self._drafts:
+                self._last_number += 1
+                self._drafts[name] = DraftChoice(name, self._last_number)
+            choices.append(self._drafts[name])
 
         def remember() -> None:
-            if version > self._drafts_at:
-                self._drafts_at = version
-                self._drafts = names
+            for choice in choices:
+                choice.heard = True
 
         self._on_readback(remember)
+        return choices
 
     def draft_number(self, name: DraftName) -> int | None:
-        # A new dictation may have identical words and destination. An edit
-        # preserves the original name object, a replacement starts a new one.
-        return next((n for n, heard in enumerate(self._drafts, 1) if heard is name), None)
+        choice = self._drafts.get(name)
+        return choice.number if choice and choice.heard else None
 
     def offered(self, host: HostName, session: SessionId) -> Choice | None:
         ref = SessionRef(host=host, session_id=session)

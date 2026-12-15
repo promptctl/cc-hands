@@ -73,7 +73,6 @@ class Destination:
 class Review:
     id: SessionId
     pending: PendingDraft
-
     number: int | None
 
     @property
@@ -152,8 +151,10 @@ def draft_tools(
             ):
                 if selection is None:
                     return {"error": "Name the draft by its session ID."}
-                selection.number_drafts(tuple(r.pending.name for r in matches))
-                labels = ", or ".join(choice(r, n) for n, r in enumerate(matches, 1))
+                options = selection.number_drafts(
+                    [r.pending.name for r in matches], [r.pending.name for r in available]
+                )
+                labels = ", or ".join(choice(r, option.number) for r, option in zip(matches, options, strict=True))
             else:
                 labels = ", or ".join(r.label for r in matches)
             return read_back(f"Which draft, {labels}?", "which draft the user meant")

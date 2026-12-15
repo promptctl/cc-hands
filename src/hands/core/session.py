@@ -441,9 +441,9 @@ class Staged:
     resolutions: tuple[Resolution, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class DraftName:
-    """The spoken destination and the names that referred to it at dictation."""
+    """The destination as named at dictation. Edits retain it, a fresh dictation gets its own even for the same project."""
 
     label: str
     aliases: frozenset[str]

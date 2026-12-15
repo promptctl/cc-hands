@@ -338,6 +338,36 @@ async def test_numbered_drafts_are_bound_by_playback_and_never_reassigned_by_sta
     assert not desk.writes
 
 
+async def test_a_replayed_clarification_keeps_the_survivor_and_offers_the_new_draft(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await desk.sessions.apply(Joined(desk.shop, "startup"))
+    await desk.sessions.apply(Joined(replace(desk.bill, cwd=desk.shop.cwd), "startup"))
+    for project in (SHOP, BILL):
+        _ = await call(desk, "stage_draft", session=project, text=QUESTION, resolutions=[])
+    _ = await call(desk, "read_draft", draft="Shop")
+    _ = await call(desk, "discard_draft", draft="draft one")
+    _ = await call(desk, "stage_draft", session=SHOP, text="A different question.", resolutions=[])
+    await desk.sessions.apply(Ended(SHOP, "other"))
+    question = said_back(await call(desk, "discard_draft", draft="Shop", played=False))
+    assert question is not None
+    assert question.text == "Which draft, draft 2 for Shop, or draft 3 for Shop, now closed?"
+    original = replace(question, receipt=desk.spans.readback_receipt(str(desk.calls)))
+    desk.player.handed(spoken_line(original))
+    desk.player.played(InterruptionFrame())
+    output = HeldLines(desk.player)
+    desk.player.lines = output
+    _ = await call(desk, "repeat")
+    [repeated] = output.held
+    assert repeated.line.text == original.text
+    assert repeated.receipt is not None
+    repeated.receipt.confirm()
+    removed = await call(desk, "discard_draft", draft="draft three")
+    assert removed["says"] == "Discarded the draft for Shop, draft 3."
+    assert list(desk.sessions.pending_drafts) == [BILL]
+    assert (await call(desk, "read_draft", draft="draft two"))["says"] == f"Draft for Shop, draft 2: {QUESTION}"
+    assert not desk.writes
+
+
 async def test_a_new_project_name_uses_the_full_inventory_after_a_draft_clarification(tmp_path: Path) -> None:
     desk = Conversation(tmp_path)
     third = replace(

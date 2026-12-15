@@ -22,7 +22,7 @@ from loguru import logger
 
 from hands.clock import Clock
 from hands.core.bearer import bearer, bears
-from hands.core.place import PlaybackReceipt, ReadbackReceipt
+from hands.core.place import ReadbackReceipt
 from hands.core.trace import Span
 from hands.sessions.audit import Record, said
 from hands.sessions.onloopback import on_loopback
@@ -58,7 +58,7 @@ _SHARED = ReplyAddress()
 class _Invocation:
     span: Span
     address: ReplyAddress
-    receipt: PlaybackReceipt | None = None
+    receipt: ReadbackReceipt | None = None
 
 
 class CallSpans:
@@ -103,7 +103,7 @@ class CallSpans:
         if (running := self._running.get()) is not None:
             running.receipt = ReadbackReceipt(when_played=heard)
 
-    def readback_receipt(self, call: str) -> PlaybackReceipt | None:
+    def readback_receipt(self, call: str) -> ReadbackReceipt | None:
         running = self._spans.get(call)
         return running.receipt if running is not None else None
 
