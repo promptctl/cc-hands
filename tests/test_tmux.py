@@ -243,7 +243,8 @@ async def test_a_session_made_and_ended_by_a_name_ending_in_a_semicolon_is_named
             exited(1, err=b"error connecting to /tmp/tmux-501/default (Permission denied)\n"),
             Unended("error connecting to /tmp/tmux-501/default (Permission denied)"),
         ),
-        (exited(1, err=b"server exited unexpectedly\n"), Unended("server exited unexpectedly")),
+        (exited(1, err=b"server exited\n"), "none"),
+        (exited(1, err=b"server exited unexpectedly\n"), "none"),
     ],
 )
 async def test_a_session_is_ended_by_its_exact_name_none_where_tmux_says_it_holds_none_and_unended_in_its_words(

@@ -39,8 +39,11 @@ from hands.sessions.terminals import (
 from hands.sessions.waitstatus import Exited, Signalled
 
 # What tmux says, on stderr, for a socket no server listens on any more, as a server that exited leaves behind, and
-# for one that is gone; never "error connecting to" for any other reason, as a path too long for a socket.
-_NO_SERVER = re.compile(rb"no server running on |error connecting to .* \(No such file or directory\)$")
+# for one that is gone; never "error connecting to" for any other reason, as a path too long for a socket. And what its
+# client says of a server that exits as it is asked, as one does once its last session has ended (tmux 3.8): "server
+# exited" where the server says it is going, "server exited unexpectedly" where it goes without a word. A session does
+# not outlive its server, so each says the server holds none.
+_NO_SERVER = re.compile(rb"no server running on |error connecting to .* \(No such file or directory\)$|server exited")
 # What tmux says for a pane it holds none of, as one closed with its window (tmux 3.8).
 _NO_PANE = re.compile(rb"can't find pane: ")
 # What tmux says for a session it holds none of by the name it was given (tmux 3.6).
@@ -94,6 +97,17 @@ def _making(command: str, *arguments: str) -> tuple[str, ...]:
     """[LAW:one-source-of-truth] `command` given `arguments`, which makes a pane, made detached, the pane it makes printed
     in PRINTED's format, which `_opened` reads."""
     return (command, "-d", "-P", "-F", PRINTED, *arguments)
+
+
+def says_no_server(err: bytes) -> bool:
+    """[LAW:one-source-of-truth] Whether tmux says, on its stderr, that no server listens where it was asked."""
+    return _NO_SERVER.match(err) is not None
+
+
+def says_no_session(err: bytes) -> bool:
+    """[LAW:one-source-of-truth] Whether tmux says, on its stderr, that it holds no session by the name it was given: none by
+    that name, or no server for one to be on."""
+    return _NO_SESSION.match(err) is not None or says_no_server(err)
 
 
 def _ending(session: str) -> tuple[str, ...]:
@@ -261,8 +275,7 @@ class TmuxTerminals:
         ):
             case TmuxExit(code=0):
                 return "ended"
-            # [LAW:parse-dont-validate] tmux says, on its stderr, that it holds no session by the name it was given.
-            case TmuxExit(err=err) if _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None:
+            case TmuxExit(err=err) if says_no_session(err):
                 return "none"
             case TmuxExit() as refused:
                 return Unended(_said(refused))
