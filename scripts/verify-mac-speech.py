@@ -10,8 +10,8 @@ from pathlib import Path
 
 def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
     from hands.brain.pinned import Write
+    from hands.clock import SYSTEM
     from hands.daemon import desktop, speech
-    from hands.daemon.cli import PROCESS_CLOCK
     from hands.sessions.child import SpawnedChildren
 
     assert Path.home() == root
@@ -36,7 +36,7 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
 
     guide = speech.setup(
         home,
-        SpawnedChildren(PROCESS_CLOCK, lambda _: None),
+        SpawnedChildren(SYSTEM, lambda _: None),
         environment,
         Path(sys.executable),
         lambda _: None,
@@ -67,7 +67,7 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
         )
         foreign = model.path.with_name("extra.safetensors")
         foreign.symlink_to(root / ".hands/keep")
-        speech.for_voice(home, PROCESS_CLOCK, lambda _: None)
+        speech.for_voice(home, SYSTEM, lambda _: None)
         assert list(model.path.parent.glob("*.safetensors")) == [model.path]
         print("Voice startup isolated extra weights and loaded English sentences offline", flush=True)
     assert (root / ".hands" / "keep").read_text() == "development"

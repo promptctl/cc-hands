@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from hands.brain import pinned
-from hands.clock import Clock
+from hands.clock import SYSTEM, Clock
 from hands.daemon import terminal
 from hands.daemon.exits import Failed
 from hands.daemon.guidance import Page as Page
@@ -307,10 +307,13 @@ def main() -> int:
         os.environ.update(configured)
         login = len(sys.argv) == 3 and sys.argv[1] == "--setup-login"
         if gui or login or sys.argv[1:] == ["--setup-status"]:
-            from hands.daemon.cli import PROCESS_CLOCK, audit_log_of, open_portaudio
+            from hands.daemon.cli import audit_log_of, open_portaudio
+
+            # [LAW:effects-at-boundaries] the desktop app's process binds the machine's clock here, at its root.
+            clock = SYSTEM
 
             def check() -> str | Failed:
-                return setup(home, PROCESS_CLOCK, open_portaudio, audit_log_of(PROCESS_CLOCK, home).record)
+                return setup(home, clock, open_portaudio, audit_log_of(clock, home).record)
 
             if gui or login:
                 from concurrent.futures import ThreadPoolExecutor
@@ -324,12 +327,12 @@ def main() -> int:
                 from hands.sessions.child import Probes
                 from hands.sessions.marketplace import Catalog
 
-                record = audit_log_of(PROCESS_CLOCK, home).record
+                record = audit_log_of(clock, home).record
                 guide_probes = Probes()
                 parties = parties_on(this_machine(), guide_probes)
                 app = Path(sys.prefix).parents[1] / "MacOS/Hands"
                 shell = terminal.Login.of(configured, home)
-                private = parties.children_on(PROCESS_CLOCK, lambda _: None)
+                private = parties.children_on(clock, lambda _: None)
 
                 def sessions() -> Page:
                     return connection.page()
@@ -344,12 +347,12 @@ def main() -> int:
                     lambda: signed.page(),
                     sessions,
                 )
-                signed = account.setup(home, configured, app, parties, PROCESS_CLOCK, record, local.page)
+                signed = account.setup(home, configured, app, parties, clock, record, local.page)
                 if login:
                     return signed.login(sys.argv[2])
                 ordinary = TerminalSetup(
                     shell,
-                    parties.children_on(PROCESS_CLOCK, record),
+                    parties.children_on(clock, record),
                     record,
                     pinned.PIN,
                     pinned.RELEASE,
@@ -369,18 +372,18 @@ def main() -> int:
 
                 def project() -> Checking:
                     probes = Probes()
-                    checks = spawned_children(PROCESS_CLOCK, lambda _: None, probes=probes)
+                    checks = spawned_children(clock, lambda _: None, probes=probes)
                     action = replace(connection, children=checks).project_window
                     return Checking(worker.submit(action, controller.status, controller.review), probes.close)
 
                 with (
-                    service.launcher(spawned_children(PROCESS_CLOCK, record), home, configured) as launch,
+                    service.launcher(spawned_children(clock, record), home, configured) as launch,
                     ThreadPoolExecutor(max_workers=1, thread_name_prefix="Hands Terminal") as worker,
                 ):
                     managed = service.Service(
                         launch,
                         lambda: service.owner(home.lock),
-                        lambda: heartbeat.look(parties.processes, home.status, PROCESS_CLOCK.wall()),
+                        lambda: heartbeat.look(parties.processes, home.status, clock.wall()),
                     )
                     controller = Application(
                         managed,

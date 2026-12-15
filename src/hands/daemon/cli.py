@@ -313,7 +313,14 @@ def entry(application: Home | None = None) -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(parties=parties_on(configdir.this_machine(), Probes() if application else None), application=application)
+    # [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, and the parties every
+    # command reaches the world through, each bound here for every command.
+    return main(
+        None,
+        SYSTEM,
+        parties=parties_on(configdir.this_machine(), Probes() if application else None),
+        application=application,
+    )
 
 
 def brain_start(parties: Parties) -> "BrainStart":
@@ -332,15 +339,12 @@ def brain_start(parties: Parties) -> "BrainStart":
     )
 
 
-# [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude
-# Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command reaches
-# the world through, each bound here for every command.
-PROCESS_CLOCK: Clock = SYSTEM
-
-
+# [LAW:effects-at-boundaries] the pin of the Claude Code its brain runs, and where `hands install-brain` fetches that
+# pin's builds from, each bound here for every command. The clock is its caller's to name, so code that runs a command
+# names the clock it runs on where the code scan reads it (tests/clockscan.py).
 def main(
-    argv: Sequence[str] | None = None,
-    clock: Clock = PROCESS_CLOCK,
+    argv: Sequence[str] | None,
+    clock: Clock,
     pin: pinned.Pin = pinned.PIN,
     release: pinned.Source = pinned.RELEASE,
     *,

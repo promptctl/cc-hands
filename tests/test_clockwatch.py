@@ -9,12 +9,13 @@ import ast
 import inspect
 import itertools
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from types import MappingProxyType
 
 import pytest
 from clockscan import WAITS, Deadline, resolved
-from clockwatch import UNPHASED, Watch, methods, verdict
+from clockwatch import UNPHASED, Part, Permanent, Verdict, Watch, methods, part, verdict
 from conftest import beside_the_suite
 
 from hands.clock import Clock
@@ -138,7 +139,11 @@ OUTSIDE = "lambda item: item.get_closest_marker('outside') is not None"
 # A module of tests that reach nothing.
 QUIET = "def test_waits_on_nothing():\n    pass\n"
 
-UNREACHED = frozenset({"test_quiet.py"})
+# A module held for what its run reaches alone.
+UNREACHED = MappingProxyType({"test_quiet.py": frozenset[str]()})
+
+# Held for good for the party a module reaches, and for the `time` its source imports.
+TIME = Permanent("a party", frozenset({"time"}))
 
 
 def run(
@@ -146,8 +151,8 @@ def run(
     monkeypatch: pytest.MonkeyPatch,
     modules: Mapping[str, str],
     *args: str,
-    to_move: frozenset[str] = frozenset(),
-    permanent: Mapping[str, str] = MappingProxyType({}),
+    to_move: Mapping[str, AbstractSet[str]] = MappingProxyType({}),
+    permanent: Mapping[str, Permanent] = MappingProxyType({}),
     hooks: str = "",
     at: str = "tests",
 ) -> pytest.RunResult:
@@ -156,7 +161,7 @@ def run(
     _ = pytester.makepyfile(**{f"tests/{name}": source for name, source in modules.items()})
     _ = pytester.makepyfile(
         **{
-            "tests/conftest": f"import clockwatch\n\ndef pytest_configure(config):\n    clockwatch.register(config, {to_move!r}, {dict(permanent)!r}, {OUTSIDE})\n{hooks}"
+            "tests/conftest": f"import clockwatch\nfrom clockwatch import Permanent\n\ndef pytest_configure(config):\n    clockwatch.register(config, {dict(to_move)!r}, {dict(permanent)!r}, {OUTSIDE})\n{hooks}"
         }
     )
     return pytester.runpytest_subprocess(at, "-p", "no:randomly", *args)
@@ -187,7 +192,7 @@ def charged(
     result = run(pytester, monkeypatch, modules, hooks=hooks)
     result.assert_outcomes(passed=sum(source.count("def test_") for source in modules.values()))
     assert result.ret == pytest.ExitCode.TESTS_FAILED
-    return summary(result.outlines, "in neither TO_MOVE nor PERMANENT"), summary(
+    return summary(result.outlines, "beyond what TO_MOVE or PERMANENT hold"), summary(
         result.outlines, "reached as no test's own work"
     )
 
@@ -278,15 +283,61 @@ def test_a_tests_own_work_is_charged_to_its_module_and_what_is_no_tests_is_named
 def test_a_coroutine_function_the_watch_stands_in_for_is_still_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    Watch(tmp_path, monkeypatch, frozenset(), {}, lambda _item: False).install()
+    Watch(tmp_path, monkeypatch, {}, {}, lambda _item: False).install()
     assert all(inspect.iscoroutinefunction(resolved(f"asyncio.{name}")) for name in ("sleep", "wait_for", "wait"))
 
 
-def test_a_module_not_held_that_reaches_fails_any_run_and_a_held_one_that_never_does_only_the_whole_suite() -> None:
-    record = {"test_a.py": {"time.sleep"}, "test_b.py": {"time"}}
-    held = frozenset({"test_b.py", "test_c.py"})
-    assert verdict(record, held, whole=False) == ({"test_a.py": {"time.sleep"}}, set())
-    assert verdict(record, held, whole=True) == ({"test_a.py": {"time.sleep"}}, {"test_c.py"})
+def test_a_module_held_by_no_entry_is_charged_all_its_source_and_its_run_reach_and_a_held_one_only_its_source_beyond_its_entry() -> (
+    None
+):
+    scanned = {"test_free.py": {"uuid"}, "test_held.py": {"time", "uuid"}}
+    seen = {"test_free.py": {"time.sleep"}, "test_held.py": {"asyncio.sleep"}, "test_run.py": {"threading.Event.wait"}}
+    held = {"test_held.py": {"time"}, "test_run.py": set[str]()}
+    assert verdict(scanned, seen, held, None).unheld == {
+        "test_free.py": {"uuid", "time.sleep"},
+        "test_held.py": {"uuid"},
+    }
+
+
+def test_an_entry_holding_a_reach_its_source_no_longer_makes_is_stale_in_any_run() -> None:
+    held = {"test_held.py": {"time", "uuid"}, "test_gone.py": {"time"}}
+    stale = {"test_held.py": {"uuid"}, "test_gone.py": {"time"}}
+    for ran in (None, Part(("tests were deselected",))):
+        assert verdict({"test_held.py": {"time"}}, {}, held, ran).stale_reaches == stale
+
+
+def test_a_module_held_for_its_run_alone_that_reached_nothing_is_stale_only_in_a_whole_run_and_a_part_says_it_did_not_check() -> (
+    None
+):
+    held = {"test_quiet.py": set[str](), "test_waits.py": set[str](), "test_source.py": {"time"}}
+    seen = {"test_waits.py": {"time.sleep"}}
+    assert verdict({"test_source.py": {"time"}}, seen, held, None) == Verdict({}, {}, {"test_quiet.py"})
+    ran = Part(("tests were deselected",))
+    assert verdict({"test_source.py": {"time"}}, seen, held, ran) == Verdict({}, {}, ran)
+    assert not Verdict({}, {}, ran).fails()
+    assert Verdict({}, {}, {"test_quiet.py"}).fails()
+
+
+@pytest.mark.parametrize(
+    ("passed", "skipped", "deselected", "unran", "why"),
+    [
+        (False, False, False, 0, "it did not pass"),
+        (True, True, False, 0, "a test was skipped"),
+        (True, False, True, 0, "tests were deselected"),
+        (True, False, False, 3, "3 test modules did not run"),
+    ],
+)
+def test_a_run_is_part_of_the_suite_for_each_fact_that_makes_it_so(
+    passed: bool, skipped: bool, deselected: bool, unran: int, why: str
+) -> None:
+    assert part(passed=passed, skipped=skipped, deselected=deselected, unran=unran) == Part((why,))
+
+
+def test_a_run_that_passed_with_every_module_run_and_nothing_skipped_or_deselected_is_the_whole_suite() -> None:
+    assert part(passed=True, skipped=False, deselected=False, unran=0) is None
+    assert part(passed=False, skipped=True, deselected=True, unran=2) == Part(
+        ("it did not pass", "a test was skipped", "tests were deselected", "2 test modules did not run")
+    )
 
 
 @pytest.mark.outside
@@ -294,7 +345,11 @@ def test_a_module_held_both_to_move_and_for_good_stops_the_run_before_any_test(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     result = run(
-        pytester, monkeypatch, {"test_quiet": QUIET}, to_move=UNREACHED, permanent={"test_quiet.py": "a party"}
+        pytester,
+        monkeypatch,
+        {"test_quiet": QUIET},
+        to_move=UNREACHED,
+        permanent={"test_quiet.py": Permanent("a party", frozenset())},
     )
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "held both to move and for good (tests/clockwatch.py): ['test_quiet.py']" in result.stderr.str()
@@ -304,18 +359,16 @@ def test_a_module_held_both_to_move_and_for_good_stops_the_run_before_any_test(
 def test_a_test_of_a_module_held_for_good_that_the_unit_layer_would_run_fails_the_run(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Each reaches the machine's time, as a module held for good does, so the run is whole and none of them is stale.
+    # Each reaches the machine's time in its source, as its entry holds, so none of them is stale.
     reaching = "import time\n\nimport pytest\n\n"
     marked = f"{reaching}@pytest.mark.outside\ndef test_outside():\n    time.monotonic()\n"
     held = {
         "test_module_marked": f"{reaching}pytestmark = pytest.mark.outside\n\ndef test_outside():\n    time.monotonic()\n",
         "test_each_marked": marked,
     }
-    assert (
-        run(pytester, monkeypatch, held, permanent={f"{name}.py": "a party" for name in held}).ret == pytest.ExitCode.OK
-    )
+    assert run(pytester, monkeypatch, held, permanent={f"{name}.py": TIME for name in held}).ret == pytest.ExitCode.OK
     modules = {**held, "test_mixed": f"{marked}\n\ndef test_unit():\n    time.monotonic()\n"}
-    result = run(pytester, monkeypatch, modules, permanent={f"{name}.py": "a party" for name in modules})
+    result = run(pytester, monkeypatch, modules, permanent={f"{name}.py": TIME for name in modules})
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     assert (
         result.outlines[result.outlines.index("test_mixed.py, held for good: a party") + 1]
@@ -347,6 +400,23 @@ def test_a_run_whose_root_is_a_symlink_to_the_checkout_is_watched(
 
 
 @pytest.mark.outside
+def test_a_held_module_whose_source_reaches_beyond_its_entry_fails_a_run_of_any_part_naming_the_reach_and_its_entry_no_longer_made(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its run's reaches stay held whole, so the wait its test makes is not named."""
+    modules = {
+        "test_held": "import uuid\nfrom library import wait\n\ndef test_waits():\n    wait(0.001)\n",
+        "test_quiet": QUIET,
+    }
+    result = run(pytester, monkeypatch, modules, "-k", "test_waits", to_move={"test_held.py": {"secrets"}})
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert summary(result.outlines, "beyond what TO_MOVE or PERMANENT hold") == {"test_held.py": {"uuid"}}
+    assert summary(result.outlines, "for a reach its source no longer makes") == {"test_held.py": {"secrets"}}
+    held = run(pytester, monkeypatch, modules, "-k", "test_waits", to_move={"test_held.py": {"uuid"}})
+    assert held.ret == pytest.ExitCode.OK
+
+
+@pytest.mark.outside
 def test_an_entry_never_reached_fails_a_run_of_the_whole_suite_and_no_part_of_it(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -354,9 +424,9 @@ def test_an_entry_never_reached_fails_a_run_of_the_whole_suite_and_no_part_of_it
     whole = run(pytester, monkeypatch, {"test_quiet": quiet}, to_move=UNREACHED)
     assert whole.ret == pytest.ExitCode.TESTS_FAILED
     assert "test_quiet.py" in whole.outlines
-    assert (
-        run(pytester, monkeypatch, {"test_quiet": quiet}, "-k", "nothing", to_move=UNREACHED).ret == pytest.ExitCode.OK
-    )
+    some = run(pytester, monkeypatch, {"test_quiet": quiet}, "-k", "nothing", to_move=UNREACHED)
+    assert some.ret == pytest.ExitCode.OK
+    assert "only part of the suite ran: tests were deselected" in some.outlines
 
 
 @pytest.mark.outside

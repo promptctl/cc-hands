@@ -86,7 +86,8 @@ async def check(home: Home, clock: Clock) -> int:
 
 
 if __name__ == "__main__":
-    from hands.daemon.cli import PROCESS_CLOCK
+    from hands.clock import SYSTEM
 
-    work: Coroutine[object, object, int] = check(default_home(os.environ), PROCESS_CLOCK)
+    # [LAW:effects-at-boundaries] the speech check's process binds the machine's clock here, at its root.
+    work: Coroutine[object, object, int] = check(default_home(os.environ), SYSTEM)
     raise SystemExit(asyncio.run(work))

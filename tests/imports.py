@@ -4,12 +4,18 @@ a pytester module is read the same way by each."""
 
 import ast
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from functools import cache
 from pathlib import Path
+
+import hands
 
 # What an f-string's hole is read as: a name, which parses wherever a hole is a module, a name or a number, and one a module
 # times its waits by, as a test fills a hole where seconds go.
 HOLE = "HOLE_SECONDS"
+
+# The package whose modules a name is read through: one of them that binds a name to another is read as that other.
+HANDS = Path(hands.__file__).parent
 
 
 def package(root: Path, module: Path) -> str:
@@ -18,9 +24,13 @@ def package(root: Path, module: Path) -> str:
 
 
 def imported(tree: ast.Module, package: str) -> dict[str, str]:
-    """Each name the module binds by an import, to the dotted name it was imported as."""
+    """Each name the module binds by an import, anywhere in it, to the dotted name it was imported as."""
+    return _imports(ast.walk(tree), package)
+
+
+def _imports(nodes: Iterable[ast.AST], package: str) -> dict[str, str]:
     named: dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in nodes:
         match node:
             case ast.Import(names=aliases):
                 named.update({alias.asname: alias.name for alias in aliases if alias.asname})
@@ -41,14 +51,73 @@ def imported(tree: ast.Module, package: str) -> dict[str, str]:
 
 
 def qualified(node: ast.expr, named: dict[str, str]) -> str:
+    """The dotted name `node` reads, with the import its first part was bound by written out, as what it names."""
+    return canonical(_written(node, named))
+
+
+def _written(node: ast.expr, named: dict[str, str]) -> str:
     """The dotted name `node` reads, with the import its first part was bound by written out."""
     match node:
         case ast.Name(id=name):
             return named.get(name, name)
         case ast.Attribute(value=value, attr=attr):
-            return f"{qualified(value, named)}.{attr}"
+            return f"{_written(value, named)}.{attr}"
         case _:
             return ""
+
+
+@cache
+def canonical(dotted: str, root: Path = HANDS) -> str:
+    """[LAW:one-source-of-truth] `dotted` as what it names: where a module of the package at `root` binds a name to another
+    name, by an import or by assigning it, the other. A name is read the same by whatever module it is reached through, so
+    `from hands.daemon.cli import SYSTEM` reads as hands.clock.SYSTEM."""
+    parts = dotted.split(".")
+    # The longest leading part that is a module of the package is the one whose name is read next.
+    for at in range(len(parts) - 1, 0, -1):
+        if (path := _module(parts[:at], root)) is not None:
+            # A name bound to nothing else, or to itself (a package's `from . import cli`), is read as written.
+            read = ".".join([_exports(path, root).get(parts[at], ".".join(parts[: at + 1])), *parts[at + 1 :]])
+            return dotted if read == dotted else canonical(read, root)
+    return dotted
+
+
+def _module(parts: list[str], root: Path) -> Path | None:
+    """The source of the module of the package at `root` that `parts` name, or None for one that is not such a module."""
+    if parts[0] != root.name:
+        return None
+    named = root.joinpath(*parts[1:])
+    return next((path for path in (named.with_suffix(".py"), named / "__init__.py") if path.is_file()), None)
+
+
+@cache
+def _exports(path: Path, root: Path) -> dict[str, str]:
+    """Each name the module at `path` binds where its importers see it, outside every function and class, to another name:
+    by an import, or by assigning it one."""
+    tree = ast.parse(path.read_text())
+    within = package(root, path)
+    module = ".".join([within, path.stem]) if path.stem != "__init__" else within
+    top = list(_module_level(tree))
+    named = _imports(top, within)
+    for node in top:
+        match node:
+            case (
+                ast.Assign(targets=[ast.Name(id=name)], value=ast.Name() | ast.Attribute() as value)
+                | ast.AnnAssign(target=ast.Name(id=name), value=ast.Name() | ast.Attribute() as value)
+            ):
+                # A name the module did not import is its own.
+                head = _written(value, {}).split(".")[0]
+                named[name] = _written(value, named) if head in named else f"{module}.{_written(value, named)}"
+            case _:
+                pass
+    return named
+
+
+def _module_level(node: ast.AST) -> Iterator[ast.AST]:
+    """Every node of `node` outside each function, class and lambda it holds."""
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+            yield child
+            yield from _module_level(child)
 
 
 def written[T](node: ast.AST, read: Callable[[str], set[T]]) -> set[T]:
