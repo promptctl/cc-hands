@@ -84,8 +84,7 @@ class Clock(Protocol):
     def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
         """A wait on a condition variable, timed on this clock: blocks the calling thread, which holds `condition`, until
         `predicate` holds or `seconds` have passed, None never, and says whether it held, as `threading.Condition.wait_for`
-        does. Whatever makes it hold notifies `condition`. Not named `wait_for`, which a scan of the tests reads, by name
-        alone, as the Condition's, handed its seconds second."""
+        does. Whatever makes it hold notifies `condition`."""
         ...
 
 

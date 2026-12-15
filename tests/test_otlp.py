@@ -686,6 +686,31 @@ def test_a_send_still_waiting_as_the_stop_gives_up_is_said_with_every_event_queu
     ]
 
 
+async def test_a_batch_lingers_on_the_exporter_s_clock_for_what_is_sent_after_its_first_and_goes_once_the_linger_is_over() -> (
+    None
+):
+    clock = VirtualClock()
+    posted: list[str] = []
+
+    def post(request: Request, _timeout: float) -> bytes:
+        posted.append(request.full_url)
+        return b"{}"
+
+    recorded: list[Exported] = []
+    exporter = Exporter("http://otel.example:4318", recorded.append, linger=1.0, timeout=0.5, post=post, clock=clock)
+    first, second = _event(span_id="0000000000000001"), _event(span_id="0000000000000002")
+    exporter.send(first)
+    # Each signal's lane holds its first event a linger long on the clock, and nothing goes before the clock is moved.
+    await clock.sleeping(1.0, count=2)
+    exporter.send(second)
+    assert posted == []
+    clock.advance(1.0)
+    await settles_off_loop(exporter.close, "the stop")
+    assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded) == [
+        (signal, (first.span_id, second.span_id), None) for signal in ("logs", "traces")
+    ]
+
+
 async def test_a_stop_says_a_send_still_waiting_only_once_its_time_has_passed_on_the_exporter_s_clock() -> None:
     clock = VirtualClock()
     stuck_on = _Stuck("/v1/traces", "/v1/logs")

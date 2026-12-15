@@ -244,8 +244,8 @@ class _Lane:
     def __init__(self, encoding: "Encoding", run: Callable[["_Lane"], None], clock: Clock) -> None:
         self.encoding = encoding
         self._clock = clock
-        # [LAW:no-shared-mutable-globals] send puts and the thread takes, lingering on the exporter's clock; close takes
-        # what is left once the thread has outlived the timeout.
+        # [LAW:no-shared-mutable-globals] send puts and the thread takes, lingering on the exporter's clock; close puts
+        # the end, and once the thread has outlived the timeout takes what is left and puts the end again.
         self.queue: Queue[WideEvent | _Closed] = Queue(clock)
         # [LAW:no-shared-mutable-globals] the thread alone writes it, as each send begins; close reads it once the thread
         # has outlived the timeout.

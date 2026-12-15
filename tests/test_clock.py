@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import queue
+import threading
 import uuid
 from collections.abc import Callable, Collection, Coroutine
 from typing import Any
@@ -249,14 +250,17 @@ async def test_a_blocking_sleep_while_a_thread_waits_on_the_clock_is_refused_and
     assert await getting == "arrived"
 
 
-async def test_a_virtual_clock_a_loop_sleeps_on_is_moved_only_on_that_loop_and_a_move_off_it_moves_nothing() -> None:
+async def test_a_virtual_clock_moved_from_another_thread_wakes_each_sleep_and_call_it_reaches_on_their_own_loop() -> (
+    None
+):
     clock = VirtualClock()
+    ran: list[int] = []
     asleep = clock.sleep(5.0)
-    with pytest.raises(RuntimeError, match="moved on that loop"):
-        await settles_off_loop(lambda: clock.advance(5.0), "a move off the loop")
-    assert (clock.now(), asleep.done()) == (0.0, False)
-    clock.advance(5.0)
+    clock.call_at(5.0, lambda: ran.append(threading.get_ident()))
+    await settles_off_loop(lambda: clock.advance(5.0), "a move off the loop")
     await asleep
+    # The call ran on the loop's step before the sleep's waiter was resumed, as the loop's own timers run.
+    assert (ran, clock.waking) == ([threading.get_ident()], ())
 
 
 def test_a_queue_on_the_system_clock_waits_for_what_is_queued() -> None:

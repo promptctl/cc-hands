@@ -511,19 +511,25 @@ def test_an_indicator_that_exited_before_the_restart_is_reaped_and_said() -> Non
 
 
 class IndicatorKernel:
-    """The indicator's process as the kernel tells of it: running until the test says how it exited, and each signal
-    sent to its group, sent nowhere."""
+    """The indicator's process as the kernel tells of it: running until the test says how it exited, or that another
+    wait reaped it, and each signal sent to a group, with the group, sent nowhere."""
 
     def __init__(self) -> None:
-        self.sent: list[signal.Signals] = []
-        self.exits: queue.SimpleQueue[int] = queue.SimpleQueue()
+        self.sent: list[tuple[int, signal.Signals]] = []
+        self.exits: queue.SimpleQueue[int | ChildProcessError] = queue.SimpleQueue()
 
     def waitpid(self, pid: int, options: int) -> tuple[int, int]:
         # Still running when looked at; a wait on it ends once the test says how it exited.
-        return (0, 0) if options == os.WNOHANG else (pid, self.exits.get())
+        if options == os.WNOHANG:
+            return (0, 0)
+        match self.exits.get():
+            case ChildProcessError() as reaped:
+                raise reaped
+            case int(status):
+                return (pid, status)
 
-    def killpg(self, _group: int, signum: int) -> None:
-        self.sent.append(signal.Signals(signum))
+    def killpg(self, group: int, signum: int) -> None:
+        self.sent.append((group, signal.Signals(signum)))
 
 
 @pytest.fixture
@@ -542,7 +548,18 @@ async def test_an_indicator_that_ends_as_asked_before_its_grace_passed_on_the_ru
     await clock.sleeping(1.0)
     indicator_kernel.exits.put(signal.SIGTERM)
     assert await retiring == "ended"
-    assert indicator_kernel.sent == [signal.SIGTERM]
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
+
+
+async def test_an_indicator_another_wait_reaps_while_it_is_retired_is_said_reaped_and_never_killed(
+    indicator_kernel: IndicatorKernel,
+) -> None:
+    clock = VirtualClock()
+    retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
+    await clock.sleeping(1.0)
+    indicator_kernel.exits.put(ChildProcessError())
+    assert await retiring == "reaped"
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
 
 
 async def test_an_indicator_still_running_once_its_grace_passed_on_the_run_s_clock_is_killed_with_its_group(
@@ -551,10 +568,10 @@ async def test_an_indicator_still_running_once_its_grace_passed_on_the_run_s_clo
     clock = VirtualClock()
     retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
     await clock.sleeping(1.0)
-    assert indicator_kernel.sent == [signal.SIGTERM]
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
     clock.advance(1.0)
     await clock.sleeping(1.0 + KILL_GRACE_SECONDS)
-    assert indicator_kernel.sent == [signal.SIGTERM, signal.SIGKILL]
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
     indicator_kernel.exits.put(signal.SIGKILL)
     assert await retiring == "killed"
 

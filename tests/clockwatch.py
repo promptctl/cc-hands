@@ -87,7 +87,7 @@ TO_MOVE: Mapping[str, AbstractSet[str]] = {
     "test_input_tools.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
     "test_library.py": {".wait", "hands.clock.SYSTEM"},
     "test_liveness.py": {".time", "asyncio.wait_for", "time"},
-    "test_microphone.py": {".join", "asyncio.sleep", "hands.clock.SYSTEM", "time"},
+    "test_microphone.py": {".join", "asyncio.sleep", "hands.clock.SYSTEM"},
     "test_naming.py": set(),
     "test_narrator.py": {"asyncio.timeout", "asyncio.wait_for", "hands.clock.SYSTEM"},
     "test_npm_registry.py": set(),
