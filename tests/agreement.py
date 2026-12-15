@@ -6,8 +6,9 @@ collected, and the verdict holds what they recorded to one.
 
 outside.yml's jobs each run the tests a plan gave them (tests/outsideplan.py), so a test the plan gave no job, or one whose
 job never reached it, is a test no job failed: each job keeps its report log, and the verdict holds every test of the plan to
-exactly one outcome among them, naming each test with none, each with two, and each that failed. It names too each test the
-plan gave a job of its own for being more than half a job's test window.
+exactly one outcome among them, naming each test with none, each with two, each that failed, and each its job's deadline
+stopped (tests/timeouts.py). It names too each test the plan gave a job of its own for being more than half a job's test
+window.
 
     python3 -I tests/agreement.py shards RECORD...
     python3 -I tests/agreement.py outside PLAN REPORTLOG...
@@ -46,9 +47,18 @@ def held_to_one(records: Mapping[str, Mapping[str, Any]]) -> None:
         raise ValueError(f"the shards collected different tests, so one may run in none:\n{listing}")
 
 
+# The name tests/timeouts.py records its deadline's stop under on the reports of the test it stopped (timeouts.UNFINISHED),
+# which this module, reading only the standard library, cannot import.
+UNFINISHED = "timeouts.unfinished"
+# How a test came out, by its phases' outcomes: the latest of these any phase came to. A test the deadline stopped is
+# unfinished, whatever else it came to, since it did not run to its end.
+OUTCOMES = ("passed", "failed", "unfinished")
+
+
 def outcomes(log: str) -> dict[str, str]:
-    """Each test a report log has a record of, and how it came out: failed if any of its phases failed, else passed (a
-    quarantined test's expected failure among them). Only a line its writer finished is a record."""
+    """Each test a report log has a record of, and how it came out: unfinished if the job's deadline stopped it, else
+    failed if any of its phases failed, else passed (a quarantined test's expected failure among them). Only a line its
+    writer finished is a record."""
     found: dict[str, str] = {}
     for line in log.split("\n")[:-1]:
         record: dict[str, object] = json.loads(line)
@@ -58,8 +68,10 @@ def outcomes(log: str) -> dict[str, str]:
                 "nodeid": str(test),
                 "when": "setup" | "call" | "teardown",
                 "outcome": str(outcome),
+                "user_properties": [*properties],
             }:
-                found[test] = "failed" if "failed" in (found.get(test), outcome) else "passed"
+                came = "unfinished" if [UNFINISHED, True] in properties else outcome
+                found[test] = max(found.get(test, "passed"), came, key=OUTCOMES.index)
             case _:
                 pass
     return found
@@ -121,6 +133,12 @@ def ran_as_planned(collection: Sequence[str], logs: Mapping[str, str]) -> list[s
             for test, each in sorted(where.items())
             for name, outcome in each
             if outcome == "failed"
+        ),
+        *(
+            f"{test}: not finished on its runner by the deadline of {name}"
+            for test, each in sorted(where.items())
+            for name, outcome in each
+            if outcome == "unfinished"
         ),
         *(
             f"{test}: in no job's plan, reported by {each[0][0]}"

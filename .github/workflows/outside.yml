@@ -107,6 +107,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # The job's own clock, read before any of its work: `make outside-job` ends its tests at the plan's deadline after it
+      # (tests/outsideplan.py), which leaves the steps after them what they typically take, twice over.
+      - name: When the job started
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

@@ -4,6 +4,7 @@ them; and the outside jobs of a run to their plan: every test of it passed in ex
 import json
 
 import pytest
+import timeouts
 from agreement import digest, held_to_one, outcomes, over_half, ran_as_planned
 from reportlogs import FINISHED, STARTED, phase, spent
 
@@ -102,3 +103,19 @@ def test_a_test_the_plan_gave_a_job_of_its_own_for_being_over_half_a_window_is_n
 def test_a_plan_whose_jobs_do_not_say_what_they_were_packed_at_is_refused(plan: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="a plan"):
         _ = over_half(json.dumps(plan))
+
+
+def test_a_test_its_job_s_deadline_stopped_is_named_unfinished_not_failed() -> None:
+    stopped = (timeouts.UNFINISHED, True)
+    log = (
+        STARTED
+        + phase("tests/a.py::t", "setup", 0.1)
+        + phase("tests/a.py::t", "call", 0.1, outcome="failed", properties=(stopped,))
+        + phase("tests/a.py::t", "teardown", 0.1, properties=(stopped,))
+        + passed("tests/b.py::t")
+    )
+
+    assert outcomes(log) == {"tests/a.py::t": "unfinished", "tests/b.py::t": "passed"}
+    assert ran_as_planned(["tests/a.py::t", "tests/b.py::t"], {"report-1": log}) == [
+        "tests/a.py::t: not finished on its runner by the deadline of report-1"
+    ]

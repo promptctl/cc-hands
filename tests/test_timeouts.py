@@ -1,12 +1,14 @@
 """tests/timeouts.py's own reckoning, in this process: what a firing's report says each serial thread has run and for how
 long, from the threads as each test and phase began, the chains it walks, whether a firing is raised where it lands, what
-a phase whose bound fired ends in, and what a bound paused for a shared fixture resumes with. Its runs under
-pytest-timeout are in tests/test_timeouts_contract_spawned.py."""
+a phase whose bound fired ends in, what a bound paused for a shared fixture resumes with, what the run's deadline caps a
+bound to, and what a firing past it ends a test in. Its runs under pytest-timeout are in
+tests/test_timeouts_contract_spawned.py."""
 
 import asyncio
 import signal
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from typing import Literal
 
 import pytest
 import timeouts
@@ -182,6 +184,9 @@ class SteppedTime:
     def now(self) -> float:
         return self.clock.now()
 
+    def wall(self) -> float:
+        return self.clock.wall().timestamp()
+
     def handle(self, handler: timeouts.Handler | signal.Handlers) -> None:
         if self.fires is not None and isinstance(handler, signal.Handlers):
             raise RuntimeError(f"SIGALRM's handler set to {handler!r} with a countdown running")
@@ -208,12 +213,26 @@ class SteppedTime:
 
 @dataclass(frozen=True)
 class Stepping:
-    """A plugin that sets its run's real time to `real` as the run is configured."""
+    """A plugin that sets its run's real time to `real`, and its deadline to `deadline`, as the run is configured."""
 
     real: SteppedTime
+    deadline: timeouts.Deadline = timeouts.NEVER
 
     def pytest_configure(self, config: pytest.Config) -> None:
         config.stash[timeouts.REAL_TIME] = self.real
+        config.stash[timeouts.DEADLINE] = self.deadline
+
+
+def configured(pytester: pytest.Pytester, stepping: Stepping) -> pytest.Item:
+    """The one test of a run of its own, configured on `stepping`'s time and deadline, so the timers it arms are its own and
+    not this test's: armed by the plugin's own signal method."""
+    pytester.plugins.append(stepping)
+    module = pytester.makepyfile("def test_bounded(): pass")
+    config = pytester.parseconfigure(
+        module, "-p", "timeouts", f"--timeout={SUITE}", "--timeout-method=signal", "-p", "no:asyncio"
+    )
+    (item,) = pytester.genitems([pytester.getnode(config, module)])
+    return item
 
 
 @pytest.mark.parametrize(
@@ -229,16 +248,10 @@ class Stepping:
 def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer_had_left(
     pytester: pytest.Pytester, before: float, resumed: Started, spent: bool
 ) -> None:
-    # A run of its own, so the timers it arms are its own and not this test's: armed by the plugin's own signal method,
-    # on a time this test steps.
     clock = VirtualClock()
     real = SteppedTime(clock)
-    pytester.plugins.append(Stepping(real))
-    module = pytester.makepyfile("def test_bounded(): pass")
-    config = pytester.parseconfigure(
-        module, "-p", "timeouts", f"--timeout={SUITE}", "--timeout-method=signal", "-p", "no:asyncio"
-    )
-    (item,) = pytester.genitems([pytester.getnode(config, module)])
+    item = configured(pytester, Stepping(real))
+    config = item.config
     # The test's own bound, armed as pytest-timeout arms it; its own work; then a shared fixture set up in it.
     config.hook.pytest_timeout_set_timer(item=item, settings=Settings(OWN, "signal", False, False))
     clock.advance(before)
@@ -248,3 +261,68 @@ def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer
         [Started(OWN), Stopped(OWN - before), Started(SUITE), Stopped(SUITE - SHARED), resumed],
         spent,
     ]
+
+
+# The run's deadline, after the time a test steps from, and the release a test it stops is given: binary fractions, so what
+# a countdown is armed with is exact.
+DEADLINE, RELEASE = 4.0, 2.0
+
+
+@pytest.mark.parametrize(
+    ("after", "spent", "counts"),
+    [
+        # The deadline first: the test's own bound counts down to it, and a spent one to its release after it.
+        (DEADLINE, False, DEADLINE),
+        (DEADLINE, True, DEADLINE + RELEASE),
+        # Its own end first: the deadline moves nothing.
+        (OWN + DEADLINE, False, OWN),
+        # The deadline already past: it fires as the work it bounds begins.
+        (-DEADLINE, False, timeouts.SOONEST),
+    ],
+)
+def test_a_bound_counts_down_to_its_own_end_or_the_run_s_deadline_whichever_comes_first(
+    pytester: pytest.Pytester, after: float, spent: bool, counts: float
+) -> None:
+    clock = VirtualClock()
+    real = SteppedTime(clock)
+    item = configured(pytester, Stepping(real, timeouts.Deadline(real.wall() + after, RELEASE)))
+
+    timeouts.arm(item, Timer(OWN, "signal", False, False), spent)
+
+    assert real.history == [Started(counts)]
+
+
+# What a firing ends its test in, what the test's reports say, and whether the run stops: before the deadline, the bound's
+# own timeout; at or past it, the deadline's stop, said on the test's reports.
+type Ended = tuple[type[Failed], list[tuple[str, object]], bool]
+TIMED_OUT: Ended = (Failed, [], False)
+STOPPED: Ended = (timeouts.Unfinished, [(timeouts.UNFINISHED, True)], True)
+
+
+@pytest.mark.parametrize(
+    ("after", "ended"), [(DEADLINE - CALL, TIMED_OUT), (DEADLINE, STOPPED), (DEADLINE + RELEASE, STOPPED)]
+)
+def test_a_firing_at_or_past_the_run_s_deadline_leaves_its_test_unfinished_and_no_later_test_to_start(
+    pytester: pytest.Pytester, after: float, ended: Ended
+) -> None:
+    clock = VirtualClock()
+    real = SteppedTime(clock)
+    item = configured(pytester, Stepping(real, timeouts.Deadline(real.wall() + DEADLINE, RELEASE)))
+    clock.advance(after)
+
+    firing = timeouts.stopping(item, Failed("Timeout"))
+
+    assert (type(firing), item.user_properties, bool(item.session.shouldstop)) == ended
+
+
+def reported(outcome: Literal["passed", "failed"], *properties: tuple[str, object]) -> pytest.TestReport:
+    return pytest.TestReport("t.py::t", ("t.py", 0, "t"), {}, outcome, None, "call", user_properties=list(properties))
+
+
+def test_a_test_the_deadline_stopped_is_said_to_be_unfinished_and_any_other_as_pytest_says() -> None:
+    assert [
+        timeouts.pytest_report_teststatus(reported("failed", (timeouts.UNFINISHED, True))),
+        timeouts.pytest_report_teststatus(reported("failed")),
+        # Its teardown after the stop, which passed, is said as pytest says it.
+        timeouts.pytest_report_teststatus(reported("passed", (timeouts.UNFINISHED, True))),
+    ] == [("unfinished", "U", "UNFINISHED"), None, None]

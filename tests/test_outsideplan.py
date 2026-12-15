@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+import timeouts
 from caches import PAIR, WHISPER, Model
 from outsideplan import LIMIT_MINUTES, RELEASE, Job, Plan, Planned, Restore, chosen, plan
 from prices import Phases, Prices
@@ -139,14 +140,14 @@ def written(tmp_path: Path, *jobs: Planned) -> Path:
 @pytest.mark.parametrize("text", ["plan.json", "plan.json:0", "plan.json:x", ":1x"])
 def test_a_job_is_a_plan_and_a_number_from_one(text: str) -> None:
     with pytest.raises(pytest.UsageError, match="--job is PLAN:K"):
-        _ = chosen(text)
+        _ = chosen(text, 0.0)
 
 
 def test_a_job_a_plan_does_not_have_is_refused_naming_how_many_it_has(tmp_path: Path) -> None:
     path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0))
 
     with pytest.raises(pytest.UsageError, match=r"plans 1 jobs, so it has no job 2"):
-        _ = chosen(f"{path}:2")
+        _ = chosen(f"{path}:2", 0.0)
 
 
 SUITE = """
@@ -160,9 +161,22 @@ def test_1():
 
 def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytest.Pytester) -> None:
     _ = pytester.makepyfile(test_mine=SUITE, test_theirs="raise SystemExit('a module of another job is collected')")
-    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0), 1)
+    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0), 1, 260.0, 0.0)
 
     result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[job])
 
     result.assert_outcomes(passed=1, deselected=1)
-    result.stdout.fnmatch_lines(["job 1, no model 1 of 2: 1 tests planned, packed at 1.0 s"])
+    result.stdout.fnmatch_lines(
+        ["job 1, no model 1 of 2: 1 tests planned, packed at 1.0 s, ending 260.0 s after the job started"]
+    )
+
+
+def test_a_job_s_tests_end_at_the_plan_s_deadline_after_the_job_started(
+    tmp_path: Path, pytester: pytest.Pytester
+) -> None:
+    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0))
+    pytester.plugins.append(chosen(f"{path}:1", 1_000_000.0))
+
+    config = pytester.parseconfigure("-p", "timeouts")
+
+    assert config.stash[timeouts.DEADLINE] == timeouts.Deadline(1_000_000.0 + 260.0, RELEASE)

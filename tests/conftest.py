@@ -137,6 +137,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="run the tests of the Kth job of the plan at PLAN (tests/outsideplan.py): each of outside.yml's jobs runs one",
     )
     parser.addoption(
+        "--job-started",
+        type=float,
+        metavar="SECONDS",
+        help="when the job --job runs started, in seconds since the epoch: its tests end at the plan's deadline after it",
+    )
+    parser.addoption(
         "--record-decodes",
         action="store_true",
         help="a test that passes on the real pair writes the recording of the run it made (tests/recordings.py)",
@@ -797,7 +803,12 @@ def pytest_configure(config: pytest.Config) -> None:
         )
     job: object = config.getoption("job")
     if isinstance(job, str):
-        config.pluginmanager.register(outsideplan.chosen(job), "outsidejob")
+        started: object = config.getoption("job_started")
+        if not isinstance(started, float):
+            raise pytest.UsageError(
+                "--job runs one job of a plan, ending at its deadline: give when it started, --job-started"
+            )
+        config.pluginmanager.register(outsideplan.chosen(job, started), "outsidejob")
     clockwatch.register(config, clockwatch.TO_MOVE, clockwatch.PERMANENT, marks.needs_the_outside)
     if not config.pluginmanager.has_plugin("cacheprovider"):
         raise pytest.UsageError(

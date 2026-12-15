@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import timeouts
 from costs import REPORT_LOG, Cost, report, rows
 from reportlogs import FINISHED, STARTED, phase, spent
 
@@ -135,3 +136,20 @@ def test_the_plugins_own_log_reads_as_a_report(pytester: pytest.Pytester, tmp_pa
     assert told.split("\n")[0].endswith(": the run ended with exit status 1")
     assert "test_suite.py::test_passes\n" in told
     assert "test_suite.py::test_fails\n" in told
+
+
+def test_a_test_its_job_s_deadline_stopped_is_named_with_what_it_spent_and_no_price() -> None:
+    stopped = (timeouts.UNFINISHED, True)
+    told = report(
+        STARTED
+        + spent("tests/test_a.py::test_finished", 1, 1, 1)
+        + phase("tests/test_a.py::test_slow", "setup", 1, start=3)
+        + phase("tests/test_a.py::test_slow", "call", 2, start=4, outcome="failed", properties=(stopped,))
+        + phase("tests/test_a.py::test_slow", "teardown", 1, start=6, properties=(stopped,))
+    )
+
+    assert (
+        "stopped by the deadline inside tests/test_a.py::test_slow, after setup 1.000 s, call 2.000 s, teardown 1.000 s\n"
+        in told
+    )
+    assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]

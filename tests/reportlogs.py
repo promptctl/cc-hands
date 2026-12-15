@@ -4,9 +4,24 @@ in seconds since the epoch as pytest writes them, and the session's start and en
 import json
 
 
-def phase(test: str, when: str, duration: float, start: float = 0.0, outcome: str = "passed") -> str:
-    record = {"$report_type": "TestReport", "nodeid": test, "when": when, "outcome": outcome, "duration": duration}
-    # pytest writes both as floats, whatever a test gives here.
+def phase(
+    test: str,
+    when: str,
+    duration: float,
+    start: float = 0.0,
+    outcome: str = "passed",
+    properties: tuple[tuple[str, object], ...] = (),
+) -> str:
+    """One phase's record, with the user properties its report carried, which pytest writes as a list of pairs."""
+    record = {
+        "$report_type": "TestReport",
+        "nodeid": test,
+        "when": when,
+        "outcome": outcome,
+        "duration": float(duration),
+        "user_properties": [list(each) for each in properties],
+    }
+    # pytest writes them as floats, whatever a test gives here.
     return json.dumps(record | {"start": float(start), "stop": float(start + duration)}) + "\n"
 
 

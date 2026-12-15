@@ -15940,27 +15940,6 @@
       "severity": "error"
     },
     {
-      "column": 20,
-      "path": "tests/costs.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "tests/costs.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 56,
-      "path": "tests/costs.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "tests/echoes.py",
       "name": "explicit-any-use",

@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from timeouts import UNFINISHED
+
 # Default report path for a plain pytest run. Make targets pass their own log paths.
 REPORT_LOG = Path(".pytest_cache/report-log.jsonl")
 # [LAW:single-enforcer] a test's row of the report below, and the one reader of it: a line of a job's log, whatever CI put before it.
@@ -65,23 +67,41 @@ def span(record: Mapping[str, object]) -> tuple[float, float] | None:
 def report(log: str) -> str:
     """The report of a report log's text, which a cancelled run's pytest may still be writing: only a line its writer
     finished is a record, so a partial last line is one more way for the log to stop short. A test is finished once its
-    teardown is reported, which pytest reports of every test it ends, whatever its outcome. [LAW:one-source-of-truth] a test
-    the run stopped inside is named apart, in a line no row reader takes: what it spent before the stop is less than what it
-    costs, so it is never read as its price."""
+    teardown is reported, which pytest reports of every test it ends, whatever its outcome, unless the run's deadline
+    stopped it (tests/timeouts.py). [LAW:one-source-of-truth] a test the run stopped inside, or the deadline stopped, is
+    named apart, in a line no row reader takes: what it spent before the stop is less than what it costs, so it is never
+    read as its price."""
     records: list[dict[str, Any]] = [json.loads(line) for line in log.split("\n")[:-1]]
     phases: dict[str, dict[str, float]] = defaultdict(dict)
+    unfinished: set[str] = set()
     for record in records:
-        if record["$report_type"] == "TestReport":
-            phases[record["nodeid"]][record["when"]] = record["duration"]
+        match record:
+            case {
+                "$report_type": "TestReport",
+                "nodeid": str(test),
+                "when": str(when),
+                "duration": float(duration),
+                "user_properties": [*properties],
+            }:
+                phases[test][when] = duration
+                if [UNFINISHED, True] in properties:
+                    unfinished.add(test)
+            case _:
+                pass
     costs = sorted(
-        (Cost(test, **finished) for test, finished in phases.items() if "teardown" in finished),
+        (
+            Cost(test, **finished)
+            for test, finished in phases.items()
+            if "teardown" in finished and test not in unfinished
+        ),
         key=lambda cost: cost.total,
         reverse=True,
     )
     stopped = [
-        f"stopped inside {test}, after {', '.join(f'{when} {seconds:.3f} s' for when, seconds in spent.items())}"
+        f"stopped {'by the deadline ' if test in unfinished else ''}inside {test}, after"
+        f" {', '.join(f'{when} {seconds:.3f} s' for when, seconds in spent.items())}"
         for test, spent in phases.items()
-        if "teardown" not in spent
+        if "teardown" not in spent or test in unfinished
     ]
     modules: dict[str, list[Cost]] = defaultdict(list)
     for cost in costs:

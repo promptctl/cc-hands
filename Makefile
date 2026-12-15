@@ -25,9 +25,11 @@ PLAN ?= .pytest_cache/outside-plan.json
 outside-plan:
 	uv run pytest -m outside --collect-only -q --plan-to=$(PLAN)
 
-# The JOBth job of the plan at PLAN, as outside.yml's jobs each run one.
+# The JOBth job of the plan at PLAN, as outside.yml's jobs each run one: its tests end at the plan's deadline after STARTED,
+# in seconds since the epoch, which outside.yml's job reads in its first step, and a run here reads as it starts.
+STARTED ?= $(shell date +%s)
 outside-job:
-	uv run pytest -m outside --job=$(PLAN):$(JOB) --report-log=.pytest_cache/$@-log.jsonl
+	uv run pytest -m outside --job=$(PLAN):$(JOB) --job-started=$(STARTED) --report-log=.pytest_cache/$@-log.jsonl
 
 # fritter's Go tests and wake-training's suite: outside.yml's job of the two.
 check-subprojects:

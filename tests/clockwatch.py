@@ -170,8 +170,8 @@ class Permanent:
 # off the watch.
 PERMANENT: Mapping[str, Permanent] = {
     "drain.py": Permanent(PYTEST_TIMEOUT, {"time"}),
-    "test_timeouts_contract_spawned.py": Permanent("it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires", {"time", "time.sleep"}),
-    "timeouts.py": Permanent(PYTEST_TIMEOUT, {"time"}),
+    "test_timeouts_contract_spawned.py": Permanent("it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires, and a job's deadline, which is on the wall clock", {".time", "time", "time.sleep"}),
+    "timeouts.py": Permanent(f"{PYTEST_TIMEOUT}, and a job's deadline is on the wall clock the job is held to", {".time", "time"}),
     "fixtures/brain_dies.py": Permanent("it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started", {"hands.clock.SYSTEM"}),
     "fixtures/lifeline_dies.py": Permanent("it arms a real lifeline, waiting on the machine's clock for the real shell to say its trap is set, as a hands that dies before it asks tmux for the session, and only the lifeline's read, ended as the real terminal hands held closes, takes the claim", {"hands.clock.SYSTEM"}),
     "test_children_contract_spawned.py": Permanent("its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time", {".wait", "hands.clock.SystemClock"}),

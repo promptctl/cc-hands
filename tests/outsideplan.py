@@ -2,7 +2,7 @@
 of them:
 
     uv run pytest -m outside --collect-only -q --plan-to=PLAN    # `make outside-plan`: the plan of the tests collected
-    uv run pytest -m outside --job=PLAN:K                         # the Kth job's tests: `make outside-job`
+    uv run pytest -m outside --job=PLAN:K --job-started=SECONDS  # the Kth job's tests: `make outside-job`
 
 How the tests are packed: grouped by the speech models their module's outside tests load (tests/marks.py), since a job
 restores only its tests' models; then each group, whole modules first, first-fit by what each typically costs on CI
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Self, cast
 
 import pytest
+import timeouts
 from caches import Cache, Model
 from costs import module
 from marks import models
@@ -268,10 +269,18 @@ class Planning:
 @dataclass
 class Job:
     """The plugin of a run that is one job of a plan (`--job=PLAN:K`): it collects only the modules of the Kth job's tests,
-    and runs only those tests."""
+    runs only those tests, and ends them at the plan's deadline after the job `started`, in seconds since the epoch, as
+    tests/timeouts.py ends them."""
 
     planned: Planned
     index: int
+    deadline: float
+    started: float
+
+    def pytest_configure(self, config: pytest.Config) -> None:
+        """[LAW:one-source-of-truth] the run's deadline, on the job's own clock: the job's start, which a step before any of
+        its own work read, and the plan's deadline after it."""
+        config.stash[timeouts.DEADLINE] = timeouts.Deadline(self.started + self.deadline, RELEASE)
 
     def pytest_ignore_collect(self, collection_path: Path, config: pytest.Config) -> bool | None:
         if collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
@@ -285,7 +294,10 @@ class Job:
         items[:] = kept
 
     def pytest_report_collectionfinish(self) -> str:
-        return f"job {self.index}, {self.planned.name}: {len(self.planned.tests)} tests planned, packed at {self.planned.packed:.1f} s"
+        return (
+            f"job {self.index}, {self.planned.name}: {len(self.planned.tests)} tests planned, packed at"
+            f" {self.planned.packed:.1f} s, ending {self.deadline:.1f} s after the job started"
+        )
 
 
 def job(text: str) -> tuple[Path, int]:
@@ -296,11 +308,11 @@ def job(text: str) -> tuple[Path, int]:
     return Path(path), int(index)
 
 
-def chosen(text: str) -> Job:
-    """The plugin of the job `--job` names. [LAW:no-silent-failure] a plan with no Kth job is refused, naming how many it
-    has."""
+def chosen(text: str, started: float) -> Job:
+    """The plugin of the job `--job` names, which `started` at that many seconds since the epoch. [LAW:no-silent-failure] a
+    plan with no Kth job is refused, naming how many it has."""
     path, index = job(text)
     planned = Plan.read(path.read_text())
     if index > len(planned.jobs):
         raise pytest.UsageError(f"{path} plans {len(planned.jobs)} jobs, so it has no job {index}")
-    return Job(planned.jobs[index - 1], index)
+    return Job(planned.jobs[index - 1], index, planned.deadline, started)
