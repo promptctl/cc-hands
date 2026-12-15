@@ -37,3 +37,11 @@ def test_a_signal_sent_at_a_loops_select_lands_in_it_once_the_loop_waits_there()
     finally:
         _ = signal.signal(signal.SIGUSR1, previous)
     assert any(in_select(frame.f_code) for frame, _ in traceback.walk_tb(raised.value.__traceback__))
+
+
+def test_a_sender_still_waiting_as_its_block_ends_returns_having_sent_nothing() -> None:
+    # A step the thread never enters: the sender waits until the block's end releases it, or finds it ended already.
+    with signalled_inside(lambda _code: False, signal.SIGUSR1) as send:
+        sender = threading.Thread(target=send)
+        sender.start()
+    sender.join()
