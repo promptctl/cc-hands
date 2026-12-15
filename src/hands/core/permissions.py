@@ -22,6 +22,7 @@ class QuestionsAtStart:
     presented: tuple[PresentedQuestion, ...] = ()
     heard: tuple[RequestId, ...] = ()
     selected: RequestId | None = None
+    retired: frozenset[str] = frozenset()
 
 
 @dataclass

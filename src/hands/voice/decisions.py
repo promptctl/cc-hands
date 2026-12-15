@@ -27,15 +27,14 @@ class Questions:
     def __init__(self) -> None:
         self._readings: dict[RequestId, Reading] = {}
         self._selected: Reading | None = None
-        self._number = 0
+        self._choices: dict[RequestId, tuple[str, str]] = {}
 
     def present(self, question: Asking, label: str, words: str, clock: Clock) -> Labelled:
         if not _mentions(words, label):
             words = f"{label}. {words}"
-        if not self._readings:
-            self._number = 0
-        self._number += 1
-        offer = PresentedQuestion(question.request, label, words, f"request {spoken_count(self._number)}")
+        choice = f"request {spoken_count(len(self._choices) + 1)}"
+        offer = PresentedQuestion(question.request, label, words, choice)
+        self._choices[question.request] = label, choice
         played = self._begin(question, offer, clock, replay=False)
         return Labelled(words, f"the question from {label}", ReadbackReceipt(when_played=played))
 
@@ -55,16 +54,23 @@ class Questions:
             request: reading for request, reading in self._readings.items()
             if holds(live.get(reading.question.session), request)
         }
+        # [LAW:one-source-of-truth] Names and numbers stay reserved until the entire
+        # choice has ended. A keyboard answer cannot turn "Allow Billing" into a bare yes.
+        if not self._readings:
+            self._choices.clear()
         if self._selected is not None and self._selected.offer.request not in self._readings:
             self._selected = None
 
     def at(self, began: float) -> QuestionsAtStart:
         # [LAW:no-ambient-temporal-coupling] A press can reach the pipeline after playback finishes.
         target = self._selected
+        live = {name for reading in self._readings.values() for name in (reading.offer.label, reading.offer.choice)}
+        retired = frozenset(name for pair in self._choices.values() for name in pair if name not in live)
         return QuestionsAtStart(
             tuple(reading.offer for reading in self._readings.values() if reading.presented <= began),
             tuple(r for r, reading in self._readings.items() if reading.heard is not None and reading.heard <= began),
             target.offer.request if target is not None and target.heard is not None and target.heard <= began else None,
+            retired,
         )
 
     def resolve(
@@ -90,13 +96,12 @@ class Questions:
             return {"error": "No new answer was heard. Leave the decision pending."}
         # [LAW:no-ambient-temporal-coupling] Resolve names before consulting live requests.
         # Withdrawal during transcription cannot make a name refer to the remaining question.
-        named = [item for item in offers if _mentions(words, item.label)]
-        numbers = set(re.findall(r"\brequest \d+\b", words))
-        numbered = [item for item in offers if as_heard(item.choice) in numbers]
-        candidates = named or list(offers)
-        if numbers and len(numbers) != len(numbered):
+        if any(_mentions(words, name) for name in window.retired):
             turn.used = True
-            return read_back("That request number is no longer available.", "the unavailable request")
+            return read_back("That request is no longer available. Check its terminal.", "the stale request")
+        named = [item for item in offers if _mentions(words, item.label)]
+        numbered = [item for item in offers if _mentions(words, item.choice)]
+        candidates = named or list(offers)
         if numbered:
             candidates = [item for item in numbered if item in candidates]
         elif not named and window.selected is not None:

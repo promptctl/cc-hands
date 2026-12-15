@@ -397,8 +397,9 @@ async def test_a_new_replay_immediately_retires_the_first_selection(tmp_path: Pa
     _ = await call(desk, "repeat_decision", request="shop", response=response(desk, "Shop."))
     await desk.sessions.apply(ToolFinished(BILL, 2, edit, None))
     assert bill.result() == Withdraw()
-    _ = await call(desk, "answer_permission", request="shop", decision="allow", response=response(desk, "Allow request two."))
-    assert not shop.done()
+    for words in ("Allow request two.", "Allow Billing."):
+        _ = await call(desk, "answer_permission", request="shop", decision="allow", response=response(desk, words))
+        assert not shop.done()
     reason = "Ask me again after the backup. Do not repeat the operation in Billing."
     _ = await call(
         desk, "answer_permission", request="shop", decision="deny", message=reason,
