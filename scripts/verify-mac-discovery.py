@@ -106,21 +106,22 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     default.mkdir(exist_ok=True)
     disabled_choice = default / "settings.json"
     _ = disabled_choice.write_text('{"enabledPlugins":{"hands@cc-hands":false}}')
+    preserved = disabled_choice.read_bytes()
     assert "disabled" in guide.page().detail
     _ = profile.write_text(original)
     before = settings.read_bytes()
     ask = guide.page()
-    assert ask.action == ("Use a test terminal" if existing else "Connect sessions"), ask
+    assert ask.action == ("Use a test terminal" if existing else "Connect sessions"), (ask.title, ask.detail)
     assert ask.advance
     result = ask.advance()
     turn = 'cd "$HOME/Shop Project" && claude -p "say hello" --max-turns 1 --model sonnet </dev/null'
     if existing:
-        assert result.title == "Start Claude Code in the test terminal", result
+        assert result.title == "Start Claude Code in the test terminal", (result.title, result.detail)
         assert windows.launch
         assert shell("exec " + shlex.quote(str(windows.launch)), turn + "\nexit $?\n") == 1
         assert settings.read_bytes() == before
     else:
-        assert result.title == "Session discovery is set up", result
+        assert result.title == "Session discovery is set up", (result.title, result.detail)
         assert guide.page().title == result.title
         assert shell(turn) == 1
     # The mock requests a harmless permission. One turn is the limit and no permission is given.
@@ -142,6 +143,7 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         assert "disabled" in guide.page().detail
         assert settings.read_bytes() == disabled
         print("New and repeated setup delivered each hook once to the stopped app and respected Disable.", flush=True)
+    assert disabled_choice.read_bytes() == preserved
 
 
 def main(executable: Path, mock: Path) -> None:

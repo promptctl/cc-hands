@@ -385,9 +385,12 @@ class Commands:
         argv = shlex.join([str(self.executable), *arguments])
         error = self.executable.parent / "stderr"
         prefix = " ".join(f"{key}={value}" for key, value in UPDATER_OFF.items())
+        # A login starts in HOME, where Claude also treats ~/.claude as project settings even
+        # for a different configured account. Inspect user scope away from any of their projects.
         code, answer = self.login.run(
             self.children,
-            f"""{same_account(self.login, self.found)} || exit 1
+            f"""builtin cd {shlex.quote(str(self.executable.parent))} || exit 1
+{same_account(self.login, self.found)} || exit 1
 result=0
 response=$({prefix} {argv} </dev/null 2>{shlex.quote(str(error))}) || result=$?
 {BEGIN}
