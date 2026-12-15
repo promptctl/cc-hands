@@ -15,6 +15,24 @@ class StopFailed:
     kind: str | None
     message: str | None
 
+    def diagnostic(self) -> "StopFailed":
+        """The category can travel to the speaker and audit log. Provider text can identify an account."""
+        match self.kind:
+            case (
+                "authentication_failed"
+                | "oauth_org_not_allowed"
+                | "account_on_hold"
+                | "billing_error"
+                | "rate_limit"
+                | "invalid_request"
+                | "model_not_found"
+                | "server_error"
+                | None
+            ):
+                return StopFailed(self.kind, None)
+            case _:
+                return StopFailed("unknown", None)
+
     def __str__(self) -> str:
         match (self.kind, self.message):
             case (str() as kind, str() as message):
@@ -42,8 +60,11 @@ class LoginExpired:
 
     stop: StopFailed
 
+    def diagnostic(self) -> "LoginExpired":
+        return LoginExpired(self.stop.diagnostic())
+
     def __str__(self) -> str:
-        return str(self.stop)
+        return "login expired"
 
 
 def expired(stop: StopFailed) -> StopFailed | LoginExpired:

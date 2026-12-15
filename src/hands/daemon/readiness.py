@@ -269,8 +269,8 @@ def _reached(
 def reaching(reached: backends.ClaudeCodeBackend) -> Ready:
     """What a brain that has its login reaches, and the Claude Code it runs."""
     return Ready(
-        f"brain logged in as {reached.account}",
-        f"the brain is logged in as {reached.account}, and reaches {reached.model} on Claude Code {reached.brain.claude.version}, hands' own copy: {reached.brain.claude.path}",
+        f"brain signed in via {reached.account.billing}",
+        f"the brain is signed in via {reached.account.billing} and reaches {reached.model} on Claude Code {reached.brain.claude.version}, hands' own copy: {reached.brain.claude.path}",
     )
 
 

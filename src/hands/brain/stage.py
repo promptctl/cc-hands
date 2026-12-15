@@ -1516,9 +1516,10 @@ def _failed(turn: _Turn, ended: BrainEnded, tools: Mapping[str, ServedTool]) -> 
         case BrainStopped():
             return None
         case BrainAnswered(error=StopFailed() | LoginExpired() as error):
+            diagnosis = error.diagnostic()
             return _Failure(
-                f"the brain's turn ended in error: {error}",
-                _why(turn.failure, error),
+                f"the brain's turn ended in error: {diagnosis}",
+                _why(turn.failure, diagnosis),
                 _broken_off("".join(turn.spoken)),
             )
         case BrainAnswered():

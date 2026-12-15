@@ -1093,8 +1093,9 @@ if sys.argv[1:3] == ["auth", "login"] or first_run:
 if sys.argv[1:3] == ["auth", "status"]:
     console = os.path.exists(login) and "--console" in json.load(open(login))["argv"]
     method = "api_key" if console else os.environ.get("AUTH_METHOD", "claude.ai")
-    print(auth_status(os.environ["LOGGED_IN"] == "1" or os.path.exists(login), method, os.environ.get("API_PROVIDER", "firstParty")))
-    sys.exit(0)
+    signed_in = os.environ["LOGGED_IN"] == "1" or os.path.exists(login)
+    print(auth_status(signed_in, method, os.environ.get("API_PROVIDER", "firstParty")))
+    sys.exit(0 if signed_in else 1)
 hooks = json.loads(sys.argv[sys.argv.index("--settings") + 1])["hooks"] if "--settings" in sys.argv else {{}}
 session = sys.argv[sys.argv.index("--session-id" if "--session-id" in sys.argv else "--resume") + 1]
 import turns

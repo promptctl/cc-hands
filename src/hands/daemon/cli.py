@@ -10,7 +10,7 @@ import struct
 import sys
 import tempfile
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
@@ -1505,12 +1505,15 @@ def login(
     with wide.unit("brain.login", record, wide.begun(children.clock)):
         wide.annotate(asked=method)
         try:
-            # Before any run of Claude Code on this home, so that none ever syncs the account's skills or plugins.
-            wide.annotate(settings_written=starting_settings(home.brain))
-            # Direct: this terminal's environment, os.environ, never carries hands' proxy, which only the brain is given.
-            if home.application_marker.is_file():
-                select_billing(home.brain, method)
-            signed = brain_login(children, home.brain, pin, machine, Direct(), os.environ, method)
+            packaged = home.application_marker.is_file()
+            with during_setup(children.clock, home, record) if packaged else nullcontext() as owner:
+                if owner:
+                    raise LoginFailed("Hands is busy. Finish setup or quit voice before changing its login.")
+                # Before any run of Claude Code on this home, so that none ever syncs the account's skills or plugins.
+                wide.annotate(settings_written=starting_settings(home.brain))
+                if packaged:
+                    select_billing(home.brain, method)
+                signed = brain_login(children, home.brain, pin, machine, Direct(), os.environ, method)
         except (LoginFailed, NotLoggedIn, Unstartable, OSError) as error:
             wide.fail(type(error).__name__)
             return refused("hands login", 1, str(error))

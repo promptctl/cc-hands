@@ -1263,7 +1263,7 @@ def login(
     # [LAW:no-silent-failure] a first run's screen, or a login its settings.json sets ahead of the one made, can leave the
     # brain on another login than the one asked for.
     if held.method != AUTH_METHODS[method]:
-        raise LoginFailed(f"the brain holds {held}, not the {AUTH_METHODS[method]} login asked for")
+        raise LoginFailed(f"Claude Code reported {held.billing}. Hands needs {AUTH_METHODS[method]}.")
     return Login(held, first_run)
 
 
@@ -1308,7 +1308,7 @@ def _account(config_dir: Path, asked: Ran, out: bytes) -> Account:
     try:
         status = Payload.parse(out)
         signed_in = status.flag("loggedIn")
-        if signed_in and asked.ending != Exited(0):
+        if asked.ending != Exited(0 if signed_in else 1):
             raise NotLoggedIn("Claude Code returned an inconsistent sign-in status.")
         if not signed_in:
             raise SignedOut("the brain has no login: `hands login` gives it one")
@@ -2015,10 +2015,9 @@ class Brain:
                 matched=None if running is None else running.matched,
             )
             match turn.answered.exception() or turn.answered.result():
-                case BrainAnswered(error=None):
-                    pass
                 case BrainAnswered(error=error):
-                    fail(f"the brain's turn ended in error: {error}")
+                    if error is not None:
+                        fail(f"the brain's turn ended in error: {error.diagnostic()}")
                 case BrainStopped():
                     annotate(stopped=True)
                 case Untaken(found=found) as untaken:

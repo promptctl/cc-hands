@@ -13,10 +13,12 @@ from hands.brain.hooklistener import Listen, Posting
 from hands.clock import Clock, dashed, wait_first
 from hands.core import wire
 from hands.core.session import PromptId, SessionId
+from hands.core.stopfailure import LoginExpired, StopFailed, expired
 from hands.sessions.authority import Uninterceptable
 from hands.sessions.child import NeverStarted, Unreaped
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import brain_hook
+from hands.sessions.hooks import stop_failure
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.proxy import Wire, serve_proxy
 from hands.sessions.pseudoterminal import Pseudoterminals
@@ -42,12 +44,24 @@ class Question:
     A failed exchange may be retried by Claude Code. Wait for its final answer before reporting failure.
     """
 
-    def __init__(self, session: SessionId) -> None:
+    def __init__(self, session: SessionId, model: str) -> None:
         self.session = session
+        self.model = model
+        self.exchange: str | None = None
+        self.stopped = False
+        self.reply: Result | None = None
         self.prompt: PromptId | None = None
         self.finished: asyncio.Future[Result] = asyncio.get_running_loop().create_future()
-        self.failure = Result.UNCONFIRMED
-        self.answered = False
+
+    @property
+    def failure(self) -> Result:
+        # A reply without its Stop cannot prove that Claude Code accepted the response.
+        return Result.UNCONFIRMED if self.reply in (None, Result.ANSWERED) else self.reply
+
+    def settle(self) -> None:
+        # [LAW:no-ambient-temporal-coupling] Claude Code can post Stop before the upstream stream closes.
+        if self.stopped and self.reply is not None and not self.finished.done():
+            self.finished.set_result(self.reply)
 
     def posted(self, event: str, body: bytes) -> Mapping[str, object]:
         try:
@@ -59,14 +73,17 @@ class Question:
                 self.prompt = PromptId(prompt)
             elif self.prompt is not None and prompt == self.prompt:
                 if event == "Stop":
-                    self.finished.set_result(Result.ANSWERED if self.answered else self.failure)
+                    self.stopped = True
+                    self.settle()
                 elif event == "StopFailure":
-                    match post.optional_text("error"):
-                        case "authentication_failed":
+                    match expired(stop_failure(post)):
+                        case LoginExpired() | StopFailed(kind="authentication_failed"):
                             result = Result.EXPIRED
-                        case "oauth_org_not_allowed" | "account_on_hold" | "billing_error" | "model_not_found":
+                        case StopFailed(
+                            kind="oauth_org_not_allowed" | "account_on_hold" | "billing_error" | "model_not_found"
+                        ):
                             result = Result.DENIED
-                        case "rate_limit":
+                        case StopFailed(kind="rate_limit"):
                             result = Result.LIMIT
                         case _:
                             result = self.failure
@@ -77,37 +94,49 @@ class Question:
         return {}
 
     def observe(self, observed: wire.Observed) -> None:
-        match observed:
-            case wire.Exchanged(session=session, kind=wire.MainTurn(prompt=prompt), reply=reply) if (
-                session == self.session and self.prompt is not None and prompt == self.prompt
-            ):
-                pass
-            case _:
-                return
-        self.answered = False
-        match reply:
+        if self.prompt is None or self.finished.done():
+            return
+        if not isinstance(observed, wire.Sent | wire.Exchanged):
+            return
+        if observed.session != self.session or observed.kind != wire.MainTurn(self.prompt):
+            return
+        if isinstance(observed, wire.Sent):
+            self.reply = None
+            self.exchange = observed.exchange
+            if wire.read_request(observed.body).model != self.model:
+                self.exchange = None
+                self.reply = Result.DENIED
+            return
+        if observed.exchange != self.exchange:
+            return
+        match observed.reply:
             case wire.Reached(status=200, body=wire.Written(message=message)):
-                self.answered = any(isinstance(part, wire.Text) and part.text.strip() for part in message.content)
-                self.failure = Result.UNCONFIRMED
+                if message.model != self.model:
+                    self.reply = Result.DENIED
+                elif any(isinstance(part, wire.Text) and part.text.strip() for part in message.content):
+                    self.reply = Result.ANSWERED
+                else:
+                    self.reply = Result.UNCONFIRMED
             case wire.Unreached():
-                self.failure = Result.OFFLINE
+                self.reply = Result.OFFLINE
             case wire.Reached(status=401):
-                self.failure = Result.EXPIRED
+                self.reply = Result.EXPIRED
             case wire.Reached(status=402 | 403 | 404):
-                self.failure = Result.DENIED
+                self.reply = Result.DENIED
             case wire.Reached(status=429):
-                self.failure = Result.LIMIT
+                self.reply = Result.LIMIT
             case wire.Reached(status=code) if code >= 500:
-                self.failure = Result.SERVICE
+                self.reply = Result.SERVICE
             case _:
-                self.failure = Result.UNCONFIRMED
+                self.reply = Result.UNCONFIRMED
+        self.settle()
 
-    def command(self, claude: Path, model: str, listener: str) -> list[str]:
+    def command(self, claude: Path, listener: str) -> list[str]:
         hooks = {
             event: [{"hooks": [brain_hook(event, listener)]}] for event in ("UserPromptSubmit", "Stop", "StopFailure")
         }
         return [
-            *process.slim(claude, model, process.Fresh(self.session, None)),
+            *process.slim(claude, self.model, process.Fresh(self.session, None)),
             "--tools",
             "",
             "--strict-mcp-config",
@@ -155,7 +184,7 @@ async def check(
     account: Account,
     model: str,
 ) -> Result:
-    question = Question(SessionId(dashed(clock)))
+    question = Question(SessionId(dashed(clock)), model)
     posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
 
     def posted(event: str, body: bytes) -> Awaitable[Mapping[str, object]]:
@@ -180,7 +209,7 @@ async def check(
             question,
             clock,
             terminal,
-            question.command(claude, model, listener.url),
+            question.command(claude, listener.url),
             process.workdir(home.brain),
             {**process.environment(home.brain, proxy.through, environment), **process.entrypoint(account)},
         )

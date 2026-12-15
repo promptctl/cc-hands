@@ -323,9 +323,10 @@ async def _piped(
             await _of(sink.name, sink.stream.drain())
         if sink.stream.can_write_eof():
             sink.stream.write_eof()
-    except _Reset as reset:
-        # [LAW:nothing-unseen] the tunnel ended by a reset, not a close: which side, and what it said. Closing both sides
-        # says the end to each.
+    except (_Reset, OSError) as error:
+        # The reads and drains carry their side via _of. The sink can also fail synchronously on write or
+        # shutdown if its peer disconnected after the last drain, including when a startup check stops.
+        reset = error if isinstance(error, _Reset) else _Reset(sink.name, error)
         annotate(reset_by=reset.side, reset=str(reset))
         sink.stream.close()
 

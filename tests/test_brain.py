@@ -1555,8 +1555,8 @@ async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_fa
         await brain.stop()
     failed, left, _ = events(recorded, "brain.turn")
     assert [(turn.outcome, turn.error, turn.facts["told"]) for turn in (failed, left)] == [
-        ("failed", "the brain's turn ended in error: unknown: API Error: 400 refused", "p1"),
-        ("failed", "the brain's turn ended in error: unknown: API Error: 400 refused", "p2"),
+        ("failed", "the brain's turn ended in error: unknown", "p1"),
+        ("failed", "the brain's turn ended in error: unknown", "p2"),
     ]
 
 
@@ -2952,9 +2952,21 @@ def test_hands_login_that_leaves_the_brain_on_another_login_than_asked_exits_1_n
     )
     assert (
         capsys.readouterr().err
-        == "hands login: the brain holds a token (oauth_token), not the claude.ai login asked for\n"
+        == "hands login: Claude Code reported oauth_token. Hands needs claude.ai.\n"
     )
     assert [(outcome, facts["asked"]) for outcome, facts in logins(tmp_path)] == [("failed", "claudeai")]
+
+
+@pytest.mark.outside
+def test_a_billing_mismatch_keeps_the_holder_out_of_both_login_and_command_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brain_pin: pinned.Pin
+) -> None:
+    monkeypatch.setenv("AUTH_METHOD", "api_key")
+    onboard(tmp_path / "brain")
+    assert main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 1
+    audit = segment(tmp_path / "audit", 0).read_text()
+    assert "brain@example.com" not in audit
+    assert "Claude Code reported api_key" in audit
 
 
 @pytest.mark.outside

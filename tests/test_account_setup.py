@@ -3,7 +3,9 @@
 import asyncio
 import json
 import os
+import shutil
 import signal
+import subprocess
 from collections.abc import Awaitable, Coroutine
 from dataclasses import replace
 from datetime import timedelta
@@ -12,7 +14,7 @@ from typing import Protocol
 
 import pytest
 from claudelogin import auth_status
-from conftest import onboard
+from conftest import executable, onboard
 from fakechildren import FakeChildren, exited
 from fakeprocesses import Running, processes
 from fakepseudoterminals import FakePseudoterminals, Hangs
@@ -28,7 +30,7 @@ from hands.daemon import account, cli, config
 from hands.daemon.backend import backend
 from hands.daemon.desktop import Page, application_home, environment
 from hands.sessions import heartbeat, wide
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Payload, Rejected
 from hands.virtualclock import VirtualClock
 from hands.voice.backends import Account
 from hands.voice.system import system_text
@@ -130,6 +132,43 @@ def test_cancel_then_late_login_rechecks_first_run_and_the_actual_account(tmp_pa
     assert "brain@example.com" not in repr(mac.events)
 
 
+@pytest.mark.outside
+def test_terminal_runs_the_generated_command_once_and_the_guide_recognizes_first_run(
+    tmp_path: Path, fake_claude: Path
+) -> None:
+    mac = Mac(tmp_path)
+    # Stand in for the packaged launcher, returning the exact arguments Terminal hands it.
+    app = executable(tmp_path / "User's Hands", "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    pin = pins.of(fake_claude.read_bytes())
+    target = pin.claude(mac.home.brain)
+    target.parent.mkdir(parents=True)
+    _ = shutil.copy2(fake_claude, target)
+    mac.children.programs[str(target)] = exited(1, auth_status(False).encode())
+    setup = replace(mac.guide(), app=app, release=pin)
+    waiting = click(setup.page(), "Open sign-in")
+    assert waiting.action == "Check sign-in"
+    command = Path(mac.children.asked[-1].argv[-1])
+    mode, token = subprocess.check_output([command], text=True).splitlines()
+    assert mode == "--setup-login"
+    assert not command.stat().st_mode & 0o077
+    # The fake foreground process must still create onboarding and trust. Only the status query is scripted.
+    mac.children.programs[str(target)] = exited(0, auth_status(True).encode())
+    terminal = replace(
+        setup,
+        environment={**mac.environment, "LOGGED_IN": "0", "ANTHROPIC_API_KEY": "foreign"},
+    )
+    assert terminal.login(token) == 0
+    assert terminal.login(token) == 1
+    assert terminal.page().action == "Ask Claude"
+    assert Payload.parse((mac.home.brain / "login.json").read_bytes()).fields == {
+        "argv": ["--setting-sources", "user"],
+        "cwd": str((mac.home.brain / "cwd").resolve()),
+        "credentials": [],
+        "settings": True,
+    }
+    assert "brain@example.com" not in repr(mac.events)
+
+
 def test_the_plan_choice_survives_a_wrong_first_login_and_a_switch_before_sending(tmp_path: Path) -> None:
     mac = Mac(tmp_path)
     _ = click(mac.guide().page(), "Open sign-in")
@@ -177,6 +216,24 @@ def test_no_status_or_model_until_the_local_copy_and_settings_are_safe(tmp_path:
     assert "private@example.org" not in repr(mac.events)
     assert "credential" not in repr(mac.events)
     assert mac.requests == []
+
+
+def test_a_failed_status_cannot_choose_a_billing_method(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    mac.children.programs[str(mac.path)] = exited(2, auth_status(False).encode())
+    assert mac.guide().page().action == "Try again"
+    assert process.selected_billing(mac.home.brain) is None
+
+
+def test_cli_cannot_switch_accounts_during_the_guided_check(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    _ = mac.guide().page()
+    asked = len(mac.children.asked)
+    with cli.during_setup(mac.clock, mac.home, mac.events.append):
+        result = cli.login(mac.children, mac.home, RELEASE, UNMANAGED, "console", lambda _: None)
+    assert result != 0
+    assert process.selected_billing(mac.home.brain) == "claudeai"
+    assert len(mac.children.asked) == asked
 
 
 def test_setup_does_not_follow_a_link_to_the_development_account(tmp_path: Path) -> None:
@@ -242,6 +299,11 @@ def event(prompt: str, failure: str = "") -> bytes:
     return json.dumps({"prompt_id": prompt, "prompt": QUESTION, "session_id": "check", "error": failure}).encode()
 
 
+def request(prompt: str, model: str = "model") -> wire.Sent:
+    body = {"model": model, "messages": [{"role": "user", "content": QUESTION}]}
+    return wire.Sent("x", SessionId("check"), wire.MainTurn(PromptId(prompt)), "main", body)
+
+
 def exchange(prompt: str, reply: wire.Ending) -> wire.Exchanged:
     return wire.Exchanged(
         "x",
@@ -261,19 +323,38 @@ def exchange(prompt: str, reply: wire.Ending) -> wire.Exchanged:
 
 
 async def test_reply_requires_the_actual_session_and_prompt_and_a_finished_turn() -> None:
-    question = Question(SessionId("check"))
+    question = Question(SessionId("check"), "model")
     _ = question.posted("UserPromptSubmit", event("original"))
     message = wire.Message("m", "model", (wire.Text("ready"),), "end_turn", {})
     reply = wire.Reached(200, 0, 0, 1, wire.Written(message, True))
     question.observe(exchange("elsewhere", reply))
     question.observe(replace(exchange("original", reply), session=SessionId("other")))
-    assert not question.answered
+    assert question.reply is None
+    question.observe(request("original"))
     question.observe(exchange("original", wire.Unreached("offline", 0)))
+    question.observe(request("original"))
     question.observe(exchange("original", reply))
     _ = question.posted("Stop", event("other"))
     assert not question.finished.done()
     _ = question.posted("Stop", event("original"))
     assert question.finished.result() is Result.ANSWERED
+
+
+async def test_stop_before_the_end_of_the_stream_waits_for_the_configured_model() -> None:
+    for requested, answered, expected in (
+        ("model", "model", Result.ANSWERED),
+        ("model", "other", Result.DENIED),
+        ("other", "model", Result.DENIED),
+    ):
+        question = Question(SessionId("check"), "model")
+        _ = question.posted("UserPromptSubmit", event("p"))
+        question.observe(request("p", requested))
+        _ = question.posted("Stop", event("p"))
+        if requested == "model":
+            assert not question.finished.done()
+        message = wire.Message("m", answered, (wire.Text("ready"),), "end_turn", {})
+        question.observe(exchange("p", wire.Reached(200, 0, 0, 1, wire.Written(message, True))))
+        assert question.finished.result() is expected
 
 
 async def test_stop_failure_distinguishes_identity_from_reachability() -> None:
@@ -283,18 +364,32 @@ async def test_stop_failure_distinguishes_identity_from_reachability() -> None:
         ("rate_limit", Result.LIMIT),
         ("unknown", Result.OFFLINE),
     ):
-        question = Question(SessionId("check"))
+        question = Question(SessionId("check"), "model")
         _ = question.posted("UserPromptSubmit", event("p"))
+        question.observe(request("p"))
         question.observe(exchange("p", wire.Unreached("network", 0)))
         _ = question.posted("StopFailure", event("p", failure))
         assert question.finished.result() is expected, failure
 
 
+async def test_a_token_without_a_refresh_fails_before_claude_contacts_the_api() -> None:
+    question = Question(SessionId("check"), "model")
+    _ = question.posted("UserPromptSubmit", event("p"))
+    failure = {
+        "session_id": "check",
+        "prompt_id": "p",
+        "error": "invalid_request",
+        "last_assistant_message": "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile",
+    }
+    _ = question.posted("StopFailure", json.dumps(failure).encode())
+    assert question.finished.result() is Result.EXPIRED
+
+
 async def test_unanswered_check_is_bounded_and_uses_an_empty_tool_list(tmp_path: Path) -> None:
     clock = VirtualClock()
-    question = Question(SessionId("check"))
+    question = Question(SessionId("check"), "model")
     terminal = FakePseudoterminals({"claude": Hangs()})
-    command = question.command(Path("claude"), "model", "http://localhost")
+    command = question.command(Path("claude"), "http://localhost")
     assert command[command.index("--tools") + 1] == ""
     assert "--resume" not in command
     assert command[-1] == QUESTION

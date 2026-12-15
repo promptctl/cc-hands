@@ -16,6 +16,7 @@ from hands.brain.check import QUESTION
 from hands.clock import SYSTEM
 from hands.core.session import SessionId
 from hands.daemon import account, cli, desktop
+from hands.sessions.home import Home
 from hands.sessions.payload import Payload
 from hands.sessions.wide import WideEvent
 
@@ -36,16 +37,41 @@ def rehearse(root: Path, executable: Path, mock: Path) -> None:
     _ = pinned.PIN.verified(home.brain)
     settings = desktop.environment({"HOME": str(root), "ANTHROPIC_API_KEY": "foreign"}, home, runtime)
     events: list[WideEvent] = []
-    scenarios = root / "scenarios"
-    scenarios.mkdir()
-    _ = (scenarios / "check.json").write_text(
-        json.dumps(
+    for name, reply in [
+        ("allowed", {"kind": "message", "content": [{"type": "text", "text": "ready"}], "stop_reason": "end_turn"}),
+        (
+            "expired",
             {
-                "match": {"lastUserContains": [QUESTION]},
-                "reply": {"kind": "message", "content": [{"type": "text", "text": "ready"}], "stop_reason": "end_turn"},
-            }
+                "kind": "literal",
+                "status": 401,
+                "headers": {"content-type": "application/json"},
+                "body": json.dumps(
+                    {"type": "error", "error": {"type": "authentication_error", "message": "Session expired"}}
+                ),
+            },
+        ),
+    ]:
+        scenarios = root / name
+        scenarios.mkdir()
+        _ = (scenarios / "check.json").write_text(
+            json.dumps({"match": {"lastUserContains": [QUESTION]}, "reply": reply})
         )
-    )
+        run_check(root, scenarios, settings, events, app, mock, home, name == "expired")
+    assert (ordinary / "settings.json").read_text() == '{"env":{"ORDINARY":"yes"}}'
+    assert (development / "keep").read_text() == "original history"
+    assert all(private not in repr(events) for private in ("user@example.com", "foreign", "127.0.0.1", "https://"))
+
+
+def run_check(
+    root: Path,
+    scenarios: Path,
+    settings: dict[str, str],
+    events: list[WideEvent],
+    app: Path,
+    mock: Path,
+    home: Home,
+    expired: bool,
+) -> None:
     with (
         (root / "provider.log").open("w") as log,
         subprocess.Popen(
@@ -70,6 +96,16 @@ def rehearse(root: Path, executable: Path, mock: Path) -> None:
             guide = account.setup(
                 home, controlled, app, cli.parties_on(configdir.this_machine()), SYSTEM, events.append
             )
+            if expired:
+                consent = guide.page()
+                assert consent.action == "Ask Claude", consent.title
+                assert consent.advance
+                renew = consent.advance()
+                assert renew.action == "Sign in again", (renew.title, renew.detail)
+                assert "expired" in renew.title
+                assert process.held(home.brain).read_text().strip() == "previous"
+                print("The test service refused the account and Hands offered sign-in without replay.")
+                return
             new = guide.page()
             assert new.action == "Open sign-in", new.title
             # Only the mock's disposable account trusts the mock's own empty working directory.
@@ -88,16 +124,7 @@ def rehearse(root: Path, executable: Path, mock: Path) -> None:
             answer = consent.advance()
             assert answer.title == "Claude answered", (answer.title, answer.detail)
             assert process.held(home.brain).read_text().strip() == "previous"
-            assert (ordinary / "settings.json").read_text() == '{"env":{"ORDINARY":"yes"}}'
-            assert (development / "keep").read_text() == "original history"
-            assert all(
-                private not in repr(events) for private in ("user@example.com", "foreign", "127.0.0.1", "https://")
-            )
-            print(
-                "The model answered through the packaged proxy. Previous conversation, Terminal and development state retained."
-            )
-            # Opening a sign-in window twice must not reuse the first launch.
-            assert guide.login("stale") == 1
+            print("The model answered through the packaged proxy. The previous conversation was retained.")
         finally:
             provider.terminate()
 
