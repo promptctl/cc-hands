@@ -5,10 +5,19 @@ from pathlib import Path
 import pytest
 from macapp import load_commands
 
-from hands.daemon.desktop import application_home, environment
+from hands.daemon.desktop import application_home, checked, environment
+from hands.daemon.exits import Failed
 from hands.daemon.run import echo_cache
 from hands.sessions.home import default_home
 from hands.voice import dtln
+
+
+def test_retry_and_reopen_check_what_works_now() -> None:
+    results = iter([Failed(1, "Reconnect your speakers"), "Speakers connected", Failed(1, "No audio device")])
+    first = checked(results.__next__)
+    assert (first.action, first.detail) == ("Try again", "Reconnect your speakers")
+    assert checked(results.__next__).detail == "Speakers connected"
+    assert checked(results.__next__).detail == "No audio device"
 
 
 def test_fresh_install_keeps_the_same_local_history_across_launches(tmp_path: Path) -> None:
@@ -52,7 +61,8 @@ def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) 
     runtime = tmp_path / "Hands Application"
     app = application_home(tmp_path)
     inherited = dict.fromkeys(
-        ("PYTHONPATH", "VIRTUAL_ENV", "HANDS_HOME", "PATH", "XDG_CACHE_HOME", "HF_HOME", "TMUX", "CLAUDE_CONFIG_DIR"), str(development)
+        ("PYTHONPATH", "VIRTUAL_ENV", "HANDS_HOME", "PATH", "XDG_CACHE_HOME", "HF_HOME", "TMUX", "CLAUDE_CONFIG_DIR"),
+        str(development),
     )
     inherited["HOME"] = str(tmp_path)
     child = environment(inherited, app, runtime)
