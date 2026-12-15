@@ -107,9 +107,9 @@ class MachineTime:
         _ = signal.setitimer(signal.ITIMER_REAL, 0)
 
 
-# [LAW:one-source-of-truth] the run's real time, settled once as this plugin configures the run (`pytest_configure`,
-# trylast): every bound's deadline is read off it, and the signal method's timer counts down on it. The machine's, unless
-# a plugin of the run's own set another in a configure that ran first, as tests/test_timeouts.py sets one it steps;
+# [LAW:one-source-of-truth] the run's real time, settled as this plugin configures the run (`pytest_configure`): every
+# bound's deadline is read off it, and the signal method's timer counts down on it. The machine's, unless a plugin of
+# the run's own set another in a configure that ran before this plugin's, as tests/test_timeouts.py sets one it steps;
 # pytest-timeout's own timers, under the thread method or off the main thread, count down on the machine's whatever it is.
 REAL_TIME = pytest.StashKey[RealTime]()
 
@@ -151,9 +151,9 @@ BOUND = pytest.StashKey[Armed | Paused | None]()
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     config.stash[SUITE] = Timer.suite(get_env_settings(config))
-    real = config.stash.setdefault(REAL_TIME, MachineTime())
+    _ = config.stash.setdefault(REAL_TIME, MachineTime())
     config.stash[BOUND] = None
-    _ = config.pluginmanager.register(SignalMethod(real), "timeouts.signal")
+    _ = config.pluginmanager.register(SignalMethod(), "timeouts.signal")
 
 
 @pytest.hookimpl(wrapper=True)
@@ -176,8 +176,7 @@ class SignalMethod:
     [LAW:no-shared-mutable-globals] SIGALRM and the timer that sends it are the whole process's: whether this method's
     timer is armed is this one object's, set as it arms one and cleared as it stops it."""
 
-    def __init__(self, real: RealTime) -> None:
-        self.real = real
+    def __init__(self) -> None:
         self.armed = False
 
     @pytest.hookimpl
@@ -185,21 +184,23 @@ class SignalMethod:
         timer = Timer.read(settings)
         match timer.method:
             case "signal" if threading.current_thread() is threading.main_thread():
-                self.real.handle(saying_where(item, timer))
-                self.real.start(timer.seconds)
+                real = item.config.stash[REAL_TIME]
+                real.handle(saying_where(item, timer))
+                real.start(timer.seconds)
                 self.armed = True
                 return True
             case "signal" | "thread":
                 return None
 
     @pytest.hookimpl
-    def pytest_timeout_cancel_timer(self) -> Literal[True] | None:
+    def pytest_timeout_cancel_timer(self, item: pytest.Item) -> Literal[True] | None:
         """The timer this method armed stopped, and its handler gone, as pytest-timeout stops its own; any other timer
         pytest-timeout stops itself."""
         match self.armed:
             case True:
-                self.real.stop()
-                self.real.handle(signal.SIG_DFL)
+                real = item.config.stash[REAL_TIME]
+                real.stop()
+                real.handle(signal.SIG_DFL)
                 self.armed = False
                 return True
             case False:

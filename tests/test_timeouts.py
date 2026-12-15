@@ -144,10 +144,12 @@ def test_a_phase_ends_as_it_did_without_a_firing_or_in_its_own_firing_or_in_what
 
 
 # What a test's own bound and the suite's take, the test's own work before a shared fixture and the fixture's setup, and
-# what installing SIGALRM's handler takes, as a system call takes time, where a countdown starts and stops the instant it
-# is asked to: binary fractions all, so what a countdown has left is exact, and a remainder off by any amount fails, as
-# does a reading of the clock on the wrong side of a handler's install.
-OWN, SUITE, BEFORE, SHARED, HANDLER = 10.0, 30.0, 2.5, 4.0, 0.25
+# what each system call takes, as installing SIGALRM's handler and starting and stopping the countdown do: binary
+# fractions all, so what a countdown has left is exact, and a remainder off by any amount fails, as does a reading of the
+# clock on the wrong side of any system call. (A countdown starts as its start returns and stops as its stop is called,
+# the instants a deadline read after the one and a remainder read before the other are exact at; where inside the call
+# the machine's own timer starts or stops, no test of this process can see.)
+OWN, SUITE, BEFORE, SHARED, CALL = 10.0, 30.0, 2.5, 4.0, 0.25
 
 
 @dataclass(frozen=True)
@@ -165,7 +167,7 @@ class Stopped:
 
 
 class SteppedTime:
-    """The process's real time, on a clock the test steps: SIGALRM's handler, each install of which takes `HANDLER`, and
+    """The process's real time, on a clock the test steps, each system call taking `CALL` of it: SIGALRM's handler, and
     the interval timer, whose countdown never fires. What the run did with the countdown is kept in `history`, in order.
 
     [LAW:no-silent-failure] it holds the run to what SIGALRM's default does, which is end the process: a countdown started
@@ -184,11 +186,12 @@ class SteppedTime:
         if self.fires is not None and isinstance(handler, signal.Handlers):
             raise RuntimeError(f"SIGALRM's handler set to {handler!r} with a countdown running")
         self.handler = handler
-        self.clock.advance(HANDLER)
+        self.clock.advance(CALL)
 
     def start(self, seconds: float) -> None:
         if isinstance(self.handler, signal.Handlers):
             raise RuntimeError(f"a countdown started with SIGALRM's handler {self.handler!r}")
+        self.clock.advance(CALL)
         self.fires = self.clock.now() + seconds
         self.history.append(Started(seconds))
 
@@ -200,6 +203,7 @@ class SteppedTime:
             case None:
                 self.history.append(Stopped(0.0))
         self.fires = None
+        self.clock.advance(CALL)
 
 
 @dataclass(frozen=True)
