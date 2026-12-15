@@ -21,7 +21,7 @@ from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 from yarl import URL
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import AuditLog, Entry, unstamped
+from hands.sessions.audit import AuditLog, Entry, segment, segments
 from hands.sessions.connect import host_port
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
@@ -47,10 +47,6 @@ PLAYWRIGHTS_OWN_SECONDS = 5.0
 
 # How long a page has to say what it shows as its test ends: a read of the page's own, for the report alone.
 SHOWN_SECONDS = 1.0
-
-# What a page shows, then what a test's own script on it kept for the report (`Opened.shown`): the `testReport()` the script
-# defines, which says what the page did where what it shows cannot, and nothing on a page whose script defines none.
-SHOWN = "body => [body.innerText, typeof testReport === 'function' ? testReport() : ''].join('\\n')"
 
 
 def pytest_configure() -> None:
@@ -143,7 +139,16 @@ async def hands(
     home = Home(tmp_path / "hands")
     token = phone_token(SYSTEM, home)
     bell, recorded = Doorbell(), list[Entry]()
-    record = bell.after(recorded.append)
+    # Each entry kept for the test's asserts, and written to an audit log as hands writes its own, each at its time, for the
+    # test's report: a log of the test's own, so the history the pages read from `home` holds only what the test wrote there.
+    audited = tmp_path / "audit"
+    log = AuditLog(audited, SYSTEM.wall)
+
+    def recording(entry: Entry) -> None:
+        recorded.append(entry)
+        log.record(entry)
+
+    record = bell.after(recording)
     gate = FloorControl(SYSTEM, lambda _: None)
     phone = Phone(
         SYSTEM, gate, audio_in_sample_rate=16000, audio_out_sample_rate=24000, record=record, speaking=lambda: False
@@ -226,13 +231,17 @@ async def hands(
             )
             await phone.stop()
         finally:
-            # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
-            # fixture that opens pages takes `hands`, so they have closed by now and hold no read.
-            await runner.cleanup()
-            # [LAW:nothing-unseen] everything hands recorded, as its log writes it, on the test's report beside what the
-            # pages showed: a wait that never ends is ended by the suite's timeout, whose report says where the test waited
-            # and not what hands did meanwhile, such as a wake it refused or a call that ended.
-            request.node.add_report_section("teardown", "hands", "\n".join(map(unstamped, recorded)))
+            try:
+                # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
+                # fixture that opens pages takes `hands`, so they have closed by now and hold no read.
+                await runner.cleanup()
+            finally:
+                # Everything hands recorded, its calls' ends among it, on the test's report beside what the pages showed,
+                # however the server stopped: a wait the suite's timeout ends says where the test waited, and not what hands
+                # did meanwhile, such as a wake it refused or a call that ended.
+                request.node.add_report_section(
+                    "teardown", "hands", "".join(segment(audited, base).read_text() for base in segments(audited))
+                )
 
 
 @dataclass
@@ -278,14 +287,13 @@ class Opened:
         return await popup.value
 
     async def shown(self) -> str:
-        """[LAW:nothing-unseen] what each open page shows, by its address, and what a test's own script on it kept for the
-        report (SHOWN): a wait that never ends is ended by the suite's timeout, whose report says where the test
-        waited and not what the page showed or did. A page that cannot say, its own code wedged or its document gone, is
-        said as such, never raised: the read is for the report, not the verdict."""
+        """[LAW:nothing-unseen] what each open page shows, by its address: a wait that never ends is ended by the suite's
+        timeout, whose report says where the test waited and not what the page showed. A page that cannot say, its own
+        code wedged or its document gone, is said as such, never raised: the read is for the report, not the verdict."""
         said = list[str]()
         for page in self.context.pages:
             try:
-                said.append(f"{page.url}\n{await page.locator('body').evaluate(SHOWN, timeout=SHOWN_SECONDS * 1000)}")
+                said.append(f"{page.url}\n{await page.locator('body').inner_text(timeout=SHOWN_SECONDS * 1000)}")
             except PlaywrightError as error:
                 said.append(f"{page.url}\ncould not be read: {error.message}")
         return "\n\n".join(said)

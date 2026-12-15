@@ -399,7 +399,7 @@ class AuditLog:
         # [LAW:single-enforcer] the log watches what the daemon does and never changes it: a line it cannot encode or
         # write is lost here, not a send's answer, a tool's result, a permission's question, or a background task.
         try:
-            body = unstamped(entry)
+            body = _body(entry)
         except TypeError as error:
             # [LAW:no-silent-failure] a bug in what was recorded: logged as an error, it is a Logged line, whose fields always encode.
             self._loss.set()
@@ -424,7 +424,7 @@ class AuditLog:
                     else None
                 )
                 if rolled is not None:
-                    active, line = rolled.base, _stamped(unstamped(rolled), at) + line
+                    active, line = rolled.base, _stamped(_body(rolled), at) + line
                 # Opened for each line, so a line is on disk when record returns.
                 with open(segment(self._directory, active), "a+b", opener=_private) as log:
                     log.write(_ending(log) + line)
@@ -482,7 +482,7 @@ def _stamped(body: str, at: str) -> bytes:
     return f'{{"at": {at}, {body[1:]}\n'.encode("utf-8", errors="backslashreplace")
 
 
-def unstamped(entry: Entry) -> str:
+def _body(entry: Entry) -> str:
     """The line for entry without its time, which is written in front of it as it goes onto the log."""
     return json.dumps({"level": level(entry), **encoded(entry)}, ensure_ascii=False)
 

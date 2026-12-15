@@ -45,10 +45,7 @@ def test_passes():
 """
 
 # The rule and the collection check, as plugins of the run, not the whole conftest beside them.
-HOOKS = SimpleNamespace(
-    pytest_collection_modifyitems=conftest.pytest_collection_modifyitems,
-    pytest_terminal_summary=conftest.pytest_terminal_summary,
-)
+HOOKS = SimpleNamespace(pytest_collection_modifyitems=conftest.pytest_collection_modifyitems)
 
 
 class Reports:
@@ -229,19 +226,20 @@ def test_a_quarantined_run_is_green_reports_each_failure_in_the_summary_and_a_pa
     pytester: pytest.Pytester,
 ) -> None:
     pytester.makepyfile(FAILURES)
-    ran = pytester.runpytest_inprocess("-p", "no:asyncio", "-rxX", plugins=[HOOKS])
+    # As the suite's own run asks (pyproject.toml's addopts): the summary names each, and says what each failure said.
+    ran = pytester.runpytest_inprocess("-p", "no:asyncio", "-rxX", "--xfail-tb", plugins=[HOOKS])
     # The teardown case passes its call, which is an XPASS, and fails its teardown, which is an XFAIL.
     ran.assert_outcomes(xfailed=3, xpassed=2)
     ran.stdout.fnmatch_lines(
         [
-            "*quarantined failure: test_*.py::test_call_fails*",
+            "*_ test_call_fails _*",
             "*AssertionError: call: the stream said 3, not 4*",
             "XPASS test_*.py::test_passes - quarantined by t-1 until 2026-01-12",
         ]
     )
 
 
-def test_a_quarantined_failure_is_said_with_its_reports_sections_and_its_teardowns_and_an_expected_failure_is_no_quarantine(
+def test_a_quarantined_failure_is_said_with_its_traceback_then_its_reports_sections_then_its_teardowns(
     pytester: pytest.Pytester,
 ) -> None:
     pytester.makepyfile(
@@ -257,18 +255,14 @@ def test_a_quarantined_failure_is_said_with_its_reports_sections_and_its_teardow
         def test_flaky(pages):
             print("the stream stopped at 3")
             assert False
-
-        @pytest.mark.xfail(reason="the audit layer's")
-        def test_expected():
-            assert False
         """
     )
-    ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS])
-    ran.assert_outcomes(xfailed=2)
+    ran = pytester.runpytest_inprocess("-p", "no:asyncio", "--xfail-tb", plugins=[HOOKS])
+    ran.assert_outcomes(xfailed=1)
     # In the order pytest says a failure: its traceback, what the call wrote, then what the fixture added as it tore down.
     ran.stdout.fnmatch_lines(
         [
-            "*quarantined failure: test_*.py::test_flaky*",
+            "*_ test_flaky _*",
             "*assert False*",
             "*Captured stdout call*",
             "the stream stopped at 3",
@@ -276,7 +270,6 @@ def test_a_quarantined_failure_is_said_with_its_reports_sections_and_its_teardow
             "the page showed: Connected",
         ]
     )
-    ran.stdout.no_fnmatch_line("*quarantined failure: *test_expected*")
 
 
 def test_a_marker_nearer_the_test_does_not_hide_an_expired_one_above_it(pytester: pytest.Pytester) -> None:
