@@ -1,7 +1,7 @@
 // The call: the shell's own (app.html), run once as the document loads and never mounted or unmounted, so a move between
 // the app's views is no move of the call's. It takes the elements of the shell's hero by id, and the transcript the Call view
 // (views/call.js) shows: the call writes it whether that view is shown or not.
-import {PAGE_OPEN, asked, carriesToken, paired, pairingProblem, retirePairing, wording} from "/hands.js";
+import {asked, carriesToken, paired, pairingProblem, retirePairing, wording} from "/hands.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
@@ -51,7 +51,7 @@ const transcript = document.getElementById("transcript");
 const TAP = `
 registerProcessor("tap", class extends AudioWorkletProcessor {
   constructor() { super(); this.port.onmessage = ({data}) => this.port.postMessage(data); }
-  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage({samples: ch.slice(0), capturedAt: currentTime}); return true; }
 });`;
 
 // The microphone, opened at the first Connect pressed and kept across every call made again after it, which no press
@@ -399,6 +399,7 @@ async function open(signal) {
 // The WebRTC track alone cannot report what reached this call's speaker.
 function readbacks(audio, tell) {
   const pending = new Map();
+  let lastPlayback = -Infinity;
 
   function retire(id) {
     const part = pending.get(id);
@@ -420,6 +421,7 @@ function readbacks(audio, tell) {
     function finish(seconds) {
       if (pending.get(utterance) !== part) return;
       retire(utterance);
+      if (seconds > 0) lastPlayback = audio.currentTime;
       tell({kind: "played", utterance, seconds});
     }
     try {
@@ -458,7 +460,11 @@ function readbacks(audio, tell) {
       say(`Could not play the audio. ${wording(error)}`, true);
     }
   }
-  return {receive, close() { for (const id of pending.keys()) retire(id); }};
+  return {
+    receive,
+    overlapped: capturedAt => capturedAt < lastPlayback,
+    close() { for (const id of pending.keys()) retire(id); },
+  };
 }
 
 async function connect(claim, signal) {
@@ -495,10 +501,10 @@ async function connect(claim, signal) {
     // for as long as that takes, while the ring a wake sends from exists only once the detector has said how long it is.
     const listening = made.listening;
     if (listening?.phase === "ready") {
-      listening.started.feed(data);
-      if (made.turn.kind === "waiting") listening.ring.push(data);
+      listening.started.feed(data.samples, data.capturedAt);
+      if (made.turn.kind === "waiting") listening.ring.push(data.samples);
     }
-    pending.push(data); count += data.length;
+    pending.push(data.samples); count += data.samples.length;
     if (count >= per) flush();
   };
   // [LAW:single-enforcer] everything the page sends goes out here: a channel no longer open is a call that is ending, which
@@ -533,13 +539,15 @@ async function connect(claim, signal) {
   // The word the detector heard, at `score`. If no turn is open the page sends the pre-roll before it, the wake, then the
   // microphone as it comes; else it tells hands it heard the word and sent none, so every hearing is in hands' record while the
   // page's own turn state alone decides what leaves the phone.
-  function heardWord(score) {
+  function heardWord(score, _elapsed, capturedAt) {
     if (made.turn.kind !== "waiting" || edges > 0) { tell({kind: "ignored", score}); return; }
     const listening = made.listening;
     // What was gathered since the last message is in the ring, so it goes ahead of the wake and is not sent again.
     for (const preRoll of cut(listening.ring.empty(), per)) send(preRoll);
     pending = []; count = 0;
-    tell({kind: "wake", score});
+    // [LAW:no-ambient-temporal-coupling] The worker can report an earlier block
+    // after the speaker drains. Both positions come from this call's AudioContext.
+    tell({kind: "wake", score, overlapped: made.readback.overlapped(capturedAt)});
     // A wake is a press hands numbers, in the order it hears them.
     const press = ++made.presses;
     made.turn = {kind: "waking", press};
@@ -646,7 +654,9 @@ async function connect(claim, signal) {
       if (pc.iceGatheringState === "complete") return done();
       pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && done());
     });
-    const outcome = await asked(PAGE_OPEN, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device: await deviceId(), readback: "pcm", gesture: "arm"}, OFFER_MS);
+    const device = await deviceId();
+    signal.throwIfAborted();
+    const outcome = await asked(signal, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device, readback: "pcm", gesture: "arm"}, OFFER_MS);
     if (made.ended) return;
     // hands declines a call made again while another page has the phone: that page is the one in the user's hand. What may
     // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's token or its offer never passes.

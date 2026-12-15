@@ -132,7 +132,7 @@ if (window.isSecureContext) {
       Object.defineProperty(this.port, "onmessage", { set(each) { handler = each; } });
       this.port.addEventListener("message", ({ data }) => {
         if (typeof data === "number") timeline.push({ mark: data, after: arrived });
-        else data = new Float32Array(data.length).fill(++arrived / 32767);
+        else data.samples = new Float32Array(data.samples.length).fill(++arrived / 32767);
         if (holding || backlog.length) backlog.push(data); else deliver(data);
       });
       this.port.start();
@@ -1391,3 +1391,30 @@ async def test_paired_conversation_shows_the_review_separately_from_each_deliver
     assert await deliveries.evaluate_all("rows => rows.map(row => row.lastChild.textContent.split(':')[0])") == [
         "not sent to Shop, draft 2", "sent to Shop, draft 2", "maybe sent to Shop, draft 2",
     ]
+
+
+async def test_a_tab_closed_while_waiting_for_the_device_cannot_reserve_the_next_call(browser: Opened, hands: Hands) -> None:
+    page = await paired_button(browser, hands)
+    await page.evaluate("""() => {
+        const lock = navigator.locks.request.bind(navigator.locks);
+        navigator.locks.request = async (key, action) => {
+            if (key !== 'hands voice device') return lock(key, action);
+            await new Promise(done => { window.resumeLookup = done; });
+            return action();
+        };
+        const fetch = window.fetch;
+        window.offers = 0;
+        window.fetch = (...args) => {
+            if (String(args[0]).endsWith('/offer')) offers++;
+            return fetch(...args);
+        };
+    }""")
+    await page.locator("#talk").click()
+    await page.wait_for_function("typeof window.resumeLookup === 'function'")
+    await page.evaluate("() => { dispatchEvent(new Event('pagehide')); resumeLookup(); }")
+    assert await page.evaluate("offers") == 0
+    assert "/offer" not in hands.requests
+    _ = await page.reload()
+    await page.locator("#talk").click()
+    await expect(page.locator("#talk")).to_have_text("Hold to talk")
+    assert hands.requests.count("/offer") == 1

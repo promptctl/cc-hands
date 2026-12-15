@@ -22,6 +22,7 @@ from test_pages import IN_PASSING, PHRASE, not_pinned, paired_button
 from hands.clock import SYSTEM
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip, Sound
 from hands.voice.floorcontrol import Ending
+from hands.voice.phone import ReadbackPlayer
 from hands.voice.trigger import PHONE_WAKE
 
 # [LAW:no-silent-failure] an error hands logs that a test does not take fails it: a message from the page that hands
@@ -611,3 +612,31 @@ async def test_paired_call_resumes_with_wake_off_without_replaying_the_first_cli
     assert [each["button"] for each in await sent(page) if "button" in each] == [
         "arm", "press", "arm", "press", "release",
     ]
+
+
+async def test_a_wake_waiting_in_the_worker_does_not_inherit_a_later_readback(browser: Opened, hands: Hands) -> None:
+    page = await listening(browser, hands, """
+        const WorkerThread = window.Worker;
+        window.Worker = class extends WorkerThread {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("message", event => {
+                    if (event.data.kind !== "heard") return;
+                    event.stopImmediatePropagation();
+                    window.wake = () => this.onmessage(event);
+                });
+            }
+        };
+    """)
+    destination = hands.gate.gate.phone_call
+    assert destination is not None
+    accepted: list[int] = []
+    hands.phone.on_physical_press(lambda _: accepted.append)
+    await speak(page, spoken(PHRASE))
+    await page.wait_for_function("typeof window.wake === 'function'")
+    speaker: ReadbackPlayer = hands.phone
+    assert await speaker.play_readback(destination, bytes(4800), 24000)
+    await page.evaluate("wake()")
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    assert accepted == []
+    hands_ends_the_turn(hands, "stop")
