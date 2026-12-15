@@ -8,9 +8,10 @@ from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
+from hands.core.session import DraftName, SessionId
 from hands.core.spoken import spoken, spoken_count
 from hands.sessions.hostregistry import HostView
-from hands.sessions.hostreport import HostSession
+from hands.sessions.hostreport import HostName, HostSession
 from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
 from hands.sessions.payload import Rejected
 from hands.voice.tool import Body, Result, Tool, read_back, tool
@@ -48,7 +49,7 @@ class Choice:
         return self.session.name or ""
 
     def names(self) -> set[str]:
-        aliases = {_as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
+        aliases = {as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
         number = f"choice {self.position}"
         if self.label.startswith(f"{number}, "):
             aliases.add(number)
@@ -66,13 +67,13 @@ class Choice:
     def matches(self, which: Which, name: str, host: str) -> bool:
         if which != "listed" and (not self.row["waiting"] or self.row["stale"] != (which == "last_seen_waiting")):
             return False
-        return (not host or _as_heard(self.row["ref"]["host"]) == host) and (not name or name in self.names())
+        return (not host or as_heard(self.row["ref"]["host"]) == host) and (not name or name in self.names())
 
 
 _NUMBERS = {"zero": "0", **{spoken_count(i): str(i) for i in range(1, 13)}}
 
 
-def _as_heard(words: str) -> str:
+def as_heard(words: str) -> str:
     """Use the words that survive playback and transcription, including numbered qualifiers."""
     tokens = re.sub(r"[\W_]+", " ", spoken(words).text.casefold()).split()
     return " ".join(_NUMBERS.get(word, word) for word in tokens)
@@ -93,11 +94,11 @@ def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
     presented: list[Choice] = []
     for choice in choices:
         label = choice.label
-        if not _as_heard(label) or counts[_as_heard(label)] > 1:
+        if not as_heard(label) or counts[as_heard(label)] > 1:
             label = f"choice {choice.position}, {label or choice.row['ref']['host']}"
-            while _as_heard(label) in occupied:
+            while as_heard(label) in occupied:
                 label = f"choice {choice.position}, {label}"
-            occupied.add(_as_heard(label))
+            occupied.add(as_heard(label))
         presented.append(replace(choice, label=label))
     return tuple(presented)
 
@@ -129,6 +130,13 @@ class Picked:
         return True
 
 
+@dataclass
+class DraftChoice:
+    name: DraftName
+    number: int
+    heard: bool = False
+
+
 class Selection:
     def __init__(self, on_readback: Callable[[Callable[[], None]], None], *, application: bool = False) -> None:
         self._on_readback = on_readback
@@ -137,6 +145,34 @@ class Selection:
         self._offered: tuple[Choice, ...] = ()
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
+        self.last_draft: DraftName | None = None
+        self._drafts: dict[DraftName, DraftChoice] = {}
+        self._last_number = 0
+
+    def number_drafts(self, names: list[DraftName], active: list[DraftName]) -> list[DraftChoice]:
+        """Numbers survive interrupted clarifications, repeats and edits. A new dictation gets a new name object."""
+        self._drafts = {name: self._drafts[name] for name in active if name in self._drafts}
+        choices: list[DraftChoice] = []
+        for name in names:
+            if name not in self._drafts:
+                self._last_number += 1
+                self._drafts[name] = DraftChoice(name, self._last_number)
+            choices.append(self._drafts[name])
+
+        def remember() -> None:
+            for choice in choices:
+                choice.heard = True
+
+        self._on_readback(remember)
+        return choices
+
+    def draft_number(self, name: DraftName) -> int | None:
+        choice = self._drafts.get(name)
+        return choice.number if choice and choice.heard else None
+
+    def offered(self, host: HostName, session: SessionId) -> Choice | None:
+        ref = SessionRef(host=host, session_id=session)
+        return next((c for c in self._offered if c.row["ref"] == ref), None)
 
     @property
     def chosen(self) -> Picked | None:
@@ -219,9 +255,9 @@ class Selection:
             if self._selected and self._selected.choice and not self._selected.choice.current(hosts):
                 return self.changed(hosts)
             return self._selected or {"error": "No session has been selected in this conversation."}
-        if (name and not _as_heard(name)) or (host and not _as_heard(host)):
+        if (name and not as_heard(name)) or (host and not as_heard(host)):
             return {"error": "Please repeat the project or session name."}
-        name, host = _as_heard(name), _as_heard(host)
+        name, host = as_heard(name), as_heard(host)
         available = self._clarifying or self._offered
         choices = tuple(c for c in available if c.matches(which, name, host))
         if not choices and self._clarifying and (name or host or which != "listed"):
@@ -251,6 +287,18 @@ class Selection:
             return self._question(choices)
         return self.select(choices[0].row["ref"], choices[0])
 
+    def destination(self, name: str, hosts: tuple[HostView, ...]) -> Choice | Result:
+        """A new draft names a project in the full inventory. Session follow-ups have their own clarification."""
+        heard = as_heard(name)
+        matches = tuple(c for c in self._offered if heard and c.matches("listed", heard, ""))
+        if not matches:
+            return {"error": "No session matches that name in this conversation’s overview."}
+        if any(not c.current(hosts) for c in matches):
+            return self.changed(hosts)
+        if len(matches) > 1:
+            return self._ask(matches)
+        return matches[0]
+
     def _question(self, choices: tuple[Choice, ...]) -> Result:
         # [LAW:one-source-of-truth] A clarification repeats labels from the list. Renumbering
         # a subset would let the same spoken name refer to two different sessions.
@@ -262,6 +310,10 @@ class Selection:
                 self._clarifying = choices
 
         self._on_readback(remember)
+        return self._ask(choices)
+
+    @staticmethod
+    def _ask(choices: tuple[Choice, ...]) -> Result:
         if len(choices) > 3:
             question = (
                 f"{len(choices)} sessions match. Which host, work name, or number from the overview did you mean?"
@@ -287,6 +339,7 @@ class ConversationSelections:
         self._on_readback = on_readback
         self._application = application
         self._desk = Selection(on_readback, application=application)
+        self._typed = Selection(on_readback, application=application)
         self._remote: tuple[asyncio.Future[None], Selection] | None = None
 
     def current(self) -> Selection | None:
@@ -295,6 +348,8 @@ class ConversationSelections:
     def for_destination(self, destination: ReplyTo | None) -> Selection | None:
         if destination == "desk":
             return self._desk
+        if destination == "conversation":
+            return self._typed
         if not isinstance(destination, ClientCall):
             return None
         gone = self._when_gone(destination)

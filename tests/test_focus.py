@@ -94,7 +94,7 @@ async def say(given: dict[str, Tool[Answer]], text: str, **session: str) -> dict
     """One dictated turn, staged and sent, naming the session only where `session` does."""
     staged = result_of(await given["stage_draft"].body(text=text, resolutions=[], **session))
     assert "error" not in staged, staged
-    return dict(result_of(await given["send_draft"].body(**session)))
+    return dict(result_of(await given["send_draft"].body(draft=session.get("session", ""))))
 
 
 def typed_to(typed: list[Type[Input]]) -> list[tuple[str, Input]]:
@@ -110,7 +110,7 @@ async def test_unnamed_turns_reach_the_focus_and_one_call_moves_it_while_a_named
 
     assert await given["focus_session"].body(session=HANDS) == {"readback": "Now on cc-hands."}
     for text in ("run the tests", "fix what failed", "commit it"):
-        assert await say(given, text) == {"readback": "Sent the draft to cc-hands.", "focused_session": HANDS}
+        assert await say(given, text) == {"readback": "Sent the draft to cc-hands."}
     assert await given["focus_session"].body(session=LAWS) == {"readback": "Now on laws."}
     await say(given, "read the new law")
     # Focused on laws, a turn that names cc-hands reaches cc-hands: the focus is a default, never a lock.
@@ -134,7 +134,7 @@ async def test_the_focus_outlives_a_restart_and_is_what_the_brain_is_told_with_e
     again = Home(tmp_path / "home")
     assert focused(again) == LAWS
     assert (
-        f'The focused session, the one the user\'s words go to when they name none, is "laws" (id {LAWS}).'
+        f'The focused session for new prompts is "laws" (id {LAWS}).'
         in as_sent(sessions, again)
     )
     assert result_of(await tools(sessions, again)["list_sessions"].body())["focus"] == LAWS
@@ -201,7 +201,7 @@ async def test_every_tool_that_acts_on_a_session_takes_the_focus_for_one_left_un
     }
     assert defaulted == {
         "read_session", "read_turn", "tell_turn", "expand", "read_backlog", "read_ticket",
-        "stage_draft", "amend_draft", "discard_draft", "send_draft", "send_command", "interrupt_session", "read_screen", "set_overlay",
+        "stage_draft", "send_command", "interrupt_session", "read_screen", "set_overlay",
     }  # fmt: skip
     assert all(
         str(given[name].properties["session"]["description"]).endswith("Empty for the focused session.")

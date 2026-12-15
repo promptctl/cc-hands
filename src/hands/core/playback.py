@@ -17,7 +17,7 @@ tells the brain of a line can quote one it did not write.
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
-from hands.core.place import ReplyTo
+from hands.core.place import ReadbackReceipt, ReplyTo
 
 # How many cut-off readings are kept to go back to. Each barge-in that is never resumed leaves one, so the stack is
 # bounded by the user's own barging in, and past this the oldest goes: nobody goes back nine readings by voice.
@@ -37,6 +37,8 @@ class Labelled:
 
     text: str
     label: str
+    # An interrupted readback can finish on replay. The same receipt can settle only once.
+    receipt: ReadbackReceipt | None = field(default=None, compare=False, repr=False)
 
 
 Line = Own | Labelled

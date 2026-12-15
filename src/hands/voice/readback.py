@@ -15,12 +15,16 @@ from hands.core.drafts import DifferentDraft, DraftAmended, DraftDiscarded, Draf
 from hands.core.effects import Command, Key, MaybeTyped, NotTyped, Text, Typed
 from hands.core.keyboard import InBackground, KeyboardOutcome, NothingRunning
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
-from hands.core.session import Known, Mode, PermissionMode, Resolution, SessionId, UnknownMode
+from hands.core.session import Known, Mode, PermissionMode, Resolution, SessionId, Staged, UnknownMode
 from hands.core.spoken import counted, verbalized
 from hands.core.tmux import Behind, NotInTmux, PaneUnread
 from hands.sessions.registry import Listing, Sessions
 
 _WORDS = re.compile(r"[^\s]+|\n")
+
+
+def draft_reading(draft: Staged, name: str) -> str:
+    return f"Draft for {name}{_reading(draft.resolutions)}: {_said(draft.text)}"
 
 
 def readback(outcome: DraftOutcome, name: str) -> str:
@@ -29,7 +33,7 @@ def readback(outcome: DraftOutcome, name: str) -> str:
         case DifferentDraft():
             return f"A different draft is staged for {name}. It is still there and nothing was sent."
         case DraftStaged(draft=draft, replaced=None):
-            return f"Draft for {name}{_reading(draft.resolutions)}: {_said(draft.text)}"
+            return draft_reading(draft, name)
         case DraftStaged(draft=draft):
             return f"New draft for {name}, replacing the last one{_reading(draft.resolutions)}: {_said(draft.text)}"
         case DraftAmended(before=before, after=after):

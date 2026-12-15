@@ -68,8 +68,15 @@ def line_frame(
     clip: Clip | None = None,
 ) -> LineFrame:
     """The frame that says `line`. [LAW:one-source-of-truth] its text is the line's."""
+    receipt = line.receipt if isinstance(line, Labelled) else None
     return LineFrame(
-        line.text, append_to_context=append_to_context, line=line, reply_to=reply_to, turn_id=turn_id, clip=clip
+        line.text,
+        append_to_context=append_to_context,
+        line=line,
+        reply_to=reply_to,
+        turn_id=turn_id,
+        clip=clip,
+        receipt=receipt if receipt is not None and not receipt.played else None,
     )
 
 

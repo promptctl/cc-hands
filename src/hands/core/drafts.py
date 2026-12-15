@@ -1,10 +1,10 @@
 """What the user asks of a draft, what came of it, and the one function that decides."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from hands.core.effects import Fritter, MaybeTyped, NotTyped, Text, Type, Typed
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unreached, Unwrapped, writer
-from hands.core.session import Gone, Known, PromptText, Registry, Session, SessionId, Staged
+from hands.core.session import DraftName, Gone, PendingDraft, PromptText, Registry, SessionId, Staged
 from hands.core.standing import AtDialog, standing_of
 from hands.core.tmux import Keyboard, Pane
 
@@ -13,6 +13,7 @@ from hands.core.tmux import Keyboard, Pane
 class StageDraft:
     session: SessionId
     draft: Staged
+    name: DraftName
 
 
 @dataclass(frozen=True)
@@ -96,43 +97,46 @@ DraftOutcome = (
 
 def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutcome | Type[Text]]:
     """One draft request in; the next registry and what came of it out, or what to type. No I/O."""
-    match registry.sessions.get(request.session):
-        case None:
-            # This is also what keeps a draft out of a session at a startup dialog - workspace trust, a project's new MCP
-            # servers - since Claude Code runs no hook, SessionStart included, until they are answered.
-            return registry, UnknownSession(request.session)
-        case known:
-            return _decide(registry, request, known, registry.drafts.get(request.session))
-
-
-def _decide(
-    registry: Registry, request: Decidable, session: Known, staged: Staged | None
-) -> tuple[Registry, DraftOutcome | Type[Text]]:
     id = request.session
-    if isinstance(request, Sending) and request.authorized_text is not None:
-        if staged is not None and staged.text != request.authorized_text:
-            return registry, DifferentDraft(id)
-        staged = Staged(request.authorized_text, ())
-    match (request, staged, session):
-        case (AmendDraft() | DiscardDraft() | Sending(), None, _):
+    session = registry.sessions.get(id)
+    if session is None:
+        # The first hook arrives only after any workspace trust prompt.
+        return registry, UnknownSession(id)
+    pending = registry.drafts.get(id)
+    if isinstance(request, DiscardDraft):
+        if pending is None:
             return registry, NothingStaged(id)
-        case (DiscardDraft(), Staged() as draft, _):
-            # A draft outlives its session's end so that it can still be thrown away.
-            return registry.unstage(id), DraftDiscarded(id, draft)
-        case (_, _, Gone()):
+        return registry.unstage(id), DraftDiscarded(id, pending.words)
+    if isinstance(request, StageDraft):
+        if isinstance(session, Gone):
             return registry, SessionEnded(id)
-        case (StageDraft(draft=draft), _, _):
-            return registry.stage(id, draft), DraftStaged(id, draft, replaced=staged)
-        case (AmendDraft(draft=after), Staged() as before, _):
-            return registry.stage(id, after), DraftAmended(id, before, after)
-        case (Sending(pane=pane, authorized_text=authorized), Staged() as draft, Session(membership=member) as session):
-            match (standing_of(session), writer(member, pane)):
-                case (_, Unwrapped() as unwrapped):
-                    return registry, unwrapped
-                case (AtDialog(), _):
-                    return registry, AtItsDialog(id)
-                case (_, Fritter() | Pane() as by):
-                    # Only a request to send the local draft consumes it. A separately confirmed remote
-                    # prompt can have the same words while the local user still owns their draft.
-                    after = registry.unstage(id) if authorized is None else registry
-                    return after, Type(id, by, Text(draft.text))
+        new = PendingDraft(request.draft, session.generation, request.name)
+        return registry.stage(id, new), DraftStaged(id, new.words, pending.words if pending else None)
+
+    # [LAW:one-source-of-truth] A host action carries its own confirmed words. It
+    # neither claims a local draft nor consumes one, even if the words coincide.
+    if isinstance(request, Sending) and request.authorized_text is not None:
+        if pending and pending.words.text != request.authorized_text:
+            return registry, DifferentDraft(id)
+        text = request.authorized_text
+    else:
+        if pending is None:
+            return registry, NothingStaged(id)
+        # An ended draft can still be discarded. A resume can reuse its id, but
+        # only same-process compaction keeps the generation [LAW:no-ambient-temporal-coupling].
+        if not pending.belongs_to(session):
+            return registry, SessionEnded(id)
+        if isinstance(request, AmendDraft):
+            edited = replace(pending, words=request.draft)
+            return registry.stage(id, edited), DraftAmended(id, pending.words, edited.words)
+        text = pending.words.text
+    if isinstance(session, Gone):
+        return registry, SessionEnded(id)
+    match (standing_of(session), writer(session.membership, request.pane)):
+        case (_, Unwrapped() as unwrapped):
+            return registry, unwrapped
+        case (AtDialog(), _):
+            return registry, AtItsDialog(id)
+        case (_, Fritter() | Pane() as by):
+            after = registry.unstage(id) if request.authorized_text is None else registry
+            return after, Type(id, by, Text(text))
