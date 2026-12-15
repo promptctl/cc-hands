@@ -118,7 +118,7 @@ def installed(home: Home) -> str:
     """Bind the app's hook to the home chosen at installation, even when the desktop is closed.
     The shell remains Claude's direct child so each permission and close have their original owner.
     """
-    heading, body = script(home.spool.name).split("\n", 1)
+    heading, body = script(home.spool.name, acceptance=_ACCEPTANCE).split("\n", 1)
     return f"""{heading}
 {HOME_VARIABLE}={shlex.quote(str(home.root))}
 if [ -L "${HOME_VARIABLE}" ] || [ ! -f {shlex.quote(str(home.application_marker))} ] || [ -L {shlex.quote(str(home.spool))} ]; then
@@ -128,7 +128,39 @@ fi
 {body}"""
 
 
-def script(spool_name: str = spool.SPOOL) -> str:
+# [LAW:one-source-of-truth] The brain and the app hook read the same four-line paste envelope.
+PASTE = re.compile(r'\n\n<pasted_content id="(\w+)">\n(.*)</pasted_content id="\1">\n', re.DOTALL)
+
+# Bind the guard to the current conversation, even across /clear in the same process.
+# A submission can come from Claude itself. Pass only two digests to the local keyboard
+# owner. The first matches unedited keyboard input. The second matches what Claude
+# keeps of a queued or pasted app prompt, as brain.process.kept reads it.
+_ACCEPTANCE = r"""
+case $event in
+    SessionStart) accepted=started ;;
+    SessionEnd) accepted=ended ;;
+    UserPromptSubmit) accepted=submitted ;;
+    *) accepted= ;;
+esac
+if [ -n "$accepted" ] && [ -S "${FRITTER_SOCKET-}" ]; then
+    digest=
+    if [ "$accepted" = submitted ]; then
+        digest=$(printf '%s' "$payload" | /usr/bin/plutil -extract prompt raw -n -o - - |
+            /usr/bin/perl -CS -0777 -MDigest::SHA=sha256_hex -MEncode=encode -ne '
+                print sha256_hex(encode("UTF-8", $_)), ":";
+                $_ = $2 if m{\A@paste@\z}s;
+                s/\A\s+|\s+\z//g;
+                print sha256_hex(encode("UTF-8", $_));
+            ')
+    fi
+    printf '{"pid":%s,"kind":"%s","session":"%s","digest":"%s","kept":"%s"}\n' \
+        "$PPID" "$accepted" "$session" "${digest%%:*}" "${digest#*:}" |
+        /usr/bin/nc -w 1 -U "$FRITTER_SOCKET" >/dev/null
+fi
+""".replace("@paste@", PASTE.pattern)
+
+
+def script(spool_name: str = spool.SPOOL, *, acceptance: str = "") -> str:
     """The script every hook runs, byte for byte as it is checked in: what it writes is what hands.sessions.spool reads."""
     started = {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}
     values = {
@@ -137,6 +169,7 @@ def script(spool_name: str = spool.SPOOL) -> str:
         "session_id": SESSION_ID_CHARACTERS,
         "unnamed": spool.UNNAMED,
         "spool": spool_name,
+        "acceptance": acceptance,
         "events": spool.EVENTS,
         "replies": spool.REPLIES,
         "title": spool.TITLE,
@@ -204,7 +237,7 @@ session=${rest%%\"*}
 # hook's record goes where no session's can, and hands reports it as naming no session.
 case $session in ''|*[!@session_id@]*) session=@unnamed@ ;; esac
 rest=${payload#*\"hook_event_name\":\"}
-event=${rest%%\"*}
+event=${rest%%\"*}@acceptance@
 [ -d "$spool" ] || mkdir -p "$spool"
 events=$spool/$session@events@
 offer=

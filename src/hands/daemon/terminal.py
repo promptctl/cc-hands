@@ -42,16 +42,21 @@ if [[ -n "${ZSH_VERSION-}" ]]; then
     result=$(builtin whence -w 'claude') || :
     kind=${result#*: }
     resolved=$(builtin whence -p 'claude') || :
+    result=$(builtin whence -w 'hands') || :
+    hands_kind=${result#*: }
+    hands_path=$(builtin whence -p 'hands') || :
 else
     kind=$(builtin type -t 'claude') || :
     resolved=$(builtin type -P 'claude') || :
+    hands_kind=$(builtin type -t 'hands') || :
+    hands_path=$(builtin type -P 'hands') || :
 fi
 """
     + BEGIN
     + r"""
 builtin printf '%s\000' "$kind" "$resolved"
 /bin/sh -c 'printf "%s\000" "$PATH" "${CLAUDE_CONFIG_DIR-}"'
-builtin printf '%s\000' "${ZDOTDIR-$HOME}"
+builtin printf '%s\000' "${ZDOTDIR-$HOME}" "$hands_kind" "$hands_path"
 """
 )
 
@@ -174,6 +179,16 @@ class Resolution:
     config: Path
     directory_setting: str
     profile: Path
+    hands_kind: str
+    hands_path: str
+
+    def separate(self, home: Home) -> bool:
+        """An ordinary login already has commands of its own, even before the first plugin installation."""
+        return (
+            self.fritter not in (None, home.fritter)
+            or self.hands_kind not in ("", "none", "file", "command")
+            or self.hands_path not in ("", str(home.commands / "hands"))
+        )
 
 
 def config_dir(environment: Mapping[str, str], cwd: Path) -> Path:
@@ -186,7 +201,7 @@ def config_dir(environment: Mapping[str, str], cwd: Path) -> Path:
 
 def resolution(login: Login, output: bytes) -> Resolution:
     match output.decode(errors="replace").split("\0"):
-        case [kind, resolved, search, config, dotfiles, _]:
+        case [kind, resolved, search, config, dotfiles, hands_kind, hands_path, _]:
             pass
         case _:
             raise Conflict("Couldn’t read the command list from your login shell. Check Terminal and try again.")
@@ -238,6 +253,8 @@ def resolution(login: Login, output: bytes) -> Resolution:
         login.ordinary(config_dir({"HOME": str(login.account), "CLAUDE_CONFIG_DIR": config}, login.account)),
         config,
         login.ordinary(login.profile(dotfiles)),
+        hands_kind,
+        hands_path,
     )
 
 
@@ -457,15 +474,39 @@ def connect(account: Path, offer: Connect) -> None:
         "\n# Claude Code — added by Hands\n"
         f'case ":$PATH:" in *:{directory}:*) ;; *) export PATH="$PATH":{directory} ;; esac\n'
     ).encode()
+    amend(path, entry)
+
+
+def amend(path: Path, entry: bytes, *, remove: bool = False) -> None:
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise Conflict(f"Hands won’t change the link or special file at {path}. Check your shell settings and retry.")
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags if remove else flags | os.O_CREAT, 0o600)
     with os.fdopen(fd, "r+b", buffering=0) as file:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise Conflict(f"Hands won’t change a shared or special login file at {path}.")
-        if entry in file.read():
+        original = file.read()
+        if remove:
+            if original.count(entry) != 1:
+                raise Conflict(f"Can’t identify the original Hands entry in {path}. Your login file is unchanged.")
+            with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+                replacement = Path(temp) / path.name
+                _ = replacement.write_bytes(original.replace(entry, b""))
+                shutil.copystat(path, replacement)
+                # Reading the profile can change its access time. Check identity, edits and
+                # metadata changes instead. A link substituted during the read is a change too.
+                current = path.lstat()
+                if (
+                    not os.path.samestat(current, info)
+                    or current.st_mtime_ns != info.st_mtime_ns
+                    or current.st_ctime_ns != info.st_ctime_ns
+                ):
+                    raise Conflict("Your login file changed. Check it and retry.")
+                os.replace(replacement, path)
+            return
+        if entry in original:
             raise Conflict(
                 f"{path} already includes Claude Code, but your login shell didn’t load it. Check the shell’s startup settings and retry."
             )

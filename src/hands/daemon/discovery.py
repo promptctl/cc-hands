@@ -4,14 +4,15 @@ import os
 import re
 import shlex
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hands.brain import configdir
 from hands.daemon import cli, terminal
 from hands.daemon.guidance import Page
 from hands.daemon.registration import Action, Client, Listing, Restricted
-from hands.sessions import wide
+from hands.daemon.shellcommands import Pair
+from hands.sessions import wide, wrapper
 from hands.sessions.child import Children, Ran
 from hands.sessions.files import replace_whole
 from hands.sessions.hookconfig import PLUGIN_ID
@@ -24,13 +25,17 @@ from hands.sessions.waitstatus import Exited
 class Offer:
     """[LAW:no-ambient-temporal-coupling] Bind each click to the original selection in the login shell."""
 
-    config: Path
+    found: terminal.Resolution
     executable: os.stat_result
     listing: Listing
     action: Action
 
+    @property
+    def config(self) -> Path:
+        return self.found.config
 
-def connect(client: Client, catalog: Catalog, offer: Offer, machine: configdir.Machine) -> None:
+
+def connect(client: Client, catalog: Catalog, offer: Offer, machine: configdir.Machine) -> Listing:
     catalog.publish()
     listing = offer.listing
     if not listing.source:
@@ -39,11 +44,13 @@ def connect(client: Client, catalog: Catalog, offer: Offer, machine: configdir.M
     if not listing.owned(catalog):
         raise Restricted("The marketplace changed while Hands was connecting. Check the selected source.")
     if listing.action(catalog) == Action.CONNECTED:
-        return
+        return listing
     operation = "update" if listing.plugin else "install"
     _ = client.run("plugin", operation, PLUGIN_ID, "--scope", "user", "--json")
-    if Listing.read(client, offer.config, machine).action(catalog) != Action.CONNECTED:
+    listing = Listing.read(client, offer.config, machine)
+    if listing.action(catalog) != Action.CONNECTED:
         raise Restricted("Claude Code hasn’t loaded the expected plugin version. Check its source and permissions.")
+    return listing
 
 
 def terminal_window(catalog: Catalog, login: terminal.Login, config: Path) -> Path:
@@ -54,6 +61,8 @@ def terminal_window(catalog: Catalog, login: terminal.Login, config: Path) -> Pa
     # Terminal has already run the login files. Re-sourcing them could select another account or
     # replace the plugin after the user consented. Only the throwaway test shell skips a second read.
     shell = [login.shell, "-f" if login.shell == "/bin/zsh" else "--norc", "-i"]
+    pair = Pair(catalog)
+    pair.install()
     launch = catalog.home.root / "Hands Terminal.command"
     text = f"""#!/bin/sh
 config=$(cd -P "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}" && pwd -P) || exit 1
@@ -63,6 +72,7 @@ if [ "$HOME" != {shlex.quote(str(login.account))} ] || [ "$config" != {shlex.quo
 fi
 export CLAUDE_CODE_PLUGIN_DIRS={shlex.quote(str(catalog.folder))}${{CLAUDE_CODE_PLUGIN_DIRS:+:$CLAUDE_CODE_PLUGIN_DIRS}}
 export CLAUDE_CODE_PLUGIN_DIR_WATCH=0
+{pair.path}
 cd "$HOME" || exit 1
 exec {shlex.join(shell)}
 """
@@ -79,24 +89,28 @@ class Setup:
     machine: configdir.Machine
     proceed: Callable[[], Page] | None = None
 
-    def page(self, consent: Offer | None = None) -> Page:
+    def page(self, consent: Offer | None = None, *, disconnect: Path | None = None) -> Page:
         home = self.catalog.home
         clock = self.children.clock
+        profile: Path | None = None
         with wide.unit("setup.discovery", self.record, wide.begun(clock)):
             try:
                 with cli.during_setup(clock, home, self.record) as owner:
                     if owner:
                         return self.retry("Hands is busy", "Wait for voice or the other setup window to finish.")
+                    if disconnect:
+                        return self.disconnect(disconnect)
                     with terminal.commands(self.login, self.children) as client:
+                        profile = client.found.profile
                         config = client.found.config
                         listing = Listing.read(client, config, self.machine)
-                        action = listing.action(self.catalog)
-                        offer = Offer(config, client.original, listing, action)
+                        action = listing.select(self.catalog, client.found)
+                        offer = Offer(client.found, client.original, listing, action)
                         wide.annotate(connection=action.name, consent=offer == consent)
                         if action == Action.CONNECTED:
-                            return self.ready()
+                            return self.commands(offer, consent)
                         if consent != offer:
-                            return self.ask(offer)
+                            return self.with_removal(self.ask(offer), profile)
                         if action == Action.SEPARATE:
                             release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
                             if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (
@@ -108,13 +122,18 @@ class Setup:
                                     "Update Terminal’s Claude Code to 2.1.308 or later for a separate session."
                                 )
                             return self.separate(offer)
-                        connect(client, self.catalog, offer, self.machine)
-                        return self.ready()
+                        connected = connect(client, self.catalog, offer, self.machine)
+                        updated = replace(offer, listing=connected, action=Action.CONNECTED)
+                        return self.commands(updated, None)
+            except (wrapper.Unpackaged, wrapper.Uninstallable):
+                return self.retry("Can’t prepare Terminal", "Check the app installation and available space.")
             except Restricted as error:
-                return self.retry("Check plugin access", f"{error} Hands left that choice in place.")
+                return self.with_removal(
+                    self.retry("Check plugin access", f"{error} Hands left that choice in place."), profile
+                )
             except terminal.PluginFailure as error:
                 wide.annotate(operation=error.operation, exit_code=error.code, reason=error.reason)
-                return self.retry("Check the session connection", str(error))
+                return self.with_removal(self.retry("Check the session connection", str(error)), profile)
             except terminal.Conflict as error:
                 return self.retry("Check Claude Code in Terminal", str(error))
             except (OSError, Rejected, UnicodeError) as error:
@@ -123,16 +142,89 @@ class Setup:
 
     def ask(self, offer: Offer) -> Page:
         if offer.action == Action.SEPARATE:
-            title = "Keep your current plugin"
-            detail = "Use the bundled plugin only in a new test terminal. Other terminals keep their current plugin."
+            title = "Keep your current Terminal setup"
+            detail = (
+                "Use this app’s plugin, interactive claude and hands recall only in a new test terminal. "
+                "Other windows keep their own commands and plugin."
+            )
         else:
             title = "Connect your Claude Code sessions"
             detail = f"Set up {PLUGIN_ID} from this app for your Terminal account in {offer.config}."
         return Page(
             title,
             f"{detail}\n\nThe plugin shares project activity and requests for decisions with Hands on this Mac. "
-            "It can report activity even when Hands is closed. Typing into a session is a separate step.",
+            "It can report activity even when Hands is closed."
+            + (
+                " Hands can type in sessions you start there."
+                if offer.action == Action.SEPARATE
+                else " Typing into a session is a separate step."
+            ),
             offer.action.value,
+            lambda: self.page(offer),
+        )
+
+    def with_removal(self, page: Page, profile: Path | None) -> Page:
+        if profile and profile.is_file() and not profile.is_symlink():
+            try:
+                if Pair(self.catalog).entry in profile.read_bytes():
+                    return replace(page, alternative=("Remove commands", lambda: self.page(disconnect=profile)))
+            except (OSError, terminal.Conflict):
+                wide.annotate(profile_unreadable=True)
+        return page
+
+    def disconnect(self, profile: Path) -> Page:
+        # Removal revokes an earlier choice. It needs no plugin permissions or registration.
+        home = self.catalog.home
+        found = terminal.resolve(self.login, self.children)
+        if found.profile != profile:
+            raise terminal.Conflict("The login file changed. Check Terminal again.")
+        Pair(self.catalog).remove(self.login, profile)
+        observed = terminal.resolve(self.login, self.children)
+        if observed.real != found.real or observed.config != found.config:
+            raise terminal.Conflict("The underlying Claude Code command or account changed. Check Terminal again.")
+        if observed.fritter == home.fritter or observed.hands_path == str(home.commands / "hands"):
+            raise terminal.Conflict("Terminal still selects these commands. Check your login settings.")
+        wide.annotate(commands_removed=True)
+        return Page(
+            "Terminal commands removed",
+            "New windows use your original commands. Your plugin settings haven’t changed.",
+            "Set up again",
+            self.page,
+        )
+
+    def commands(self, offer: Offer, consent: Offer | None) -> Page:
+        pair = Pair(self.catalog)
+        found = offer.found
+        profile = found.profile
+        active = pair.selected(found)
+        wide.annotate(connected=True, commands_active=active)
+        if consent == offer:
+            if not active:
+                pair.connect(self.login, profile)
+            observed = terminal.resolve(self.login, self.children)
+            if observed.real != found.real or observed.config != found.config:
+                raise terminal.Conflict("The underlying Claude Code command or account changed. Check Terminal again.")
+            active = pair.selected(observed)
+            if not active:
+                raise terminal.Conflict(
+                    f"Your login shell didn’t load the Hands commands from {profile}. Check its startup settings."
+                )
+            wide.annotate(commands_verified=True)
+        if active:
+            return Page(
+                "Terminal is ready",
+                "Open a new window, go to your project and run claude. Review project trust there. "
+                "Run hands recall for this app’s history. Older sessions can be visible but need a fresh start for typing.",
+                "Continue" if self.proceed else "Check again",
+                self.proceed or self.page,
+                ("Remove commands", lambda: self.page(disconnect=profile)),
+            )
+        return Page(
+            "Session discovery is set up",
+            f"Add two commands to new windows through {profile}. Interactive claude will use your existing "
+            "Claude Code with a private connection for typing. Use hands recall for this app’s history. "
+            "You can remove the commands here later.\n\nUse /reload-plugins in older sessions for discovery only.",
+            "Connect commands",
             lambda: self.page(offer),
         )
 
@@ -144,18 +236,8 @@ class Setup:
         wide.annotate(terminal_requested=True)
         return Page(
             "Start Claude Code in the test terminal",
-            "Use the new window for this app. Other terminals keep their current plugin. "
+            "Run claude and hands recall in the new window for this app. Other terminals keep their current commands. "
             "Review project trust there. Check that Hands sees the session before asking it to type.",
-            "Continue" if self.proceed else "Check again",
-            self.proceed or self.page,
-        )
-
-    def ready(self) -> Page:
-        wide.annotate(connected=True)
-        return Page(
-            "Session discovery is set up",
-            "Start a new Claude session or use /reload-plugins in an existing one. "
-            "Review project trust there. A visible session may still need the typing connection.",
             "Continue" if self.proceed else "Check again",
             self.proceed or self.page,
         )

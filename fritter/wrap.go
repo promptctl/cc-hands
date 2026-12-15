@@ -23,6 +23,7 @@ type Wrapped struct {
 	master *os.File
 	cmd    *exec.Cmd
 	paste  *pasteMode
+	guard  *guard
 	// Held for each write into the child's input, the user's keys and a request's alike, so
 	// that neither lands in the middle of the other.
 	writing sync.Mutex
@@ -98,7 +99,12 @@ func (w *Wrapped) run(stdin *os.File, stdout io.Writer, killed <-chan os.Signal)
 		defer close(drained)
 		// [LAW:no-ambient-temporal-coupling] the mode is known before what announced it is on the screen, so whoever
 		// sees the announcement drawn, a test among them, finds the mode already read.
-		_, _ = io.Copy(io.MultiWriter(w.paste, &screen{out: stdout}), w.master)
+		var output io.Writer = w.paste
+		if w.guard != nil {
+			defer w.guard.close()
+			output = w.guard.output(w.paste)
+		}
+		_, _ = io.Copy(io.MultiWriter(output, &screen{out: stdout}), w.master)
 	}()
 	// [LAW:no-silent-failure] cmd.Wait returns the moment the child is reaped, which is
 	// before the last of what it printed has been copied out - `fritter -- sh -c 'echo
@@ -200,6 +206,9 @@ const drainGrace = 2 * time.Second
 func (w *Wrapped) Write(input []byte) (int, error) {
 	w.writing.Lock()
 	defer w.writing.Unlock()
+	if w.guard != nil {
+		w.guard.keyboard(input)
+	}
 	return w.master.Write(input)
 }
 
@@ -215,15 +224,26 @@ func (w *Wrapped) attach(tty *os.File) (func(), error) {
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	resizing := make(chan struct{})
+	resize := func() {
+		size, err := pty.GetsizeFull(tty)
+		if err != nil {
+			warn("cannot read terminal dimensions: %v", err)
+			return
+		}
+		if w.guard != nil {
+			w.guard.resize(int(size.Cols), int(size.Rows))
+		}
+		if err := pty.Setsize(w.master, size); err != nil {
+			warn("cannot resize the pty: %v", err)
+		}
+	}
+	resize()
 	go func() {
 		defer close(resizing)
 		for range resized {
-			if err := pty.InheritSize(tty, w.master); err != nil {
-				warn("cannot resize the pty: %v", err)
-			}
+			resize()
 		}
 	}()
-	resized <- syscall.SIGWINCH
 
 	return func() {
 		signal.Stop(resized)

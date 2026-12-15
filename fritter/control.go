@@ -19,6 +19,10 @@ import (
 // kind, and the kind says which, so there is no request that names both and no reader
 // that has to guess.
 type request struct {
+	Kept    string `json:"kept,omitempty"`
+	Session string `json:"session,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Token   string `json:"token,omitempty"`
 	Pid     int    `json:"pid"`     // the process the caller means to type into; see inject
 	Kind    string `json:"kind"`    // "text", "command", "key", or "pasting", which types nothing
 	Text    string `json:"text"`    // kinds "text" and "command": the characters to paste, already escaped by the caller
@@ -28,8 +32,11 @@ type request struct {
 }
 
 type response struct {
-	OK     bool   `json:"ok"`
-	Reason string `json:"reason,omitempty"`
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+	Screen      string `json:"screen,omitempty"`
+	Token       string `json:"token,omitempty"`
+	OK          bool   `json:"ok"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // The named chords hands can ask for, and the bytes a terminal sends for each.
@@ -105,7 +112,7 @@ func (w *Wrapped) answer(connection net.Conn) {
 func reply(connection net.Conn, answer response) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {
-		warn("cannot encode the reply %+v: %v", answer, err)
+		warn("cannot encode the reply: %v", err)
 		return
 	}
 	if _, err := connection.Write(append(encoded, '\n')); err != nil {
@@ -136,14 +143,20 @@ func (w *Wrapped) inject(asked request) response {
 		}
 		return response{OK: true}
 	}
+	w.writing.Lock()
+	defer w.writing.Unlock()
+	if w.guard != nil {
+		return w.guarded(asked)
+	}
+	return w.send(asked)
+}
+
+func (w *Wrapped) send(asked request) response {
 	keys, err := w.keys(asked)
 	if err != nil {
 		return refuse(err.Error())
 	}
-	if err := w.typeIn(keys); err != nil {
-		return refuse(fmt.Sprintf("cannot write to the session: %v", err))
-	}
-	return response{OK: true}
+	return w.typeIn(keys)
 }
 
 // How long keys that end in ESC keep the child's input to themselves. Claude Code
@@ -158,16 +171,17 @@ const loneEscape = 100 * time.Millisecond
 // and the Escape that was to stop a turn stops nothing. fritter is the one writer into the
 // child's input, so it owns that silence: whatever comes next, a request or the user's own
 // keys, waits behind the ESC until it has been read alone.
-func (w *Wrapped) typeIn(keys []byte) error {
-	w.writing.Lock()
-	defer w.writing.Unlock()
-	if _, err := w.master.Write(keys); err != nil {
-		return err
+func (w *Wrapped) typeIn(keys []byte) response {
+	if n, err := w.master.Write(keys); err != nil {
+		if n > 0 {
+			return response{Unconfirmed: true, Reason: "Some input reached the terminal. Check the session before trying again."}
+		}
+		return refuse(fmt.Sprintf("cannot write to the session: %v", err))
 	}
 	if keys[len(keys)-1] == esc {
 		time.Sleep(loneEscape)
 	}
-	return nil
+	return response{OK: true}
 }
 
 // keys is a request as the bytes a terminal sends for it.

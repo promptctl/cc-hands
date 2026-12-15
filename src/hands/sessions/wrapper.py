@@ -136,6 +136,7 @@ class Shim:
     """A hands shim, this home's or another's, that is the one this hands writes: the fritter it runs."""
 
     fritter: Path
+    guarded: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,8 @@ def shim_of(path: Path) -> Shim | Stale | Unread | None:
     match words:
         case [fritter] if text == shim_script(Path(fritter)):
             return Shim(Path(fritter))
+        case [fritter] if text == shim_script(Path(fritter), guarded=True):
+            return Shim(Path(fritter), guarded=True)
         case _:
             return Stale()
 
@@ -192,7 +195,7 @@ def _shim(path: Path) -> str | Unread | None:
         return Unread(str(error))
 
 
-def shim_script(fritter: Path) -> str:
+def shim_script(fritter: Path, *, guarded: bool = False) -> str:
     """The shim's text: a claude that runs a session under fritter, so hands can type into it, and anything else as it
     would run without it."""
     # [LAW:one-source-of-truth] the real claude is looked up on PATH as each run starts, never recorded here, so the
@@ -245,25 +248,26 @@ for arg; do
   esac
 done
 case $session in
-  yes) exec "$fritter" -- "$real" "$@" ;;
+  yes) exec "$fritter" {"--guarded " if guarded else ""}-- "$real" "$@" ;;
   no) unset FRITTER_SOCKET; exec "$real" "$@" ;;
 esac
 """
 
 
-def install(home: Home) -> Installed:
+def install(home: Home, *, destination: Path | None = None) -> Installed:
     """Copy the packaged fritter and write the shim into the home's bin; Unpackaged when the package carries none."""
     source = packaged()
-    fritter = home.fritter
-    shim = home.shim
+    directory = destination or home.bin
+    fritter = directory / "fritter"
+    shim = directory / "claude"
     try:
         # Copied beside its target and renamed over it, as the shim is written: macOS kills a running process whose
         # executable is rewritten in place, and every session under fritter is one.
-        home.bin.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=home.bin, prefix=".fritter.") as staging:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".fritter.") as staging:
             shutil.copy2(source, Path(staging) / "fritter")
             os.replace(Path(staging) / "fritter", fritter)
-        replace_whole(shim, shim_script(fritter), 0o755)
+        replace_whole(shim, shim_script(home.fritter, guarded=home.application), 0o755)
     except OSError as error:
         raise Uninstallable(f"cannot install {source} into {home.bin}: {error}") from error
     return Installed(shim, fritter)

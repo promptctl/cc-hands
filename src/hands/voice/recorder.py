@@ -193,7 +193,16 @@ class Recorder:
             match self._directory:
                 case None:
                     directory = self._directory = claimed(self._root, self._named)
-                    self._runs = {run: size(run) for run in self._root.iterdir() if run.is_dir() and run != directory}
+                    # A second installation can keep its store under this root. Only a
+                    # run has its own recordings immediately inside it.
+                    self._runs = {
+                        run: size(run)
+                        for run in self._root.iterdir()
+                        if run != directory
+                        and not run.is_symlink()
+                        and run.is_dir()
+                        and any(run.glob("*.cancelled.wav"))
+                    }
                 case Path() as directory:
                     pass
             self._current += recording(directory, name, sound, facts)

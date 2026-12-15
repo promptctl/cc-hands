@@ -133,9 +133,12 @@ cp -P "$stage"/media/lib/*.dylib "$site/av/.dylibs/"
     else
         cp "$goroot/../LICENSE" "$notices/go.txt"
     fi
+    go mod download all
     go list -m -f '{{if not .Main}}{{.Path}} {{.Version}} {{.Sum}}{{end}}' all >> "$notices/sources.txt"
     go list -m -f '{{if not .Main}}{{.Dir}}{{end}}' all | while read -r module; do
-        cp "$module/LICENSE" "$notices/$(basename "$module").txt"
+        license="$module/LICENSE"
+        if [[ -f "$module/LICENSE.txt" ]]; then license="$module/LICENSE.txt"; fi
+        cp "$license" "$notices/$(basename "$module").txt"
     done
 )
 clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -o "$app/Contents/MacOS/Hands" mac-app/launcher.m mac-app/setup.m

@@ -337,7 +337,7 @@ async def test_a_session_nobody_wrapped_is_refused_by_name_and_its_draft_survive
     tools = draft_tools(sessions)
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
     assert await call(tools, "send_draft", session=id) == {
-        "readback": "cc-hands was not started under fritter and runs in no tmux pane, so hands cannot type into it. The draft is still staged."
+        "readback": "cc-hands is visible, but Hands can’t type there. Open a new terminal connected to Hands and run claude in that project. The draft is still staged."
     }
     assert await call(tools, "discard_draft", session=id) == {"readback": "Discarded the draft for cc-hands."}
 

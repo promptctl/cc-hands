@@ -33,6 +33,7 @@ from hands.daemon import registration, terminal
 from hands.daemon.backend import backend as resolve
 from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
+from hands.daemon.shellcommands import Pair
 from hands.daemon.terminal import config_dir as config_dir
 from hands.sessions import child, heartbeat, liveness, marketplace, waitstatus, wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
@@ -82,6 +83,14 @@ class Unknown:
 
 Finding = Ready | Missing | Unknown
 
+
+@dataclass(frozen=True)
+class Unfindable:
+    said: str  # why a running session hands has no record of cannot be told from other programs at a terminal
+
+
+type Search = str | terminal.Resolution | Unfindable
+
 # The tmux pane whose keys reach each of a list of processes, as `hands.sessions.panes.keyboards` reads it.
 Keyboards = Callable[[Sequence[int]], list[Keyboard]]
 
@@ -109,17 +118,22 @@ def check(
     # [LAW:dataflow-not-control-flow] every step is looked at every time: one that is missing hides none after it.
     if granted is None:
         return [tmux(path), installed(children, path), reached, running]
+    search: Search
+    if home.application:
+        connection, search = app_plugin(children, home, machine)
+    else:
+        connection, search = plugin(children, home, path), path
     return [
-        claude(path),
+        *([] if home.application else [claude(path)]),
         portaudio(),
         tmux(path),
         installed(children, path),
-        shim(home, path),
-        app_plugin(children, home, machine) if home.application else plugin(children, home, path),
+        *([] if home.application else [shim(home, path)]),
+        connection,
         reached,
         grant(granted),
         running,
-        sessions(processes, home, path, keyboards),
+        sessions(processes, home, search, keyboards),
     ]
 
 
@@ -324,22 +338,32 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def app_plugin(children: Children, home: Home, machine: configdir.Machine) -> Finding:
-    """Use the ordinary Terminal login even though the app runs with a private PATH."""
+def app_plugin(children: Children, home: Home, machine: configdir.Machine) -> tuple[Finding, Search]:
+    """The plugin and the search for older sessions share the actual Terminal login."""
+    search: Search = Unfindable("Check the ordinary Claude Code command in Hands setup.")
     try:
         app = Path(sys.prefix).parents[1] / "MacOS/Hands"
         catalog = marketplace.Catalog.bundled(home, app)
         with terminal.commands(terminal.Login.of(os.environ, home), children) as client:
-            mode = registration.Listing.read(client, client.found.config, machine).action(catalog)
+            search = client.found
+            mode = registration.Listing.read(client, search.config, machine).select(catalog, search)
+            if mode == registration.Action.CONNECTED and not Pair(catalog).selected(search):
+                return Missing(
+                    "Terminal commands", "New windows need this app’s commands", "Connect commands in Hands setup"
+                ), search
     except (terminal.Conflict, registration.Restricted) as error:
-        return Missing("plugin unavailable", str(error), "Review plugin access in Hands setup")
+        return Missing("plugin unavailable", str(error), "Review plugin access in Hands setup"), search
     except (OSError, Rejected):
-        return Unknown("plugin", "Couldn’t verify the app’s plugin. Check access in Hands setup.")
+        return Unknown("plugin", "Couldn’t verify the app’s plugin. Check access in Hands setup."), search
     if mode == registration.Action.CONNECTED:
-        return Ready("plugin installed", "The app’s plugin is enabled. Start a session or use /reload-plugins.")
+        return Ready("plugin installed", "The app’s plugin is enabled. Start a session or use /reload-plugins."), search
     if mode == registration.Action.SEPARATE:
-        return Missing("separate plugin", "Ordinary terminals use another plugin", "Use Hands’ test terminal")
-    return Missing("plugin unavailable", "Terminal needs the app’s plugin", f"Open Hands setup and choose {mode}")
+        return Missing(
+            "separate plugin", "Ordinary terminals have their own commands or plugin", "Use Hands’ test terminal"
+        ), search
+    return Missing(
+        "plugin unavailable", "Terminal needs the app’s plugin", f"Open Hands setup and choose {mode}"
+    ), search
 
 
 def plugin(children: Children, home: Home, path: str) -> Finding:
@@ -474,7 +498,7 @@ def grant(granted: bool) -> Ready | Missing:
     )
 
 
-def sessions(processes: Processes, home: Home, path: str, keyboards: Keyboards) -> Finding:
+def sessions(processes: Processes, home: Home, path: Search, keyboards: Keyboards) -> Finding:
     """Whether every running session can be typed into, those hands knows of and those it does not, each by the fritter
     that wrapped it or the tmux pane in front of it, as `keyboards` reads them. Nothing is removed or dialled."""
     try:
@@ -488,15 +512,17 @@ def sessions(processes: Processes, home: Home, path: str, keyboards: Keyboards) 
     # One read of the panes, for every session the check looks at.
     joining = found.sessions if isinstance(found, Unrecorded) else []
     pids = [*(member.pid for member in running), *(session.process.pid for session in joining)]
-    return sessions_found(running, listening, unreadable, found, dict(zip(pids, keyboards(pids), strict=True)))
+    return sessions_found(
+        running,
+        listening,
+        unreadable,
+        found,
+        dict(zip(pids, keyboards(pids), strict=True)),
+        application=home.application,
+    )
 
 
 SESSIONS = "running sessions"
-
-
-@dataclass(frozen=True)
-class Unfindable:
-    said: str  # why a running session hands has no record of cannot be told from the other programs at a terminal
 
 
 @dataclass(frozen=True)
@@ -526,14 +552,16 @@ class Unrecorded:
     unread: list[Undescribed]
 
 
-def unrecorded(processes: Processes, home: Home, path: str, members: Collection[int]) -> Unrecorded | Unfindable:
+def unrecorded(processes: Processes, home: Home, path: Search, members: Collection[int]) -> Unrecorded | Unfindable:
     """The sessions running at a terminal that hands has no record of, among this user's processes now."""
-    match claude_code(wrapper.real_claude(path)):
+    if isinstance(path, Unfindable):
+        return path
+    match claude_code(path.real if isinstance(path, terminal.Resolution) else wrapper.real_claude(path)):
         case Uninstalled(detail=detail, fix=fix):
             return Unfindable(f"{detail}; {fix}")
         case executable:
             try:
-                config = config_dir(os.environ, Path.cwd())
+                config = path.config if isinstance(path, terminal.Resolution) else config_dir(os.environ, Path.cwd())
             except OSError as error:
                 return Unfindable(f"cannot tell which Claude Code config this check runs under: {error}")
             try:
@@ -647,6 +675,8 @@ def sessions_found(
     unreadable: Sequence[liveness.Unreadable],
     unrecorded: Unrecorded | Unfindable,
     keyboards: Mapping[int, Keyboard],
+    *,
+    application: bool = False,
 ) -> Finding:
     """What the running sessions are to hands, given which fritter sockets are there, which files did not parse, which
     sessions at a terminal hands has no record of, and the tmux pane in front of each session, by its pid."""
@@ -662,7 +692,7 @@ def sessions_found(
             # nor does a process the kernel would not describe, which may be a session.
             counts = ", ".join(f"{why} {others[why]}" for why in get_args(wrapper.NotASession))
             unjoined, beside = (
-                [_unjoined(session, keyboards[session.process.pid]) for session in sessions],
+                [_unjoined(session, keyboards[session.process.pid], application=application) for session in sessions],
                 f", runs of claude at a terminal that are none: {counts}",
             )
             said = ", ".join(f"pid {each.pid} ({each.call}: {os.strerror(each.errno)})" for each in undescribed)
@@ -676,7 +706,10 @@ def sessions_found(
                 if undescribed
                 else []
             )
-    reached = [*(_typable(member, listening, keyboards[member.pid]) for member in running), *unjoined]
+    reached = [
+        *(_typable(member, listening, keyboards[member.pid], application=application) for member in running),
+        *unjoined,
+    ]
     files = [
         Missing(str(file.path), f"{file.path} names no session hands can read ({file.error})", "hands run removes it")
         for file in unreadable
@@ -723,9 +756,14 @@ def _counted(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def _unjoined(session: Unjoined, pane: Keyboard) -> Missing:
+APP_REOPEN = "Open a new window connected by Hands setup and run claude in the project"
+
+
+def _unjoined(session: Unjoined, pane: Keyboard, *, application: bool) -> Missing:
     step = f"{session.process.cwd} (pid {session.process.pid})"
     where = f"{step} is a session hands has no record of"
+    if application and session.fritter is None:
+        return Missing(step, where, APP_REOPEN)
     # [LAW:single-enforcer] whether it can be typed into once it joins is decided as a joined session's writer is.
     match through(session.fritter, pane):
         case TerminalProcess() | Pane():
@@ -756,8 +794,10 @@ def _behind(pane: Pane) -> str:
     return f"and another program has the keyboard of the tmux pane it runs in, {pane.id} (window {pane.window} of {pane.session})"
 
 
-def _typable(member: Membership, listening: Collection[Path], pane: Keyboard) -> Finding:
+def _typable(member: Membership, listening: Collection[Path], pane: Keyboard, *, application: bool) -> Finding:
     where = f"{member.cwd} (pid {member.pid})"
+    if application and member.fritter not in listening:
+        return Missing(where, f"Hands sees {where} but can’t type there", APP_REOPEN)
     # [LAW:single-enforcer] a session's reach is judged by the writer that would type into it, and by no other test.
     match writer(member, pane):
         case Fritter(socket) if socket not in listening:

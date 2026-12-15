@@ -429,7 +429,7 @@ async def run(
             record=record,
             changes=deltas,
             names=names,
-            typist=partial(type_into, terminals, fritters),
+            typist=partial(type_into, terminals, fritters, require_wrapper=home.application),
             keyboards=partial(panes.keyboards, terminals, processes, environment=environment),
             changed=changed.set,
         )

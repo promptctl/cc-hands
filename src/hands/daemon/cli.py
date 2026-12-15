@@ -581,7 +581,7 @@ def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.Aud
     try:
         terminals = parties.terminals_on(parties.children_on(clock, audit_log.record), os.environ)
         ended = host_here(
-            clock, parties.processes, home, heart, audit_log.record, terminals, FritterSockets(), os.environ
+            clock, parties.processes, home, heart, audit_log.record, terminals, FritterSockets(guard=clock if home.application else None), os.environ
         )
     except BaseException as error:
         wide.ended("hands.host", audit_log.record, began, error, pid=os.getpid())
@@ -1236,7 +1236,7 @@ def loaded(
         processes,
         children,
         terminals,
-        FritterSockets(),
+        FritterSockets(guard=clock if home.application else None),
         screen,
         start_brain,
         home,
@@ -1545,6 +1545,10 @@ def install_fritter(clock: Clock, home: Home, record: audit.Record) -> exits.Exi
     # beside it, and whether PATH finds that claude.
     with wide.unit("fritter.install", record, wide.begun(clock)):
         wide.annotate(packaged=wrapper.PACKAGED)
+        if home.application:
+            detail = "Open Hands in Applications and connect Terminal commands in setup."
+            wide.fail(detail)
+            return refused("hands install-fritter", wrapper.Installing.BROKEN, detail)
         try:
             installed = wrapper.install(home)
         except (wrapper.Uninstallable, wrapper.Unpackaged) as error:

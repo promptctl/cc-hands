@@ -405,8 +405,9 @@ class FakeFritters:
         self.listening = dict(listening or {})
         self.wedged: set[Path] = set()
         self.read: dict[Path, str] = {}
+        self.recipients: list[str] = []
 
-    async def type(self, fritter: Fritter, input: Input) -> None:
+    async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:
         if self.listening.get(fritter.socket) != fritter.pid:
             raise Untyped(
                 f"cannot talk to the fritter wrapping {fritter.pid} at {fritter.socket}: [Errno 2] No such file or directory"
@@ -415,6 +416,7 @@ class FakeFritters:
             raise Unconfirmed(
                 f"the fritter wrapping {fritter.pid} at {fritter.socket} was asked to type and never said whether it did: timed out"
             )
+        self.recipients.append(session)
         self.read[fritter.socket] = self.read.get(fritter.socket, "") + keyed(input)
 
 

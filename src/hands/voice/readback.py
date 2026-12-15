@@ -87,7 +87,7 @@ def _unreachable(unwrapped: Unwrapped, name: str) -> str:
         case Behind(pane=pane):
             return f"{name} was not started under fritter, and another program has the keyboard of its tmux pane {pane.id}, so hands cannot type into it: it is stopped, runs inside another program such as an editor or ssh, or was started from inside another session."
         case NotInTmux():
-            return f"{name} was not started under fritter and runs in no tmux pane, so hands cannot type into it."
+            return f"{name} is visible, but Hands can’t type there. Open a new terminal connected to Hands and run claude in that project."
         case PaneUnread(reason=reason):
             return f"{name} was not started under fritter, and which tmux pane it runs in could not be read, so hands cannot type into it: {reason}."
 

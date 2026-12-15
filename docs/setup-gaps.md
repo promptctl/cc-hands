@@ -14,7 +14,7 @@ reports session activity to Hands, and the `claude` wrapper lets it type into
 the terminal. Review those changes before enabling them.
 
 1. On an Apple silicon Mac, start with native Claude Code, a working Claude
-   login, Apple’s Command Line Tools and Homebrew. Use Go 1.25 or later.
+   login, Apple’s Command Line Tools and Homebrew. Use Go 1.26 or later.
    If you need the build and audio dependencies, run
    `brew install go uv portaudio tmux`.
 2. In the root of a checkout of `promptctl/cc-hands`, run
@@ -193,19 +193,35 @@ After the speech check, [Connect sessions](../src/hands/daemon/discovery.py)
 asks permission to register the plugin bundled with this app. It uses the
 ordinary Terminal account. No checkout is needed. Start a new session or use
 `/reload-plugins` to pick it up. The plugin can report activity while Hands
-is closed. If a development plugin is already enabled, **Use a test terminal**
-opens a separate window for the app. Other windows keep using development.
+is closed.
 
-In the [packaged rehearsal](../scripts/verify-mac-discovery.py), Claude Code
-sent each event and request for a decision once to the selected installation.
-The rehearsal ran the window command inside a disposable account. Opening it
-from Finder and starting an interactive session still need a live check.
+**Connect commands** asks before adding a guarded entry to your zsh or bash
+login file. In a new window, `claude` starts your own Claude Code with a
+[typing connection](../src/hands/sessions/wrapper.py). `hands recall` reads
+this app’s history. **Remove commands** in setup restores the original
+command search in new windows. The plugin still reports activity. A session
+started before the change can become visible on reload. For typing, start
+`claude` again in a new window, including inside tmux.
 
-Discovery and typing are separate. The [wrapper](../src/hands/sessions/wrapper.py)
-puts interactive sessions under a program called fritter so Hands can type into
-them. Setup still needs to connect those commands. A plugin reload can restore
-discovery, but a session started without the wrapper may need a restart
-outside tmux.
+When development already supplies a wrapper, a `hands` command or an
+enabled plugin, **Use a test terminal** opens a separate window for the
+app’s commands and plugin. Other windows keep their current setup. The app
+keeps its history and recordings under `audit/app` and `clips/app` within
+its selected data folder.
+
+The [plugin rehearsal](../scripts/verify-mac-discovery.py) runs real
+Claude Code against a local test service and observes the submitted prompt
+at the matching session hook. The [command rehearsal](../scripts/verify-mac-commands.py)
+uses controlled interactive programs to inspect exactly which keys arrive in
+two windows and an existing tmux pane. It holds a redraw after a keystroke,
+moves the keyboard to another process, and checks ordinary login behavior
+after disconnect. The app refuses a send when it can’t verify an empty
+prompt. If you cancel keyboard input and Hands can’t verify that the prompt
+was cleared, start a fresh session.
+
+The rehearsals run the window command in disposable accounts. Opening
+Terminal from Finder, personal sign-in and project trust still need a
+live check on the release build.
 
 **Ready when** an ordinary new terminal finds the correct `claude` and
 `hands` without activation or PATH edits. Open two projects. Leave one
