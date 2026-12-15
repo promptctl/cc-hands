@@ -17,7 +17,7 @@ from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mappi
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
 import pytest
 from _pytest.capture import CaptureManager
@@ -69,9 +69,54 @@ class Timer:
         return Settings(self.seconds, self.method, self.func_only, self.debugger)
 
 
+# SIGALRM's handler, a function of the signal and the frame it landed in.
+type Handler = Callable[[int, FrameType | None], None]
+
+
+class RealTime(Protocol):
+    """[LAW:effects-at-boundaries] the real time a bound is armed and reckoned on: the monotonic clock its deadline is read
+    off, and the process's real-time interval timer (ITIMER_REAL), which fires SIGALRM's handler."""
+
+    def now(self) -> float: ...
+
+    def handle(self, handler: Handler | signal.Handlers) -> None:
+        """SIGALRM handled by `handler`, or one of the signal module's own, from now on."""
+        ...
+
+    def start(self, seconds: float) -> None:
+        """The interval timer's countdown started, to fire once `seconds` from now."""
+        ...
+
+    def stop(self) -> None: ...
+
+
+class MachineTime:
+    """The machine's real time: `time` and `signal`, looked up as each is called, so a run that patches one reaches its
+    patch."""
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def handle(self, handler: Handler | signal.Handlers) -> None:
+        _ = signal.signal(signal.SIGALRM, handler)
+
+    def start(self, seconds: float) -> None:
+        _ = signal.setitimer(signal.ITIMER_REAL, seconds)
+
+    def stop(self) -> None:
+        _ = signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+# [LAW:one-source-of-truth] the run's real time, settled as this plugin configures the run (`pytest_configure`): every
+# bound's deadline is read off it, and the signal method's timer counts down on it. The machine's, unless a plugin of
+# the run's own set another in a configure that ran before this plugin's, as tests/test_timeouts.py sets one it steps;
+# pytest-timeout's own timers, under the thread method or off the main thread, count down on the machine's whatever it is.
+REAL_TIME = pytest.StashKey[RealTime]()
+
+
 @dataclass(frozen=True)
 class Armed:
-    """The timer pytest-timeout armed for `item`, which fires at `deadline` on the monotonic clock: the test's own bound,
+    """The timer pytest-timeout armed for `item`, which fires at `deadline` on the run's real time: the test's own bound,
     or the suite's, once the test's own is `spent`."""
 
     item: pytest.Item
@@ -106,6 +151,7 @@ BOUND = pytest.StashKey[Armed | Paused | None]()
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     config.stash[SUITE] = Timer.suite(get_env_settings(config))
+    _ = config.stash.setdefault(REAL_TIME, MachineTime())
     config.stash[BOUND] = None
     _ = config.pluginmanager.register(SignalMethod(), "timeouts.signal")
 
@@ -117,7 +163,7 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Settings) -> Generator
     expired. Armed by pytest-timeout itself, it is the test's own bound; `arm` says which it armed."""
     timer = Timer.read(settings)
     armed = yield
-    item.config.stash[BOUND] = Armed(item, timer, time.monotonic() + timer.seconds, spent=False)
+    item.config.stash[BOUND] = Armed(item, timer, item.config.stash[REAL_TIME].now() + timer.seconds, spent=False)
     return armed
 
 
@@ -138,28 +184,30 @@ class SignalMethod:
         timer = Timer.read(settings)
         match timer.method:
             case "signal" if threading.current_thread() is threading.main_thread():
-                _ = signal.signal(signal.SIGALRM, saying_where(item, timer))
-                _ = signal.setitimer(signal.ITIMER_REAL, timer.seconds)
+                real = item.config.stash[REAL_TIME]
+                real.handle(saying_where(item, timer))
+                real.start(timer.seconds)
                 self.armed = True
                 return True
             case "signal" | "thread":
                 return None
 
     @pytest.hookimpl
-    def pytest_timeout_cancel_timer(self) -> Literal[True] | None:
+    def pytest_timeout_cancel_timer(self, item: pytest.Item) -> Literal[True] | None:
         """The timer this method armed stopped, and its handler gone, as pytest-timeout stops its own; any other timer
         pytest-timeout stops itself."""
         match self.armed:
             case True:
-                _ = signal.setitimer(signal.ITIMER_REAL, 0)
-                _ = signal.signal(signal.SIGALRM, signal.SIG_DFL)
+                real = item.config.stash[REAL_TIME]
+                real.stop()
+                real.handle(signal.SIG_DFL)
                 self.armed = False
                 return True
             case False:
                 return None
 
 
-def saying_where(item: pytest.Item, timer: Timer) -> Callable[[int, FrameType | None], None]:
+def saying_where(item: pytest.Item, timer: Timer) -> Handler:
     """The handler of `item`'s `timer`: pytest-timeout's failure, saying where everything was if it ends the test, ending
     the test's work wherever it landed (`end`), and spending the test's bound (`spend`): under a debugger it returns, and
     nothing timed out. The firing is raised where it landed only where its ending has it so (`Ending.raised`); elsewhere
@@ -378,7 +426,8 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
     if not isinstance(armed, Armed):
         yield
         return
-    started = time.monotonic()
+    real = config.stash[REAL_TIME]
+    started = real.now()
     paused = pause(config, armed)
     suite = config.stash[SUITE]
     # A suite with no bound gives its shared fixtures none.
@@ -398,7 +447,7 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
                         fixture=fixture,
                         phase=phase,
                         bound=None if suite is None else suite.seconds,
-                        seconds=round(time.monotonic() - started, PLACES),
+                        seconds=round(real.now() - started, PLACES),
                         left=round(paused.left, PLACES),
                     )
                 ),
@@ -409,7 +458,7 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
 
 def pause(config: pytest.Config, armed: Armed) -> Paused:
     """[LAW:single-enforcer] `armed`'s timer cancelled, keeping what it had left for `resume`: the bound, paused."""
-    left = armed.deadline - time.monotonic()
+    left = armed.deadline - config.stash[REAL_TIME].now()
     config.hook.pytest_timeout_cancel_timer(item=armed.item)
     paused = config.stash[BOUND] = Paused(armed.item, armed.timer, left, armed.spent)
     return paused
@@ -564,7 +613,7 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
 
 @dataclass(frozen=True)
 class Looked:
-    """Every serial thread as read at one moment, which lies between two readings of this plugin's clock."""
+    """Every serial thread as read at one moment, which lies between two readings of the machine's monotonic clock."""
 
     before: float
     serving: Mapping[SerialThread, Serving]
