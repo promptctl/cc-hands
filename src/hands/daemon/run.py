@@ -73,6 +73,7 @@ from hands.daemon.starting import (
     Failed,
     Failing,
     QuitKey,
+    Remedy,
     Start,
     Stop,
     invocation,
@@ -181,7 +182,7 @@ def configured_from(children: Children, home: Home, settings: Settings, checked:
     try:
         llm = backend(children, settings.config.llm, home, checked.environment, brain)
     except (Rejected, Unstartable) as error:
-        raise CannotStart(str(error)) from error
+        raise CannotStart(str(error), remedy=Remedy.ACCOUNT) from error
     return Configured(
         VoiceConfig(
             llm=llm,
@@ -796,8 +797,9 @@ async def converse(
 ) -> None:
     """Run the pipeline and what feeds it until the run is told to stop, telling `stop` of whatever fails, the pipeline
     ending on its own among them. The start is ready, and ends, once the pipeline has started."""
-    pipeline = PipelineWatch(voice.worker)
     desk = None if isinstance(voice.audio, RemoteAudio) else voice.audio
+    pipeline = Startup(desk=desk is not None, packaged=home.application)
+    pipeline.watch(voice.worker)
     async def notify(text: str) -> bool:
         return await post_notification(text, children)
 
@@ -813,14 +815,12 @@ async def converse(
     wake_models = WakeModels(home.wake_word, clock)
     runtime = PinnedCache(home.onnx_runtime, clock)
 
-    phone_listening: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-
     def beat() -> None:
         # A turn opened with no microphone hears nothing, so it is not listening.
         deaf = desk is not None and desk.deaf and voice.floor_control.gate.place == "desk"
         # [LAW:no-silent-failure] a microphone config.toml turned off is the user's choice, not a degradation.
         heart.beat(
-            "starting" if desk is None and not phone_listening.done() else pipeline.state,
+            pipeline.state,
             _wall(clock, voice.audio.output().sounded_at),
             sessions.live_count(),
             listening=voice.floor_control.gate.turn_open and not deaf,
@@ -926,13 +926,14 @@ async def converse(
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
         from hands.voice.atdesk import serve_desk
-        from hands.voice.keys import desk_tapped
+        from hands.voice.keys import desk_tapped, tapped
 
         assert desk is not None
         await serve_desk(
             floor_control=voice.floor_control,
             modes=modes,
-            tapped=desk_tapped,
+            tapped=tapped if home.application else desk_tapped,
+            ready=pipeline.hearing.set,
             microphone=desk.input(),
             speaker=desk.output,
             over_hands=voice.stt.holds_hands,
@@ -994,7 +995,7 @@ async def converse(
                         home,
                         partial(tailnet, children, home),
                         record,
-                        listening=lambda: phone_listening.set_result(None),
+                        listening=pipeline.phone.set,
                     ),
                     name="the phone's page",
                 )
@@ -1008,10 +1009,9 @@ async def converse(
         await idle_cues.keep_playing(voice.audio.output(), record)
 
     async def ready_once_started() -> None:
-        await pipeline.started.wait()
-        if desk is None:
-            await phone_listening
-            beat()
+        for event in pipeline.required:
+            await event.wait()
+        beat()
         run_start.ended(record, None)
 
     readying = asyncio.create_task(ready_once_started(), name="the start's end")
@@ -1103,19 +1103,27 @@ def wire_to(record: Record) -> Callable[[Observed], None]:
     return observe
 
 
-class PipelineWatch:
-    """Whether Pipecat has reported the pipeline started, for the heartbeat."""
+class Startup:
+    """[LAW:one-source-of-truth] The first running heartbeat and the start event have one gate.
+    The packaged desk already owns the key. Its hearing opens inside the actual tap's lifetime."""
 
-    def __init__(self, worker: PipelineWorker) -> None:
-        # [LAW:single-enforcer] "stopped" is not the watch's to say: a pipeline also finishes while a failed run
-        # tears down, and only run() knows the run was told to stop.
-        self.state: Literal["starting", "running"] = "starting"
-        # Set once, with the state: what waits for the pipeline to have started waits on this.
+    def __init__(self, *, desk: bool, packaged: bool) -> None:
         self.started = asyncio.Event()
+        self.phone = asyncio.Event()
+        self.hearing = asyncio.Event()
+        self.required = [self.started]
+        if packaged or not desk:
+            self.required.append(self.phone)
+        if packaged and desk:
+            self.required.append(self.hearing)
 
+    @property
+    def state(self) -> Literal["starting", "running"]:
+        return "running" if all(event.is_set() for event in self.required) else "starting"
+
+    def watch(self, worker: PipelineWorker) -> None:
         @worker.event_handler("on_pipeline_started")
         async def started(_worker: PipelineWorker, _frame: Frame) -> None:
-            self.state = "running"
             self.started.set()
 
 

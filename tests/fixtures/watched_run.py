@@ -56,6 +56,7 @@ def hung(
     heart: heartbeat.Heart,
     audit_log: audit.AuditLog,
     run_start: Start,
+    parent: int | None = None,
 ) -> Literal["quit"] | Handover:
     heart.beat("starting", None, 0, listening=False, degraded=())
     stuck()

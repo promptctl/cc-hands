@@ -11,6 +11,7 @@ from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from enum import IntEnum
 from pathlib import Path
 from typing import Literal, NoReturn
 
@@ -54,8 +55,25 @@ def starts_at(handover: Handover | None) -> ListeningMode:
     return "off" if handover is None else handover.mode
 
 
+class Remedy(IntEnum):
+    """[LAW:types-are-the-program] The supervised child's exit tells the guide which step can repair the failure."""
+
+    START = 1
+    BUSY = 20
+    AUDIO = 21
+    KEY = 22
+    ACCESS = 23
+    PORT = 24
+    SPEECH = 25
+    ACCOUNT = 26
+
+
 class CannotStart(Exception):
-    """A start hands will not make: a setting, a key, or a grant it cannot start without. The message is the reason."""
+    """The reason stays in the service. The Finder guide sees only the corresponding recovery step."""
+
+    def __init__(self, reason: str, *, remedy: Remedy = Remedy.START) -> None:
+        super().__init__(reason)
+        self.remedy = remedy
 
 
 @dataclass(frozen=True)
@@ -68,6 +86,11 @@ class Signalled:
 @dataclass(frozen=True)
 class QuitKey:
     """`q`, typed in the run's own terminal."""
+
+
+@dataclass(frozen=True)
+class ParentGone:
+    """The Finder controller exited while this service was up."""
 
 
 @dataclass(frozen=True)
@@ -87,7 +110,7 @@ class Failing:
 
 
 # [LAW:types-are-the-program] every way a run stops, each told to its Stop by whatever knows it happened.
-type Cause = Signalled | QuitKey | SettingsEdited | Failing
+type Cause = Signalled | QuitKey | ParentGone | SettingsEdited | Failing
 
 
 @dataclass(frozen=True)
@@ -114,6 +137,8 @@ def _meaning(cause: Cause) -> tuple[str, Failed | Ending]:
             return number.name, STOP_SIGNALS[number]
         case QuitKey():
             return "q key", "quit"
+        case ParentGone():
+            return "controller exited", "quit"
         case SettingsEdited():
             return "settings edited", "restart"
         case Failing(name=name, error=error):
@@ -149,14 +174,16 @@ class Stop:
 
     @property
     def end(self) -> Failed | Ending:
-        """Failed, where any cause failed, with every failing cause's error; otherwise the first cause's quit or restart:
-        a restart asked while a quit winds the run down is not one. Raises for a run no cause was told: every way out of
+        """Failed, where any cause failed, with every failing cause's error; otherwise a deliberate quit wins even during
+        teardown for a configuration restart. Raises for a run no cause was told: every way out of
         a run tells one."""
         if not self._causes:
             raise LookupError("the run ended with no cause told it to stop")
         ends: list[Failed | Ending] = [_meaning(cause)[1] for cause in self._causes]
         errors = tuple(error for end in ends if isinstance(end, Failed) for error in end.errors)
-        return Failed(errors) if errors else ends[0]
+        if errors:
+            return Failed(errors)
+        return "quit" if "quit" in ends else "restart"
 
 
 class Start:

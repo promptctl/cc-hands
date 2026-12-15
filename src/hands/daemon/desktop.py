@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hands.brain import pinned
 from hands.clock import Clock
@@ -20,6 +21,9 @@ from hands.sessions.child import Children
 from hands.sessions.files import replace_whole
 from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
+
+if TYPE_CHECKING:
+    from hands.daemon.application import Application
 
 
 def application_home(account: Path) -> Home:
@@ -217,34 +221,73 @@ def progress(title: str, detail: str) -> bool:
     return result
 
 
-def guide(begin: Callable[[], Page]) -> None:
-    """AppKit owns the main thread and calls us off it, once per check."""
+def guide(controller: "Application") -> None:
+    """AppKit owns the main thread. Quit addresses only the service, independently of the guide worker."""
+    from hands.daemon.application import Action
+
     native = ctypes.CDLL(None)
-    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool)
+    callback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int)
     native.HandsGuide.argtypes = [callback]
     native.HandsGuide.restype = None
     native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
     native.HandsPage.restype = None
+    native.HandsMenu.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_bool]
+    native.HandsMenu.restype = None
 
     current: Page | None = None
 
-    def refresh(context: int, alternative: bool) -> None:
+    def refresh(context: int, command: int) -> bool:
         nonlocal current
+        previous = controller.menu
         try:
-            if alternative:
-                assert current
-                assert current.alternative
-                page = current.alternative[1]()
-            else:
-                page = current.advance() if current and current.advance else begin()
+            if command == Action.QUIT:
+                return controller.quit()
+            page = controller.visit(current, Action(command))
         except Exception as error:
-            # An exception cannot unwind through a C callback. Show it here so Retry stays available.
-            page = Page("Setup couldn’t finish the check", str(error), "Try again")
-        current = page
-        other = page.alternative[0].encode() if page.alternative else None
-        native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode(), other)
+            # An exception cannot unwind through the native callback. Keep Quit available on a status failure.
+            if command == Action.QUIT:
+                return False
+            if controller.voice.active:
+                from hands.daemon.application import Menu
+
+                controller.menu = Menu("⚠︎ Hands", "Can’t check voice")
+            page = Page("Hands couldn’t finish the check", str(error), "Try again", controller.open)
+        if page is not current or command != Action.POLL:
+            current = page
+            other = page.alternative[0].encode() if page.alternative else None
+            native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode(), other)
+        menu = controller.menu
+        if menu != previous:
+            if menu:
+                native.HandsMenu(context, menu.title.encode(), menu.detail.encode(), menu.terminal)
+            else:
+                native.HandsMenu(context, None, None, False)
+        return True
 
     native.HandsGuide(callback(refresh))
+
+
+def present(controller: "Application") -> None:
+    """[LAW:single-enforcer] Finder reopens the same window. Direct launches also share one menu owner."""
+    from hands.daemon import cli
+
+    with (controller.signed.home.root / "app-menu.lock").open("a+b") as lock:
+        while True:
+            try:
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if (pid := cli.holder(lock.fileno())) is not None:
+                    front = ctypes.CDLL(None).HandsFront
+                    front.argtypes = [ctypes.c_int]
+                    front.restype = None
+                    front(pid)
+                    return
+        try:
+            guide(controller)
+        finally:
+            if controller.voice.active and not controller.quit():
+                raise OSError("Hands could not confirm that its voice service stopped.")
 
 
 def show(title: str, detail: str) -> None:
@@ -270,8 +313,11 @@ def main() -> int:
 
             if gui or login:
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, audiosetup, discovery, speech
+                from hands.daemon import account, audiosetup, discovery, service, speech
+                from hands.daemon.application import Application
                 from hands.daemon.cli import parties_on
+                from hands.sessions import heartbeat
+                from hands.sessions.child import SpawnedChildren
                 from hands.sessions.marketplace import Catalog
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
@@ -281,9 +327,7 @@ def main() -> int:
                 private = parties.children_on(PROCESS_CLOCK, lambda _: None)
 
                 def sessions() -> Page:
-                    return discovery.Setup(
-                        Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
-                    ).page()
+                    return connection.page()
 
                 local = speech.setup(
                     home,
@@ -306,8 +350,27 @@ def main() -> int:
                     pinned.RELEASE,
                     signed.introduction,
                 )
-                voice = audiosetup.setup(home, signed.checkpoint, private, record, progress, local.page)
-                guide(lambda: signed.resume(lambda: checked(check, ordinary.page), voice.resume))
+                voice = audiosetup.setup(
+                    home, signed.checkpoint, private, record, progress, local.page, lambda: controller.confirmed()
+                )
+                connection = discovery.Setup(
+                    Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
+                )
+                with service.launcher(SpawnedChildren(PROCESS_CLOCK, record), home, configured) as launch:
+                    managed = service.Service(
+                        launch,
+                        lambda: service.owner(home.lock),
+                        lambda: heartbeat.look(parties.processes, home.status, PROCESS_CLOCK.wall()),
+                    )
+                    controller = Application(
+                        managed,
+                        signed,
+                        voice,
+                        lambda: checked(check, ordinary.page),
+                        local.page,
+                        lambda: connection.project_window(controller.status),
+                    )
+                    present(controller)
                 return 0
             # Probe only the binding here. The diagnostic must never request or change access.
             from hands.daemon.audiosetup import Permissions

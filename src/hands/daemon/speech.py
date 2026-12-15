@@ -18,7 +18,7 @@ from hands.brain.pinned import download as web_download
 from hands.clock import Clock
 from hands.daemon import cli
 from hands.daemon.guidance import Page
-from hands.daemon.starting import CannotStart
+from hands.daemon.starting import CannotStart, Remedy
 from hands.sessions import wide
 from hands.sessions.child import Children, Ran
 from hands.sessions.files import replace_whole
@@ -171,12 +171,12 @@ def for_voice(home: Home, clock: Clock, record: Callable[[wide.WideEvent], None]
         assets = inventory(home)
         try:
             if missing := missing_files(home, assets, lambda _: None):
-                raise CannotStart(f"{missing[0].component} needs repair. Reopen Hands to finish speech setup.")
+                raise CannotStart(f"{missing[0].component} needs repair. Reopen Hands to finish speech setup.", remedy=Remedy.SPEECH)
             tokenizer(home, assets)
             local_sentences(home)
         except (OSError, LookupError, ValueError) as error:
             wide.annotate(reason=type(error).__name__)
-            raise CannotStart("Can’t load local speech. Reopen Hands to repair the speech files.") from error
+            raise CannotStart("Can’t load local speech. Reopen Hands to repair the speech files.", remedy=Remedy.SPEECH) from error
 
 
 def staged(asset: Asset) -> Path:

@@ -2,10 +2,8 @@
 
 import asyncio
 import shlex
-import signal
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 from hands.brain import configdir, pinned, process
@@ -46,17 +44,11 @@ class ChangeBilling:
 
 
 @dataclass(frozen=True)
-class StopVoice:
-    pid: int
-    started: datetime
-
-
-@dataclass(frozen=True)
 class ResumeLogin:
-    """The expired voice session is shutting down."""
+    """The controller has stopped the expired service."""
 
 
-type Action = SignIn | Verify | ChangeBilling | StopVoice | ResumeLogin | None
+type Action = SignIn | Verify | ChangeBilling | ResumeLogin | None
 type Prove = Callable[[Path, Account, str], Result]
 
 
@@ -72,6 +64,7 @@ class Setup:
     source: pinned.Source
     prove: Prove
     proceed: Callable[[], Page] | None = None
+    renewing: bool = False
 
     @property
     def children(self) -> Children:
@@ -107,47 +100,13 @@ class Setup:
             return self.busy(owner, None) if owner else None
 
     def busy(self, owner: cli.Running, action: Action) -> Page:
+        # A development service can hold this exact home. Only the Finder controller has a child handle.
         match heartbeat.look(self.parties.processes, self.home.status, self.clock.wall()):
-            case heartbeat.Up(status=heartbeat.Status(pid=pid, writer=heartbeat.Run() as run, started_at=start)) if (
-                pid == owner.pid and self.home.application_marker.is_file()
-            ):
-                if heartbeat.LOGIN_EXPIRED.kind not in {item.kind for item in run.degraded}:
-                    return Page(
-                        "Voice is running",
-                        "Hands is using this account. You can close setup.",
-                        "Check again",
-                        self.page,
-                    )
-                stop = StopVoice(pid, start)
-                if isinstance(action, ResumeLogin):
-                    return Page(
-                        "Voice is stopping", "Give Hands a moment to finish.", "Check again", lambda: self.page(action)
-                    )
-                if action == stop:
-                    # Both identity and the expired state were checked again under the original home lock.
-                    self.checkpoint.unlink(missing_ok=True)
-                    sent = self.parties.processes.signal(pid, signal.SIGTERM)
-                    wide.annotate(stop_sent=sent)
-                    return Page(
-                        "Waiting for voice to stop",
-                        "Continue when voice has stopped. Your last request won’t be repeated.",
-                        "Continue",
-                        lambda: self.page(ResumeLogin()),
-                    )
-                return Page(
-                    "Your Claude sign-in expired",
-                    "Stop voice to sign in again. Your project sessions will stay open. Hands won’t repeat the last request.",
-                    "Stop voice to sign in",
-                    lambda: self.page(stop),
-                )
+            case heartbeat.Up(status=heartbeat.Status(pid=pid)) if pid == owner.pid:
+                detail = "Another Hands process is using this folder. Quit it normally before continuing."
             case _:
-                return Page(
-                    "Hands is still busy",
-                    "If the sign-in window is open, finish Claude Code’s questions and close that window. "
-                    "If voice is starting or stopping, give it a moment.",
-                    "Check again",
-                    self.page,
-                )
+                detail = "If sign-in is open, finish Claude Code’s questions and close that window. Otherwise wait for Hands to stop."
+        return Page("Hands is busy", detail, "Check again", lambda: self.page(action))
 
     def page(self, action: Action = None) -> Page:
         with wide.unit("setup.account", self.record, wide.begun(self.clock)):
@@ -229,7 +188,8 @@ class Setup:
         # [LAW:no-ambient-temporal-coupling] A late login can change the account while the choice is on screen.
         # A mismatch by itself never authorizes a switch, even after relaunch.
         if action == ChangeBilling(choice, held):
-            self.checkpoint.unlink(missing_ok=True)
+            if not self.renewing:
+                self.checkpoint.unlink(missing_ok=True)
             self.launcher.unlink(missing_ok=True)
             choice = "console" if choice == "claudeai" else "claudeai"
             process.select_billing(brain, choice)
@@ -237,7 +197,7 @@ class Setup:
         alternative = ("Use API billing" if choice == "claudeai" else "Use Claude plan", lambda: self.page(change))
         screens = bool(configdir.unanswered(state))
         wide.annotate(billing=choice, signed_in=held is not None, first_run=screens)
-        if isinstance(action, (ResumeLogin, StopVoice)):
+        if isinstance(action, ResumeLogin):
             return Page(
                 "Sign in again for voice",
                 f"Use your {BILLING[choice]}. Your previous request won’t be repeated.",
@@ -291,7 +251,7 @@ class Setup:
         if result is Result.ANSWERED:
             # Save before displaying Continue. Closing that page must not incur another model request.
             if self.proceed:
-                replace_whole(self.checkpoint, "", 0o600)
+                replace_whole(self.checkpoint, "ready" if self.renewing else "", 0o600)
             return Page(
                 "Claude answered",
                 "Your Hands account is connected. Your Terminal login is unchanged.",
@@ -327,7 +287,8 @@ class Setup:
     def write_launcher(self, sign_in: SignIn) -> str:
         token = dashed(self.clock)
         wide.annotate(renew=sign_in.renew)
-        self.checkpoint.unlink(missing_ok=True)
+        if not self.renewing:
+            self.checkpoint.unlink(missing_ok=True)
         replace_whole(self.launcher, self.script(token), 0o700)
         return token
 

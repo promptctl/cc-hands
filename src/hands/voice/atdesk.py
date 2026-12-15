@@ -55,6 +55,7 @@ async def serve_desk(
     beat: Callable[[], None],
     record: Callable[[WideEvent], None],
     clock: Clock,
+    ready: Callable[[], None] = lambda: None,
 ) -> None:
     """Drive the desk until cancelled: each move it makes goes to the gate, and what the gate takes it as to `taken`; each
     change of listening mode plays its cue and is beaten, the driver having told `modes` of it as it stepped it. `over_hands`
@@ -104,6 +105,7 @@ async def serve_desk(
             loaded(clock, rate, record, "desk.loaded") as turn_detector,
             wake.loaded(clock, rate, files, word, record) as heard,
         ):
+            ready()
             yield turn_detector, wake.listening(clock, heard, over_hands, built_in, record)
 
     await drive(

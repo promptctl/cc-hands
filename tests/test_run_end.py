@@ -115,6 +115,13 @@ async def test_the_q_key_ends_a_run_as_a_quit_named_by_the_key(tmp_path: Path) -
     assert event.facts["pid"] == os.getpid()
 
 
+async def test_quit_during_teardown_supersedes_the_pending_restart(tmp_path: Path) -> None:
+    launched = Launched(tmp_path, [Signalled(RESTART_SIGNAL)], [Signalled(signal.SIGTERM)])
+    assert await launched.task == "quit"
+    assert ran(launched.recorded) == [("ok", ("SIGUSR1", "SIGTERM"), "quit")]
+    assert stopped(launched.heart)
+
+
 async def test_a_failed_task_ends_a_run_failed_with_its_error(tmp_path: Path) -> None:
     launched = Launched(tmp_path, [FAILED], [])
     with pytest.raises(OSError, match="the disk is gone"):

@@ -12,6 +12,7 @@ an offer without it is refused.
 """
 
 import datetime
+import errno
 import html
 import json
 import ssl
@@ -26,7 +27,7 @@ from aiohttp import web
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.backlog import Lit
-from hands.sessions.bound import bound
+from hands.sessions.bound import PortBusy, bound
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
@@ -343,4 +344,7 @@ async def _site(runner: web.AppRunner, context: ssl.SSLContext) -> None:
     try:
         await web.TCPSite(runner, PHONE_HOST, PHONE_PORT, ssl_context=context).start()
     except OSError as error:
-        raise RuntimeError(f"cannot serve the phone's page on port {PHONE_PORT}: {error}") from error
+        message = f"cannot serve the phone's page on port {PHONE_PORT}: {error}"
+        if error.errno == errno.EADDRINUSE:
+            raise PortBusy(message) from error
+        raise RuntimeError(message) from error

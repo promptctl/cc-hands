@@ -51,6 +51,8 @@ def title(verdict: Verdict, light: Light) -> str:
         # A degraded hands shows what is wrong, and a turn open beside it; a run that cannot hear never says it is listening.
         case Up(status=Status(writer=writer)), (_, *_) as degraded:
             return f"⚠︎ hands {', '.join(each.brief for each in degraded)}{' 🎙' if _listening(writer) else ''}"
+        case Up(status=Status(lifecycle="starting")), _:
+            return "Hands…"
         case Up(status=Status(writer=Run(listening=True))), _:
             return LISTENING
         case _:
