@@ -403,6 +403,33 @@ def test_a_start_says_the_model_flag_it_was_given_though_refused_before_the_sett
     ]
 
 
+class Execed(Exception):
+    """A restart's exec, faked: raised with the argv it would have run and the descriptors it would have kept open."""
+
+
+def execd(argv: list[str], *kept: Descriptor) -> None:
+    raise Execed(argv, kept)
+
+
+def held_nothing(_clock: Clock, _home: Home, _record: object, *, restarted: bool) -> None:
+    pass
+
+
+def door_open(*_: object) -> config.Settings:
+    return config.Settings(None, Config(), None)
+
+
+def restarting_on_fakes(
+    monkeypatch: pytest.MonkeyPatch, door: Callable[..., config.Settings], loaded: Callable[..., cli.Run]
+) -> None:
+    """`hands run` with its home held by nothing, its settings read by `door` and its run made by `loaded`, and a
+    restart's exec raising Execed."""
+    monkeypatch.setattr(cli, "hold", held_nothing)
+    monkeypatch.setattr(cli, "door", door)
+    monkeypatch.setattr(cli, "loaded", loaded)
+    monkeypatch.setattr(cli, "execv", execd)
+
+
 @pytest.mark.parametrize(
     ("given", "loads", "carried"),
     [((), None, ()), (("--model", " claude-opus-5-5 "), "claude-opus-5-5", ("--model=claude-opus-5-5",))],
@@ -433,15 +460,6 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_in_the_listeni
     ) -> config.Settings:
         return config.Settings(None, Config(), None if model is None else cli.model_flag(model))
 
-    class Execed(Exception):
-        pass
-
-    def execv(argv: list[str]) -> None:
-        raise Execed(argv)
-
-    def hold(_clock: Clock, _home: Home, _record: object, *, restarted: bool) -> None:
-        pass
-
     def loaded(
         clock: Clock,
         _parties: cli.Parties,
@@ -469,10 +487,7 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_in_the_listeni
 
         return restarted
 
-    monkeypatch.setattr(cli, "hold", hold)
-    monkeypatch.setattr(cli, "door", door)
-    monkeypatch.setattr(cli, "loaded", loaded)
-    monkeypatch.setattr(cli, "execv", execv)
+    restarting_on_fakes(monkeypatch, door, loaded)
     # One machine across the restart, so the run after ends the indicator the run before showed.
     indicators = FakeIndicators()
     with pytest.raises(Execed) as first:
@@ -513,22 +528,6 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_in_the_listeni
         for line in lines
         if line.get("event") == "hands.run"
     ] == [("conversation", "conversation"), ("off", "conversation"), ("off", "conversation")]
-
-
-class Execed(Exception):
-    """A restart's exec, faked: raised with the argv it would have run."""
-
-
-def execd(argv: list[str]) -> None:
-    raise Execed(argv)
-
-
-def held_nothing(_clock: Clock, _home: Home, _record: object, *, restarted: bool) -> None:
-    pass
-
-
-def door_open(*_: object) -> config.Settings:
-    return config.Settings(None, Config(), None)
 
 
 # The brain's main turn as test_asides tells one: its login, in HEADERS, is "Bearer the-brains-own".
@@ -576,7 +575,7 @@ class Restarting:
 
 def told(home: Home, event: str) -> list[dict[str, object]]:
     """Each `event` the audit log holds, oldest first, as its facts, its outcome and its error."""
-    lines = [cast(dict[str, object], json.loads(line)) for line in audit.tail(home.audit, 200)[0]]
+    lines = [cast(dict[str, object], json.loads(line)) for line in audit.forwards(home.audit)]
     return [
         {**cast(dict[str, object], line["facts"]), "outcome": line["outcome"], "error": line["error"]}
         for line in lines
@@ -590,10 +589,7 @@ def test_a_restart_hands_the_run_after_the_brains_newest_turn_and_login_in_memor
     home = Home(tmp_path)
     # The first run's brain sends a main turn; the next two are restarted before their brains start, making no Newest.
     restarting = Restarting(lambda run: run == 1, Signalled(RESTART_SIGNAL))
-    monkeypatch.setattr(cli, "hold", held_nothing)
-    monkeypatch.setattr(cli, "door", door_open)
-    monkeypatch.setattr(cli, "loaded", restarting.loaded)
-    monkeypatch.setattr(cli, "execv", execd)
+    restarting_on_fakes(monkeypatch, door_open, restarting.loaded)
     indicators = FakeIndicators()
     given: tuple[str, ...] = ()
     for _ in range(3):
@@ -608,18 +604,21 @@ def test_a_restart_hands_the_run_after_the_brains_newest_turn_and_login_in_memor
     [descriptor] = [
         parsed(each.removeprefix(f"{BRAIN_HANDOVER}=")) for each in given if each.startswith(BRAIN_HANDOVER)
     ]
+    # The exec keeps open the shared memory its arguments name, and no other.
+    assert execed.value.args[1] == (descriptor,)
     assert read_handed(sharedmemory.read(descriptor)) == turn
-    # Each restart says the turn it wrote, and each start the turn it took.
-    assert [(each["outcome"], each["exchange"], each["dropped"]) for each in told(home, "brain.handover")] == [
-        ("ok", "x1", 0)
-    ] * 3
-    assert [(each["brain_handover"], each.get("brain_handover_exchange")) for each in told(home, "hands.start")] == [
-        ("none", None),
-        ("taken", "x1"),
-        ("taken", "x1"),
-    ]
+    # Each restart says the turn it wrote and the exchange its login was heard on, and each start the same of the turn it
+    # took.
+    assert [
+        (each["outcome"], each["exchange"], each["credential_from"], each["dropped"])
+        for each in told(home, "brain.handover")
+    ] == [("ok", "x1", "x1", 0)] * 3
+    assert [
+        (each["brain_handover"], each.get("brain_handover_exchange"), each.get("brain_handover_credential_from"))
+        for each in told(home, "hands.start")
+    ] == [("none", None, None), ("taken", "x1", "x1"), ("taken", "x1", "x1")]
     # The login crossed in memory alone: no line written holds it.
-    assert not [line for line in audit.tail(home.audit, 200)[0] if "the-brains-own" in line]
+    assert not [line for line in audit.forwards(home.audit) if "the-brains-own" in line]
 
 
 def test_a_restart_that_cannot_write_the_brains_turn_still_restarts_and_says_why_and_the_run_after_starts_with_none(
@@ -631,15 +630,13 @@ def test_a_restart_that_cannot_write_the_brains_turn_still_restarts_and_says_why
     def full(_clock: Clock, _data: bytes) -> Descriptor:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(cli, "hold", held_nothing)
-    monkeypatch.setattr(cli, "door", door_open)
-    monkeypatch.setattr(cli, "loaded", restarting.loaded)
-    monkeypatch.setattr(cli, "execv", execd)
+    restarting_on_fakes(monkeypatch, door_open, restarting.loaded)
     monkeypatch.setattr(sharedmemory, "write", full)
     with pytest.raises(Execed) as execed:
         main_on_fakes(["--home", str(home.root), "run"], clock=SYSTEM, indicators=FakeIndicators())
     argv: list[str] = execed.value.args[0]
-    assert not [each for each in argv if each.startswith(BRAIN_HANDOVER)]
+    # Neither named to the run after nor kept open for it.
+    assert ([each for each in argv if each.startswith(BRAIN_HANDOVER)], execed.value.args[1]) == ([], ())
     [written] = told(home, "brain.handover")
     assert (written["outcome"], written["exchange"]) == ("failed", "x1")
     assert "No space left on device" in str(written["error"])
@@ -651,9 +648,7 @@ def test_a_run_handed_a_brains_turn_it_cannot_read_starts_as_one_handed_none_and
 ) -> None:
     home = Home(tmp_path)
     restarting = Restarting(lambda _run: False, QuitKey())
-    monkeypatch.setattr(cli, "hold", held_nothing)
-    monkeypatch.setattr(cli, "door", door_open)
-    monkeypatch.setattr(cli, "loaded", restarting.loaded)
+    restarting_on_fakes(monkeypatch, door_open, restarting.loaded)
     # Shared memory a run before wrote, holding no handover of the brain's turn.
     descriptor = sharedmemory.write(SYSTEM, b"no handover")
     assert (
@@ -1041,7 +1036,7 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
                 config.OwnModel(home, LAID_OUT, UNMANAGED, {}, _NO_FILE),
                 modes,
                 modes,
-                Carried(None),
+                Carried(None).newest,
             )
     finally:
         shutil.rmtree(root)

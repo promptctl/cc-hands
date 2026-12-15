@@ -18,6 +18,7 @@ from typing import Literal, NoReturn
 from hands import footprint
 from hands.clock import Clock
 from hands.daemon.restart import RESTART_SIGNAL
+from hands.daemon.sharedmemory import Descriptor
 from hands.sessions import heartbeat, wide
 from hands.sessions.home import Home
 from hands.sessions.wide import Fact, WideEvent, begun
@@ -263,9 +264,9 @@ def invocation(home: Home, *arguments: str) -> list[str]:
     return [sys.executable, "-P", "-m", "hands.daemon", "--home", str(home.root), *arguments]
 
 
-def execv(argv: list[str]) -> NoReturn:
-    """Start the run again as `argv`, in this process: the same pid, terminal, and children, with the code on disk now.
-    The start after it says it was restarted.
+def execv(argv: list[str], *kept: Descriptor) -> NoReturn:
+    """Start the run again as `argv`, in this process: the same pid, terminal, and children, with the code on disk now,
+    and the shared memory `kept` names still open. The start after it says it was restarted.
 
     [LAW:one-source-of-truth] the pid stays the run's, so the menu-bar indicator watching it waits out the start until
     the run after ends it for its own, and the sessions a run lists are read again from the home, where they outlive any one run.
@@ -273,6 +274,10 @@ def execv(argv: list[str]) -> NoReturn:
     # exec replaces the process without running Python's exit: what is buffered for the terminal is written first.
     sys.stdout.flush()
     sys.stderr.flush()
+    # [LAW:no-ambient-temporal-coupling] shared memory is close-on-exec from its making (`sharedmemory.write`), and
+    # inheritable only as the exec's last act: no child started before it ever holds it.
+    for descriptor in kept:
+        os.set_inheritable(descriptor.number, True)
     # [LAW:single-enforcer] exception: no child, but this process run again in its own place, its children with it.
     os.execv(argv[0], argv)
 

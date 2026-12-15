@@ -6,14 +6,13 @@ newest login the brain sent. Only memory ever holds it (hands/daemon/sharedmemor
 """
 
 import json
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
 
 from hands.brain.fork import Credential, Held, Newest, Turn
 from hands.brain.session import SessionView
 from hands.core.session import SessionId
-from hands.core.wire import Answered, Garbled, Message, Written, assemble, serialized, unstreamed
+from hands.core.wire import Answered, Garbled, Message, Written, serialized, whole_reply
 from hands.sessions.wide import Fact
 
 
@@ -24,6 +23,11 @@ class Handed:
     session: SessionId
     turn: Turn
     credential: Credential | None
+
+    @property
+    def credential_from(self) -> str | None:
+        """The exchange its login was heard on, which says the login without the secret: none where the brain sent none."""
+        return None if self.credential is None else self.credential.exchange
 
 
 @dataclass(frozen=True)
@@ -41,8 +45,7 @@ type HandedIn = Handed | Unreadable | None
 @dataclass(frozen=True)
 class Handing:
     """What a run hands the run after it of the brain's turns: the newest of the conversation the brain is in, none where
-    no turn of it was heard or handed; and how many it drops, the turns of other conversations, which no run after is
-    handed."""
+    the run holds no turn of it; and how many it drops, the turns of other conversations, which no run after is handed."""
 
     handed: Handed | None
     dropped: int
@@ -115,7 +118,8 @@ def _reply(given: object) -> Message | None:
         case None:
             return None
         case str() as text:
-            whole = _whole(text.encode())
+            # Read as the proxy reads a reply sent whole.
+            whole = whole_reply(text.encode()).body
         case _:
             raise UnreadableHandover("its turn's reply is neither none nor a message as the API sends one")
     match whole:
@@ -125,15 +129,6 @@ def _reply(given: object) -> Message | None:
             raise UnreadableHandover(f"its turn's reply cannot be read: {reason}")
         case Answered():
             raise UnreadableHandover("its turn's reply is no message")
-
-
-def _whole(data: bytes) -> Written | Answered | Garbled:
-    """A reply sent whole, read as the proxy reads one (hands/sessions/replies.py)."""
-    match unstreamed(data):
-        case tuple() as events:
-            return assemble(events, streamed=False)
-        case unread:
-            return unread
 
 
 def _credential(given: object) -> Credential | None:
@@ -159,19 +154,28 @@ def handing(session: SessionId, held: Held) -> Handing:
 
 
 def start_facts(given: HandedIn) -> dict[str, Fact]:
-    """[LAW:nothing-unseen] what a run was handed of the brain's turn, as its start says it: taken, and the turn of which
-    conversation; unreadable, and why; or none."""
+    """[LAW:nothing-unseen] what a run was handed of the brain's turn, as its start says it: taken, the turn of which
+    conversation, and the exchange its login was heard on; unreadable, and why; or none."""
     match given:
-        case Handed(session=session, turn=turn):
+        case Handed(session=session, turn=turn) as handed:
             return {
                 "brain_handover": "taken",
                 "brain_handover_session": session,
                 "brain_handover_exchange": turn.exchange,
+                "brain_handover_credential_from": handed.credential_from,
             }
         case Unreadable(why=why):
             return {"brain_handover": "unreadable", "brain_handover_why": why}
         case None:
             return {"brain_handover": "none"}
+
+
+@dataclass(frozen=True)
+class _Made:
+    """The run's one Newest, and the session it was made on, which says the conversation the brain is in."""
+
+    session: SessionView
+    newest: Newest
 
 
 class Carried:
@@ -181,18 +185,25 @@ class Carried:
 
     def __init__(self, given: HandedIn) -> None:
         # One that could not be read holds what a first start holds: the run's start says which it was (`start_facts`).
-        handed = given if isinstance(given, Handed) else None
-        self._seed = Held() if handed is None else Held({handed.session: handed.turn}, handed.credential)
-        # A run restarted before it makes its Newest, while it starts, hands on what it was handed.
-        self._handing: Callable[[], Handing] = lambda: Handing(handed, 0)
+        self._handed = given if isinstance(given, Handed) else None
+        # [LAW:no-ambient-temporal-coupling] the run's one Newest once it is made: none while the run starts.
+        self._made: _Made | None = None
 
     def newest(self, session: SessionView) -> Newest:
         """[LAW:single-enforcer] the run's one Newest: holding the turn the run before handed from its first moment, and
-        from then on what the run hands on."""
-        newest = Newest(session, self._seed)
-        self._handing = lambda: handing(session.id(), newest.held())
+        from then on what the run hands on. A run makes one, and a second is refused: it would start again from what was
+        handed, dropping every turn the first heard."""
+        if self._made is not None:
+            raise RuntimeError("a run makes one Newest, and has made it")
+        handed = self._handed
+        newest = Newest(session, Held() if handed is None else Held({handed.session: handed.turn}, handed.credential))
+        self._made = _Made(session, newest)
         return newest
 
     def handing(self) -> Handing:
-        """What this run hands the run after it, were it to restart now."""
-        return self._handing()
+        """What this run hands the run after it, were it to restart now: what it was handed, while it has made no Newest."""
+        match self._made:
+            case None:
+                return Handing(self._handed, 0)
+            case _Made(session=session, newest=newest):
+                return handing(session.id(), newest.held())

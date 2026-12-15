@@ -42,8 +42,8 @@ def parsed(text: str) -> Descriptor:
 
 
 def write(clock: Clock, data: bytes) -> Descriptor:
-    """A descriptor of shared memory holding `data`, which an exec keeps open. Its name, random on `clock`, is unlinked as
-    it is made, so nothing outlives its last descriptor, a crash's included."""
+    """A descriptor of shared memory holding `data`, which no child inherits and an exec that keeps it keeps open. Its
+    name, random on `clock`, is unlinked as it is made, so nothing outlives its last descriptor, a crash's included."""
     name = f"/hands-{clock.token(8)}"
     made = _posixshmem.shm_open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, mode=0o600)
     try:
@@ -52,9 +52,9 @@ def write(clock: Clock, data: bytes) -> Descriptor:
         with mmap.mmap(made, _HELD.size + len(data)) as memory:
             _HELD.pack_into(memory, 0, len(data))
             memory[_HELD.size :] = data
-        # A copy at FIRST or above, which F_DUPFD leaves inheritable: a run whose stdio was closed is given 0, 1 or 2 by
-        # shm_open, which the run after refuses.
-        return Descriptor(fcntl.fcntl(made, fcntl.F_DUPFD, FIRST))
+        # A copy at FIRST or above: a run whose stdio was closed is given 0, 1 or 2 by shm_open, which the run after
+        # refuses. Close-on-exec, as shm_open's own is: the exec that keeps it marks it inheritable (`starting.execv`).
+        return Descriptor(fcntl.fcntl(made, fcntl.F_DUPFD_CLOEXEC, FIRST))
     finally:
         os.close(made)
 

@@ -123,7 +123,8 @@ class Forked:
     """A side question's request: its headers, its body, and which of the body's messages carries its cache marker, or
     why none does."""
 
-    headers: tuple[tuple[str, str], ...]
+    # The login `fork` puts among them: kept out of every repr, as a Turn's headers are.
+    headers: tuple[tuple[str, str], ...] = field(repr=False)
     body: dict[str, object]
     marked: int | Unmarked
     # The exchange the login in `headers` was sent on: the credential's, or the turn's own when the brain has sent none.

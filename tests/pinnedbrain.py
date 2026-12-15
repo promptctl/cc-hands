@@ -368,7 +368,7 @@ async def hands(tmp_path: Path, mock_api: MockApi, mock_binary: Path, claude_cod
                 environment,
                 out.next_barge_in,
                 Attention,
-                Carried(None),
+                Carried(None).newest,
             ) as minded,
             running([minded.llm, out]) as run,
         ):

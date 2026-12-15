@@ -21,7 +21,7 @@ BRAIN_HANDOVER = "--brain-handover"
 
 
 @dataclass(frozen=True)
-class Handover[Brain]:
+class Handover[Crossing]:
     """What a run that restarts hands the next across the exec: the menu-bar indicator it showed, which the next ends for
     one of its own; the listening mode its desk was in, which the next one's starts in; and the brain's newest main turn,
     which the next one's side questions fork from until the brain sends one.
@@ -32,10 +32,10 @@ class Handover[Brain]:
 
     indicator: Pid | None
     mode: ListeningMode
-    brain: Brain
+    brain: Crossing
 
 
-def starts_at[Brain](handover: Handover[Brain] | None) -> ListeningMode:
+def starts_at[Crossing](handover: Handover[Crossing] | None) -> ListeningMode:
     """[LAW:one-source-of-truth] the listening mode a run's desk starts in: off on a start that is no restart, and on a
     restart the mode its handover names."""
     return "off" if handover is None else handover.mode
@@ -74,14 +74,19 @@ def handed_over(
 
 
 def arguments(handover: Handover[Descriptor | None]) -> tuple[str, ...]:
-    """[LAW:single-enforcer] the one author of a restart's arguments: the whole handover as `handed_over` reads it back,
-    each one argument."""
+    """[LAW:single-enforcer] the one author of the handover's arguments, as `handed_over` reads them back, each one
+    argument."""
     return (
         "--restarted",
         "headless" if handover.indicator is None else str(handover.indicator),
         f"{LISTENING_MODE}={handover.mode}",
-        *(() if handover.brain is None else (f"{BRAIN_HANDOVER}={handover.brain.number}",)),
+        *(f"{BRAIN_HANDOVER}={descriptor.number}" for descriptor in kept(handover)),
     )
+
+
+def kept(handover: Handover[Descriptor | None]) -> tuple[Descriptor, ...]:
+    """The descriptors the exec keeps open for the run after: those its `arguments` name."""
+    return () if handover.brain is None else (handover.brain,)
 
 
 def written(
@@ -90,8 +95,9 @@ def written(
     """The handover as it crosses the exec: the brain's turn written to shared memory, named by its descriptor; none where
     there is no turn to hand on or it could not be written, and the run after starts with none, as a first start does.
 
-    [LAW:nothing-unseen] its `brain.handover` event says what was written and its size, or why nothing was, and how many
-    turns of other conversations are dropped. Written, not handed: the exec after it hands it on.
+    [LAW:nothing-unseen] its `brain.handover` event says what was written, the exchange its login was heard on, and its
+    size, or why nothing was, and how many turns of other conversations are dropped. Written, not handed: the exec after
+    it hands it on.
     """
     with wide.unit("brain.handover", emit, begun(clock)):
         brain = _written(handover.brain, clock)
@@ -102,11 +108,20 @@ def _written(handing: Handing, clock: Clock) -> Descriptor | None:
     wide.annotate(dropped=handing.dropped)
     match handing.handed:
         case None:
-            wide.annotate(exchange=None, why="no main turn of the conversation the brain is in was heard or handed")
+            wide.annotate(
+                exchange=None,
+                credential_from=None,
+                why="this run holds no main turn of the conversation the brain is in",
+            )
             return None
         case Handed(session=session, turn=turn) as handed:
             data = handed_bytes(handed)
-            wide.annotate(session=session, exchange=turn.exchange, handover_bytes=len(data))
+            wide.annotate(
+                session=session,
+                exchange=turn.exchange,
+                credential_from=handed.credential_from,
+                handover_bytes=len(data),
+            )
             try:
                 descriptor = sharedmemory.write(clock, data)
             except OSError as error:

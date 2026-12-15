@@ -30,7 +30,7 @@ from hands.daemon.cli import launch
 from hands.daemon.indicatorprocess import Retired, SpawnedIndicators
 from hands.daemon.restart import RESTART_SIGNAL, NotRunning, restart
 from hands.daemon.sharedmemory import Descriptor
-from hands.daemon.starting import Ended, QuitKey, Start, Stop
+from hands.daemon.starting import Ended, QuitKey, Start, Stop, execv
 from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home
 from hands.sessions.membership import write_membership
@@ -371,18 +371,42 @@ def zombie(pid: int) -> bool:
     return info.raw[P_STAT] == SZOMB
 
 
-def test_what_shared_memory_holds_reads_back_whole_through_an_inheritable_descriptor_above_stdio_which_reading_closes() -> (
+def test_what_shared_memory_holds_reads_back_whole_through_a_descriptor_above_stdio_no_child_inherits_which_reading_closes() -> (
     None
 ):
     # More than a socket pair holds: 8 MB on macOS, about 416 KB under Linux's defaults.
     held = os.urandom(9 * 1024 * 1024)
     descriptor = sharedmemory.write(SYSTEM, held)
     assert descriptor.number >= sharedmemory.FIRST
-    assert os.get_inheritable(descriptor.number)
+    assert not os.get_inheritable(descriptor.number)
     assert sharedmemory.read(descriptor) == held
     with pytest.raises(OSError, match="Bad file descriptor"):
         os.fstat(descriptor.number)
     assert sharedmemory.read(sharedmemory.write(SYSTEM, b"")) == b""
+
+
+class Execed(Exception):
+    """The exec, faked: raised as it would have run."""
+
+
+def test_a_restarts_exec_keeps_the_shared_memory_it_is_given_inheritable_as_it_execs_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept, other = sharedmemory.write(SYSTEM, b"kept"), sharedmemory.write(SYSTEM, b"other")
+    inheritable: list[tuple[bool, bool]] = []
+
+    def exec_seen(_path: str, _argv: list[str]) -> None:
+        inheritable.append((os.get_inheritable(kept.number), os.get_inheritable(other.number)))
+        raise Execed
+
+    monkeypatch.setattr(os, "execv", exec_seen)
+    try:
+        with pytest.raises(Execed):
+            execv(["hands", "run"], kept)
+        assert inheritable == [(True, False)]
+    finally:
+        os.close(kept.number)
+        os.close(other.number)
 
 
 UNLAID = {
@@ -430,7 +454,7 @@ def test_what_shared_memory_holds_crosses_a_real_exec_of_the_interpreter_as_a_re
         "from hands.daemon import sharedmemory\n"
         "from hands.daemon.starting import execv\n"
         "written = sharedmemory.write(SYSTEM, bytes(range(256)) * 8192)\n"
-        f"execv([sys.executable, '-P', '-c', {read!r}, str(written.number)])\n"
+        f"execv([sys.executable, '-P', '-c', {read!r}, str(written.number)], written)\n"
     )
     ran = subprocess.run([sys.executable, "-P", "-c", execing], capture_output=True, text=True, check=True)
     assert ran.stdout == hashlib.sha256(bytes(range(256)) * 8192).hexdigest() + "\n"

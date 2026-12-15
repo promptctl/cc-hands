@@ -3122,7 +3122,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         os.environ,
         never_barged_in,
         Attention,
-        Carried(None),
+        Carried(None).newest,
     ) as minded:
         assert isinstance(minded.llm, BrainStage)
         assert [watch.name for watch in minded.watches] == ["the brain", "the brain's turns", "the brain's context"]
@@ -3163,7 +3163,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         os.environ,
         never_barged_in,
         Attention,
-        Carried(None),
+        Carried(None).newest,
     ) as minded:
         # Its usage is heard under the session it resumed, not one begun for it.
         wire.observe(Sent("x", SessionId(str(launched.facts["session"])), MainTurn(None), None, {}))
@@ -3211,7 +3211,7 @@ async def test_the_brain_is_told_the_personality_the_run_was_configured_with(tmp
             os.environ,
             never_barged_in,
             Attention,
-            Carried(None),
+            Carried(None).newest,
         )
 
     with pytest.raises(CannotStart, match=r"^seen$"):
@@ -3268,7 +3268,7 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
             {"PATH": str(tmp_path)},
             never_barged_in,
             Attention,
-            Carried(None),
+            Carried(None).newest,
         ):
             pass
     # The launch that failed is one event, saying why; no brain ran, so there is no run.
@@ -3324,7 +3324,7 @@ async def test_a_hands_built_without_its_fritter_refuses_the_run_naming_the_rebu
             dict(os.environ),
             never_barged_in,
             Attention,
-            Carried(None),
+            Carried(None).newest,
         ):
             pass
     [launched] = events(recorded, "brain.launch")

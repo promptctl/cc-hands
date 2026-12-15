@@ -34,6 +34,7 @@ from hands.daemon.handover import (
     arguments,
     brain_of,
     handed_over,
+    kept,
     starts_at,
     taken,
     written,
@@ -511,7 +512,8 @@ def main(
                     arguments.brain_handover,
                 )
                 # [LAW:no-ambient-temporal-coupling] the brain's turn is taken at the door, its descriptor closed as it is
-                # read, before this run starts anything that would inherit it: the keychain's reader below is the first.
+                # read: it crossed the exec inheritable, and a child posix_spawned, as the indicator and fritter are,
+                # keeps every inheritable descriptor open.
                 handover = None if crossed is None else taken(crossed)
                 parent: int | None = arguments.app_parent
                 if parent is not None and (not home.application or parent <= 1 or parent != os.getppid()):
@@ -766,9 +768,8 @@ def run_daemon(
             case "quit":
                 return 0
             case Handover() as next_run:
-                # [LAW:no-ambient-temporal-coupling] the brain's turn is written to shared memory as the step before the
-                # exec, so its descriptor, which any process started while it is open would inherit, lives only from
-                # here to the exec.
+                # The brain's turn is written to shared memory as the step before the exec: its login is held in it only
+                # from here to the run after's door.
                 crossing = written(next_run, clock, audit_log.record)
                 # [LAW:one-source-of-truth] the run after a restart is this one again, on what this one hands over and
                 # the --model its settings hold.
@@ -779,7 +780,8 @@ def run_daemon(
                         *arguments(crossing),
                         *(() if parent is None else (f"--app-parent={parent}",)),
                         *(() if settings.model is None else (f"--model={settings.model}",)),
-                    )
+                    ),
+                    *kept(crossing),
                 )
 
 
@@ -1372,7 +1374,7 @@ def loaded(
         OwnModel(home, pin, machine, environment, settings),
         listening,
         driving,
-        carried,
+        carried.newest,
     )
 
 

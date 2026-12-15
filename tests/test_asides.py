@@ -550,8 +550,9 @@ class Ticking(Protocol):
 
 
 async def deadline_passes(clock: VirtualClock, seconds: float) -> None:
+    """Once a deadline `seconds` from now is scheduled on `clock`, the clock moved to it."""
     ticking: Ticking = clock
-    await ticking.scheduled(seconds)
+    await ticking.scheduled(clock.now() + seconds)
     clock.advance(seconds)
 
 
@@ -582,6 +583,16 @@ async def test_a_run_restarted_before_it_made_its_newest_hands_on_what_it_was_ha
     assert Carried(HANDED).handing() == Handing(HANDED, 0)
     for nothing in (None, Unreadable("UnreadableHandover: it has no line of JSON before its turn's body")):
         assert Carried(nothing).handing() == Handing(None, 0)
+
+
+def test_a_run_makes_one_newest_and_a_second_is_refused_leaving_the_first_what_it_hands_on() -> None:
+    carried = Carried(None)
+    main_turn(carried.newest(BrainSession(BRAIN)), "x1", OPENED, answered(reply(Text("Done."))))
+    with pytest.raises(RuntimeError, match="a run makes one Newest"):
+        _ = carried.newest(BrainSession(BRAIN))
+    handed = carried.handing().handed
+    assert handed is not None
+    assert handed.turn.exchange == "x1"
 
 
 async def test_a_restarted_run_fails_a_question_unforked_in_a_conversation_no_run_heard_a_turn_of() -> None:
@@ -634,9 +645,10 @@ def test_a_handover_reads_back_as_the_turn_and_login_it_was(handed: Handed) -> N
     assert read_handed(handed_bytes(handed)) == handed
 
 
-def test_a_handover_says_no_login_it_holds_in_its_repr() -> None:
+def test_a_handover_and_a_question_forked_from_it_say_no_login_they_hold_in_their_repr() -> None:
     assert "Bearer" not in repr(HANDED)
     assert "Bearer" not in repr(Handing(HANDED, 0))
+    assert "Bearer" not in repr(fork(replace(HANDED.turn, body=as_sent(OPENED)), "q", HANDED.credential))
 
 
 HEAD = cast(dict[str, object], json.loads(handed_bytes(HANDED).partition(b"\n")[0]))
