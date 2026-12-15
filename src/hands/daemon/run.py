@@ -66,7 +66,7 @@ from hands.daemon.starting import (
     keep_beating,
     start,
 )
-from hands.sessions import hoststart, heartbeat, panes
+from hands.sessions import heartbeat, hoststart, panes
 from hands.sessions.attention import attention
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable
@@ -110,6 +110,7 @@ from hands.voice.briefing import as_sent
 from hands.voice.clientfront import ClientViews
 from hands.voice.clips import Trigger
 from hands.voice.conversation import cue_receipt, record_turns
+from hands.voice.cpuwhisper import cpu_whisper
 from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import cpu_models, loaded
 from hands.voice.directed import DirectedActions
@@ -125,12 +126,11 @@ from hands.voice.phoneaddress import phone_token, tailnet
 from hands.voice.phonepage import phone_pages, serve_phone
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import BuiltVoice, Voice, VoiceConfig, build_remote_voice, build_voice
-from hands.voice.remoteaudio import RemoteAudio
-from hands.voice.cpuwhisper import cpu_whisper
 from hands.voice.player import Player
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
 from hands.voice.readback import identifier, spoken_name
 from hands.voice.refocus import Refocus
+from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.selection import ConversationSelections
 from hands.voice.speech import relay
 from hands.voice.summaries import SummaryStore
@@ -360,6 +360,11 @@ async def mind(
 async def outlived(brain: Brain) -> None:
     # [LAW:no-silent-failure] a brain that ends while hands runs leaves every question unanswered, so it stops the run.
     raise RuntimeError(f"{brain_ended(await brain.exited())} while hands was running")
+
+
+def echo_cache(home: Home) -> Path:
+    """[LAW:effects-at-boundaries] keep the checkout's existing model even under a custom XDG cache."""
+    return home.root / "cache" / dtln.MODEL_DIRECTORY if home.application_marker.is_file() else dtln.CACHE
 
 
 async def run(
@@ -608,7 +613,7 @@ async def run(
                     return await off_loop(
                         lambda: build_voice(
                             clock, config, minded.llm, floor_control, player, floor, vocabulary,
-                            home.clips, record, dtln.pretrained, session_opened=client_views.opened,
+                            home.clips, record, partial(dtln.pretrained, echo_cache(home)), session_opened=client_views.opened,
                         ),
                         "the voice load",
                     )

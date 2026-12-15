@@ -307,9 +307,12 @@ def brain_start(parties: Parties) -> "BrainStart":
 # [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude
 # Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command reaches
 # the world through, each bound here for every command.
+PROCESS_CLOCK: Clock = SYSTEM
+
+
 def main(
     argv: Sequence[str] | None = None,
-    clock: Clock = SYSTEM,
+    clock: Clock = PROCESS_CLOCK,
     pin: pinned.Pin = pinned.PIN,
     release: pinned.Source = pinned.RELEASE,
     *,
