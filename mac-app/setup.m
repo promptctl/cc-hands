@@ -40,6 +40,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 @property (strong) NSProgressIndicator *progress;
 @property HandsCheck check;
 @property BOOL busy;
+@property (copy) void (^afterStatus)(void);
 @property BOOL closing;
 @property BOOL quitting;
 @property BOOL stopped;
@@ -66,6 +67,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 }
 
 - (void)finish {
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
     [self.timer invalidate];
     [self.hand.menu cancelTracking];
     if (self.hand) [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
@@ -140,7 +142,16 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 }
 
 - (void)perform:(HandsAction)action {
-    if (self.busy || self.quitting) return;
+    if (self.quitting) return;
+    if (self.busy) {
+        // Queue a click that arrived during a background status read. A new page cancels
+        // it, so a click on the old page can never confirm a different operation.
+        if (!HandsChecking() && action != HandsPoll && !self.afterStatus) {
+            __weak HandsSetupWindow *controller = self;
+            self.afterStatus = ^{ [controller perform:action]; };
+        }
+        return;
+    }
     self.busy = YES;
     BOOL checkingPage = action != HandsPoll && action != HandsShow;
     if (checkingPage) {
@@ -161,6 +172,9 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         dispatch_async(dispatch_get_main_queue(), ^{
             atomic_store(&checking, false);
             self.busy = NO;
+            void (^pending)(void) = self.afterStatus;
+            self.afterStatus = nil;
+            if (pending && !self.closing && !self.quitting) pending();
             if (checkingPage && !self.quitting) {
                 [self.progress stopAnimation:nil];
                 self.action.enabled = YES;
@@ -259,6 +273,8 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         [stack.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor],
         [stack.bottomAnchor constraintLessThanOrEqualToAnchor:window.contentView.bottomAnchor]
     ]];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(showVoice:)
+        name:@"com.promptctl.hands.show" object:@(NSProcessInfo.processInfo.processIdentifier).stringValue];
     self.welcome = welcome;
     self.overview = overview;
     self.hint = resume;
@@ -282,7 +298,8 @@ void HandsMenu(void *context, const char *label, const char *detail, bool termin
 void HandsFront(int pid) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if ([app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
-        [app activateWithOptions:NSApplicationActivateAllWindows];
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"com.promptctl.hands.show"
+            object:@(pid).stringValue userInfo:nil deliverImmediately:YES];
     }
 }
 
@@ -295,6 +312,7 @@ void HandsPage(void *context, const char *title, const char *detail, const char 
     NSString *other = alternative ? [NSString stringWithUTF8String:alternative] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
         if (controller.quitting) return;
+        controller.afterStatus = nil;
         controller.title.stringValue = heading;
         controller.detail.stringValue = body;
         controller.action.title = button;
