@@ -100,7 +100,7 @@ class Setup:
             return self.busy(owner, None) if owner else None
 
     def busy(self, owner: cli.Running, action: Action) -> Page:
-        # A development service can hold this exact home. Only the Finder controller has a child handle.
+        # Only the Finder controller has a child handle for a running voice service.
         match heartbeat.look(self.parties.processes, self.home.status, self.clock.wall()):
             case heartbeat.Up(status=heartbeat.Status(pid=pid)) if pid == owner.pid:
                 detail = "Another Hands process is using this folder. Quit it normally before continuing."

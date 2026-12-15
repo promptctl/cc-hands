@@ -1,17 +1,17 @@
 """One offline check inside the bundled interpreter. Never open an audio device or a project."""
 
 import asyncio
-import os
 import re
 import sys
 from collections.abc import Awaitable, Coroutine
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 
 from hands.clock import Clock
 from hands.daemon.speech import Component
-from hands.sessions.home import Home, default_home
+from hands.sessions.home import Home
 
 
 class SpeechDetector(Protocol):
@@ -89,5 +89,5 @@ if __name__ == "__main__":
     from hands.clock import SYSTEM
 
     # [LAW:effects-at-boundaries] the speech check's process binds the machine's clock here, at its root.
-    work: Coroutine[object, object, int] = check(default_home(os.environ), SYSTEM)
+    work: Coroutine[object, object, int] = check(Home(Path.cwd(), application=True), SYSTEM)
     raise SystemExit(asyncio.run(work))

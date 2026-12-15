@@ -173,14 +173,14 @@ def real_claude(search: str) -> Path | None:
     for entry in search.split(":"):
         candidate = Path(entry or ".") / "claude"
         # A file the shim cannot read is not a shim to it either.
-        if candidate.is_file() and os.access(candidate, os.X_OK) and not isinstance(_shim(candidate), str):
+        if candidate.is_file() and os.access(candidate, os.X_OK) and not isinstance(_shim(candidate, header_only=True), str):
             # Absolute: whoever runs it may run it from another directory than the one an empty entry named.
             return candidate.absolute()
     return None
 
 
-def _shim(path: Path) -> str | Unread | None:
-    """The whole text of a hands shim; None when path is not there or not a file marked as a shim."""
+def _shim(path: Path, *, header_only: bool = False) -> str | Unread | None:
+    """PATH lookup skips marked commands. Only the owner needs the script body."""
     # [LAW:one-source-of-truth] the one reading of the mark in Python. Only a marked file is read past its mark: the real
     # claude is large.
     try:
@@ -188,7 +188,7 @@ def _shim(path: Path) -> str | Unread | None:
             head = found.readline() + found.readline()
             if head.splitlines()[1:] != [MARK.encode()]:
                 return None
-            return (head + found.read()).decode(errors="replace")
+            return (head if header_only else head + found.read()).decode(errors="replace")
     except FileNotFoundError:
         return None
     except OSError as error:

@@ -300,21 +300,21 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         first = previous.page()
         assert first.advance
         assert first.advance().action == "Connect commands"
+    other = root / "Development source"
+    for relative, contents in catalog.files.items():
+        target = other / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if relative == Path("plugin") / hookconfig.HOOK_SCRIPT:
+            contents = hookconfig.script()
+        _ = target.write_text(contents)
     if existing:
         # The developer registered a plugin but has never created ~/.hands by using it.
         restart(audio.desk)
-        assert home.root == development.root
+        assert home.root != development.root
         assert home.spool != development.spool
-        # The application restart goes through the native entry point even when both homes share a path.
+        # The application restart goes through its own native entry point.
         restarted = subprocess.run(invocation(home, "recall"), env=env, cwd=root, capture_output=True, timeout=30)
         assert restarted.returncode == 0, restarted.returncode
-        other = root / "Development source"
-        for relative, contents in catalog.files.items():
-            target = other / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if relative == Path("plugin") / hookconfig.HOOK_SCRIPT:
-                contents = hookconfig.script()
-            _ = target.write_text(contents)
         assert shell(f"claude plugin marketplace add {shlex.quote(str(other))} --scope user --json") == 0
         assert shell("claude plugin install hands@cc-hands --scope user --json") == 0
     # A shell-local setting cannot grant consent for editing another account.
@@ -375,6 +375,19 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         interactive(home, env, windows.launch)
         print("A test terminal reached the app alone. The next ordinary login reached development alone.")
     else:
+        # Start from a normal app installation, then use a checkout for just one project.
+        # The next ordinary session must still reach the app without repairing a registration.
+        saved = settings.read_bytes()
+        checkout = shlex.quote(str(other / "plugin"))
+        scoped = turn.replace("&& claude ", f"&& CLAUDE_CODE_PLUGIN_DIRS={checkout} claude ")
+        assert shell(scoped) == 1
+        assert received(development) == expected, received(development)
+        assert received(home) == expected, received(home)
+        assert shell(turn) == 1
+        assert received(home) == expected + expected, received(home)
+        assert received(development) == expected, received(development)
+        assert settings.read_bytes() == saved
+        print("The checkout received only its project. The next ordinary session reached the app.", flush=True)
         interactive(home, env, None)
         assert shell("claude plugin disable hands@cc-hands --scope user") == 0
         disabled = settings.read_bytes()

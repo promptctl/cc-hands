@@ -12,6 +12,7 @@ starts, and a daemon that is up says nothing about any of them, so this is where
 
 import os
 import re
+import shlex
 import shutil
 import sys
 from collections import Counter
@@ -97,8 +98,7 @@ Keyboards = Callable[[Sequence[int]], list[Keyboard]]
 
 # `claude plugin list` answers in a quarter of a second; one that has not answered in this long is not going to.
 LIST_TIMEOUT_SECONDS = 20.0
-# `hands --version` imports hands' CLI, a couple of seconds; one that has not answered in this long is not going to.
-VERSION_TIMEOUT_SECONDS = 30.0
+COMMAND = Path(sys.prefix) / "bin/hands"
 INSTALL_CLAUDE = "`curl -fsSL https://claude.ai/install.sh | bash`"
 
 
@@ -120,14 +120,14 @@ def check(
         # Startup already has the effective backend and grants. Do not stall voice on terminal probes.
         return [reached, running]
     if granted is None:
-        return [tmux(path), installed(children, path), reached, running]
+        return [tmux(path), installed(path), reached, running]
     return [
         claude(path),
         portaudio(),
         tmux(path),
-        installed(children, path),
+        installed(path),
         shim(home, path),
-        plugin(children, home, path),
+        project_connection(children, home, path),
         reached,
         grant(granted),
         running,
@@ -181,7 +181,7 @@ def tmux(path: str) -> Finding:
     return Ready("tmux", f"tmux is there for the brain to run in: {found}")
 
 
-def installed(children: Children, path: str) -> Finding:
+def installed(path: str) -> Finding:
     """Whether `hands` on this PATH, whose `hands-attention` Claude Code runs for the plugin's attention skill, is this hands."""
     this = f"hands {version('hands')}"
     found = shutil.which("hands", path=path)
@@ -191,18 +191,13 @@ def installed(children: Children, path: str) -> Finding:
             "this PATH has no `hands`, so Claude Code cannot run `hands-attention` and no session can set how its news reaches you",
             "`uv tool update-shell` puts the directory `uv tool install` writes it to on PATH",
         )
-    match _text(children.run_blocking(found, "--version", limit=VERSION_TIMEOUT_SECONDS)):
-        case str() as said:
-            pass
-        case Unasked(why=why):
-            return Unknown("`hands` on PATH", f"cannot ask {found} which hands it is: `{found} --version` {why}")
-    # [LAW:one-source-of-truth] the plugin's attention skill runs whichever hands Claude Code finds, so one that is not
-    # this hands is said here, where this hands' own lines would otherwise vouch for it.
-    if said.strip() != this:
+    # A version string cannot distinguish two installations built from the same commit.
+    # uv tool installs can expose the environment's entry point through a symlink.
+    if os.path.realpath(found) != os.path.realpath(COMMAND):
         return Missing(
-            "another `hands` first on PATH",
-            f"`hands` on this PATH, {found}, is {said.strip()}, not this {this}, so sessions run its attention skill",
-            "put this one first on PATH, or install it again",
+            "Different command on PATH",
+            f"Your shell selects {found}. This environment provides {COMMAND}.",
+            f"put {COMMAND.parent} first on PATH",
         )
     return Ready(
         f"{this} on PATH",
@@ -413,6 +408,18 @@ def app_check(
     return [*findings, connection, *app_sessions(processes, home, search, inspect_prompt)]
 
 
+def project_connection(children: Children, home: Home, path: str) -> Finding:
+    # [LAW:one-source-of-truth] Only the wheel depends on user registration. For a checkout,
+    # sessions() reports which projects actually joined and whether we can type into them.
+    if (folder := marketplace.CHECKOUT_PLUGIN) is None:
+        return plugin(children, home, path)
+    return Ready(
+        "session-only plugin for voice starts",
+        f"In a project terminal use `CLAUDE_CODE_PLUGIN_DIRS={shlex.quote(str(folder))} claude`. "
+        "Check the running sessions below to see which projects joined this checkout.",
+    )
+
+
 def plugin(children: Children, home: Home, path: str) -> Finding:
     """Whether Claude Code, as `claude` on this PATH runs it, has hands' plugin installed and enabled."""
     match _text(
@@ -458,7 +465,7 @@ def plugin_listed(raw: str) -> Finding:
     if everywhere == [True]:
         return Ready(
             "plugin installed",
-            f"the plugin {PLUGIN_ID} is installed and enabled for every session: a session started since, or reloaded with /reload-plugins, joins hands",
+            f"Claude Code lists {PLUGIN_ID} as enabled. Use /reload-plugins to refresh a session, then check its project below.",
         )
     if everywhere:
         return Missing(
@@ -468,8 +475,8 @@ def plugin_listed(raw: str) -> Finding:
         )
     return Missing(
         "plugin not installed globally",
-        f"the plugin {PLUGIN_ID} is not installed for every session, so only the sessions of a project it is installed in join hands",
-        f"`claude plugin install {PLUGIN_ID}` (after `claude plugin marketplace add promptctl/cc-hands`), then /reload-plugins in each running session",
+        f"Claude Code has no user registration for {PLUGIN_ID}. A project can load the checkout plugin for that session.",
+        "from a checkout, start a project with `CLAUDE_CODE_PLUGIN_DIRS=/absolute/path/to/plugin claude`",
     )
 
 
@@ -485,9 +492,12 @@ def shim(home: Home, path: str) -> Finding:
     claude = None if found is None else Path(found)
     # [LAW:dataflow-not-control-flow] what to do is read off what is there: an installed shim wants only the PATH.
     first = f'export PATH="{home.bin}:$PATH"'
-    fix = first if isinstance(wrapper.shim_of(home.shim), wrapper.Shim) else f"`hands install-fritter`, then {first}"
+    own = wrapper.shim_of(home.shim)
+    if isinstance(own, wrapper.Shim) and own.fritter != home.fritter:
+        own = wrapper.Stale()
+    fix = first if isinstance(own, wrapper.Shim) else f"`hands install-fritter`, then {first}"
     refritter = "`hands install-fritter`"
-    match None if claude is None else wrapper.shim_of(claude):
+    match own if claude == home.shim else None:
         case None:
             return Missing(
                 "claude shim not first on PATH",

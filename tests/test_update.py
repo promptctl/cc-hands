@@ -790,8 +790,7 @@ def test_a_fork_with_the_same_plugin_id_keeps_its_own_version(tmp_path: Path) ->
 
 
 def test_the_app_never_runs_the_source_updater(tmp_path: Path) -> None:
-    home = Home(tmp_path)
-    home.application_marker.touch()
+    home = Home(tmp_path, application=True)
     commands = Commands(tools_of_this_hands(tmp_path))
     result = update.install(home, Path(sys.prefix), None, {}, tmp_path / "work", commands)
     assert isinstance(result, update.Failed)

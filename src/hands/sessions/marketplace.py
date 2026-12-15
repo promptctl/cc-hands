@@ -24,6 +24,15 @@ PLUGIN = Path("plugin")
 MANIFEST = PLUGIN / ".claude-plugin/plugin.json"
 INDEX = Path(".claude-plugin/marketplace.json")
 
+# An editable install imports hands from <checkout>/src. A wheel uses Claude Code's registered plugin.
+_PACKAGES = Path(__file__).resolve().parents[2]
+CHECKOUT_PLUGIN = _PACKAGES.parent / PLUGIN if _PACKAGES.name == "src" else None
+
+
+def app_plugin(home: Home) -> Path:
+    """[LAW:one-source-of-truth] The catalog and voice-started projects use the same published hooks."""
+    return home.marketplace / PLUGIN
+
 
 def registrations(raw: bytes) -> list[Payload]:
     return [
@@ -105,7 +114,7 @@ class Catalog:
 
     @property
     def folder(self) -> Path:
-        return self.home.marketplace / PLUGIN
+        return app_plugin(self.home)
 
     def current(self) -> bool:
         """Verify the hook actually loaded by Claude, including its bound home."""
