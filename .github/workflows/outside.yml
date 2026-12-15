@@ -226,6 +226,7 @@ jobs:
       - name: Fill it
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
+          uv sync --locked
           uv build --wheel
           uv pip install --no-deps --reinstall dist/*.whl
           PATH="$PWD/.venv/bin:$PATH" scripts/fill-linux-hub-cache.sh "$HOME/.cache/hands-linux-test"
