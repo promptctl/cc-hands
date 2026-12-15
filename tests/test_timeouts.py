@@ -1,9 +1,12 @@
 """tests/timeouts.py's own reckoning, in this process: what a firing's report says each serial thread has run and for how
-long, from the threads as each test and phase began, the chains it walks, whether a firing is raised where it lands, and
-what a phase whose bound fired ends in. Its runs under pytest-timeout are in tests/test_timeouts_contract_spawned.py."""
+long, from the threads as each test and phase began, the chains it walks, whether a firing is raised where it lands, what
+a phase whose bound fired ends in, and what a bound paused for a shared fixture resumes with. Its runs under
+pytest-timeout are in tests/test_timeouts_contract_spawned.py."""
 
 import asyncio
+import signal
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 
 import pytest
 import timeouts
@@ -14,6 +17,7 @@ from pytest_timeout import Settings  # (untyped in pytest-timeout)
 from timeouts import Looked, Timer, Watch
 
 from hands.threads import SerialThread, Serving
+from hands.virtualclock import VirtualClock
 
 LINE = SerialThread("watched")
 
@@ -137,3 +141,64 @@ def test_a_phase_ends_as_it_did_without_a_firing_or_in_its_own_firing_or_in_what
         timeouts.superseding(firing, firing.firing, ending_the_run),
         *(timeouts.superseding(firing, ending(), ending_the_run) for ending in ending_the_run),
     ] == [None] * (2 + len(ending_the_run))
+
+
+# What a test's own bound, the suite's, the test's own work before a shared fixture, and the fixture's setup each take, and
+# what installing SIGALRM's handler takes, as a system call takes time: binary fractions all, so what a bound has left is
+# exact, and any amount it is off by fails.
+OWN, SUITE, BEFORE, SHARED, HANDLER = 10.0, 30.0, 2.5, 4.0, 0.25
+
+
+@dataclass(frozen=True)
+class Countdown:
+    """The interval timer, started at `started` to fire `seconds` later."""
+
+    started: float
+    seconds: float
+
+
+class SteppedTime:
+    """The process's real time, on a clock the test steps: the interval timer a countdown on it, each start and stop
+    recorded, never firing, and SIGALRM's handler kept as the process keeps it, each install taking `HANDLER` of it."""
+
+    def __init__(self, clock: VirtualClock) -> None:
+        self.clock = clock
+        self.handler: timeouts.Handler = signal.SIG_DFL
+        self.started: list[Countdown] = []
+        self.stopped: list[float] = []
+
+    def now(self) -> float:
+        return self.clock.now()
+
+    def handle(self, handler: timeouts.Handler) -> None:
+        self.handler = handler
+        self.clock.advance(HANDLER)
+
+    def setitimer(self, seconds: float) -> None:
+        match seconds:
+            case 0:
+                self.stopped.append(self.clock.now())
+            case _:
+                self.started.append(Countdown(self.clock.now(), seconds))
+
+
+def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer_had_left(
+    pytester: pytest.Pytester,
+) -> None:
+    # A run of its own, so the timers it arms are its own and not this test's: armed by the plugin's own signal method,
+    # on a time this test steps.
+    module = pytester.makepyfile("def test_bounded(): pass")
+    config = pytester.parseconfigure(
+        module, "-p", "timeouts", f"--timeout={SUITE}", "--timeout-method=signal", "-p", "no:asyncio"
+    )
+    (item,) = pytester.genitems([pytester.getnode(config, module)])
+    clock = VirtualClock()
+    real = config.stash[timeouts.REAL_TIME] = SteppedTime(clock)
+    # The test's own bound, armed as pytest-timeout arms it; its own work; then a shared fixture set up in it.
+    config.hook.pytest_timeout_set_timer(item=item, settings=Settings(OWN, "signal", False, False))
+    clock.advance(BEFORE)
+    with timeouts.shared(config, "setup", "shared"):
+        clock.advance(SHARED)
+    own, suite, resumed = real.started
+    paused, _ = real.stopped
+    assert [own.seconds, suite.seconds, resumed.seconds] == [OWN, SUITE, own.started + own.seconds - paused]
