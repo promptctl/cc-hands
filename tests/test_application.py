@@ -543,7 +543,8 @@ def test_an_optional_playback_check_can_be_closed_and_cannot_stop_a_replacement_
     assert len(fixture.started) == 2
 
 
-def test_check_setup_needs_a_new_model_reply_and_explicit_hearing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("heard", [True, False])
+def test_check_setup_needs_a_new_model_reply_and_explicit_hearing(tmp_path: Path, heard: bool) -> None:
     fixture = MacApp(tmp_path)
     fixture.finish()
     app = fixture.app
@@ -578,7 +579,14 @@ def test_check_setup_needs_a_new_model_reply_and_explicit_hearing(tmp_path: Path
     report(heartbeat.DeskTurn(4, fixture.mac.clock.now(), "answered"))
     answer = click(failure, "Check again")
     assert answer.title == "Did you hear Claude’s answer?"
-    assert click(answer, "I heard the answer").title == "Hands is ready"
+    assert "clears unsent drafts" in answer.detail
+    assert not fixture.started[0].stops
+    if heard:
+        assert click(answer, "I heard the answer").title == "Hands is ready"
+        assert not fixture.started[0].stops
+    else:
+        assert click(answer, "Stop for local check").action == "Start check"
+        assert fixture.started[0].stops == 1
     assert not fixture.mac.requests
     assert len(fixture.started) == 1
 
