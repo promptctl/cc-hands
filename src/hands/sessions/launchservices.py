@@ -27,10 +27,10 @@ _FRONT_TAB: Mapping[str, str] = {
 }
 
 _LSAPPINFO = "/usr/bin/lsappinfo"
-# lsappinfo's global -all has `info -only` name each field it asks by LaunchServices' own key, "pid"=1406,
-# "CFBundleIdentifier"="com.apple.Safari", and macOS 27 prints them in one record: { "CFBundleIdentifier"="com.apple.Safari",
-# "LSASN"=ASN:0x0-0x38038:, "LSDisplayName"="Safari", "pid"=1406 }. Without -all, 27 prints its long human-readable
-# summary instead. A field is read wherever it stands, so no form lsappinfo prints them in is a case of its own.
+# With the global -all ahead of it, lsappinfo's `info -only` prints each field asked under LaunchServices' own key,
+# "pid"=316, "CFBundleIdentifier"="com.apple.finder", "LSDisplayName"="Finder": one a line on macOS 15 and 26, as they
+# print it without -all too, and in one { ..., ... } record on macOS 27, which prints its long human-readable summary
+# without -all. A field is read wherever it stands, so neither layout is a case of its own.
 _FIELD = re.compile(r'"(\w+)"=(?:"([^"]*)"|(\d+))')
 
 
