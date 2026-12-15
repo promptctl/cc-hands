@@ -17,7 +17,7 @@ from pathlib import Path
 from hands.clock import Clock
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Unanswered
-from hands.sessions import audit, wide
+from hands.sessions import audit, marketplace, wide
 from hands.sessions.child import said
 from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.files import Unread
@@ -175,10 +175,16 @@ async def start(
             SETTINGS,
             *(() if model is None else (f"--model={model}",)),
         ]
-        # In the server a `tmux` typed at that terminal reaches, as tmux picks it. The terminal's environment: a tmux
-        # server this starts takes it as every window's, so it holds nothing of hands'. The home the session reports to
-        # is given its window alone.
-        match await terminals.open(name, where, claude, {HOME_VARIABLE: str(home.root)}, terminal):
+        # [LAW:no-ambient-temporal-coupling] A previous tmux window may have started the server with
+        # different plugins. Bind this project's hooks to its window alone, even on an existing server.
+        window = {HOME_VARIABLE: str(home.root)}
+        if (plugin := marketplace.project_plugin(home)) is not None:
+            if ":" in str(plugin):
+                raise NotStarted(f"Claude Code cannot load a session plugin from a path containing a colon: {plugin}")
+            extra = terminal.get("CLAUDE_CODE_PLUGIN_DIRS")
+            window["CLAUDE_CODE_PLUGIN_DIRS"] = f"{plugin}:{extra}" if extra else str(plugin)
+            window["CLAUDE_CODE_PLUGIN_DIR_WATCH"] = "0"
+        match await terminals.open(name, where, claude, window, terminal):
             case Unopened(reason=reason):
                 raise NotStarted(f"hands starts a session in a tmux window, and none was opened: {reason}")
             case Unanswered(reason=reason):

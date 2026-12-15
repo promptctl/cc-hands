@@ -40,7 +40,7 @@ from hands.daemon import readiness
 from hands.daemon.cli import VERBOSE_HINT
 from hands.daemon.readiness import Missing, Ready, Unknown
 from hands.daemon.terminal import Login, resolution
-from hands.sessions import audit, child, heartbeat, liveness, wrapper
+from hands.sessions import audit, child, heartbeat, liveness, marketplace, wrapper
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.delivery import Reached
 from hands.sessions.home import Home
@@ -1261,7 +1261,8 @@ def test_a_login_no_running_brain_said_expired_is_asked_of_its_claude_code(
 
 
 def set_up(root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, plugins: object) -> Home:
-    """A home on which every step of the README is done, with `plugins` listed by its claude."""
+    """A wheel installation with `plugins` listed by its claude."""
+    monkeypatch.setattr(marketplace, "CHECKOUT_PLUGIN", None)
     home = Home(root / "home")
     home.bin.mkdir(parents=True)
     shutil.copy2(fritter, home.bin / "fritter")
@@ -1292,6 +1293,39 @@ def marks(capsys: pytest.CaptureFixture[str]) -> dict[str, str]:
     found = {step: line.split()[0] for step, line in zip(STEPS, steps, strict=True)}
     assert hinted == any(mark != "✓" for mark in found.values())
     return found
+
+
+@pytest.mark.outside
+def test_checkout_check_uses_the_project_connection_without_asking_about_global_plugins(
+    root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = set_up(root, fritter, monkeypatch, [])
+    monkeypatch.setattr(marketplace, "CHECKOUT_PLUGIN", root / "Development source/plugin")
+    programs = Programs()
+    table = hands_running()
+    table.add(Running(4001))
+    _ = joined(home, "shop", 4001, root / "project.sock")
+
+    def check() -> int:
+        return main_on_fakes(
+            ["--home", str(home.root), "check", "-v"],
+            clock=SYSTEM,
+            pin=LAID_OUT,
+            processes=table,
+            children_on=programs,
+        )
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listening:
+        listening.bind(str(root / "project.sock"))
+        listening.listen()
+        assert check() == 0
+        output = capsys.readouterr().out
+        assert "/code/shop (pid 4001) is typed into through its fritter" in output
+        assert f"CLAUDE_CODE_PLUGIN_DIRS='{root}/Development source/plugin' claude" in output
+    (root / "project.sock").unlink()
+    assert check() == 1
+    assert "/code/shop (pid 4001) has lost its fritter" in capsys.readouterr().out
+    assert programs.asked == []
 
 
 @pytest.mark.outside

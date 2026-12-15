@@ -22,22 +22,17 @@ can use the microphone and talk key at a time.
    uv sync --locked --python 3.12
    source .venv/bin/activate
    export PATH="$HOME/.hands/bin:$PATH"
+   hands_plugin="$PWD/plugin"
    hands install-fritter
    ```
 
-   Repeat the `source` and `export` lines from the checkout in each new
-   shell below, before changing to your own project.
-3. Use Claude Code 2.1.308 or newer. In the terminal where you’ll work
-   on a project, save the plugin path while still in the checkout.
-
-   ```sh
-   hands_plugin="$PWD/plugin"
-   ```
-
-   The project command in step 6 loads this plugin for that session.
-   Your account’s plugin registrations stay in place. The plugin reports
-   session activity to Hands, and the wrapper lets Hands type into that
-   terminal.
+   In each new development terminal, repeat the `source`, `export` and
+   `hands_plugin` lines from the checkout before changing directories.
+3. Use Claude Code 2.1.308 or newer. Open a second terminal for your
+   project and set it up as in step 2. The command in step 6 loads the
+   checkout plugin just for that session. Projects you start by voice
+   load it automatically. Your account’s plugin registrations stay in
+   place.
 
 4. Run `hands install-brain`, then `hands login`. Complete Claude Code’s
    first-run screens, sign in with your Claude plan and exit that setup
@@ -46,8 +41,8 @@ can use the microphone and talk key at a time.
 5. Run `hands run` and keep that terminal open. Allow microphone access.
    If Hands stops for Input Monitoring, enable it for your terminal app in
    **System Settings → Privacy & Security → Input Monitoring**. Quit and reopen
-   the terminal app, restore the shell environment from step 2 and run
-   `hands run` again. Wait for the spoken startup message.
+   the terminal app. Repeat step 2’s three shell settings in both windows.
+   Run `hands run` again and wait for the spoken startup message.
 6. In the project terminal from step 3, change to your project directory
    and start the session.
 
@@ -56,8 +51,7 @@ can use the microphone and talk key at a time.
    ```
 
    Review any project trust prompt there. In another development shell,
-   run `hands check -v`. The plugin check reports global registration.
-   For this session, look for the project under **these are typed into**.
+   run `hands check -v`. Look for the project under **these are typed into**.
    Try the [first prompt](../README.md#send-your-first-prompt). Press `q`
    in the terminal running Hands to quit.
 

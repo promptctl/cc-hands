@@ -12,6 +12,7 @@ starts, and a daemon that is up says nothing about any of them, so this is where
 
 import os
 import re
+import shlex
 import shutil
 import sys
 from collections import Counter
@@ -126,7 +127,7 @@ def check(
         tmux(path),
         installed(path),
         shim(home, path),
-        plugin(children, home, path),
+        project_connection(children, home, path),
         reached,
         grant(granted),
         running,
@@ -405,6 +406,18 @@ def app_check(
     except (OSError, Rejected):
         connection, search = Unknown("Terminal", "Check the Hands installation."), Unfindable("Installation unavailable")
     return [*findings, connection, *app_sessions(processes, home, search, inspect_prompt)]
+
+
+def project_connection(children: Children, home: Home, path: str) -> Finding:
+    # [LAW:one-source-of-truth] Only the wheel depends on user registration. For a checkout,
+    # sessions() reports which projects actually joined and whether we can type into them.
+    if (folder := marketplace.project_plugin(home)) is None:
+        return plugin(children, home, path)
+    return Ready(
+        "session-only plugin for voice starts",
+        f"In a project terminal use `CLAUDE_CODE_PLUGIN_DIRS={shlex.quote(str(folder))} claude`. "
+        "Check the running sessions below to see which projects joined this checkout.",
+    )
 
 
 def plugin(children: Children, home: Home, path: str) -> Finding:

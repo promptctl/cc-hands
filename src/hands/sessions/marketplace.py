@@ -24,6 +24,15 @@ PLUGIN = Path("plugin")
 MANIFEST = PLUGIN / ".claude-plugin/plugin.json"
 INDEX = Path(".claude-plugin/marketplace.json")
 
+# An editable install imports hands from <checkout>/src. A wheel uses Claude Code's registered plugin.
+_PACKAGES = Path(__file__).resolve().parents[2]
+CHECKOUT_PLUGIN = _PACKAGES.parent / PLUGIN if _PACKAGES.name == "src" else None
+
+
+def project_plugin(home: Home) -> Path | None:
+    """[LAW:one-source-of-truth] The installation starting a project selects its own session hooks."""
+    return home.marketplace / PLUGIN if home.application else CHECKOUT_PLUGIN
+
 
 def registrations(raw: bytes) -> list[Payload]:
     return [
