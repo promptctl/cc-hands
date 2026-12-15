@@ -15,7 +15,7 @@ from hands.sessions import wide, wrapper
 from hands.sessions.child import Children, Ran
 from hands.sessions.files import replace_whole
 from hands.sessions.hookconfig import PLUGIN_ID
-from hands.sessions.marketplace import Catalog
+from hands.sessions.marketplace import NAME, Catalog
 from hands.sessions.payload import Rejected
 from hands.sessions.waitstatus import Exited
 
@@ -35,7 +35,6 @@ class Offer:
 
 
 def connect(client: Client, catalog: Catalog, offer: Offer, machine: configdir.Machine) -> Listing:
-    catalog.publish()
     listing = offer.listing
     if not listing.source:
         _ = client.run("plugin", "marketplace", "add", str(catalog.home.marketplace), "--scope", "user", "--json")
@@ -50,6 +49,20 @@ def connect(client: Client, catalog: Catalog, offer: Offer, machine: configdir.M
     if listing.action(catalog) != Action.CONNECTED:
         raise Restricted("Claude Code hasn’t loaded the expected plugin version. Check its source and permissions.")
     return listing
+
+
+def unregister(client: Client, catalog: Catalog, offer: Offer, machine: configdir.Machine) -> None:
+    """Remove only the confirmed user installation. Re-read after each change, including on retry."""
+    listing = offer.listing
+    if listing.plugin:
+        _ = client.run("plugin", "uninstall", PLUGIN_ID, "--keep-data", "--scope", "user", "--json")
+        listing = Listing.read(client, offer.config, machine)
+    if listing.plugin or (listing.source and not listing.owned(catalog)):
+        raise Restricted("Your plugin registration changed. Review its source in Claude Code.")
+    if listing.source:
+        _ = client.run("plugin", "marketplace", "remove", NAME, "--scope", "user", "--json")
+        if Listing.read(client, offer.config, machine).source:
+            raise Restricted("Claude Code still lists this marketplace. Review the source and try again.")
 
 
 def terminal_window(catalog: Catalog, login: terminal.Login, config: Path) -> Path:
@@ -86,7 +99,9 @@ class Setup:
     machine: configdir.Machine
     proceed: Callable[[], Page] | None = None
 
-    def page(self, consent: Offer | None = None, *, disconnect: Path | None = None) -> Page:
+    def page(
+        self, consent: Offer | None = None, *, disconnect: Path | None = None, remove: Offer | None = None,
+    ) -> Page:
         home = self.catalog.home
         clock = self.children.clock
         profile: Path | None = None
@@ -101,19 +116,42 @@ class Setup:
                         profile = client.found.profile
                         config = client.found.config
                         listing = Listing.read(client, config, self.machine)
-                        action = listing.select(self.catalog, client.found)
-                        offer = Offer(client.found, client.original, listing, action)
+                        registration = Offer(client.found, client.original, listing, listing.action(self.catalog))
+                        # Shell selection and registration ownership are independent. Removing the
+                        # command block can reveal development's hands while our plugin is still active.
+                        owned = listing.owned(self.catalog)
+                        if remove == registration and owned:
+                            unregister(client, self.catalog, registration, self.machine)
+                            wide.annotate(plugin_removed=True)
+                            return Page(
+                                "Session plugin removed",
+                                "New sessions won’t load the app’s plugin. Quit Hands before moving it to the Trash. "
+                                "Your settings, history and sign-in stay on this Mac.",
+                                "Set up again", self.page,
+                            )
+                        try:
+                            action = listing.route(registration.action, self.catalog, client.found)
+                        except Restricted as error:
+                            if not owned:
+                                raise
+                            page = self.retry("Check plugin access", str(error))
+                            return self.with_removal(replace(page, alternative=self.removal(registration)), profile)
+                        offer = replace(registration, action=action)
                         wide.annotate(connection=action.name, consent=offer == consent)
                         if action == Action.CONNECTED:
                             return self.commands(offer, consent)
                         if consent != offer:
-                            return self.with_removal(self.ask(offer), profile)
+                            page = self.ask(offer)
+                            if owned:
+                                page = replace(page, alternative=self.removal(registration))
+                            return self.with_removal(page, profile)
                         if action == Action.SEPARATE:
                             check_release(client)
-                            self.catalog.publish()
-                            Pair(self.catalog).install()
+                            with self.catalog.publishing():
+                                Pair(self.catalog).install()
                             return self.separate(offer)
-                        connected = connect(client, self.catalog, offer, self.machine)
+                        with self.catalog.publishing():
+                            connected = connect(client, self.catalog, offer, self.machine)
                         updated = replace(offer, listing=connected, action=Action.CONNECTED)
                         return self.commands(updated, None)
             except (wrapper.Unpackaged, wrapper.Uninstallable):
@@ -154,6 +192,9 @@ class Setup:
             lambda: self.page(offer),
         )
 
+    def removal(self, offer: Offer) -> tuple[str, Callable[[], Page]]:
+        return "Remove session plugin", lambda: self.page(remove=offer)
+
     def with_removal(self, page: Page, profile: Path | None) -> Page:
         if profile and profile.is_file() and not profile.is_symlink():
             try:
@@ -178,8 +219,8 @@ class Setup:
         wide.annotate(commands_removed=True)
         return Page(
             "Terminal commands removed",
-            "New windows use your original commands. Your plugin settings haven’t changed.",
-            "Set up again",
+            "New windows use your original commands. Choose Review plugin to remove this app’s session plugin too.",
+            "Review plugin",
             self.page,
         )
 
@@ -217,6 +258,7 @@ class Setup:
             "You can remove the commands here later.\n\nUse /reload-plugins in older sessions for discovery only.",
             "Connect commands",
             lambda: self.page(offer),
+            self.removal(offer),
         )
 
     def project_window(self, back: Callable[[], Page], review: Callable[[], Page] | None = None) -> Page:

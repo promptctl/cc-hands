@@ -1,6 +1,10 @@
 // Finder and the installed CLI share one interpreter and resolve it from this application.
 #import <AppKit/AppKit.h>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+int HandsOpenInstalled(void);
 
 static BOOL alerted = NO;
 
@@ -25,7 +29,14 @@ static int failed(BOOL gui, NSString *detail) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         BOOL gui = argc == 1;
+        if (argc == 3 && !strcmp(argv[1], "--check-install")) alarm(45);
         NSBundle *bundle = [NSBundle mainBundle];
+        // The hand and its voice service each hold their own descriptor until exit.
+        // A settings restart takes a new one. Nothing in a project terminal inherits it.
+        NSString *metadata = [bundle.bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"];
+        if (open(metadata.fileSystemRepresentation, O_RDONLY | O_SHLOCK | O_NONBLOCK | O_CLOEXEC) < 0)
+            return failed(gui, @"Hands is being replaced or its version information is missing. Finish installation and reopen Hands.");
+        if (argc == 2 && !strcmp(argv[1], "--open-install")) return HandsOpenInstalled();
         NSString *minimum = [bundle objectForInfoDictionaryKey:@"LSMinimumSystemVersion"];
         NSString *current = [[NSProcessInfo processInfo] operatingSystemVersionString];
         NSArray<NSString *> *parts = [minimum componentsSeparatedByString:@"."];

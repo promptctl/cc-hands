@@ -160,7 +160,8 @@ from hands.voice.tools import acts, usage_tool
 from hands.voice.utterance import Utterances
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word
-from hands.voice.wifi import ZONE, Wifi
+from hands.voice.wifi import Wifi
+from hands.voice.wifiname import ZONE
 from hands.voice.working import Playing, keep_playing
 
 

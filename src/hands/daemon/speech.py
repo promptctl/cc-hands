@@ -176,6 +176,26 @@ def isolate(home: Home, assets: tuple[Asset, ...]) -> int:
     return moved
 
 
+def restore_snapshot(home: Home, asset: Asset) -> bool:
+    """An earlier release may need a snapshot moved aside by a newer inventory."""
+    hub = home.root / "cache/huggingface/hub"
+    if not asset.path.is_relative_to(hub):
+        return False
+    for saved in home.root.glob("unused-speech-*"):
+        prior = saved / asset.path.relative_to(hub)
+        if prior.is_symlink() or not prior.is_file():
+            continue
+        try:
+            private(home, prior)
+        except OSError:
+            continue
+        if complete(replace(asset, path=prior)):
+            asset.path.parent.mkdir(parents=True, exist_ok=True)
+            _ = prior.replace(asset.path)
+            return True
+    return False
+
+
 def missing_files(home: Home, assets: tuple[Asset, ...], checking: Callable[[Asset], None]) -> list[Asset]:
     """Held under the same home lock by the setup worker and the voice process."""
     missing: list[Asset] = []
@@ -183,7 +203,7 @@ def missing_files(home: Home, assets: tuple[Asset, ...], checking: Callable[[Ass
         checking(asset)
         private(home, asset.path)
         staged(asset).unlink(missing_ok=True)
-        if not complete(asset):
+        if not complete(asset) and not restore_snapshot(home, asset):
             missing.append(asset)
     wide.annotate(set_aside=isolate(home, assets))
     return missing

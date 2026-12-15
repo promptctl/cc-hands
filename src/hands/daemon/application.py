@@ -86,6 +86,7 @@ class Application:
     stop_checks: Callable[[], None]
     projects: Callable[[service.Observed], Checking]
     phone: Callable[[service.Observed, str | None], Checking]
+    terminal: Callable[[], readiness.Finding]
     menu: Menu | None = field(default=None, init=False)
 
     def show(self, menu: Menu | None) -> None:
@@ -278,6 +279,13 @@ class Application:
         if checkpoint.is_file() and not checkpoint.is_symlink():
             state = checkpoint.read_bytes()
             if state == b"ready":
+                # A checkpoint remembers the hearing check, not the commands in a new login.
+                connection = self.terminal()
+                if not isinstance(connection, readiness.Ready):
+                    return Page(
+                        "Check the Terminal connection", connection.detail,
+                        "Review setup", self.connection, ("Check again", self.open),
+                    )
                 return self.start()
             if state == b"renew":
                 return self.renewal().page()
@@ -310,7 +318,7 @@ class Application:
             return self.display(outcome)
 
     def renewal(self) -> account.Setup:
-        return replace(self.signed, renewing=True, proceed=self.start)
+        return replace(self.signed, renewing=True, proceed=self.open)
 
     def renew(self, offered: service.Observed) -> Page:
         with wide.unit("app.renew", self.signed.record, wide.begun(self.signed.clock)):
@@ -331,8 +339,6 @@ class Application:
         if not self.voice.stop_for_setup(offered):
             return self.status()
         self.show(None)
-        # The user can leave an optional Terminal repair without losing a working
-        # voice setup. Reopening starts voice with the same private login.
         return self.connection()
 
     def status(self) -> Page:

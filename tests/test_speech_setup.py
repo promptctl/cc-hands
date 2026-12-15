@@ -167,6 +167,23 @@ def test_linked_development_models_cannot_be_used_or_replaced(tmp_path: Path) ->
     assert (development / "English").read_bytes() == b"alphabet"
 
 
+def test_rollback_switches_verified_snapshots_offline_in_both_directions(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    snapshots = mac.home.root / "cache/huggingface/hub/models--turn/snapshots"
+    old, new = (replace(asset, path=snapshots / asset.component / "model") for asset in mac.assets)
+    for asset in (old, new):
+        asset.path.parent.mkdir(parents=True)
+        _ = asset.path.write_bytes(mac.data[asset.component])
+    for asset, expected in ((new, b"sentence"), (old, b"alphabet"), (new, b"sentence")):
+        with speech.wide.unit("speech.verify", mac.events.append, speech.wide.begun(mac.clock)):
+            assert speech.missing_files(mac.home, (asset,), lambda _: None) == []
+        assert [file.read_bytes() for file in snapshots.glob("*/model")] == [expected]
+    [prior] = mac.home.root.glob("unused-speech-*/models--turn/snapshots/English/model")
+    _ = prior.write_bytes(b"tampered")
+    with speech.wide.unit("speech.verify", mac.events.append, speech.wide.begun(mac.clock)):
+        assert speech.missing_files(mac.home, (old,), lambda _: None) == [old]
+
+
 def test_unknown_weights_are_kept_out_of_the_loader_even_after_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

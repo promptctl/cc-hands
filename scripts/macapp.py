@@ -187,6 +187,8 @@ def assemble(app: Path) -> None:
     info = {
         "CFBundleIdentifier": APP_ID,
         "CFBundleName": "Hands",
+        "HandsDataFormat": "1",
+        "HandsRelease": release,
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "Hands",
         "CFBundleShortVersionString": release.split(".dev")[0],

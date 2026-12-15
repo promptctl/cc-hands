@@ -293,6 +293,13 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     fixture = Fixture((b"\x40\x19" if existing else b"\x13\x28") * 320)
     audio = fixture.guide(home, root, windows)
     guide = discovery.Setup(catalog, login, windows, lambda _: None, this_machine(), audio.begin)
+    if not existing:
+        source = Payload.parse((app.parents[1] / "Resources/cc-hands.json").read_bytes())
+        earlier = Catalog.prepare(home, app, "0.0.1", source)
+        previous = replace(guide, catalog=earlier)
+        first = previous.page()
+        assert first.advance
+        assert first.advance().action == "Connect commands"
     if existing:
         # The developer registered a plugin but has never created ~/.hands by using it.
         restart(audio.desk)
@@ -323,7 +330,7 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     _ = profile.write_text(original)
     before = settings.read_bytes()
     ask = guide.page()
-    assert ask.action == ("Use a test terminal" if existing else "Connect sessions"), (ask.title, ask.detail)
+    assert ask.action == ("Use a test terminal" if existing else "Repair connection"), (ask.title, ask.detail)
     assert ask.advance
     result = ask.advance()
     turn = 'cd "$HOME/Shop Project" && claude -p "say hello" --max-turns 1 --model sonnet </dev/null'
@@ -378,7 +385,14 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         assert removed.title == "Terminal commands removed", (removed.title, removed.detail)
         assert profile.read_text() == original
         assert settings.read_bytes() == disabled
-        print("New and repeated setup delivered each hook once to the stopped app and respected Disable.", flush=True)
+        assert shell("claude plugin enable hands@cc-hands --scope user") == 0
+        removal = guide.page()
+        assert removal.alternative
+        finished = removal.alternative[1]()
+        assert finished.title == "Session plugin removed", (finished.title, finished.detail)
+        assert guide.page().action == "Connect sessions"
+        assert Payload.parse(settings.read_bytes()).mapping("env")["EXAMPLE"] == "kept"
+        print("Upgraded the plugin, received each hook once, respected Disable and removed only the app registration.", flush=True)
     assert disabled_choice.read_bytes() == preserved
 
 

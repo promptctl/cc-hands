@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Protocol, override
 
@@ -23,7 +24,7 @@ from hands.sessions.hostlistener import HostOrder, HostReport
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import HostName, HostSnapshot
 from hands.sessions.liveness import sweep
-from hands.sessions.marketplace import Catalog
+from hands.sessions.marketplace import MANIFEST, Catalog
 from hands.sessions.payload import Payload
 from hands.sessions.reporter import Reporter
 from hands.virtualclock import VirtualClock
@@ -92,6 +93,15 @@ class Account(FakeChildren):
         if "plugin marketplace add" in script:
             self.edits.append("add")
             self.sources.append({"name": "cc-hands", "source": "directory", "path": str(self.home.marketplace)})
+        elif "plugin uninstall" in script:
+            assert "--keep-data --scope user" in script
+            self.edits.append("uninstall")
+            self.plugins.clear()
+        elif "plugin marketplace remove" in script:
+            assert "--scope user" in script
+            self.edits.append("remove")
+            if not self.interrupt:
+                self.sources.clear()
         elif "plugin install" in script or "plugin update" in script:
             self.edits.append("install" if "plugin install" in script else "update")
             if not self.interrupt and not self.stale:
@@ -106,7 +116,7 @@ class Account(FakeChildren):
     ) -> Outcome:
         if argv[0] == "/usr/bin/script":
             body = self.reply(argv[-1])
-            failed = self.interrupt and "plugin install" in argv[-1]
+            failed = self.interrupt and any(step in argv[-1] for step in ("plugin install", "marketplace remove", "plugin update"))
             self.programs[argv[0]] = exited(int(failed), b"\0Hands\0" + body)
         return super().run_blocking(*argv, limit=limit, cwd=cwd, env=env)
 
@@ -220,6 +230,71 @@ def test_repair_verifies_the_version_and_the_hook_loaded_by_the_session(tmp_path
     hook.symlink_to(other)
     assert account.setup.page().action == "Try again"
     assert other.read_text() == "keep"
+
+
+def test_upgrade_restores_the_previous_hooks_until_the_new_version_is_accepted(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    _ = click(account.setup.page(), "Connect sessions")
+    first = account.catalog
+    files = {**first.files, MANIFEST: '{"name":"hands","version":"1.3.0"}'}
+    account.catalog = replace(first, release="1.3.0", files=files)
+    upgrade = replace(account.setup, catalog=account.catalog)
+    account.interrupt = True
+    assert "plugin update (exit 1)" in click(upgrade.page(), "Repair connection").detail
+    assert first.current()
+    account.interrupt = False
+    assert click(upgrade.page(), "Repair connection").action == "Connect commands"
+    assert account.catalog.current()
+    account.catalog = first
+    assert click(account.setup.page(), "Repair connection").action == "Connect commands"
+    assert first.current()
+
+
+def test_removal_resumes_after_an_interrupted_marketplace_change(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    connected = click(account.setup.page(), "Connect sessions")
+    assert connected.alternative
+    account.interrupt = True
+    failed = connected.alternative[1]()
+    assert "marketplace remove" in failed.detail
+    account.interrupt = False
+    retry = click(failed, "Try again")
+    assert retry.alternative
+    assert retry.alternative[1]().title == "Session plugin removed"
+    assert account.setup.page().action == "Connect sessions"
+    assert account.edits == ["add", "install", "uninstall", "remove", "remove"]
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_development_commands_revealed_after_disconnect_do_not_strand_an_app_registration(tmp_path: Path, inline: bool) -> None:
+    account = Account(tmp_path)
+    _ = click(account.setup.page(), "Connect sessions")
+    profile = account.login.profile(str(tmp_path))
+    settings = account.config / "settings.json"
+    choice = json.dumps({"enabledPlugins": {"hands@inline": inline}})
+    _ = settings.write_text(choice)
+    discovery.Pair(account.catalog).connect(account.login, profile)
+    account.hands = ("command", str(tmp_path / "development/hands"))
+    setup = account.setup.page()
+    assert setup.alternative
+    assert setup.alternative[0] == "Remove commands"
+    review = click(setup.alternative[1](), "Review plugin")
+    assert review.action == ("Use a test terminal" if inline else "Try again")
+    assert review.alternative
+    assert review.alternative[0] == "Remove session plugin"
+    assert review.alternative[1]().title == "Session plugin removed"
+    assert account.edits == ["add", "install", "uninstall", "remove"]
+    assert account.setup.page().action == ("Use a test terminal" if inline else "Try again")
+    assert settings.read_text() == choice
+
+
+def test_an_old_removal_button_cannot_unregister_a_new_development_source(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    connected = click(account.setup.page(), "Connect sessions")
+    assert connected.alternative
+    account.sources[0]["path"] = "/development"
+    assert connected.alternative[1]().action == "Use a test terminal"
+    assert account.edits == ["add", "install"]
 
 
 class Hooks(Protocol):

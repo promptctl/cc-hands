@@ -309,7 +309,7 @@ def rehearse(root: Path, app: Path, source: Path, pin: Path, mock: Path) -> None
 
 def installed() -> None:
     """Only the disposable copy uses this bootstrap in place of daemon.desktop."""
-    from hands.daemon import audiosetup, cli
+    from hands.daemon import audiosetup, cli, readiness
     from hands.voice import phoneaddress
 
     root = Path.home()
@@ -326,6 +326,8 @@ def installed() -> None:
 
     grants = audiosetup.Permissions(lambda: audiosetup.Authorization.AUTHORIZED, forbidden, lambda: True, forbidden)
     with (
+        # This account has no projects. The login and plugin contract runs in verify-mac-discovery.
+        patch.object(readiness, "app_plugin", return_value=(readiness.Ready("Terminal connected", ""), None)),
         patch.object(audiosetup.Permissions, "installed", return_value=grants),
         patch.object(phoneaddress, "PHONE_HOST", "127.0.0.1"),
         patch.object(phoneaddress, "PHONE_PORT", int((root / "port").read_text())),

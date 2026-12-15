@@ -226,7 +226,8 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     import segno
 
     from hands.voice.phoneaddress import Untailed, lan_addresses, page_urls, phone_token, tailnet_name
-    from hands.voice.wifi import SAME_WIFI, ZONE, Unavailable, current
+    from hands.voice.wifi import SAME_WIFI, Unavailable, current
+    from hands.voice.wifiname import ZONE
 
     if os.environ.get(ZONE):
         from hands.voice.pairing import Invitation, Paired

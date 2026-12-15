@@ -3,6 +3,7 @@
 import ctypes
 import fcntl
 import os
+import plistlib
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Mapping
@@ -21,6 +22,7 @@ from hands.sessions.child import Children
 from hands.sessions.files import replace_whole
 from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
+from hands.voice.wifiname import ZONE
 
 if TYPE_CHECKING:
     from hands.daemon.application import Application, Menu
@@ -88,7 +90,7 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
     # Only the release builder supplies the managed phone domain.
     zone = runtime.parent / "phone-zone"
     if zone.is_file():
-        kept["HANDS_PHONE_ZONE"] = zone.read_text().strip()
+        kept[ZONE] = zone.read_text().strip()
     return {
         **kept,
         HOME_VARIABLE: str(home.root),
@@ -304,8 +306,30 @@ def show(title: str, detail: str) -> None:
     alert(title.encode(), detail.encode())
 
 
+def check_install(runtime: Path, build: str) -> None:
+    """Load the guide and its catalog before the package changes Applications or opens a real home."""
+    from hands.daemon.audiosetup import Permissions
+    from hands.sessions.marketplace import Catalog
+
+    contents = runtime.parents[1]
+    match plistlib.loads((contents / "Info.plist").read_bytes()):
+        case {"CFBundleVersion": str(number), "HandsRelease": str(release)} if (
+            number == build and release == version("hands")
+        ):
+            _ = Permissions.installed()
+        case _:
+            raise ValueError("The Hands runtime and application versions differ.")
+    with tempfile.TemporaryDirectory() as folder:
+        catalog = Catalog.bundled(Home(Path(folder), application=True), contents / "MacOS/Hands")
+        print(f"Hands {catalog.release} ({build})")
+
+
 def main() -> int:
-    gui = len(sys.argv) == 1
+    installing = len(sys.argv) == 3 and sys.argv[1] == "--finish-install"
+    gui = len(sys.argv) == 1 or installing
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
+        check_install(Path(sys.prefix), sys.argv[2])
+        return 0
     try:
         home = application_home(Path.home())
         configured = environment(os.environ, home, Path(sys.prefix))
@@ -328,7 +352,16 @@ def main() -> int:
                 from threading import Event
 
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, audiosetup, connectphone, diagnostics, discovery, service, speech
+                from hands.daemon import (
+                    account,
+                    audiosetup,
+                    connectphone,
+                    diagnostics,
+                    discovery,
+                    readiness,
+                    service,
+                    speech,
+                )
                 from hands.daemon.application import Application, Checking, Checks
                 from hands.daemon.cli import parties_on, spawned_children
                 from hands.sessions import heartbeat
@@ -336,7 +369,7 @@ def main() -> int:
                 from hands.sessions.marketplace import Catalog
                 from hands.sessions.payload import Rejected
                 from hands.voice.phoneaddress import phone_token
-                from hands.voice.wifi import ZONE, Unavailable, current
+                from hands.voice.wifi import Unavailable, current
 
                 record = audit_log_of(clock, home).record
                 guide_probes = Probes()
@@ -451,6 +484,7 @@ def main() -> int:
                         guide_probes.close,
                         projects,
                         phone,
+                        lambda: readiness.app_plugin(private, shell, parties.machine, connection.catalog)[0],
                     )
                     present(controller)
                 return 0
@@ -466,7 +500,7 @@ def main() -> int:
             return 0
     except (OSError, ImportError) as error:
         print(f"Hands couldn’t open: {error}", file=sys.stderr)
-        if gui:
+        if gui and not installing:
             show("Hands couldn’t open", str(error))
         return 1
     if sys.argv[1] == "hands-attention":

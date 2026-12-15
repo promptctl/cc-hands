@@ -13,7 +13,9 @@ from pathlib import Path
 
 from macapp import APP_ID, binaries
 
-PACKAGE_ID = APP_ID + ".installer"
+PACKAGE_ID = APP_ID + ".staging"
+SUPPORT = Path("/Library/Application Support") / APP_ID
+INCOMING = SUPPORT / "Incoming.noindex"
 INSTALL = Path("/Applications/Hands.app")
 
 
@@ -90,8 +92,21 @@ def accepted(receipt: bytes) -> str:
             raise ValueError("Apple did not accept the submitted installer. Check the notarization log.")
 
 
-def installation_scripts(folder: Path, requirement: str, size_kb: int) -> None:
+def installation_scripts(
+    folder: Path, requirement: str, size_kb: int, version: str, data_format: str, developer: Developer | None,
+) -> None:
     folder.mkdir()
+    helper = folder / "replace"
+    _ = run(
+        "/usr/bin/clang", "-arch", "arm64", "-mmacosx-version-min=15.2", "-fobjc-arc",
+        "-framework", "Foundation", "-framework", "Security", "-o", helper,
+        Path(__file__).resolve().parents[1] / "mac-app/replace.m",
+    )
+    if developer:
+        _ = run(
+            "/usr/bin/codesign", "--force", "--options", "runtime", "--timestamp", "--sign",
+            developer.identity("Application"), helper,
+        )
     _ = shutil.copyfile(Path(__file__).resolve().parents[1] / "mac-app/install-policy.sh", folder / "policy.sh")
     _ = (folder / "system.sh").write_text("""console_uid() { /usr/bin/stat -f %u /dev/console; }
 join_session() { /bin/launchctl "$@"; }
@@ -103,12 +118,14 @@ scripts=$(/usr/bin/dirname "$0")
 . "$scripts/system.sh"
 . "$scripts/policy.sh"
 """
-    before = f"""check_destination "${{3%/}}{INSTALL}" "$(free_kb "$3")" {size_kb} {shlex.quote(requirement)}
+    start += f"""app="${{3%/}}{INSTALL}"
+incoming="${{3%/}}{INCOMING / 'Hands.app'}"
+policy={shlex.quote(requirement.removeprefix('='))}
+format={shlex.quote(data_format)}
+build={shlex.quote(version)}
 """
-    after = f"""if ! open_setup "$(console_uid)" "{INSTALL}"; then
-    echo 'Hands is installed. Open Hands in Applications to continue setup.' >&2
-fi
-"""
+    before = f'check_destination "$(free_kb "$3")" {size_kb}\n'
+    after = 'install_release "$(console_uid)"\n'
     for name, script in [("preinstall", before), ("postinstall", after)]:
         path = folder / name
         _ = path.write_text(start + script)
@@ -125,8 +142,10 @@ def distribution(stage: Path, minimum: str, size_kb: int) -> Path:
 Allow space for speech models during setup.</p>
 <p>Installer will ask for permission to add Hands to Applications. If you cancel, reopen Hands.pkg when you’re ready.
 If space is low, free space on your startup disk and try again.</p>
-<p>Have another app named Hands, or a damaged copy? Move it out of Applications and keep it as a backup first.
-Your settings and history stay in your home folder.</p>
+<p>Updating or repairing? Finish your draft and any call first. Choose <b>Quit Hands</b> from the hand menu.
+Quitting clears unsent drafts. Leave your project terminals open. Settings, sign-in and history stay in your home folder.</p>
+<p>Move an unrelated app named Hands out of Applications first. Use a compatible earlier package to go back.
+Installer leaves the current app in place if the data formats differ.</p>
 <p>After installation, Hands opens to set up Claude Code, local speech and access to the microphone and talk key.</p></html>""")
     _ = (resources / "finish.html").write_text("""<!DOCTYPE html><html lang="en"><meta charset="utf-8">
 <style>body{font:14px -apple-system;line-height:1.4}</style><h2>Continue in Hands</h2>
@@ -171,6 +190,7 @@ def build(source: Path, stage: Path, developer: Developer | None) -> Path:
             "CFBundleIdentifier": bundle_id,
             "CFBundleVersion": str(version),
             "LSMinimumSystemVersion": str(minimum),
+            "HandsDataFormat": str(data_format),
         } if bundle_id == APP_ID:
             pass
         case _:
@@ -190,7 +210,7 @@ def build(source: Path, stage: Path, developer: Developer | None) -> Path:
     # [LAW:one-source-of-truth] Installer also accounts for the actual payload and staging overhead.
     size_kb = int(run("/usr/bin/du", "-sk", app).split()[0])
     scripts = stage / "scripts"
-    installation_scripts(scripts, requirement, size_kb)
+    installation_scripts(scripts, requirement, size_kb, version, data_format, developer)
     components = stage / "components.plist"
     _ = components.write_bytes(
         plistlib.dumps(
@@ -214,7 +234,7 @@ def build(source: Path, stage: Path, developer: Developer | None) -> Path:
         "--scripts",
         scripts,
         "--install-location",
-        INSTALL.parent,
+        INCOMING,
         "--identifier",
         PACKAGE_ID,
         "--version",

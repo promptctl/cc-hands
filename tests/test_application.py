@@ -121,6 +121,7 @@ class MacApp:
             self.checks_closed.set,
             lambda _: Checking(self.checked, cancel),
             lambda _owner, _revoke: Checking(self.checked, cancel),
+            lambda: readiness.Ready("Terminal connected", "Use a new window."),
         )
         return app
 
@@ -307,6 +308,22 @@ def test_deliberately_disabled_devices_are_distinct_from_a_missing_microphone(tm
     assert fixture.app.menu
     assert "✋" not in fixture.app.menu.title
     assert not local_audio(Choices())
+
+
+def test_reopen_checks_this_builds_terminal_before_starting_voice(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    assert fixture.app.quit()
+    fixture.holder = None
+    app = fixture.launch()
+    app.terminal = lambda: readiness.Missing("Terminal", "Earlier plugin", "Review setup")
+    repair = app.open()
+    assert "Earlier plugin" in repair.detail
+    assert click(repair, "Review setup").title == "Connect Terminal"
+    assert len(fixture.started) == 1
+    assert fixture.launch().open().title == "Starting voice"
+    assert len(fixture.started) == 2
+    assert not fixture.mac.children.asked
 
 
 def test_reopen_rechecks_access_without_running_another_account_probe(tmp_path: Path) -> None:
@@ -657,7 +674,10 @@ def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_clai
     projects.catalog.publish()
     discovery.Pair(projects.catalog).install()
     assert "Project Terminal…" in report().detail
-    assert "No sessions open" in report().detail
+    review = report()
+    assert review.alternative
+    assert review.alternative[0] == "Stop voice and review setup"
+    assert "No sessions open" in review.detail
     assert "hands recall" in report().detail
     assert "Project Terminal…" in verbose()
     assert "Input Monitoring" in verbose()
