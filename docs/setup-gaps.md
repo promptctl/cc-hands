@@ -134,7 +134,30 @@ uv run --locked python scripts/macpkg.py verify "$HOME/Downloads/Hands.pkg" \
 This check belongs to the release team. The public path still needs
 a normal browser download and double-click with macOS protections on.
 Verify that setup opens as the user and that reopening the package
-leaves one working app. Speech downloads still need a guided step.
+leaves one working app.
+
+#### Check speech without a microphone
+
+After Claude answers, choose **Continue** and **Download speech**. A
+fresh Mac needs about 4.61 GB for the current [speech files](../src/hands/voice/speechfiles.py).
+Setup checks free space and shows the current download. Reopen Hands after
+an interruption. It checks each completed file, keeps the good ones and
+offers to download what’s missing. This step can resume without contacting
+Claude or repeating the sign-in check. Choose **Check sign-in** on
+the speech page to reconnect an expired account.
+
+**Local speech is ready** means Hands recognized a built-in recording and
+made a spoken reply without using your microphone or playing audio. The
+check also exercises live transcription, turn detection, echo cancellation
+and the Mac wake detector. Hands uses the public English voice Charles.
+Other voices and the phone’s browser still need separate checks.
+
+On the build machine, run
+`uv run --locked python scripts/verify-mac-speech.py dist/Hands.app`
+for an empty cache and a second launch with the network blocked. If the
+model host is unreachable, add `--from-cache` followed by the data folder
+from a previous rehearsal. This verifies the installed speech path offline.
+Check the public downloads separately in the setup window.
 
 **Ready when** a signed installer on a clean Mac supplies the runtime,
 native Claude Code if needed, audio support, tmux and speech models. Show
@@ -198,8 +221,8 @@ Claude Code release with a local test account and a simulated service.
 The release still needs a live browser sign-in, model reply and recovery
 from expiry. The command-line version still needs permissions for its
 terminal and can [stop at Input Monitoring](../src/hands/daemon/cli.py).
-[Speech models](../src/hands/voice/transcription.py) may still be
-downloading while the user waits.
+The app’s local speech check uses a recording. It still needs a check
+with the person’s own voice and audio devices.
 
 **Ready when** setup guides the user through sign-in without copying
 credentials, explains each permission, and resumes after a declined grant

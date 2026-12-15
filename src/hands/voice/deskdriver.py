@@ -66,6 +66,7 @@ from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.pushtotalk import KeyEvent
+from hands.voice.speechfiles import TURN
 from hands.voice.turnlife import Life, TurnDetector, TurnMetrics, Verdict
 from hands.voice.voiceturn import Judging, TurnEnded
 
@@ -83,8 +84,8 @@ MAX_JUDGED_SILENCE_SECS = 0.2
 
 # Smart Turn v3.2 ported to MLX, fetched from the Hugging Face hub into its cache on the first load, at the revision
 # measured for it.
-SMART_TURN = "mlx-community/smart-turn-v3"
-SMART_TURN_REVISION = "74af1538ebace37b0fcc667a6a8a3d902d73eee0"
+SMART_TURN = TURN.repo
+SMART_TURN_REVISION = TURN.revision
 # The port's weights, under the name its repository gives them: in the hub's cache once the port is fetched.
 SMART_TURN_WEIGHTS = "model.safetensors"
 
@@ -98,11 +99,10 @@ def fetched() -> Callable[[OnMLX], Any]:
     from the directory fetched, on the MLX thread, which a download never holds up. [LAW:types-are-the-program] a load
     given a directory reads it alone, so the load never asks the hub."""
     # mlx-audio ships no types.
-    from mlx_audio.utils import get_model_name_parts, get_model_path
+    from mlx_audio.utils import get_model_name_parts
     from mlx_audio.vad import load
 
-    # [LAW:one-source-of-truth] fetched as mlx-audio's load fetches it.
-    port = _unported(lambda: get_model_path(SMART_TURN, revision=SMART_TURN_REVISION))
+    port = _unported(TURN.mlx_path)
     # [LAW:no-silent-failure] strict: a weight the port's loader no longer maps fails the load, where it would be left at
     # random and every verdict after it noise. [LAW:one-source-of-truth] the port's class is told by its repository's
     # name, as a load by that name tells it.

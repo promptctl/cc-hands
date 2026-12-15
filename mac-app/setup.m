@@ -1,13 +1,14 @@
 // The main thread owns AppKit. One worker checks the installation at a time.
 #import <AppKit/AppKit.h>
 
-typedef void (*HandsCheck)(void *);
+typedef void (*HandsCheck)(void *, bool);
 
 @interface HandsSetupWindow : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
 @property (strong) NSTextField *title;
 @property (strong) NSTextField *detail;
 @property (strong) NSButton *action;
+@property (strong) NSButton *alternative;
 @property (strong) NSProgressIndicator *progress;
 @property HandsCheck check;
 @property BOOL busy;
@@ -44,7 +45,9 @@ typedef void (*HandsCheck)(void *);
     if (self.busy) return;
     self.busy = YES;
     self.action.enabled = NO;
-    self.title.stringValue = sender ? self.action.title : @"Checking this Mac…";
+    bool alternative = sender == self.alternative;
+    self.alternative.enabled = NO;
+    self.title.stringValue = sender ? [sender title] : @"Checking this Mac…";
     self.detail.stringValue = sender
         ? @"Setting up Hands. A download can take a few minutes. You can close this window and reopen Hands later."
         : @"Looking for your microphone and speakers. Hands won’t record anything during this check.";
@@ -52,12 +55,13 @@ typedef void (*HandsCheck)(void *);
     [self.progress startAnimation:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            self.check((__bridge void *)self);
+            self.check((__bridge void *)self, alternative);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
             [self.progress stopAnimation:nil];
             self.action.enabled = YES;
+            self.alternative.enabled = YES;
             if (self.closing) [self finish];
         });
     });
@@ -96,7 +100,9 @@ typedef void (*HandsCheck)(void *);
     close.keyEquivalent = @"\033";
     self.action = [NSButton buttonWithTitle:@"Check again" target:self action:@selector(refresh:)];
     self.action.keyEquivalent = @"\r";
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[close, self.action]];
+    self.alternative = [NSButton buttonWithTitle:@"" target:self action:@selector(refresh:)];
+    self.alternative.hidden = YES;
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[close, self.alternative, self.action]];
     buttons.spacing = 12;
     NSStackView *stack = [NSStackView stackViewWithViews:@[welcome, overview, self.title, self.progress, self.detail, resume, buttons]];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -118,16 +124,34 @@ typedef void (*HandsCheck)(void *);
 @end
 
 // [LAW:effects-at-boundaries] Copy the worker's strings before returning ownership to Python.
-void HandsPage(void *context, const char *title, const char *detail, const char *action) {
+void HandsPage(void *context, const char *title, const char *detail, const char *action, const char *alternative) {
     HandsSetupWindow *controller = (__bridge HandsSetupWindow *)context;
     NSString *heading = [NSString stringWithUTF8String:title];
     NSString *body = [NSString stringWithUTF8String:detail];
     NSString *button = [NSString stringWithUTF8String:action];
+    NSString *other = alternative ? [NSString stringWithUTF8String:alternative] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
         controller.title.stringValue = heading;
         controller.detail.stringValue = body;
         controller.action.title = button;
+        controller.alternative.title = other;
+        controller.alternative.hidden = other.length == 0;
     });
+}
+
+// The setup worker waits for the window to consume each update. A queued backlog of
+// downloads must never overwrite the final page or keep downloading after Close.
+bool HandsProgress(const char *title, const char *detail) {
+    __block bool open = false;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
+        if (controller && !controller.closing) {
+            controller.title.stringValue = [NSString stringWithUTF8String:title];
+            controller.detail.stringValue = [NSString stringWithUTF8String:detail];
+            open = true;
+        }
+    });
+    return open;
 }
 
 void HandsGuide(HandsCheck check) {

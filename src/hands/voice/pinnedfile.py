@@ -55,7 +55,11 @@ class Pin:
 
     def holds(self, contents: Contents) -> bool:
         """Whether `contents` are this file's: [LAW:single-enforcer] the one comparison of bytes with their pin."""
-        return contents.digest == self.digest
+        return self.matches(contents.digest)
+
+    def matches(self, sha256: str) -> bool:
+        """Small files are held in memory, model weights are hashed as they pass through."""
+        return sha256 == self.digest
 
 
 class Mismatch(Exception):

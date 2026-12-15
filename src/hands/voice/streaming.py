@@ -31,12 +31,13 @@ from hands.threads import SerialThread
 from hands.voice import loads, mlxthread
 from hands.voice.clips import RATE, Clip, Fate, Heard, Hearings, Samples, Sound, decoded
 from hands.voice.mlxthread import OnMLX
+from hands.voice.speechfiles import DIARIZER, STREAMING
 
 # The models, fetched from the Hugging Face hub into its cache on the first load, at the revisions measured for them.
-MODEL = "nvidia/nemotron-speech-streaming-en-0.6b"
-REVISION = "ebe59e5a817142986528bbbee5dba8db7b38ed50"
-DIARIZATION = "mlx-community/Nemotron-3-Diarization"
-DIARIZATION_REVISION = "59ed2dbfc1346dcea9d423c71306a3a2499c568f"
+MODEL = STREAMING.repo
+REVISION = STREAMING.revision
+DIARIZATION = DIARIZER.repo
+DIARIZATION_REVISION = DIARIZER.revision
 
 # How the pair cuts the run, which `load` reads off the models and refuses to differ: a mel frame every MEL_HOP samples,
 # each needing N_FFT // 2 samples past its centre, and an encoder frame every SUBSAMPLING mel frames.
@@ -601,11 +602,8 @@ def diarizer(on: OnMLX, weights: Path) -> Diarizer:
 def fetched(hangover_chunks: int) -> Callable[[OnMLX], Paired]:
     """The pair, fetched into the hub's cache now unless it is there already: what makes the run's session of it at
     `hangover_chunks` (`load`) from the directories fetched, on the MLX thread, which a download never holds up."""
-    from mlx_audio.utils import get_model_path
-
-    # [LAW:one-source-of-truth] fetched as mlx-audio's loads fetch them.
-    recognizer = get_model_path(MODEL, revision=REVISION)
-    diarization = get_model_path(DIARIZATION, revision=DIARIZATION_REVISION)
+    recognizer = STREAMING.mlx_path()
+    diarization = DIARIZER.mlx_path()
     return lambda on: load(on, recognizer, diarization, hangover_chunks)
 
 

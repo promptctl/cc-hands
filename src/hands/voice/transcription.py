@@ -21,11 +21,12 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 
 from hands.voice.clips import LANGUAGE, decoded
 from hands.voice.mlxthread import OnMLX
+from hands.voice.speechfiles import WHISPER
 
 # The model every clip is transcribed with, fetched from the Hugging Face hub into its cache on the first load, at the
 # revision pinned: the weights a test measured are the weights hands runs, and CI keys its cache of them on it.
-MODEL = "mlx-community/whisper-large-v3-turbo"
-REVISION = "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb"
+MODEL = WHISPER.repo
+REVISION = WHISPER.revision
 
 # hands' own TTS saying "Hands here.", a second of it, mono 16-bit at a clip's rate: what the model is loaded by.
 _HANDS_HERE = files("hands.voice") / "hands_here.wav"
@@ -40,8 +41,13 @@ def load(on: OnMLX, weights: Path) -> None:
     one. The model is kept for the process, keyed on the directory, so a sentence transcribed here leaves every clip
     finding it loaded and run, whichever way it is decoded [LAW:no-ambient-temporal-coupling].
     """
-    with wave.open(str(_HANDS_HERE)) as said:
-        _transcribe(on, weights, decoded(said.readframes(said.getnframes())), None)
+    _ = _transcribe(on, weights, example(), None)
+
+
+def example() -> np.ndarray:
+    """The packaged English recording used both to warm up Whisper and to check what it heard."""
+    with wave.Wave_read(str(_HANDS_HERE)) as said:
+        return decoded(said.readframes(said.getnframes()))
 
 
 @dataclass(frozen=True)
