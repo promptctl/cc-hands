@@ -42729,20 +42729,6 @@
       "severity": "error"
     },
     {
-      "column": 89,
-      "path": "tests/test_launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `launched` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 52,
       "path": "tests/test_launchservices_lsappinfo.py",
       "name": "partially-unknown-type",

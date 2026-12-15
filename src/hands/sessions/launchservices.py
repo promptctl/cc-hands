@@ -27,12 +27,10 @@ _FRONT_TAB: Mapping[str, str] = {
 }
 
 _LSAPPINFO = "/usr/bin/lsappinfo"
-# The global -all, without which macOS 27's `info -only` prints a human-readable summary, has lsappinfo name each field
-# asked by LaunchServices' own key: "pid"=316, "CFBundleIdentifier"="com.apple.finder", "LSDisplayName"="Finder", one a
-# line or all in one { ..., ... } record. [LAW:dataflow-not-control-flow] one pattern reads both layouts, so neither is
-# a case of its own. A string is printed raw, quotes and all ("Say "hi" now"), so it ends at the quote that ends its
-# item: before the next key, before the record's close, or at the end of its line.
-_FIELD = re.compile(r'"(\w+)"=(?:"(.*?)"(?=, "\w+"=| }|$)|(\d+))', re.MULTILINE)
+# lsappinfo's `info -only ... -long` names each field asked one a line, by LaunchServices' own key: "pid"=93900,
+# "CFBundleIdentifier"="com.google.Chrome". Without -long, macOS 27 prints a human-readable summary instead. A string is
+# printed raw, quotes and all, so it runs to the end of its line.
+_FIELD = re.compile(r'^"(\w+)"=(?:"(.*)"|(\d+))$', re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -51,7 +49,7 @@ def serial_of(front: str) -> str | FrontUnread:
 
 
 def launched(serial: str, info: str) -> Launched | FrontUnread:
-    """The app lsappinfo's `-all info` answer for `serial` names by its pid, bundle id and name fields."""
+    """The app lsappinfo's `info -only pid -only bundleid -only name -long` answer for `serial` names."""
     fields = {match[1]: match[2] if match[3] is None else match[3] for match in _FIELD.finditer(info)}
     match fields:
         case {"pid": pid, "LSDisplayName": name}:
@@ -103,7 +101,7 @@ class LaunchServices:
             return launched(
                 serial,
                 await self._ran(
-                    _LSAPPINFO, "-all", "info", "-only", "pid", "-only", "bundleid", "-only", "name", serial
+                    _LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", "-long", serial
                 ),
             )
         except _Unread as unread:
