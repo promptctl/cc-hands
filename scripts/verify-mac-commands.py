@@ -219,6 +219,8 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
     assert bypass.returncode == 1
     assert b"setup" in bypass.stderr
     if developer:
+        # Match the consented setup step. Opening another window uses the existing commands.
+        pair.install()
         separate = discovery.terminal_window(catalog, login, root)
     else:
         separate = None
