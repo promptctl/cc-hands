@@ -666,7 +666,7 @@ async def run(
                 )
                 if voice is not None:
                     voice.phone.on_physical_press(directed.capture_press)
-                    floor_control.on_desk_press(lambda turn: directed.capture_press("desk")(turn))
+                    floor_control.on_desk_capture(directed.desk_capture)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     listener.name = minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS)
                     await converse(

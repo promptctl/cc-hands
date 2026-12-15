@@ -35,7 +35,7 @@ class SessionProposal:
     label: str
     operation: Operation
     confirmation: str
-    delivered: bool = False
+    delivered_at: float | None = None
 
 
 @dataclass(eq=False)
@@ -45,7 +45,7 @@ class StartProposal:
     model: str | None
     label: str
     confirmation: str = "start it"
-    delivered: bool = False
+    delivered_at: float | None = None
 
 
 @dataclass(eq=False)
@@ -53,7 +53,7 @@ class DraftProposal:
     address: ReplyAddress
     target: LocalDraft
     confirmation: str = "send it"
-    delivered: bool = False
+    delivered_at: float | None = None
 
 
 type Proposal = SessionProposal | StartProposal | DraftProposal
@@ -113,12 +113,12 @@ class _Conversation:
     repeat: Receipt | None = None
     physical_offer: tuple[int, Proposal] | None = None
 
-    def heard(self, proposal: Proposal) -> None:
+    def heard(self, proposal: Proposal, at: float) -> None:
         if self.proposal is proposal:
-            proposal.delivered = True
+            proposal.delivered_at = at
         elif self.proposal is not None:
             # A delayed readback can be the last proposal the caller heard.
-            self.proposal.delivered = False
+            self.proposal.delivered_at = None
 
 
 class DirectedActions:
@@ -169,7 +169,7 @@ class DirectedActions:
         proposal = DraftProposal(address, target)
         client.proposal = proposal
         client.repeat = None
-        self._on_readback(lambda: client.heard(proposal))
+        self._on_readback(lambda: client.heard(proposal, self._clock.now()))
 
     async def propose(self, action: Requested, text: str) -> Result:
         address = self._address()
@@ -248,7 +248,7 @@ class DirectedActions:
         owner: _Conversation = client
         owner.proposal = proposal
 
-        self._on_readback(lambda: owner.heard(proposal))
+        self._on_readback(lambda: owner.heard(proposal, self._clock.now()))
         return read_back(f"{description}, say “{confirmation}”.", "the action and how to confirm it")
 
     async def propose_start(self, host: str, project: str, model: str) -> Result:
@@ -274,7 +274,7 @@ class DirectedActions:
         label = f"{folder} on host {for_confirmation(target.host)}, using {chosen_model}"
         proposal = StartProposal(address, target, model or None, label)
         caller.proposal = proposal
-        self._on_readback(lambda: caller.heard(proposal))
+        self._on_readback(lambda: caller.heard(proposal, self._clock.now()))
         return read_back(f"To start a new session in {label}, say “start it”.", "the host, project and model")
 
     def _present(self, picked: Picked, epoch: int, membership: str) -> bool:
@@ -286,8 +286,13 @@ class DirectedActions:
             and seen[1].membership == membership
         )
 
-    def capture_press(self, call: ReplyTo) -> Callable[[int], None]:
+    def desk_capture(self, turn: int, at: float | None) -> None:
+        self.capture_press("desk", at)(turn)
+
+    def capture_press(self, call: ReplyTo, at: float | None = None) -> Callable[[int], None]:
         client, offered = self._client(call), self.offered(call)
+        if offered is not None and at is not None and offered.delivered_at is not None and at < offered.delivered_at:
+            offered = None
 
         def opened(turn: int) -> None:
             if client is not None:
@@ -304,7 +309,7 @@ class DirectedActions:
     def offered(self, destination: ReplyTo) -> Proposal | None:
         """What this listener had heard before their first words began."""
         client = self._client(destination)
-        if client is not None and client.proposal is not None and client.proposal.delivered:
+        if client is not None and client.proposal is not None and client.proposal.delivered_at is not None:
             return client.proposal
         return None
 
@@ -337,7 +342,7 @@ class DirectedActions:
         if (
             current is not offered
             or current is None
-            or not current.delivered
+            or current.delivered_at is None
             or proposal.confirmation != confirmation
             or (
                 isinstance(proposal, SessionProposal) and (selection is None or selection.chosen is not proposal.target)

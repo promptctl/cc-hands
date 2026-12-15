@@ -352,7 +352,7 @@ class FloorControl:
         self._modality: Modality = modality_at(self._gate.place)
         self._record = record
         # Who is told as the gate opens and ends a turn, however it came to.
-        self._desk_press: Callable[[int], None] | None = None
+        self._desk_capture: Callable[[int, Instant | None], None] | None = None
         self._watchers: list[Callable[[GateOpened | GateEnded], None]] = []
         # [LAW:no-ambient-temporal-coupling] the pipeline's input, in the order the gate was written and read: each
         # write as it is made, and each frame behind every write made before its gate was read, on whichever thread.
@@ -388,18 +388,26 @@ class FloorControl:
         write and the first frame on. Consumed once."""
         return self._frames.consume()
 
-    def on_desk_press(self, capture: Callable[[int], None]) -> None:
+    def on_desk_capture(self, capture: Callable[[int, Instant | None], None]) -> None:
         """Remember what the listener heard when this turn began gathering audio."""
-        self._desk_press = capture
+        self._desk_capture = capture
 
     def watch(self, told: Callable[[GateOpened | GateEnded], None]) -> None:
         """Have `told` called with each turn the gate opens and ends, as it does, in order."""
         self._watchers.append(told)
 
-    def move(self, move: Beginning, by: Trigger) -> tuple[Move, ...]:
+    def move(self, move: Beginning, by: Trigger, *, captured_at: Instant | None = None) -> tuple[Move, ...]:
         """Report that `by` made `move`, and get back the moves the gate made, in order, to cue and tell: the desk's trigger
         and the phone's button and wake call this."""
-        return self._take(move, by)
+        previous = self._gate.place
+        moves = self._take(move, by)
+        # The first audio belongs to the arm. Taking the desk back from
+        # a call can start a turn directly, with no earlier desk samples.
+        if self._desk_capture is not None and place_of(by) == "desk" and (
+            "arm" in moves or ("start" in moves and previous == "phone")
+        ):
+            self._desk_capture(self._gate.turn, captured_at)
+        return moves
 
     def end(self, turn: TurnId, how: Ending, by: Trigger) -> tuple[Move, ...]:
         """Report that `by` ended turn `turn`, `how`, and get back the moves the gate made. A verdict, a limit or an ask is
@@ -447,12 +455,6 @@ class FloorControl:
             self._frames.put(GateWritten(gate=gate))
         # [LAW:one-source-of-truth] the moves are the gate's only account of what it did: whoever follows a turn is told
         # from them, in the order the gate made them, and keeps no copy of its own that could outlive the turn.
-        # [LAW:no-ambient-temporal-coupling] Shift records through the hold interval.
-        # Taking the floor back from a call can start a turn without arming here.
-        if by == "push-to-talk" and self._desk_press is not None and (
-            "arm" in moves or ("start" in moves and before.place == "phone")
-        ):
-            self._desk_press(gate.turn)
         number = len(before.ended)
         for move in moves:
             match move:

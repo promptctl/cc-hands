@@ -3494,6 +3494,8 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
 async def test_stage_takes_confirmation_at_the_first_clip_and_speaks_the_receipt_directly(tmp_path: Path) -> None:
     await through_stage(tmp_path / "early", early=True)
     await through_stage(tmp_path / "ready", early=False)
+    await through_stage(tmp_path / "overlap", early=True, opener="conversation mode")
+    await through_stage(tmp_path / "late", early=True, opener="follow-up window")
 
 
 class InputQueue(Protocol):
@@ -3506,14 +3508,14 @@ class StageControl(Protocol):
     def stop(self) -> Awaitable[None]: ...
 
 
-async def through_stage(tmp_path: Path, *, early: bool) -> None:
+async def through_stage(tmp_path: Path, *, early: bool, opener: Trigger = "push-to-talk") -> None:
     desks: list[Conversation] = []
 
     floors: list[FloorControl] = []
 
     def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
         desk = Conversation(tmp_path, spans)
-        floor.on_desk_press(lambda turn: desk.actions.capture_press("desk")(turn))
+        floor.on_desk_capture(desk.actions.desk_capture)
         floors.append(floor)
         desks.append(desk)
         return desk.actions
@@ -3540,16 +3542,23 @@ async def through_stage(tmp_path: Path, *, early: bool) -> None:
         await stage.until(lambda: str(edit["says"]) in rig.out.said())
         [reading] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame.text == edit["says"]]
         assert reading.receipt is not None
-        first, last = Clip(2, "push-to-talk"), Clip(3, "push-to-talk")
+        first, last = Clip(2, opener), Clip(3, "push-to-talk")
         [floor] = floors
-        assert floor.move("arm", "push-to-talk") == ("arm",)
-        if early:
-            # The last word plays during Shift's hold, after capture began.
+        if opener != "push-to-talk":
+            _ = floor.move("listen", opener)
+        onset = desk.clock.now()
+        if opener == "follow-up window":
+            # Speech was already in the microphone buffer as the window opened.
+            desk.clock.advance(0.2)
             reading.receipt.confirm()
-        assert floor.move("start", "push-to-talk") == ("start",)
+        assert floor.move("arm", opener, captured_at=onset) == ("arm",)
+        if early and opener != "follow-up window":
+            # The last word plays during Shift's hold or speech detection.
+            reading.receipt.confirm()
+        assert floor.move("start", opener) == ("start",)
         await user.queue_frame(GateTurnOpened(clip=first, turn=floor.gate.turn))
         await stage.interrupt()
-        _ = floor.end(floor.gate.turn, "stop", "push-to-talk")
+        _ = floor.end(floor.gate.turn, "stop", opener)
         _ = floor.move("arm", "push-to-talk")
         _ = floor.move("start", "push-to-talk")
         await user.queue_frame(GateTurnOpened(clip=last, turn=floor.gate.turn))

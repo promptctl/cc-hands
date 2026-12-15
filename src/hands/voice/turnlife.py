@@ -98,6 +98,9 @@ class Life:
         self._name = name
         # The silence the last buffer was heard in, as the detector said it.
         self._detected = VADState.QUIET
+        # First captured sound of an ongoing utterance. Reopening detection
+        # for a follow-up can report that same utterance a second time.
+        self.speech_at: float | None = None
         # The use of the models in flight, if one is.
         self._in_use: str | None = None
 
@@ -118,6 +121,7 @@ class Life:
         with self._using("reset"):
             self._turn_detector.reset()
         self._detected = VADState.QUIET
+        self.speech_at = None
 
     def reset_speech_state(self) -> None:
         """Forget the silence the last buffer was heard in, so the speech the next buffer says starts as any speech does."""
@@ -138,13 +142,17 @@ class Life:
         for at, told in voiceturn.asked(was, now):
             self._clock.call_at(at, partial(self._later, told))
 
-    async def hear(self, audio: bytes, speech_allowed: bool, turn: Turn | None) -> Detected:
+    async def hear(self, audio: bytes, speech_allowed: bool, turn: Turn | None, *, captured_at: float | None = None) -> Detected:
         """Hear a buffer: detect, and feed Smart Turn where the detector is sure of speech and `speech_allowed`, as Pipecat
         feeds it, so the room heard otherwise is trimmed as silence is. `turn` is the one open as it is heard: the silence
         that runs out in it ends it, and in no turn it ends nothing."""
         with self._using("hear a buffer"):
             state = await self._turn_detector.detect(audio)
             silent_too_long = self._turn_detector.heard(audio, speech_allowed and state == VADState.SPEAKING)
+        if state == VADState.QUIET or not speech_allowed:
+            self.speech_at = None
+        elif self.speech_at is None:
+            self.speech_at = captured_at
         changes = _changed(self._detected, state, self._clock)
         self._detected = state
         return Detected(changes, TurnEnded("silence", turn.id) if silent_too_long and turn is not None else None)

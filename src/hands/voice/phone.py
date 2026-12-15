@@ -920,11 +920,10 @@ class Phone:
         """`press` asks the gate for a clip at the phone, for `by`. The gate says whether it opened one: the turn it opened is
         the press's, and a press over its own trigger's open clip opens none and is answered so at once."""
         captured = None
-        if by == "phone push-to-talk":
-            if call.asked.arms:
-                captured = call.armed.popleft() if call.armed else None
-            elif self._capture is not None:
-                captured = self._capture(call.asked.on_call(call.began))
+        if by == "phone push-to-talk" and call.asked.arms:
+            captured = call.armed.popleft() if call.armed else None
+        elif self._capture is not None:
+            captured = self._capture(call.asked.on_call(call.began))
         taken = self._floor_control.move("start", by)
         if "start" in taken:
             # [LAW:no-ambient-temporal-coupling] the press is bound to the turn it opened as it opens it, so the page learns its

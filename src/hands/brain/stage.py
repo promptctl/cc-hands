@@ -629,7 +629,7 @@ class BrainStage(FrameProcessor):
                 turn = self._facing()
                 question = turn.asking() if turn is not None and turn.reply_to in (None, clip.reply_to) else None
                 if self._directed is not None and question is None:
-                    if isinstance(frame, GateTurnOpened) and clip.opener in ("push-to-talk", "phone push-to-talk"):
+                    if isinstance(frame, GateTurnOpened):
                         offered = self._directed.offered_on_press(clip.reply_to, frame.turn)
                     else:
                         offered = self._directed.offered(clip.reply_to)
