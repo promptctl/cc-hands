@@ -272,6 +272,11 @@ def test_decline_each_permission_retry_from_settings_and_record_only_after_both(
     reopened = click(desk.setup().resume(), "Continue")
     assert "Fixture microphone" in reopened.detail
     assert "Private output" in reopened.detail
+    assert "discards the recording" in reopened.detail
+    assert "Claude receives the words" in reopened.detail
+    assert str(desk.home.root) in reopened.detail
+    assert "audit/app" in reopened.detail
+    assert "clips/app" in reopened.detail
     assert desk.attempts == desk.complete == 0
     _ = click(reopened, "Sound settings")
     assert desk.children.asked[-1].argv == (OPEN, "x-apple.systempreferences:com.apple.Sound-Settings.extension")

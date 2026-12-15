@@ -701,6 +701,10 @@ class BrainStage(FrameProcessor):
                         )
                         outcome = await actions.apply(receipt)
                         annotate(status=outcome.status)
+                        if isinstance(proposal, DraftProposal) and outcome.status == "unwritten":
+                            # A changed proposal or dialog can refuse a send before
+                            # there is any terminal attempt for recall to show.
+                            annotate(draft=proposal.target.label, refusal=outcome.message)
                         await self._floor_open()
                         await self.push_frame(
                             line_frame(

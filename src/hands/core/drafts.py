@@ -31,6 +31,7 @@ class DiscardDraft:
 class Reviewed:
     version: PendingDraft
     attempt: str
+    label: str
 
 
 @dataclass(frozen=True)
@@ -148,5 +149,6 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
             return registry, AtItsDialog(id)
         case (_, Fritter() | Pane() as by):
             if isinstance(request.authorization, Reviewed):
-                return registry.unstage(id), Submission(id, by, Text(text), request.authorization.attempt)
+                reviewed = request.authorization
+                return registry.unstage(id), Submission(id, by, Text(text), reviewed.attempt, reviewed.label)
             return registry, Type(id, by, Text(text))

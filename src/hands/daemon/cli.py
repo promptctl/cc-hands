@@ -1832,7 +1832,7 @@ async def _filed(lit: backlog.Lit, project: Path, epic: str, groups: Sequence[gr
     return 0
 
 
-def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequence[str], most: int) -> Literal[0]:
+def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequence[str], most: int) -> exits.Exit:
     """Print the moments `hands recall` found, one a line, each at the time it happened here."""
     # [LAW:nothing-unseen] a recall is a unit of work: what it was asked, how much of the log it read, and what it found,
     # zeros included.
@@ -1840,7 +1840,15 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
         "memory.recall", record, wide.begun(clock), ("lines", "unreadable", "moments", "matched", "printed")
     ):
         wide.annotate(words=tuple(words), most=most)
-        found = recall.recall(home.audit, words, most)
+        try:
+            found = recall.recall(home.audit, words, most)
+        except OSError as error:
+            wide.fail(type(error).__name__)
+            return refused(
+                "hands recall", 1,
+                f"Can’t read the history in {home.audit}. Check folder access and try again. "
+                "If you’re unsure about a send, check that project’s terminal first.",
+            )
         wide.annotate(since=found.since)
         wide.count(
             lines=found.lines,
@@ -1849,19 +1857,25 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
             matched=found.matched,
             printed=len(found.moments),
         )
-        # Retention keeps the log by size, so how far back it reaches is said, and an empty answer is bounded by it.
-        print(
-            "The log is empty."
-            if found.since is None
-            else f"The log reaches back to {found.since.astimezone():%a %d %b %H:%M}."
-        )
-        for moment in found.moments:
-            # One line a moment, so a reader can grep it again; the time is this Mac's, as the user says it.
+        if not found.found:
             print(
-                f"{moment.at.astimezone():%a %d %b %H:%M} {moment.heading}: {' '.join(moment.text.split())}".translate(
-                    VISIBLE
-                )
+                "No readable exchanges. Check the project terminal for any missing sends."
+                if found.unreadable else
+                "No conversations yet. Hold right Shift and ask a question, then run hands recall again."
             )
+        elif found.since is not None:
+            print(f"History since {found.since.astimezone():%a %d %b %H:%M}")
+            if not found.matched:
+                print("No matches. Try fewer words or run hands recall to see recent exchanges.")
+        for moment in found.moments:
+            heading = " ".join(moment.heading.split())
+            text = " ".join(moment.text.split())
+            print(f"{moment.at.astimezone():%a %d %b %H:%M}  {heading} — {text}".translate(VISIBLE))
+        if found.unreadable:
+            noun = "record" if found.unreadable == 1 else "records"
+            print(f"Skipped {found.unreadable} unreadable history {noun}. Some exchanges may be missing.")
+        if any(moment.uncertain for moment in found.moments):
+            print("Delivery is uncertain. Check that project’s terminal before sending again.")
     return 0
 
 

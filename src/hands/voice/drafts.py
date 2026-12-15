@@ -42,7 +42,7 @@ class LocalDraft:
     drafts: Drafts
 
 async def submit_draft(target: LocalDraft, attempt: str) -> Outcome:
-    result = await target.drafts.draft(SendDraft(target.ref["session_id"], Reviewed(target.pending, attempt)))
+    result = await target.drafts.draft(SendDraft(target.ref["session_id"], Reviewed(target.pending, attempt, target.label)))
     message = readback(result, target.label)
     if isinstance(result, Typed):
         return Outcome("written", message)

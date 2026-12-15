@@ -149,7 +149,7 @@ def test_a_send_is_typed_into_the_fritter_that_wrapped_the_session_and_the_draft
     state: SessionState,
 ) -> None:
     before = wrapped(state, {ONE.id: FIX})
-    typed = Submission(ONE.id, Fritter(Path("/tmp/fritter-1/session.sock"), pid=1), Text(FIX.text), "send")
+    typed = Submission(ONE.id, Fritter(Path("/tmp/fritter-1/session.sock"), pid=1), Text(FIX.text), "send", "a")
     assert decide(before, sending(before)) == (wrapped(state), typed)
 
 
@@ -157,7 +157,7 @@ UNWRAPPED = NotInTmux()
 
 
 def sending(before: Registry, pane: Pane | NotInTmux = UNWRAPPED) -> Sending:
-    return Sending(ONE.id, pane, Reviewed(before.drafts[ONE.id], "send"))
+    return Sending(ONE.id, pane, Reviewed(before.drafts[ONE.id], "send", "a"))
 
 
 def test_even_an_identical_edit_must_be_reviewed_again() -> None:
@@ -194,7 +194,7 @@ def test_a_send_to_a_session_nobody_wrapped_is_typed_into_its_tmux_pane_and_the_
     before = registry(state, {ONE.id: FIX})
     assert decide(before, sending(before, pane)) == (
         registry(state),
-        Submission(ONE.id, pane, Text(FIX.text), "send"),
+        Submission(ONE.id, pane, Text(FIX.text), "send", "a"),
     )
 
 

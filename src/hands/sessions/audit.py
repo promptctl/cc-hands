@@ -419,7 +419,8 @@ class AuditLog:
             # [LAW:no-silent-failure] said on the terminal alone: written to the log, it would go back to the log that
             # just failed, and the sink writing it would be logging from inside itself.
             logger.bind(**{_UNLOGGED: True}).warning(
-                f"the audit log {self._directory} failed at a {type(entry).__name__} line: {error}"
+                f"Hands couldn’t save a {type(entry).__name__} record in {self._directory} ({error.strerror}). "
+                "Check available space and folder access. Check the project terminal before retrying a send."
             )
 
 

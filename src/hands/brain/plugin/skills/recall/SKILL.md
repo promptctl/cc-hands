@@ -5,29 +5,33 @@ description: How to find what was said, sent, or decided earlier. Load it whenev
 
 # Recalling what was said and sent
 
-Everything said, sent, and approved lately is in hands' audit log, and the recall command your
-instructions name reads it in a moment. What you remember of this conversation is only part of it, so look before you
-answer, and look even when you think you remember.
+Look in the local history before answering, even when you remember the conversation.
+Use the recall command in your instructions. Start with distinctive words from the exchange.
+`<recall command> token helper` finds the latest 20 matches containing both words in
+the heading or text, oldest first. If that misses, try just `token` or shorten a word
+such as “deployed” to “deploy”. For a catch-up, omit the words. Use `-n 50` to see
+more exchanges. Put a search term starting with a dash after `--`, as in
+`<recall command> -- --no-verify`.
 
-Search with the words most likely to be in the moment itself: `<recall command> token helper` prints, oldest first, the
-newest moments whose heading or text holds every word. Fewer, more distinctive words find more. When nothing comes
-back, no moment held every word: drop a word or cut one to its stem ("token" for "token helper", "deploy" for
-"deployed"), because what was sent may spell it differently from how it was said. No words prints the newest moments of
-all, for "what did we do this morning". `-n 50` reaches further back than the newest 20. A word that starts with a dash
-goes after `--`: `<recall command> -- --no-verify`.
+Read the timestamped exchanges by speaker and outcome.
 
-The first line says how far back the log reaches; nothing older can be found. Each line after it is
-`<time> <heading>: <text>`:
-- `user` is what the user said. It is only what was said: it may have changed before anything was sent.
-- `you` is what you said aloud, drafts read back included.
-- `sent to <session>` is what was typed into that session: a prompt, a `/command`, or the escape key.
-- `not sent to <session>` is a send that never reached it, and why.
-- `allowed`, `denied`, `answered`, or `approved in <session>` is how that session's permission request, question, or
-  plan was answered; `answered` says what the user chose.
+- `You` means the person speaking to Hands. `Hands` means your reply, including
+  draft readbacks. `Hands (interrupted)` means they may have missed part of it.
+- `sent to <session>` records what went to the session. Use that line for the
+  final wording. A readback or a spoken “send it” alone cannot establish delivery.
+- `not sent to <session>` gives the reason a send failed. `maybe sent to <session>`
+  means delivery is uncertain. Tell the person to check that terminal before trying again.
+- `allowed`, `denied`, `denied and stopped`, `answered` or `approved` in a session
+  records how a permission, question or plan was resolved.
 
-A decision is usually the latest `sent to` or `user` line on it; a later line overrides an earlier one. Answer from the
-lines, the answer first, with when and where it came from, in one or two sentences. Say the session as the line gives it, its project
-and name; a session shown by its id is one hands never saw join, so say "a session hands didn't know" rather than read the id. When nothing turns up after widening, say you found nothing about it since the time the first line gives.
+Answer in one or two sentences, decision first, with when and where. Account
+for later corrections. Use the session's name. If only an ID is known, say “a session
+Hands didn't know”. If a wider search still finds nothing, say what history you
+could check, using “History since” when available. Mention any relevant gaps or
+read errors. Missing history leaves delivery unknown.
+
+If the person asks “Did that reach Shop?” and the history says `maybe sent to Shop`,
+say “I couldn’t confirm it. Check Shop’s terminal before sending it again.”
 
 The user asked: "what did we decide about the token helper?"
 WRONG: "I don't have that in my context anymore." Or: "You sent 4b2e9c1 drop the token helper."

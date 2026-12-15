@@ -573,7 +573,17 @@ def test_a_line_the_disk_will_not_take_is_lost_out_loud_and_the_daemon_carries_o
     finally:
         logger.remove(sink)
     [warning] = warnings
-    assert warning.startswith(f"the audit log {path} failed at a Transcribed line: ")
+    assert "Transcribed" in warning
+    assert str(path) in warning
+    assert "available space" in warning
+    assert "folder access" in warning
+    assert "project terminal" in warning
+    assert "send it" not in warning
+
+    segment(path, 0).rmdir()
+    log.record(Transcribed("a later question"))
+    [saved] = lines(path)
+    assert saved["text"] == "a later question"
 
 
 def test_following_stops_at_ctrl_c_after_printing_the_newest_lines(
@@ -634,7 +644,11 @@ def test_the_log_failing_while_it_keeps_warnings_is_said_on_the_terminal_and_nev
     finally:
         logger.remove(sink)
         logger.remove(terminal)
-    assert shown == ["a warning", f"the audit log {path} failed at a Logged line: [Errno 17] File exists: '{path}'"]
+    [original, failure] = shown
+    assert original == "a warning"
+    assert f"couldn’t save a Logged record in {path}" in failure
+    assert "Check available space and folder access" in failure
+    assert "Check the project terminal before retrying" in failure
     # The failure was refused before the sink's lock: loguru printed no error of its own.
     assert "Logging error in Loguru Handler" not in capfd.readouterr().err
 

@@ -192,8 +192,12 @@ class Setup:
                         return Page(
                             "Hear your own voice",
                             f"Microphone   {current.microphone.name}\nOutput   {current.speaker.name}\n\n"
-                            "Start the check, then hold right Shift alone. Wait for “Speak now”, say a few words "
-                            "and release. Hands plays them back here and discards the recording. Nothing goes to Claude.",
+                            "Start the check and hold right Shift alone. At “Speak now”, say a few words and release. "
+                            "Hands plays them back and discards the recording. Nothing goes to Claude.\n\n"
+                            "After setup, Hands transcribes speech on this Mac. Claude receives the words and session "
+                            "context it needs. Run hands recall to review recent exchanges.\n\n"
+                            f"Hands saves audio in {self.home.clips.relative_to(self.home.root)} and history in "
+                            f"{self.home.audit.relative_to(self.home.root)} under\n{self.home.root}",
                             "Start check",
                             lambda: self.page(Start(current)),
                             ("Sound settings", lambda: self.settings(Pane.SOUND)),

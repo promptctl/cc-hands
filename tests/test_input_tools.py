@@ -421,7 +421,7 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
         "readback": "Typed Escape into cc-hands."
     }
     assert typed == [
-        Submission(id, pane, Text(PromptText("run the tests")), "approval"),
+        Submission(id, pane, Text(PromptText("run the tests")), "approval", "cc-hands"),
         Type(id, pane, Command(CommandName("compact"), None)),
         Type(id, pane, Key("escape")),
     ]
