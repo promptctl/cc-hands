@@ -20,7 +20,17 @@ from aiohttp import hdrs
 from hands.brain.fork import Forked, Newest, Turn, Unmarked, fork
 from hands.clock import Clock
 from hands.core.trace import Span
-from hands.core.wire import Fork, Garbled, Observed, Send, Sent, ThroughProxy, UnreadableRequest, Written
+from hands.core.wire import (
+    Fork,
+    Garbled,
+    Observed,
+    Send,
+    Sent,
+    ThroughProxy,
+    UnreadableRequest,
+    Written,
+    refusal_category,
+)
 from hands.core.wire import Text as Said
 from hands.sessions.audit import Record
 from hands.sessions.replies import reply_reader
@@ -207,5 +217,6 @@ class Asides:
             case other:
                 # A 400 is logged as hands' bug by the proxy, the one place every request hands built or changed passes.
                 raise AsideFailed(
-                    Unanswered.REFUSED, f"its request was answered {response.status} (request-id {request_id}): {other}"
+                    Unanswered.REFUSED,
+                    f"its request was answered {response.status} (request-id {request_id}): {refusal_category(other)}",
                 )

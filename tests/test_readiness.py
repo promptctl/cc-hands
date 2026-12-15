@@ -1076,8 +1076,8 @@ def test_the_brain_says_its_account_and_never_a_key() -> None:
         )
     )
     assert found == Ready(
-        "brain logged in as brain@example.com (claude.ai)",
-        "the brain is logged in as brain@example.com (claude.ai), and reaches claude-sonnet-5-5 on Claude Code 9.9.9, hands' own copy: /h/brain/pinned-claude/9.9.9/claude",
+        "brain signed in via claude.ai",
+        "the brain is signed in via claude.ai and reaches claude-sonnet-5-5 on Claude Code 9.9.9, hands' own copy: /h/brain/pinned-claude/9.9.9/claude",
     )
 
 
@@ -1229,7 +1229,7 @@ def test_a_login_no_running_brain_said_expired_is_asked_of_its_claude_code(
 
     monkeypatch.setattr(readiness, "resolve", asking)
     found = readiness.configured(FakeChildren(VirtualClock()), home, LAID_OUT, UNMANAGED, {}, running(home))
-    assert (asked, found.step) == ([home], "brain logged in as brain@example.com (claude.ai)")
+    assert (asked, found.step) == ([home], "brain signed in via claude.ai")
 
 
 def set_up(root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, plugins: object) -> Home:

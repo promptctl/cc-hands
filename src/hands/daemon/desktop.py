@@ -14,6 +14,7 @@ from hands.brain import pinned
 from hands.clock import Clock
 from hands.daemon import terminal
 from hands.daemon.exits import Failed
+from hands.daemon.guidance import Page as Page
 from hands.sessions import wide
 from hands.sessions.child import Children
 from hands.sessions.files import replace_whole
@@ -119,14 +120,6 @@ def setup(
         )
 
 
-@dataclass(frozen=True)
-class Page:
-    title: str
-    detail: str
-    action: str
-    advance: Callable[[], "Page"] | None = None
-
-
 def checked(check: Callable[[], str | Failed], advance: Callable[[], Page] | None = None) -> Page:
     """[LAW:one-source-of-truth] Open and Retry ask the same live prerequisites. No saved completion bit."""
     match check():
@@ -143,6 +136,7 @@ class TerminalSetup:
     record: Callable[[wide.WideEvent], None]
     release: pinned.Pin
     source: pinned.Source
+    proceed: Callable[[], Page] | None = None
 
     def page(self, consent: terminal.Offer | None = None) -> Page:
         with wide.unit("setup.terminal", self.record, wide.begun(self.children.clock)):
@@ -206,12 +200,12 @@ class TerminalSetup:
                     return Page(
                         f"Claude Code {result.version} is ready for Terminal",
                         f"{account} Review any request to trust a folder in that terminal.\n\nHands needs its own sign-in, even if you already use Claude Code.",
-                        "Check again",
-                        self.page,
+                        "Continue" if self.proceed else "Check again",
+                        self.proceed or self.page,
                     )
 
 
-def guide(check: Callable[[], str | Failed], ordinary: TerminalSetup) -> None:
+def guide(begin: Callable[[], Page]) -> None:
     """AppKit owns the main thread and calls us off it, once per check."""
     native = ctypes.CDLL(None)
     callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
@@ -219,9 +213,6 @@ def guide(check: Callable[[], str | Failed], ordinary: TerminalSetup) -> None:
     native.HandsGuide.restype = None
     native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
     native.HandsPage.restype = None
-
-    def begin() -> Page:
-        return checked(check, ordinary.page)
 
     step: Callable[[], Page] = begin
 
@@ -252,22 +243,33 @@ def main() -> int:
         configured = environment(os.environ, home, Path(sys.prefix))
         os.environ.clear()
         os.environ.update(configured)
-        if gui or sys.argv[1:] == ["--setup-status"]:
+        login = len(sys.argv) == 3 and sys.argv[1] == "--setup-login"
+        if gui or login or sys.argv[1:] == ["--setup-status"]:
             from hands.daemon.cli import PROCESS_CLOCK, audit_log_of, open_portaudio
 
             def check() -> str | Failed:
                 return setup(home, PROCESS_CLOCK, open_portaudio, audit_log_of(PROCESS_CLOCK, home).record)
 
-            if gui:
+            if gui or login:
                 from hands.brain.configdir import this_machine
+                from hands.daemon import account
                 from hands.daemon.cli import parties_on
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
-                children = parties_on(this_machine()).children_on(PROCESS_CLOCK, record)
-                guide(
-                    check,
-                    TerminalSetup(terminal.Login.of(configured, home), children, record, pinned.PIN, pinned.RELEASE),
+                parties = parties_on(this_machine())
+                app = Path(sys.prefix).parents[1] / "MacOS/Hands"
+                signed = account.setup(home, configured, app, parties, PROCESS_CLOCK, record)
+                if login:
+                    return signed.login(sys.argv[2])
+                ordinary = TerminalSetup(
+                    terminal.Login.of(configured, home),
+                    parties.children_on(PROCESS_CLOCK, record),
+                    record,
+                    pinned.PIN,
+                    pinned.RELEASE,
+                    signed.introduction,
                 )
+                guide(lambda: signed.active() or checked(check, ordinary.page))
                 return 0
             report = check()
             if isinstance(report, Failed):

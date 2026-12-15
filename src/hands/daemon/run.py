@@ -49,7 +49,20 @@ from hands.core.place import ClientCall, Modality
 from hands.core.playback import InterruptedReadings
 from hands.core.runningon import FoundOn
 from hands.core.session import Runnable, SessionId
-from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
+from hands.core.wire import (
+    UPSTREAM,
+    Answered,
+    Answering,
+    CountTokens,
+    Exchanged,
+    Heard,
+    Observed,
+    Reached,
+    Received,
+    Sent,
+    ThroughProxy,
+    Unkept,
+)
 from hands.daemon import preflight
 from hands.daemon.backend import backend
 from hands.daemon.config import OwnModel, SampleLines, Settings
@@ -740,7 +753,7 @@ async def configured(
         collector=read.settings.config.collector,
         backend=type(config.llm).__name__,
         model=config.llm.model,
-        account=config.llm.account,
+        account=config.llm.account.billing,
         voice=str(config.voice),
         personality=config.personality,
         wake_word=config.wake.phrase,
@@ -788,7 +801,10 @@ async def converse(
     async def notify(text: str) -> bool:
         return await post_notification(text, children)
 
-    channel = SystemChannel(voice.tts, voice.lines, notify if desk is not None else None, record, clock)
+    channel = SystemChannel(
+        voice.tts, voice.lines, notify if desk is not None else None, record, clock,
+        guided=home.application_marker.is_file(),
+    )
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)
     cue_receipt(voice.user_turns, lambda reply_to: idle_cues.owe(replace(RECEIVED, reply_to=reply_to)))
@@ -1067,6 +1083,14 @@ def wire_to(record: Record) -> Callable[[Observed], None]:
 
     def observe(observed: Observed) -> None:
         match observed:
+            case Exchanged(kind=CountTokens(), reply=Reached(status=200, body=Answered() as answer) as response) if (
+                isinstance(count := answer.field("input_tokens"), int)
+            ):
+                record(replace(observed, reply=replace(response, body=Answered({"input_tokens": count}))))
+            case Exchanged(reply=Reached() as response) if response.status >= 400 or isinstance(response.body, Answered):
+                # [LAW:effects-at-boundaries] The brain still gets the failure as sent. The audit keeps status
+                # and timing without a provider error body that could identify the account.
+                record(replace(observed, reply=replace(response, body=Unkept())))
             case Exchanged():
                 record(observed)
             case Sent() | Heard() | Answering():

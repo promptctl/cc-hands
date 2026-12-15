@@ -18,7 +18,7 @@ import queue
 import struct
 import termios
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -77,7 +77,7 @@ class ClaudeCode(Protocol):
         """How it ended, once it has and its terminal is read to its end."""
         ...
 
-    async def stop(self) -> Ending | Lost | Unreaped:
+    def stop(self) -> Awaitable[Ending | Lost | Unreaped]:
         """Ask it alone to end, kill its group once it has not within STOP_SECONDS, and say how it ended."""
         ...
 
@@ -85,7 +85,7 @@ class ClaudeCode(Protocol):
 class Pseudoterminals(Protocol):
     """What runs a program on a pseudo-terminal of hands' own, as a terminal emulator runs one."""
 
-    async def start(self, argv: Sequence[str], cwd: Path, environment: Mapping[str, str]) -> ClaudeCode | NeverStarted:
+    def start(self, argv: Sequence[str], cwd: Path, environment: Mapping[str, str]) -> Awaitable[ClaudeCode | NeverStarted]:
         """Run `argv` in `cwd` and `environment`, its TERM a terminal's, as a terminal's shell runs a command: a program
         the shell cannot run is said on the terminal, which ends 127 where it is not there and 126 where it cannot be
         run. Never started where the OS would not start the terminal's shell, in a directory that is not there among

@@ -134,8 +134,7 @@ uv run --locked python scripts/macpkg.py verify "$HOME/Downloads/Hands.pkg" \
 This check belongs to the release team. The public path still needs
 a normal browser download and double-click with macOS protections on.
 Verify that setup opens as the user and that reopening the package
-leaves one working app. Guided account setup and speech downloads are
-still needed.
+leaves one working app. Speech downloads still need a guided step.
 
 **Ready when** a signed installer on a clean Mac supplies the runtime,
 native Claude Code if needed, audio support, tmux and speech models. Show
@@ -182,12 +181,25 @@ unreachable session gets accurate recovery instructions.
 
 ### 3. Sign in and check the microphone
 
-Hands uses a [pinned copy of Claude Code](../src/hands/brain/pinned.py)
-with its [own sign-in](../src/hands/brain/process.py). The first login can
-include unrelated setup screens. When Hands owns the talk key, missing
-Input Monitoring can [stop startup](../src/hands/daemon/cli.py). The terminal
-currently owns the grant. [Speech models](../src/hands/voice/transcription.py)
-may still be downloading while the user waits.
+After checking Terminal, the development build of Hands.app offers
+**Set up Claude for Hands**. It verifies a [private copy of Claude Code](../src/hands/brain/pinned.py).
+Choose **Open sign-in** and follow Claude’s prompts in the temporary
+Terminal window and browser. Review the request to trust the empty
+Hands workspace. When you see Claude’s prompt, close that window and
+choose **Check sign-in** in Hands.
+
+[The guide](../src/hands/daemon/account.py) shows the model and billing
+method before **Ask Claude** sends one short question. It defaults to
+your Claude plan and preserves an existing Console selection. A different
+login stops the check before it can incur an unexpected charge.
+
+[The packaged rehearsal](../scripts/verify-mac-account.py) uses the real
+Claude Code release with a local test account and a simulated service.
+The release still needs a live browser sign-in, model reply and recovery
+from expiry. The command-line version still needs permissions for its
+terminal and can [stop at Input Monitoring](../src/hands/daemon/cli.py).
+[Speech models](../src/hands/voice/transcription.py) may still be
+downloading while the user waits.
 
 **Ready when** setup guides the user through sign-in without copying
 credentials, explains each permission, and resumes after a declined grant

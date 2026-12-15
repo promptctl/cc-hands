@@ -44,7 +44,7 @@ from hands.core.wire import (
     block_param,
     classify,
 )
-from hands.sessions.audit import Entry
+from hands.sessions.audit import Entry, encoded
 from hands.sessions.bound import bound
 from hands.sessions.proxy import Wire, serve_proxy
 from hands.sessions.wide import WideEvent, root
@@ -812,7 +812,7 @@ async def test_a_refused_side_question_fails_at_once_with_what_the_api_said(
     recorded: list[Entry] = []
     rig = await brain(recorded)
     await rig.main_turn()
-    said = f'{{"type":"error","error":{{"type":"{error}","message":"no"}}}}'
+    said = f'{{"type":"error","error":{{"type":"{error}","message":"private@example.org"}}}}'
     rig.answers.append(
         web.Response(
             status=status, text=said, headers={"request-id": "req_9", "Content-Type": "application/json", **headers}
@@ -822,6 +822,7 @@ async def test_a_refused_side_question_fails_at_once_with_what_the_api_said(
         await rig.asides.ask(AsideKind.NAME, "refused", Deadline(5))
     [event] = events(recorded)
     assert (event.facts["unanswered"], event.facts["status"]) == (Unanswered.REFUSED, status)
+    assert "private@example.org" not in json.dumps(encoded(event))
     assert len(rig.asked) == 2
 
 

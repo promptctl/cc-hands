@@ -1178,6 +1178,10 @@ class NotLoggedIn(Exception):
     hears, so every turn would fail or go unheard."""
 
 
+class SignedOut(NotLoggedIn):
+    """Claude Code positively reported the absence of a login."""
+
+
 class LoginFailed(Exception):
     """Claude Code's own login did not finish; whatever login the brain held before, it still holds."""
 
@@ -1195,6 +1199,21 @@ type Method = Literal["claudeai", "console"]
 
 # [LAW:one-source-of-truth] the authMethod `claude auth status` says of each login once it is made.
 AUTH_METHODS: dict[Method, str] = {"claudeai": "claude.ai", "console": "api_key"}
+
+
+def select_billing(config_dir: Path, method: Method) -> None:
+    # [LAW:no-ambient-temporal-coupling] An interrupted login can leave a different account behind.
+    replace_whole(config_dir / "billing", method, 0o600)
+
+
+def selected_billing(config_dir: Path) -> Method | None:
+    try:
+        choice = (config_dir / "billing").read_text()
+    except FileNotFoundError:
+        return None
+    if choice == "claudeai" or choice == "console":
+        return choice
+    raise NotLoggedIn("Hands could not read the saved billing choice. Choose a sign-in method again.")
 
 
 def login(
@@ -1244,7 +1263,7 @@ def login(
     # [LAW:no-silent-failure] a first run's screen, or a login its settings.json sets ahead of the one made, can leave the
     # brain on another login than the one asked for.
     if held.method != AUTH_METHODS[method]:
-        raise LoginFailed(f"the brain holds {held}, not the {AUTH_METHODS[method]} login asked for")
+        raise LoginFailed(f"Claude Code reported {held.billing}. Hands needs {AUTH_METHODS[method]}.")
     return Login(held, first_run)
 
 
@@ -1288,8 +1307,11 @@ def _account(config_dir: Path, asked: Ran, out: bytes) -> Account:
     """The account `claude auth status` printed `out` for, as `logged_in` says it."""
     try:
         status = Payload.parse(out)
-        if not status.flag("loggedIn"):
-            raise NotLoggedIn("the brain has no login: `hands login` gives it one")
+        signed_in = status.flag("loggedIn")
+        if asked.ending != Exited(0 if signed_in else 1):
+            raise NotLoggedIn("Claude Code returned an inconsistent sign-in status.")
+        if not signed_in:
+            raise SignedOut("the brain has no login: `hands login` gives it one")
         # [LAW:no-silent-failure] hands' proxy hears what the brain says at the API's host alone: a brain on another
         # provider would be tunnelled past it, unheard. hands' environment never chooses one (FOREIGN_LOGINS).
         if (provider := status.text("apiProvider")) != "firstParty":
@@ -1297,10 +1319,8 @@ def _account(config_dir: Path, asked: Ran, out: bytes) -> Account:
                 f"the brain reaches Claude through {provider}, not the Anthropic API hands' proxy forwards to: {config_dir / 'settings.json'} or the machine's managed settings choose {provider}"
             )
         return Account(status.text("authMethod"), status.optional_text("email") or status.optional_text("apiKeySource"))
-    except Rejected as error:
-        raise NotLoggedIn(
-            f"`claude auth status` for the brain {said(asked)}, answering {out[:200]!r}, not its status: {error}"
-        ) from None
+    except Rejected:
+        raise NotLoggedIn("Claude Code did not return a readable sign-in status.") from None
 
 
 @dataclass(frozen=True)
@@ -1995,10 +2015,9 @@ class Brain:
                 matched=None if running is None else running.matched,
             )
             match turn.answered.exception() or turn.answered.result():
-                case BrainAnswered(error=None):
-                    pass
                 case BrainAnswered(error=error):
-                    fail(f"the brain's turn ended in error: {error}")
+                    if error is not None:
+                        fail(f"the brain's turn ended in error: {error.diagnostic()}")
                 case BrainStopped():
                     annotate(stopped=True)
                 case Untaken(found=found) as untaken:
@@ -2861,7 +2880,7 @@ async def start(
     with unit("brain.launch", record, begun(clock)):
         annotate(
             session=launch.session,
-            account=launch.account,
+            account=launch.account.billing,
             model=station.model,
             config_dir=station.config_dir,
             cwd=station.cwd,

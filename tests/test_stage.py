@@ -1080,7 +1080,7 @@ async def test_a_turn_the_brain_failed_is_a_failed_event_saying_why(rig: Rig) ->
     [turn] = turns(rig.recorded)
     assert (turn.outcome, turn.error) == (
         "failed",
-        "the brain's turn ended in error: server_error: API Error: 529 Overloaded",
+        "the brain's turn ended in error: server_error",
     )
     # Nothing was said, so there is no wait to a first word: absent, not zero.
     assert (turn.facts["waited_ms"], turn.counts) == (
@@ -1895,7 +1895,7 @@ async def test_a_turn_the_brain_ended_in_error_is_reported_as_the_model_stages_e
     rig.brain.end(BrainAnswered("p1", StopFailed("unknown", "API Error: 500 overloaded")))
     await rig.until(lambda: len(rig.errors) == 1)
     assert rig.errors[0].processor is rig.stage
-    assert "API Error: 500 overloaded" in rig.errors[0].error
+    assert rig.errors[0].error == "the brain's turn ended in error: unknown"
 
 
 RESETS = datetime(2026, 9, 30, 18, 0, tzinfo=UTC).timestamp()
@@ -1976,10 +1976,22 @@ async def test_a_failed_turn_is_said_as_the_wire_says_it_failed(
     rig.brain.end(BrainAnswered("p1", failure))
     await rig.until(lambda: len(rig.errors) == 1)
     assert isinstance(error := rig.errors[0].exception, ModelFault)
+    if isinstance(fact, StopFailed | LoginExpired):
+        fact = fact.diagnostic()
     assert error.fact == fact
     # [LAW:nothing-unseen] which failure the turn was said as is on its line in the audit log.
     [turn] = turns(rig.recorded)
     assert turn.facts["failed"] == fact
+
+
+async def test_expiry_identifies_recovery_without_an_account_holder_in_events_or_speech(rig: Rig) -> None:
+    await rig.say("hello")
+    expired = LoginExpired(StopFailed("invalid_request", "Login expired · private@example.org"))
+    rig.brain.end(BrainAnswered("p1", expired))
+    await rig.until(lambda: len(rig.errors) == 1)
+    assert "login expired" in rig.errors[0].error
+    assert "private@example.org" not in repr(rig.recorded)
+    assert "private@example.org" not in repr(rig.errors)
 
 
 async def test_a_stop_failure_that_shows_no_text_is_told_by_its_kind_of_error(rig: Rig) -> None:
@@ -2010,8 +2022,8 @@ async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_
     assert rig.out.shape() == ["LLMFullResponseStartFrame", "ReplyText", "ReplyText", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["1. Lighthouses stand ", "on rocky coasts and h"]
     assert rig.errors[0].processor is rig.stage
-    assert "Connection lost mid-response" in rig.errors[0].error
-    assert ((exchange,), "1. Lighthouses stand on rocky coasts and h", (), False, ASKED, 0.0, lost) in spoke(
+    assert rig.errors[0].error == "the brain's turn ended in error: server_error"
+    assert ((exchange,), "1. Lighthouses stand on rocky coasts and h", (), False, ASKED, 0.0, lost.diagnostic()) in spoke(
         rig.recorded
     )
     # The broken reply is not in the brain's history, so its next turn tells it what the user heard, and only that one.
@@ -2035,7 +2047,7 @@ def broken_then_asked_again(
     rig.stream(broken, *heard)
     overloaded = {"type": "overloaded_error", "message": "Overloaded"}
     rig.stage.hear(Heard(broken, StreamError(overloaded)))
-    reply = Reached(200, 0.0, 0.0, 9, Garbled(f"the API sent an error mid-stream: {json.dumps(overloaded)}"))
+    reply = Reached(200, 0.0, 0.0, 9, Garbled("the API sent an error mid-stream: overloaded_error"))
     rig.stage.hear(
         Exchanged(
             broken, BRAIN, MainTurn(None), None, "POST", "/v1/messages", 2, (), 0.0, 0.0, reply, False, root(rig.clock)

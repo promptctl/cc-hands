@@ -33,13 +33,12 @@ from hands.sessions.model_facts import (
     ModelUnreachable,
 )
 from hands.sessions.wide import begun, ended
-from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
+from hands.voice.devicechoice import Devices, HeardOn, Instead, Missing, Off, PlayedOn
 from hands.voice.floorcontrol import Move
-from hands.voice.devicechoice import Devices
 from hands.voice.pipeline import BuiltVoice, Voice
-from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.player import Lines, line_frame
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
+from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.turnstop import TurnFailed
 
 
@@ -86,7 +85,7 @@ class AudioMoved:
 SystemFact = ModelFact | Started | TranscriptionFailed | NoMicrophone | MicrophoneOff | TurnTimedOut | AudioMoved
 
 
-def system_text(fact: SystemFact) -> str:
+def system_text(fact: SystemFact, *, guided: bool = False) -> str:
     match fact:
         case Started(after_crash=after_crash, running_on=running_on, devices=devices):
             up = _up(after_crash, running_on)
@@ -97,6 +96,8 @@ def system_text(fact: SystemFact) -> str:
             return "The language model is unreachable."
         case ModelFailed(category=category):
             return f"The language model failed: {category.value.replace('_', ' ')}."
+        case LoginExpired() if guided:
+            return "Your Claude sign-in expired. Open Hands in Applications to sign in again. I won’t repeat that request."
         case LoginExpired():
             # [LAW:one-source-of-truth] in hands' words, never Claude Code's, whose text names its own /login.
             return f"{_sentence(LOGIN_EXPIRED_SAID)}."
@@ -339,7 +340,10 @@ class SystemChannel:
         record: Record,
         clock: Clock,
         throttle: float = THROTTLE_SECONDS,
+        *,
+        guided: bool = False,
     ) -> None:
+        self._guided = guided
         self._tts = tts
         # [LAW:single-enforcer] where every line of hands' enters ahead of the TTS, so the player knows whose it is.
         self._lines = lines
@@ -351,7 +355,7 @@ class SystemChannel:
         self._said: dict[tuple[str, ReplyTo | None], float] = {}
 
     async def say(self, fact: SystemFact, reply_to: ReplyTo | None = None, turn_id: str | None = None) -> None:
-        text = system_text(fact)
+        text = system_text(fact, guided=self._guided)
         if not self._claim(_fault(fact), reply_to):
             # Said and audited once already inside this window; the terminal is not where it is read again.
             return

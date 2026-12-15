@@ -15,6 +15,25 @@ class StopFailed:
     kind: str | None
     message: str | None
 
+    def diagnostic(self) -> "StopFailed":
+        """The category can travel to the speaker and audit log. Provider text can identify an account."""
+        if isinstance(expired(self), LoginExpired):
+            return StopFailed("authentication_failed", None)
+        match self.kind:
+            case (
+                "oauth_org_not_allowed"
+                | "account_on_hold"
+                | "billing_error"
+                | "rate_limit"
+                | "invalid_request"
+                | "model_not_found"
+                | "server_error"
+                | None
+            ):
+                return StopFailed(self.kind, None)
+            case _:
+                return StopFailed("unknown", None)
+
     def __str__(self) -> str:
         match (self.kind, self.message):
             case (str() as kind, str() as message):
@@ -42,17 +61,21 @@ class LoginExpired:
 
     stop: StopFailed
 
+    def diagnostic(self) -> "LoginExpired":
+        return LoginExpired(self.stop.diagnostic())
+
     def __str__(self) -> str:
-        return str(self.stop)
+        return "login expired"
 
 
 def expired(stop: StopFailed) -> StopFailed | LoginExpired:
-    """What `stop` says failed the turn: an expired login wherever its text starts "Login expired", as both of the
-    wordings Claude Code 2.1.308 ends a turn with when its login expired do (docs/claude-code-behavior.md, Brain), and
-    otherwise the StopFailure as it is. The shared start is those two texts', not a grouping of Claude Code's own.
+    """The final StopFailure can require a new login even without narration. Claude Code 2.1.308 also
+    reports an expired login without a refresh token as invalid_request, identified by its opening words.
 
-    [LAW:parse-dont-validate] the one place the text is read: whatever reads a turn's end matches on the type."""
+    [LAW:single-enforcer] Startup and the running brain act on this terminal result after Claude's retries."""
     match stop:
+        case StopFailed(kind="authentication_failed"):
+            return LoginExpired(stop)
         case StopFailed(message=str() as message) if message.startswith("Login expired"):
             return LoginExpired(stop)
         case _:

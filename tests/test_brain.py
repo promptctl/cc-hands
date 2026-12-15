@@ -103,7 +103,7 @@ from hands.core.effects import Allow, Deny, Effect, Summarise
 from hands.core.permissions import heard
 from hands.core.playback import InterruptedReadings
 from hands.core.session import DenyAndInterrupt, Permission, PinnedClaude, Runnable, SessionId, pasted
-from hands.core.stopfailure import StopFailed
+from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.core.wire import (
     Direct,
     Exchanged,
@@ -122,7 +122,7 @@ from hands.core.wire import Text as Said
 from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
-from hands.sessions.audit import Entry, Record, segment
+from hands.sessions.audit import Entry, Record, encoded, segment
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
@@ -1013,7 +1013,7 @@ async def test_a_turn_is_typed_behind_a_space_and_ends_at_its_stop_hook_and_the_
     assert (launched.event, launched.outcome, launched.parent_id) == ("brain.launch", "ok", None)
     assert launched.facts == {
         "session": "b1",
-        "account": Account("claude.ai", "brain@example.com"),
+        "account": "claude.ai",
         "model": "claude-sonnet-5-5",
         "config_dir": tmp_path / "brain",
         "cwd": tmp_path / "brain" / "cwd",
@@ -1544,7 +1544,7 @@ async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_fa
     recorded: list[Entry] = []
     brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
-        assert await brain.ask("fail", unasked) == BrainAnswered("p1", StopFailed("unknown", "API Error: 400 refused"))
+        assert await brain.ask("fail", unasked) == BrainAnswered("p1", StopFailed("unknown", None))
         # An asker that stops waiting leaves the turn to run to its end, and its event still says what failed it.
         asking = asyncio.create_task(brain.ask("fail", unasked))
         await watch.until(lambda: sum(line[0] == "prompt" for line in typed(tmp_path)) == 2)
@@ -1555,9 +1555,24 @@ async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_fa
         await brain.stop()
     failed, left, _ = events(recorded, "brain.turn")
     assert [(turn.outcome, turn.error, turn.facts["told"]) for turn in (failed, left)] == [
-        ("failed", "the brain's turn ended in error: unknown: API Error: 400 refused", "p1"),
-        ("failed", "the brain's turn ended in error: unknown: API Error: 400 refused", "p2"),
+        ("failed", "the brain's turn ended in error: unknown", "p1"),
+        ("failed", "the brain's turn ended in error: unknown", "p2"),
     ]
+
+
+@pytest.mark.outside
+@pytest.mark.usefixtures("fake_claude")
+async def test_expiry_is_classified_before_the_registry_and_its_effects_enter_the_audit(tmp_path: Path) -> None:
+    recorded: list[Entry] = []
+    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    try:
+        assert await brain.ask("fail private", unasked) == BrainAnswered(
+            "p1", LoginExpired(StopFailed("authentication_failed", None))
+        )
+    finally:
+        await brain.stop()
+    assert events(recorded, "applied")
+    assert "private@example.org" not in json.dumps([encoded(entry) for entry in recorded])
 
 
 @pytest.mark.outside
@@ -1567,7 +1582,9 @@ async def test_a_stop_failure_whose_kind_or_text_is_missing_empty_or_not_text_st
     # Both only narrate the failure: refusing the hook over either would leave the turn waiting on an end already posted.
     brain = await launched_brain(SYSTEM, launch(tmp_path), list[Entry]().append)
     try:
-        assert await brain.ask("fail blank", unasked) == BrainAnswered("p1", StopFailed("authentication_failed", None))
+        assert await brain.ask("fail blank", unasked) == BrainAnswered(
+            "p1", LoginExpired(StopFailed("authentication_failed", None))
+        )
         assert await brain.ask("fail odd", unasked) == BrainAnswered("p2", StopFailed("server_error", None))
         assert await brain.ask("fail unnamed", unasked) == BrainAnswered("p3", StopFailed(None, None))
     finally:
@@ -2742,7 +2759,7 @@ def test_hands_login_sets_a_new_brain_home_up_with_its_settings_then_claude_code
                 "asked": "claudeai",
                 "settings_written": True,
                 "first_run": f"no {brain / '.claude.json'}",
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2776,7 +2793,7 @@ def test_hands_login_on_a_brain_home_logs_it_in_again_leaving_its_settings_as_th
                 "asked": "claudeai",
                 "settings_written": False,
                 "first_run": None,
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2802,7 +2819,7 @@ def test_hands_login_on_a_brain_home_claude_code_never_finished_its_first_run_on
                 "asked": "claudeai",
                 "settings_written": True,
                 "first_run": f"its onboarding unfinished; {brain.resolve() / 'cwd'} untrusted",
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2917,7 +2934,7 @@ def test_hands_login_console_logs_a_brain_in_with_an_anthropic_console_key(
                 "asked": "console",
                 "settings_written": False,
                 "first_run": None,
-                "account": {"type": "Account", "method": "api_key", "holder": "brain@example.com"},
+                "account": "api_key",
             },
         )
     ]
@@ -2952,9 +2969,21 @@ def test_hands_login_that_leaves_the_brain_on_another_login_than_asked_exits_1_n
     )
     assert (
         capsys.readouterr().err
-        == "hands login: the brain holds a token (oauth_token), not the claude.ai login asked for\n"
+        == "hands login: Claude Code reported oauth_token. Hands needs claude.ai.\n"
     )
     assert [(outcome, facts["asked"]) for outcome, facts in logins(tmp_path)] == [("failed", "claudeai")]
+
+
+@pytest.mark.outside
+def test_a_billing_mismatch_keeps_the_holder_out_of_both_login_and_command_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brain_pin: pinned.Pin
+) -> None:
+    monkeypatch.setenv("AUTH_METHOD", "api_key")
+    onboard(tmp_path / "brain")
+    assert main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 1
+    audit = segment(tmp_path / "audit", 0).read_text()
+    assert "brain@example.com" not in audit
+    assert "Claude Code reported api_key" in audit
 
 
 @pytest.mark.outside
@@ -3097,7 +3126,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         [launched] = events(recorded, "brain.launch")
         assert (launched.facts["cwd"], launched.facts["account"]) == (
             tmp_path / "brain" / "cwd",
-            Account("claude.ai", "brain@example.com"),
+            "claude.ai",
         )
         # The stage speaks from the wire while the brain runs, so a second one cannot join it.
         with pytest.raises(RuntimeError, match="joined the wire"), wire.joined(minded.llm):
@@ -3240,7 +3269,7 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
     assert launched.error == (
         f"Unstartable: tmux cannot end the brain's session at hands' end, so none is made: no tmux is on the PATH {tmp_path}"
     )
-    assert launched.facts["account"] == Account("claude.ai", "brain@example.com")
+    assert launched.facts["account"] == "claude.ai"
     assert "pid" not in launched.facts
     assert events(recorded, "brain.run") == []
 
@@ -3292,7 +3321,7 @@ async def test_a_hands_built_without_its_fritter_refuses_the_run_naming_the_rebu
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed"
     assert launched.error == f"Unstartable: {refused}"
-    assert launched.facts["account"] == Account("claude.ai", "brain@example.com")
+    assert launched.facts["account"] == "claude.ai"
     assert "fritter" not in launched.facts
     assert "pid" not in launched.facts
     assert events(recorded, "brain.run") == []

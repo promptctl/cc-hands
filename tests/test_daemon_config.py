@@ -677,7 +677,7 @@ async def test_the_start_beats_while_the_configuration_is_read(tmp_path: Path) -
         "collector": "http://otel.example:4318",
         "backend": "ClaudeCodeBackend",
         "model": "claude-sonnet-5-5",
-        "account": Account("claude.ai", "brain@example.com"),
+        "account": "claude.ai",
         "voice": voicechoice.DEFAULT,
         "personality": "Dry and wry.",
         "wake_word": "Hey Computer",

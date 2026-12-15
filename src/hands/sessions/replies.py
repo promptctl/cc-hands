@@ -150,7 +150,7 @@ class _Events:
 
     def finish(self) -> Body:
         if self._pending.strip():
-            return Garbled(f"the stream ended mid-frame: {self._pending[:200]!r}")
+            return Garbled(f"the stream ended mid-frame with {len(self._pending)} bytes pending")
         return assemble(self._events, streamed=True)
 
 

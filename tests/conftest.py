@@ -1093,8 +1093,9 @@ if sys.argv[1:3] == ["auth", "login"] or first_run:
 if sys.argv[1:3] == ["auth", "status"]:
     console = os.path.exists(login) and "--console" in json.load(open(login))["argv"]
     method = "api_key" if console else os.environ.get("AUTH_METHOD", "claude.ai")
-    print(auth_status(os.environ["LOGGED_IN"] == "1" or os.path.exists(login), method, os.environ.get("API_PROVIDER", "firstParty")))
-    sys.exit(0)
+    signed_in = os.environ["LOGGED_IN"] == "1" or os.path.exists(login)
+    print(auth_status(signed_in, method, os.environ.get("API_PROVIDER", "firstParty")))
+    sys.exit(0 if signed_in else 1)
 hooks = json.loads(sys.argv[sys.argv.index("--settings") + 1])["hooks"] if "--settings" in sys.argv else {{}}
 session = sys.argv[sys.argv.index("--session-id" if "--session-id" in sys.argv else "--resume") + 1]
 import turns
@@ -1313,6 +1314,9 @@ def submit(text):
         typed(["permission", stray["behavior"], stray.get("message", ""), stray.get("interrupt", False)])
     if said == "fail":
         ended("StopFailure", prompt, "API Error: 400 refused", error="unknown", last_assistant_message="API Error: 400 refused")
+    elif said == "fail private":
+        reason = "Login expired · private@example.org"
+        ended("StopFailure", prompt, reason, error="invalid_request", last_assistant_message=reason)
     elif said == "fail blank":
         ended("StopFailure", prompt, "", error="authentication_failed", last_assistant_message="")
     elif said == "fail odd":
