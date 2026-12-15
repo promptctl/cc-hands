@@ -1,5 +1,6 @@
 """The run's watchdog: armed as the run begins and disarmed as it ends, re-armed by every beat, and the run after a hang
-says where the hung run's threads were. tests/test_watchdog_faulthandler.py proves the real timer ends a hung process."""
+says where the hung run's threads were; and the fake timer refuses a dump the real one refuses.
+tests/test_watchdog_faulthandler.py proves the real timer ends a hung process."""
 
 import json
 from datetime import timedelta
@@ -8,8 +9,10 @@ from pathlib import Path
 import pytest
 from fakeparties import main_on_fakes
 from fakewatchdogtimer import Armed, FakeWatchdogTimer
+from fixtures.fakemachine import UNMANAGED
 
-from hands.daemon.watchdog import HUNG
+from hands.daemon import cli
+from hands.daemon.watchdog import HUNG, WatchdogTimer
 from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home
 from hands.virtualclock import VirtualClock
@@ -75,3 +78,19 @@ def test_every_beat_kicks_the_watchdog(tmp_path: Path) -> None:
     heart.beat("starting", None, 0, listening=False, degraded=())
     heart.beat(heartbeat.Refusal("no key"), None, 0, listening=False, degraded=())
     assert len(kicks) == 2
+
+
+@pytest.mark.parametrize(
+    "timer",
+    [
+        pytest.param(FakeWatchdogTimer(), id="fake"),
+        # Refused before it moves the process's countdown, so the pytest process can hold the real one to it.
+        pytest.param(cli.parties_on(UNMANAGED).watchdog_timer, id="bound"),
+    ],
+)
+def test_a_watchdog_timer_refuses_a_dump_already_closed(tmp_path: Path, timer: WatchdogTimer) -> None:
+    with (tmp_path / "hang.txt").open("w", encoding="utf-8") as dump:
+        pass
+    # A day, so a real timer that took the arm would end no process this suite runs in.
+    with pytest.raises(ValueError, match="closed file"):
+        timer.arm(timedelta(days=1), dump)

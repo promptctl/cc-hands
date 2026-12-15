@@ -305,7 +305,7 @@ def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Part
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
         listen=listen_on_loopback,
-        watchdog_timer=watchdog.FAULTHANDLER,
+        watchdog_timer=watchdog.Faulthandler(),
     )
 
 
@@ -725,7 +725,7 @@ def run_daemon(
     held: heartbeat.Heart | None = None
     with (
         run_start.ending(audit_log.record),
-        watchdog.watching(home.hang, watchdog.HUNG, parties.watchdog_timer) as kick_watchdog,
+        watchdog.watching(home.hang, parties.watchdog_timer) as kick_watchdog,
     ):
         heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, kick_watchdog, clock)
         try:

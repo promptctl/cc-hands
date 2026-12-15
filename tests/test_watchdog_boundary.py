@@ -19,4 +19,4 @@ def test_only_the_watchdog_adapter_moves_the_process_countdown(moves: str) -> No
 
 
 def test_only_the_root_names_the_watchdog_adapter() -> None:
-    assert names(Path(hands.__file__).parent, "hands.daemon.watchdog.FAULTHANDLER").keys() <= {ROOT}
+    assert names(Path(hands.__file__).parent, "hands.daemon.watchdog.Faulthandler").keys() <= {ROOT}

@@ -24,7 +24,7 @@ HUNG = timedelta(seconds=60)
 
 class WatchdogTimer(Protocol):
     """[LAW:effects-at-boundaries] the countdown a run's watchdog runs on, which ends the process when it runs out:
-    FAULTHANDLER, bound by hands.daemon.cli's `parties_on`, and a fake of it in tests (tests/fakewatchdogtimer.py)."""
+    Faulthandler, bound by hands.daemon.cli's `parties_on`, and a fake of it in tests (tests/fakewatchdogtimer.py)."""
 
     def arm(self, after: timedelta, dump: TextIO) -> None:
         """Count `after` down afresh, in place of any countdown already running: once it runs out, every thread's
@@ -41,7 +41,10 @@ class Faulthandler:
     """The WatchdogTimer hands runs on. faulthandler's timer is a C thread that takes no GIL: a hang that holds it, as a
     regex backtracking in a worker thread once did, runs no Python thread and no Python signal handler, SIGTERM's
     included, but this still fires. Its countdown is the process's one: a dump_traceback_later from anywhere replaces
-    it, as `arm` says, and a cancel from anywhere stops it."""
+    it, as `arm` says, and a cancel from anywhere stops it.
+
+    [LAW:single-enforcer] so this is the one adapter that moves it, named only by the composition root, which binds it
+    (tests/test_watchdog_boundary.py)."""
 
     def arm(self, after: timedelta, dump: TextIO) -> None:
         faulthandler.dump_traceback_later(after.total_seconds(), exit=True, file=dump)
@@ -50,15 +53,10 @@ class Faulthandler:
         faulthandler.cancel_dump_traceback_later()
 
 
-# [LAW:single-enforcer] the one adapter that reaches the process's countdown, named only by the composition root, which
-# hands it on (tests/test_watchdog_boundary.py).
-FAULTHANDLER = Faulthandler()
-
-
 @contextmanager
-def watching(path: Path, after: timedelta, timer: WatchdogTimer) -> Generator[Callable[[], None]]:
+def watching(path: Path, timer: WatchdogTimer) -> Generator[Callable[[], None]]:
     """The watchdog for one run on `timer`, dumping into `path`, emptied for it: armed as the run begins, disarmed as it
-    ends, and kicked by what it yields, which counts `after` down afresh.
+    ends, and kicked by what it yields, which counts HUNG down afresh.
 
     [LAW:nothing-unseen] a run its watchdog ended wrote nothing else as it went: what it dumped is logged as an error, on
     the terminal and in the audit log, before the file is emptied for this run, so a run that hangs before it is ready
@@ -77,7 +75,7 @@ def watching(path: Path, after: timedelta, timer: WatchdogTimer) -> Generator[Ca
             f"the run before stopped beating, and its watchdog ended it; where every thread was:\n{tracebacks}"
         )
     with path.open("w", encoding="utf-8") as dump:
-        kick = partial(timer.arm, after, dump)
+        kick = partial(timer.arm, HUNG, dump)
         try:
             kick()
             yield kick
