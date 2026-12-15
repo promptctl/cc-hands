@@ -167,7 +167,8 @@ class Hands:
     # What hands' voice pipeline is handed, as the user aggregator hands it on.
     queue: Callable[[Frame], Awaitable[None]]
     recorded: list[Entry]
-    # Every request the brain sent, as it left hands' proxy for the mock, and each exchange's end as the proxy recorded it.
+    # Sent is the brain's request before routing. The proxy's Received event
+    # carries the edited bytes. Exchanged says whether the provider answered.
     sent: list[Sent]
     exchanged: list[Exchanged]
     # What the run keeps beside the pipeline: the brain itself, its turns, its context.

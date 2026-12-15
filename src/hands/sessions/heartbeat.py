@@ -50,7 +50,7 @@ PERIODS_MS = range(1, 3_600_001)
 
 
 # Every way hands writes that it is running degraded.
-DegradationKind = Literal["no-microphone", "export", "login-expired", "audio-off"]
+DegradationKind = Literal["no-microphone", "export", "login-expired", "audio-off", "history-gap"]
 KINDS: tuple[DegradationKind, ...] = get_args(DegradationKind)
 
 
@@ -67,6 +67,7 @@ class Degradation:
 
 
 NO_MICROPHONE = Degradation("no-microphone", "can't hear", "cannot hear, as there is no microphone")
+HISTORY_GAP = Degradation("history-gap", "history incomplete", "couldn’t save some recent history")
 LOGIN_EXPIRED = Degradation("login-expired", "brain's login expired", LOGIN_EXPIRED_SAID)
 # What a host's agent that reaches no hub is degraded by: never written, but read from where its delivery stands.
 UNREACHED = Degradation(

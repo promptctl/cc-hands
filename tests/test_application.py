@@ -22,11 +22,12 @@ from test_threads import Untimed
 from hands.brain import process
 from hands.daemon import audiosetup, service
 from hands.daemon.application import Action, Application, Checking, Menu, Terminal
-from hands.daemon.cli import check_port
+from hands.daemon.cli import check_port, recording_health
 from hands.daemon.guidance import Page
 from hands.daemon.run import Startup, local_audio
 from hands.daemon.starting import CannotStart, Remedy
-from hands.sessions import heartbeat
+from hands.sessions import audit, heartbeat
+from hands.sessions.otlp import Exports
 from hands.sessions.waitstatus import Exited
 from hands.threads import tell
 from hands.voice.devicechoice import Choices, Off
@@ -231,6 +232,36 @@ def test_busy_port_probe_leaves_the_other_listener_working_and_allows_a_retry() 
             client.shutdown(socket.SHUT_WR)
             assert not server.recv(1)
     check_port(host, port)
+
+
+def test_a_missing_history_record_reaches_the_hand_even_after_the_next_write_works(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    fixture.report()
+    assert isinstance(fixture.beat, heartbeat.Up)
+    status = fixture.beat.status
+    assert isinstance(status.writer, heartbeat.Run)
+    location = fixture.mac.home.audit
+    writer = audit.AuditLog(location, fixture.mac.clock.wall)
+    exports = Exports(writer.record, fixture.mac.clock)
+    assert not recording_health(writer, exports)
+    obstruction = audit.segment(location, 0)
+    obstruction.mkdir()
+    exports.record(audit.Transcribed("private phrase"))
+    obstruction.rmdir()
+    exports.record(audit.Transcribed("the next question"))
+
+    live = replace(status.writer, listening=True, degraded=recording_health(writer, exports))
+    encoded = heartbeat.encode(replace(status, writer=live))
+    assert "private phrase" not in encoded
+    fixture.beat = heartbeat.Up(heartbeat.parse(encoded.encode()))
+    page = fixture.app.status()
+    assert fixture.app.menu
+    assert "history incomplete" in fixture.app.menu.title
+    assert "🎙" in fixture.app.menu.title
+    assert "folder access" in page.detail
+    assert "project terminal" in page.detail
+    assert len(fixture.started) == 1
 
 
 def test_deliberately_disabled_devices_are_distinct_from_a_missing_microphone(tmp_path: Path) -> None:

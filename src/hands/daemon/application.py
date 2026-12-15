@@ -9,7 +9,7 @@ from enum import IntEnum
 from hands.daemon import account, audiosetup, cli, indicator, service
 from hands.daemon.guidance import Page
 from hands.daemon.starting import Remedy
-from hands.sessions import heartbeat, wide
+from hands.sessions import audit, heartbeat, wide
 from hands.sessions.files import replace_whole
 
 
@@ -233,9 +233,10 @@ class Application:
             )
         if shown.degraded:
             self.show(Menu(shown.title, "Check Hands", True))
-            return Page(
-                "Check Hands", heartbeat.describe(verdict, self.signed.clock.wall()), "Check again", self.status
-            )
+            detail = heartbeat.describe(verdict, self.signed.clock.wall())
+            if any(item.kind == heartbeat.HISTORY_GAP.kind for item in shown.degraded):
+                detail = f"{audit.RECOVERY}\n\n{detail}"
+            return Page("Check Hands", detail, "Check again", self.status)
         listening = isinstance(verdict.status.writer, heartbeat.Run) and verdict.status.writer.listening
         self.show(Menu(shown.title, "Listening" if listening else "Ready to talk", True))
         return Page(

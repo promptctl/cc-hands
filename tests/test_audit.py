@@ -387,6 +387,26 @@ def test_a_writer_appends_to_the_segment_another_writer_rolled_to(tmp_path: Path
     assert newest[-1]["text"] == "first"
 
 
+def test_a_failed_prune_keeps_the_saved_receipt_and_reports_only_the_retention_problem(tmp_path: Path) -> None:
+    writer = AuditLog(tmp_path, clock=lambda: AT, segment_bytes=1)
+    writer.record(Transcribed("old"))
+    writer.record(Transcribed("recent"))
+    # An obsolete segment that can be listed but cannot be unlinked as a file.
+    oldest = segment(tmp_path, 0)
+    oldest.unlink()
+    oldest.mkdir()
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        writer.record(Transcribed("new"))
+    finally:
+        logger.remove(sink)
+    [warning] = warnings
+    assert "remove older history" in warning
+    assert not writer.incomplete
+    assert json.loads(tail(tmp_path, 1)[0][0])["text"] == "new"
+
+
 def test_a_roll_whose_line_is_not_written_deletes_nothing_and_the_next_line_rolls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

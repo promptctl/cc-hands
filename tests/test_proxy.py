@@ -910,6 +910,13 @@ async def test_an_appended_request_reaches_the_api_with_the_tail_after_its_newes
         "messages": [{**newest, "content": [*newest["content"], {"type": "text", "text": "[hands] how they stand"}]}],
     }
     exchange = only_exchange(wire)
+    # [LAW:verifiable-goals] Sent is what the brain supplied. Received
+    # must hold the actual bytes read by the upstream after routing.
+    [sent] = [event for event in wire.seen if isinstance(event, Sent)]
+    [received] = [event for event in wire.seen if isinstance(event, Received)]
+    assert (sent.exchange, sent.body) == (exchange.exchange, came)
+    assert (received.exchange, received.body) == (exchange.exchange, asked_body)
+    assert isinstance(exchange.reply, Reached)
     # The line says what was added and how big the request was as the client sent it.
     assert (exchange.changes, exchange.request_bytes) == ((Tail("[hands] how they stand"),), len(REQUEST))
 

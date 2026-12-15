@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from hands.core.session import identifier
-from hands.sessions.audit import forwards
+from hands.sessions.audit import batches
 
 # How much of a permission's tool input a moment shows: enough to know the command, never a whole file being written.
 INPUT_CHARS = 300
@@ -73,7 +73,13 @@ def recall(directory: Path, words: Iterable[str], most: int) -> Recalled:
     wanted = tuple(word.casefold() for word in words)
     reading = Reading()
     folded = Moments()
-    reading.feed(forwards(directory), folded)
+    for batch in batches(directory):
+        reading.feed(batch.lines, folded)
+        # [LAW:no-silent-failure] A fresh terminal cannot wait for a writer
+        # to finish. Never use an unterminated receipt as evidence.
+        if batch.incomplete:
+            reading.lines += 1
+            reading.unreadable += 1
     # What hands called is no part of what was said: its moments are the conversation page's.
     found = [moment for moment in folded.moments() if moment.kind != "called"]
     matched = [

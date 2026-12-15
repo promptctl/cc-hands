@@ -304,6 +304,11 @@ draft unsent.
   Check Shop’s terminal before trying again. Do the same if history is
   missing or unreadable.
 
+**History incomplete** in the menu means Hands couldn’t save a record
+during this run. Check free space and folder access. Later writes can
+succeed, but they can’t restore the missing record. Check the project
+terminal before sending again.
+
 The [command rehearsal](../scripts/verify-mac-commands.py) checks the
 corrected prompt in two controlled terminals and reads it back after
 both close. Live verification still needs two real projects, a spoken

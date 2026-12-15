@@ -188,6 +188,24 @@ def test_a_permission_answered_is_recalled_with_what_it_asked_and_a_withdrawn_on
     )
 
 
+def test_a_first_read_warns_about_an_unfinished_receipt_without_claiming_delivery(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    send = reviewed_send("in-progress")
+    _ = written(home, [Typing(send, SPAN), TypingConfirmed(send)])
+    active = segment(home.audit, 0)
+    _ = active.write_bytes(active.read_bytes().removesuffix(b"\n"))
+    during = recall(home.audit, (), 20)
+    [attempt] = during.moments
+    assert attempt.uncertain
+    assert during.unreadable == 1
+    with active.open("ab") as output:
+        _ = output.write(b"\n")
+    complete = recall(home.audit, (), 20)
+    assert complete.unreadable == 0
+    [confirmed] = complete.moments
+    assert confirmed.heading == "sent to Shop, draft 2"
+
+
 def test_a_torn_line_is_counted_and_the_lines_after_it_are_read(tmp_path: Path) -> None:
     home = Home(tmp_path)
     AuditLog(home.audit, clock=lambda: MORNING).record(Transcribed("before"))

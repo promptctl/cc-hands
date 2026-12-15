@@ -1083,6 +1083,13 @@ def holder(descriptor: int) -> int | None:
     return None if kind == fcntl.F_UNLCK else pid
 
 
+def recording_health(log: audit.AuditLog, exports: Exports) -> tuple[heartbeat.Degradation, ...]:
+    """The menu service has no terminal. Its heartbeat carries the same recovery advice."""
+    if log.incomplete:
+        return (heartbeat.HISTORY_GAP, *exports.degraded())
+    return exports.degraded()
+
+
 def run_here(
     clock: Clock,
     parties: Parties,
@@ -1113,6 +1120,7 @@ def run_here(
     run_start.heard(indicator=shown)
     # [LAW:one-source-of-truth] what the collector is failing to take is folded from the Exported lines as they are written.
     exports = Exports(audit_log.record, clock)
+    degraded = partial(recording_health, audit_log, exports)
     # [LAW:one-source-of-truth] the one owner of the desk's listening mode, made before the run and read after it, so a
     # restart carries the mode last chosen, or, where the run never stepped its desk, the one it was to start at: the run
     # is handed it as the tools' and pages' Listening and the driver's Driving, and the run's end as Listened.
@@ -1133,7 +1141,7 @@ def run_here(
                     settings,
                     heart,
                     record,
-                    exports.degraded,
+                    degraded,
                     after_crash,
                     run_start,
                     modes,
@@ -1142,7 +1150,7 @@ def run_here(
                 ),
                 modes,
                 heart,
-                exports.degraded,
+                degraded,
                 lambda: edited(home, pin, parties.machine, environment, record, settings, clock),
                 record,
                 run_start,
