@@ -10,9 +10,12 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
+from hands.brain import pinned
 from hands.clock import Clock
+from hands.daemon import terminal
 from hands.daemon.exits import Failed
 from hands.sessions import wide
+from hands.sessions.child import Children
 from hands.sessions.files import replace_whole
 from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
@@ -121,18 +124,94 @@ class Page:
     title: str
     detail: str
     action: str
+    advance: Callable[[], "Page"] | None = None
 
 
-def checked(check: Callable[[], str | Failed]) -> Page:
+def checked(check: Callable[[], str | Failed], advance: Callable[[], Page] | None = None) -> Page:
     """[LAW:one-source-of-truth] Open and Retry ask the same live prerequisites. No saved completion bit."""
     match check():
         case Failed(why=why):
             return Page("Hands couldn’t check your audio", why, "Try again")
         case str() as result:
-            return Page("Your audio devices", result, "Check again")
+            return Page("Your audio devices", result, "Continue" if advance else "Check again", advance)
 
 
-def guide(check: Callable[[], str | Failed]) -> None:
+@dataclass(frozen=True)
+class TerminalSetup:
+    login: terminal.Login
+    children: Children
+    record: Callable[[wide.WideEvent], None]
+    release: pinned.Pin
+    source: pinned.Source
+
+    def page(self, consent: terminal.Offer | None = None) -> Page:
+        with wide.unit("setup.terminal", self.record, wide.begun(self.children.clock)):
+            wide.annotate(action=type(consent).__name__ if consent else "check")
+            try:
+                result = terminal.prepare(self.login, self.children, self.release, self.source, consent)
+            except terminal.Conflict as error:
+                wide.fail("terminal conflict")
+                return Page("Check Claude Code in Terminal", str(error), "Try again", self.page)
+            except pinned.Uninstallable:
+                wide.fail("could not download or verify Claude Code")
+                return Page(
+                    "Couldn’t get Claude Code",
+                    "Hands couldn’t download and verify the release from Anthropic. Check your connection and available space, then try again. No new command was installed.",
+                    "Try again",
+                    self.page,
+                )
+            except OSError as error:
+                wide.annotate(errno=error.errno)
+                wide.fail("could not complete Terminal setup")
+                return Page(
+                    "Couldn’t set up Terminal",
+                    f"Check access to your files and try again.\n\n{error}",
+                    "Try again",
+                    self.page,
+                )
+            wide.annotate(result=type(result).__name__)
+            match result:
+                case terminal.Install():
+                    return Page(
+                        "Install Claude Code for Terminal",
+                        "Hands didn’t find Claude Code. Download the verified Mac release from Anthropic for this account? "
+                        "It will live in ~/.local and keep its own updates. You can close setup to leave it uninstalled.",
+                        "Install Claude Code",
+                        lambda: self.page(result),
+                    )
+                case terminal.Connect(profile=profile):
+                    return Page(
+                        "Make claude available in Terminal",
+                        f"Hands can add ~/.local/bin to the end of your command search in {profile}. "
+                        "New terminals will find Claude Code. Your existing commands keep their priority.",
+                        "Set up Terminal",
+                        lambda: self.page(result),
+                    )
+                case terminal.CheckHelper(path=helper):
+                    return Page(
+                        "Another Hands installation starts claude",
+                        f"Your wrapper uses {helper}. This program differs from the one in this app. "
+                        "If you recognize and trust this build, allow it to run Claude Code’s version check once. "
+                        "Otherwise close setup. Hands won’t replace it.",
+                        "Run this helper once",
+                        lambda: self.page(result),
+                    )
+                case terminal.Ready():
+                    wide.annotate(version=result.version, signed_in=result.signed_in)
+                    account = (
+                        "Claude Code reports a sign-in for Terminal. You’ll keep using that account."
+                        if result.signed_in
+                        else "When you first run claude in your project, follow Claude Code’s prompts to sign in for Terminal."
+                    )
+                    return Page(
+                        f"Claude Code {result.version} is ready for Terminal",
+                        f"{account} Review any request to trust a folder in that terminal.\n\nHands needs its own sign-in, even if you already use Claude Code.",
+                        "Check again",
+                        self.page,
+                    )
+
+
+def guide(check: Callable[[], str | Failed], ordinary: TerminalSetup) -> None:
     """AppKit owns the main thread and calls us off it, once per check."""
     native = ctypes.CDLL(None)
     callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
@@ -141,12 +220,19 @@ def guide(check: Callable[[], str | Failed]) -> None:
     native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
     native.HandsPage.restype = None
 
+    def begin() -> Page:
+        return checked(check, ordinary.page)
+
+    step: Callable[[], Page] = begin
+
     def refresh(context: int) -> None:
+        nonlocal step
         try:
-            page = checked(check)
+            page = step()
         except Exception as error:
             # An exception cannot unwind through a C callback. Show it here so Retry stays available.
             page = Page("Setup couldn’t finish the check", str(error), "Try again")
+        step = page.advance or begin
         native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode())
 
     native.HandsGuide(callback(refresh))
@@ -173,7 +259,15 @@ def main() -> int:
                 return setup(home, PROCESS_CLOCK, open_portaudio, audit_log_of(PROCESS_CLOCK, home).record)
 
             if gui:
-                guide(check)
+                from hands.brain.configdir import this_machine
+                from hands.daemon.cli import parties_on
+
+                record = audit_log_of(PROCESS_CLOCK, home).record
+                children = parties_on(this_machine()).children_on(PROCESS_CLOCK, record)
+                guide(
+                    check,
+                    TerminalSetup(terminal.Login.of(configured, home), children, record, pinned.PIN, pinned.RELEASE),
+                )
                 return 0
             report = check()
             if isinstance(report, Failed):

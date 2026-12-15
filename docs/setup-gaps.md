@@ -146,6 +146,25 @@ settings and a single working installation.
 
 ### 2. Connect a normal Claude Code session
 
+Choose **Continue** after the audio check. Setup opens a temporary
+login shell to see what a new Terminal window will run. It supports
+Apple’s zsh and bash. If `claude` is missing, **Install Claude Code**
+downloads a verified release for your account. If needed, **Set up
+Terminal** adds `~/.local/bin` after the directories already searched
+by your login shell. Setup shows which file it will change and checks
+a fresh shell afterward. Close the window to decline either change.
+
+Setup checks Anthropic’s signature before asking Claude Code for its
+version and sign-in status. An alias, a broken wrapper or an unrelated
+program with the same name needs attention before setup can continue.
+If a development wrapper uses a different build of fritter, setup asks
+before running that helper once to check that it can start Claude Code.
+The first time you run `claude` in your project, sign in if prompted
+and review the trust question there. The
+[terminal rehearsal](../scripts/verify-mac-terminal.py) uses disposable
+shells with controlled accounts. The real first sign-in and prompt
+still need a clean Mac.
+
 Discovery and typing are separate. The [plugin](../plugin/hooks/hooks.json)
 reports sessions. The [wrapper](../src/hands/sessions/wrapper.py) puts
 interactive sessions under a program called fritter so Hands can type into
