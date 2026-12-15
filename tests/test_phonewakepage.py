@@ -6,16 +6,20 @@ at hands: the gate the phone moves and the clips a real clip owner cuts from the
 import asyncio
 import base64
 import re
+from collections.abc import AsyncGenerator
+from datetime import timedelta
 from functools import partial
 from typing import Any
 
 import numpy as np
 import pytest
 from conftest import events
-from pagefixtures import PLAYWRIGHTS_OWN_SECONDS, Hands, Opened
+from pagefixtures import PLAYWRIGHTS_OWN_SECONDS, SHOWN_SECONDS, Evaluating, Hands, Opened
+from pagerecord import PageRecord, told
 from phonehearing import hearing
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, expect
-from speech import spoken
+from speech import RATE, spoken
 from test_clipowner import Heeding, Scripted
 from test_pages import IN_PASSING, PHRASE, not_pinned, paired_button
 
@@ -35,48 +39,88 @@ LOADING = "Connected. Replies play here. Hold the button and speak."
 # The page's microphone is a recording the test plays when it means the page to hear it, and silence otherwise; and everything the
 # page sends on its call's data channel is written down as it goes, audio by its length and its loudest sample. `beep` is a tone
 # louder than any speech, for a marker that only what was made in a place can carry.
+#
+# The microphone is played in the page's own AudioContext, on its audio clock: a stall of that clock, as a loaded machine's
+# audio thread can stall, holds up what is being said with it, so the page hears every sample in the order it was said and
+# nothing it said reaches the page after it ended. Played in a context of its own and carried to the page's by a MediaStream,
+# what plays while the page's context stalls is dropped (promptctl-testing-px1f.1nl). `stall` is that stall.
+#
+# `record` is what the test keeps of the page, for its asserts and its report (tests/pagerecord.py): when the page opened,
+# each thing said into the microphone with the seconds of it that were aloud, what the page fed its detector from then until
+# the next was said and before anything was, and each thing the page sent, at the time it sent it, by how it went. `sent` is
+# what the page sent, for a test to compare a message by what it says.
 SPEECH = """
 if (window.isSecureContext) {
-  window.sent = [];
+  // Milliseconds since the epoch, the clock hands' records are on.
+  const now = () => performance.timeOrigin + performance.now();
+  const record = window.record = { opened: now(), unsaid: { seconds: 0, loud: 0 }, said: [], sent: [] };
+  Object.defineProperty(window, "sent", { get: () => record.sent.map((each) => each.entry) });
   const sendOnChannel = RTCDataChannel.prototype.send;
   RTCDataChannel.prototype.send = function (message) {
+    // The page sends audio as samples, each message as a JSON object, and the button's edges and its gestures as bare words
+    // (call.js), so a word it adds is recorded with no edit here. Whether hands reads it is `errors`' check: hands logs what
+    // it cannot.
     if (typeof message !== "string") {
       const samples = new Int16Array(message);
       let peak = 0;
       for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
-      sent.push({ audio: samples.length, peak });
-    // The page sends each message as a JSON object and the button's edges and its gestures as bare words (call.js), so a
-    // word it adds is recorded with no edit here. Whether hands reads it is `errors`' check: hands logs what it cannot.
-    } else if (message.startsWith("{")) sent.push(JSON.parse(message));
-    else sent.push({ button: message });
+      record.sent.push({ at: now(), how: "audio", entry: { audio: samples.length, peak } });
+    } else if (message.startsWith("{")) record.sent.push({ at: now(), how: "message", entry: JSON.parse(message) });
+    else record.sent.push({ at: now(), how: "button", entry: { button: message } });
     return sendOnChannel.call(this, message);
   };
-  let context = null, destination = null;
-  navigator.mediaDevices.getUserMedia = async () => {
-    context = new AudioContext();
-    await context.resume();
+  // The page asks for the microphone and hears it through its own context (call.js `open`): what it hears is a node of that
+  // context, which a source plays silence into for as long as nothing is said, as a microphone's stream does, since a node
+  // nothing plays into gives the page's tap no input at all and the page would send hands nothing.
+  let context = null, microphone = null;
+  navigator.mediaDevices.getUserMedia = async () => new MediaStream();
+  AudioContext.prototype.createMediaStreamSource = function () {
+    context = this;
     window.rate = context.sampleRate;
-    destination = context.createMediaStreamDestination();
-    return destination.stream;
+    microphone = context.createGain();
+    const quiet = context.createConstantSource();
+    quiet.offset.value = 0;
+    quiet.connect(microphone);
+    quiet.start();
+    return microphone;
   };
-  const played = (source) => new Promise((done) => { source.onended = done; source.start(); });
-  window.say = (encoded) => {
-    const bytes = Uint8Array.from(atob(encoded), each => each.charCodeAt(0));
-    const heard = new Int16Array(bytes.buffer);
-    const buffer = context.createBuffer(1, heard.length, 16000);
-    buffer.copyToChannel(Float32Array.from(heard, each => each / 32768), 0);
+  // A sample louder than this is speech, for the seconds of a thing said that were aloud and of what the detector was fed.
+  const LOUD = 0.03;
+  const loud = (samples, rate) => samples.reduce((count, sample) => count + (Math.abs(sample) > LOUD), 0) / rate;
+  // What the page feeds its detector through its worker (detector.js), counted to the thing said last, or to before anything
+  // was. Counted before it goes: the detector hands its samples' buffer over, which leaves them empty here.
+  let feeding = record.unsaid;
+  const postToWorker = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, ...transfer) {
+    if (message.audio instanceof Float32Array) {
+      feeding.seconds += message.audio.length / context.sampleRate;
+      feeding.loud += loud(message.audio, context.sampleRate);
+    }
+    return postToWorker.call(this, message, ...transfer);
+  };
+  window.stall = async (ms) => { await context.suspend(); await new Promise((done) => setTimeout(done, ms)); await context.resume(); };
+  // Plays `samples`, at `rate`, into the microphone, kept in the record as `what`, and resolves once they have played.
+  const play = (samples, rate, what) => new Promise((done) => {
+    const buffer = context.createBuffer(1, samples.length, rate);
+    buffer.copyToChannel(samples, 0);
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.connect(destination);
-    return played(source);
+    source.connect(microphone);
+    const saying = { what, began: now(), ended: null, aloud: loud(samples, rate), fed: { seconds: 0, loud: 0 } };
+    record.said.push(saying);
+    feeding = saying.fed;
+    source.onended = () => { saying.ended = now(); done(); };
+    source.start();
+  });
+  // Speech, 16-bit samples at 16 kHz in base64.
+  window.say = (encoded) => {
+    const heard = new Int16Array(Uint8Array.from(atob(encoded), (each) => each.charCodeAt(0)).buffer);
+    return play(Float32Array.from(heard, (each) => each / 32768), 16000, `said ${(heard.length / 16000).toFixed(2)} s of speech`);
   };
   window.beep = (seconds) => {
-    const tone = context.createOscillator(), loud = context.createGain();
-    loud.gain.value = 0.99;
-    tone.connect(loud).connect(destination);
-    const done = played(tone);
-    tone.stop(context.currentTime + seconds);
-    return done;
+    const rate = context.sampleRate, tone = new Float32Array(Math.round(seconds * rate));
+    for (let at = 0; at < tone.length; at++) tone[at] = 0.99 * Math.sin(2 * Math.PI * 440 * at / rate);
+    return play(tone, rate, `played a ${seconds} s tone`);
   };
 }
 """
@@ -98,9 +142,13 @@ if (window.isSecureContext) {
 """
 
 
-async def speak(page: Page, audio: bytes) -> None:
-    """The microphone says `audio`, 16 kHz as the desk hears speech, and this returns once it has been said."""
-    await page.evaluate("encoded => say(encoded)", base64.b64encode(audio).decode())
+async def speak(page: Page, audio: bytes, stall: float = 0.0) -> None:
+    """The microphone says `audio`, 16 kHz as the desk hears speech, and this returns once it has been said; with the page's
+    own audio stopping for `stall` seconds as `audio` begins and then going on, as a loaded machine's audio thread can stop."""
+    await page.evaluate(
+        "([encoded, ms]) => Promise.all([say(encoded), ms > 0 ? stall(ms) : null])",
+        [base64.b64encode(audio).decode(), stall * 1000],
+    )
 
 
 async def sent(page: Page) -> list[dict[str, Any]]:
@@ -113,6 +161,33 @@ async def until_sent(page: Page, kind: str, count: int = 1) -> None:
     await page.wait_for_function(
         "([kind, count]) => sent.filter(each => each.kind === kind).length >= count", arg=[kind, count]
     )
+
+
+async def record_of(page: Evaluating) -> PageRecord:
+    """What SPEECH has kept of the page: each thing said into its microphone, and everything it sent."""
+    kept = await page.evaluate("JSON.stringify(record)")
+    assert isinstance(kept, str), kept
+    return PageRecord.parsed(kept.encode())
+
+
+@pytest.fixture(autouse=True)
+async def said_and_sent(browser: Opened, request: pytest.FixtureRequest) -> AsyncGenerator[None]:
+    """On the test's report, beside what its pages showed and what hands recorded: of each page, what was said into its
+    microphone and what it sent, in the order it happened, so a wake that never came reads as a word the detector was never
+    fed, fed and not heard, or heard and sent. A page that cannot say, its own code wedged or its document gone, is said as
+    such: the read is for the report, not the verdict."""
+    yield
+    said = list[str]()
+    try:
+        for page in browser.context.pages:
+            try:
+                async with SYSTEM.timeout(SHOWN_SECONDS):
+                    said.append(f"{page.url}\n{told(await record_of(page))}")
+            except (PlaywrightError, TimeoutError) as error:
+                said.append(f"{page.url}\ncould not be read: {error!r}")
+    finally:
+        # The pages read before a record that cannot be parsed, which fails the test, are still on its report.
+        request.node.add_report_section("teardown", "said and sent", "\n\n".join(said))
 
 
 async def held_open(held: asyncio.Event, route: Route) -> None:
@@ -174,9 +249,6 @@ def wake_at(messages: list[dict[str, Any]], number: int = 0) -> int:
     return [index for index, each in enumerate(messages) if each.get("kind") == "wake"][number]
 
 
-# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13 (promptctl-testing-fxnj.c5f); promptctl-testing-px1f.1nl takes the
-# marker off by 2026-12-20.
-@pytest.mark.quarantined("promptctl-testing-px1f.1nl", until="2026-12-20")
 async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_said_and_then_a_turn_opens_with_the_second_before_it(
     browser: Opened, hands: Hands
 ) -> None:
@@ -228,6 +300,46 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
             (1, PHONE_WAKE, up.facts["client"]),
             (2, PHONE_WAKE, up.facts["client"]),
         ]
+
+
+async def test_the_microphone_holds_up_a_word_said_as_the_pages_audio_stalls_so_the_detector_is_fed_it_whole_and_wakes(
+    browser: Opened, hands: Hands
+) -> None:
+    page = await listening(browser, hands)
+    # The page's audio stops for a second as the word begins, as a loaded machine's audio thread can stop. The test's
+    # microphone, played on the page's own audio clock, stops with it; one carried to the page from a clock of its own
+    # dropped what it played meanwhile, and the page heard no word (promptctl-testing-px1f.1nl).
+    phrase, stall = spoken(PHRASE), 1.0
+    await speak(page, phrase, stall=stall)
+    await until_sent(page, "wake")
+    (word,) = (await record_of(page)).said
+    # The stall held the word up: it took its own length and most of the stall to play, where a microphone the stall did
+    # not reach plays it in its own length. Not all of the stall, as the page's audio is rendered ahead of the clock it
+    # plays on by as much as a device buffer, so a word can end a little before it has been heard.
+    assert word.ended is not None
+    assert word.ended - word.began > timedelta(seconds=len(phrase) / 2 / RATE + stall / 2)
+    assert word.fed.loud > 0.9 * word.aloud
+
+
+async def test_the_record_says_how_much_of_each_thing_said_the_page_fed_its_detector(
+    browser: Opened, hands: Hands
+) -> None:
+    page = await listening(browser, hands)
+    switch = page.get_by_role("button", name="Phone wake word")
+    # Said with the wake word off, the word is fed to no detector; said with it on, to one, which hears it.
+    await switch.click()
+    await expect(page.locator("#state")).to_have_text(LOADING)
+    await speak(page, spoken(PHRASE))
+    await switch.click()
+    await expect(page.locator("#state")).to_have_text(LISTENING)
+    await speak(page, spoken(PHRASE))
+    await until_sent(page, "wake")
+    record = await record_of(page)
+    off, on = record.said
+    # Before anything was said the detector was fed quiet, which is told apart from no detector at all.
+    assert (record.unsaid.seconds > 0, record.unsaid.loud) == (True, 0)
+    assert (off.aloud > 1, off.fed.loud) == (True, 0)
+    assert on.fed.loud > 0.9 * on.aloud
 
 
 async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the_line_says_so_once_the_detector_is_ready(
@@ -468,9 +580,9 @@ async def test_a_wake_hands_refuses_for_a_phone_not_listening_says_hands_opened_
     assert "not listening for the wake word" in str(refused.error)
 
 
-@pytest.mark.quarantined("promptctl-testing-px1f.1nl", until="2026-12-20")
+@pytest.mark.parametrize("stall", [0.0, 1.0], ids=["said", "said_as_the_pages_audio_stalls"])
 async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_phrase_and_leaves_the_page_waiting(
-    browser: Opened, hands: Hands
+    browser: Opened, hands: Hands, stall: float
 ) -> None:
     async with hearing(hands, SYSTEM, Scripted([None] * 8)):
         page = await listening(browser, hands)
@@ -478,7 +590,9 @@ async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_ph
         await hands.until(lambda: hands.gate.gate.turn_open)
         hands_ends_the_turn(hands, "drop")
         await expect(page.locator("#state")).to_have_text('Heard nothing after "Hey Hands".')
-        await speak(page, spoken(PHRASE))
+        # Said again, and said as the page's audio stops for a second as the word begins, as a loaded machine's audio thread
+        # can stop: the page, back to waiting, hears it either way (promptctl-testing-px1f.1nl).
+        await speak(page, spoken(PHRASE), stall)
         await hands.until(lambda: hands.gate.gate.turn_open)
         assert hands.gate.gate.ended == ("dropped",)
 

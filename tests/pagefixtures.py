@@ -6,6 +6,7 @@ import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from aiohttp import web
@@ -20,7 +21,7 @@ from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 from yarl import URL
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import AuditLog, Entry
+from hands.sessions.audit import AuditLog, Entry, forwards
 from hands.sessions.connect import host_port
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
@@ -69,6 +70,13 @@ FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-medi
 # says its own lines, a failed fetch's among them, on the same console.
 ERROR_MARK = "page error:"
 MARKED = f"const said = console.error; console.error = (...args) => said({ERROR_MARK!r}, ...args);"
+
+
+class Evaluating(Protocol):
+    """A page as a test asks it what an expression comes to, which is unknown until the test narrows it: Playwright types
+    the answer Any (docs/typechecking.md). A Page is one."""
+
+    def evaluate(self, expression: str, arg: object = None) -> Awaitable[object]: ...
 
 
 @dataclass
@@ -129,11 +137,22 @@ def wake_word(request: pytest.FixtureRequest) -> Word:
 
 
 @pytest.fixture
-async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_runtime: Path) -> AsyncGenerator[Hands]:
+async def hands(
+    tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_runtime: Path, request: pytest.FixtureRequest
+) -> AsyncGenerator[Hands]:
     home = Home(tmp_path / "hands")
     token = phone_token(SYSTEM, home)
     bell, recorded = Doorbell(), list[Entry]()
-    record = bell.after(recorded.append)
+    # Each entry kept for the test's asserts, and written to an audit log as hands writes its own, each at its time, for the
+    # test's report: a log of the test's own, so the history the pages read from `home` holds only what the test wrote there.
+    audited = tmp_path / "audit"
+    log = AuditLog(audited, SYSTEM.wall)
+
+    def recording(entry: Entry) -> None:
+        recorded.append(entry)
+        log.record(entry)
+
+    record = bell.after(recording)
     gate = FloorControl(SYSTEM, lambda _: None)
     phone = Phone(
         SYSTEM, gate, audio_in_sample_rate=16000, audio_out_sample_rate=24000, record=record, speaking=lambda: False
@@ -222,9 +241,18 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
                 quit_service,
             )
         finally:
-            # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
-            # fixture that opens pages takes `hands`, so they have closed by now and hold no read.
-            await runner.cleanup()
+            try:
+                # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
+                # fixture that opens pages takes `hands`, so they have closed by now and hold no read.
+                await runner.cleanup()
+            finally:
+                # Everything hands recorded, its calls' ends among it, on the test's report beside what the pages showed,
+                # however the server stopped: a wait the suite's timeout ends says where the test waited, and not what hands
+                # did meanwhile, such as a wake it refused or a call that ended.
+                lost = (
+                    ["the log lost lines it could not encode or write: its errors say which"] if log.incomplete else []
+                )
+                request.node.add_report_section("teardown", "hands", "\n".join([*forwards(audited), *lost]))
 
 
 @dataclass
