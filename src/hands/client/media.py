@@ -3,7 +3,7 @@
 import asyncio
 import queue
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Protocol, cast
 
 import pyaudio  # pyrefly: ignore[untyped-import]  # PortAudio calls are typed by Hardware and Stream.
@@ -53,9 +53,18 @@ class Devices:
         self.clock = clock
         self.audio = hardware if hardware is not None else cast(Hardware, pyaudio.PyAudio())
 
-    @contextmanager
-    def microphone(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
+    def microphone(self, capture: Callable[[bytes], None]) -> AbstractContextManager[Callable[[], None]]:
+        """The call controller runs on the asyncio loop."""
         loop = asyncio.get_running_loop()
+
+        def deliver(data: bytes) -> None:
+            _ = tell(loop, capture, data)
+
+        return self.record(deliver)
+
+    @contextmanager
+    def record(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
+        """Deliver synchronously on the input thread so the receiver controls sample lifetime."""
         last: float | None = None
         fault: str | None = None
 
@@ -67,7 +76,7 @@ class Devices:
                 fault = "The microphone lost part of the recording."
                 return None, pyaudio.paAbort
             last = self.clock.now()
-            _ = tell(loop, capture, data)
+            capture(data)
             return None, pyaudio.paContinue
 
         stream = self.audio.open(

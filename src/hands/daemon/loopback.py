@@ -3,8 +3,8 @@
 import asyncio
 import queue
 import threading
-from collections.abc import Callable, Coroutine
-from contextlib import AbstractContextManager, closing, suppress
+from collections.abc import Callable, Coroutine, Generator
+from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -14,7 +14,6 @@ from hands.threads import settles_off_loop
 from hands.voice import coreaudio, devicechoice, eventtap, pushtotalk
 from hands.voice.clips import RATE, SECOND, dbfs
 from hands.voice.devicechoice import Choices, Closed, Endpoint, Named, OnDefault
-from hands.voice.keys import tapped
 from hands.voice.pushtotalk import KeyEvent, Released
 
 type Progress = Callable[[str, str], bool]
@@ -24,7 +23,7 @@ type Watch = Callable[[Callable[[], None]], AbstractContextManager[None]]
 
 class Sound(Protocol):
     def play(self, audio: Playable) -> Coroutine[object, object, float]: ...
-    def microphone(self, capture: Callable[[bytes], None]) -> AbstractContextManager[Callable[[], None]]: ...
+    def record(self, capture: Callable[[bytes], None]) -> AbstractContextManager[Callable[[], None]]: ...
     def close(self) -> None: ...
 
 
@@ -39,9 +38,36 @@ class Recording:
         self._lock = threading.Lock()
         self._frames: bytearray | None = bytearray()
 
+        self._state: pushtotalk.PushToTalk = pushtotalk.Idle()
+        self._finished: KeyEvent | None = None
+
+    def heard(self, event: KeyEvent) -> None:
+        # [LAW:no-ambient-temporal-coupling] Release and input meet here on their own threads.
+        # A driver call on the worker loop can stall indefinitely, so never enqueue either there.
+        with self._lock:
+            if self._finished or self._frames is None:
+                return
+            self._state, moves = pushtotalk.step(self._state, event)
+            if "stop" in moves or "timeout" in moves:
+                self._finished = event
+
+    def ready(self, now: float) -> bool:
+        with self._lock:
+            if isinstance(self._state, pushtotalk.Arming) and now >= self._state.since + pushtotalk.LONG_PRESS_SECONDS:
+                self._state, _ = pushtotalk.step(self._state, pushtotalk.LongPressed(self._state.since))
+            return isinstance(self._state, pushtotalk.Talking)
+
+    def ended(self) -> bool:
+        with self._lock:
+            if isinstance(self._finished, Released):
+                return True
+            if self._finished or not isinstance(self._state, pushtotalk.Talking):
+                raise Retry("Hands missed the release. Let go of right Shift and try again.")
+            return False
+
     def capture(self, frame: bytes) -> None:
         with self._lock:
-            if self._frames is not None:
+            if self._frames is not None and isinstance(self._state, pushtotalk.Talking) and not self._finished:
                 self._frames.extend(frame)
 
     def __getitem__(self, segment: slice) -> bytes:
@@ -75,12 +101,11 @@ class Operation:
     def active(self) -> bool:
         return not self.cancelled.is_set() and self.checking()
 
-    def listen(
-        self, tap: Tap, clock: Clock, into: Callable[[KeyEvent], None], lost: Callable[[], None]
-    ) -> Callable[[], None]:
+    @contextmanager
+    def listen(self, tap: Tap, clock: Clock, lost: Callable[[], None]) -> Generator[None]:
         def heard(event: KeyEvent) -> None:
             if self.active():
-                into(event)
+                self.pcm.heard(event)
 
         stop = tap(clock, heard, lost)
         with self._key:
@@ -88,7 +113,10 @@ class Operation:
                 stop()
                 raise Retry("The voice check closed while starting the talk key.")
             self._stop = stop
-        return self.detach
+        try:
+            yield
+        finally:
+            self.detach()
 
     def detach(self) -> None:
         with self._key:
@@ -207,38 +235,36 @@ async def run(trial: Trial, expected: Route, operation: Operation) -> None:
         if changed.is_set() or trial.route() != expected:
             raise Retry("The audio devices changed. Check your microphone and output before trying again.")
 
-    press = Gesture(operation.pcm)
+    recording = operation.pcm
     failure = "Check your audio devices in Sound settings."
     try:
         with trial.watch(changed.set), closing(trial.devices(expected, accepted)) as devices:
             failure = "Hands couldn’t watch right Shift. Check Input Monitoring and reopen Hands."
 
-            def tap(clock: Clock, into: Callable[[KeyEvent], None]) -> Callable[[], None]:
-                return operation.listen(trial.tap, clock, into, lost.set)
-
-            async with tapped(trial.clock, press.heard, tap):
+            with operation.listen(trial.tap, trial.clock, lost.set):
                 waiting = trial.clock.now() + 30
-                while not press.started:
+                while not recording.ready(trial.clock.now()):
                     ensure_open("Hold right Shift by itself", "Keep holding until you see “Speak now”.")
                     if trial.clock.now() >= waiting:
                         raise Retry("Hands didn’t detect a hold. Check Input Monitoring and hold right Shift alone.")
                     await trial.clock.sleep(0.08)
                 failure = "The microphone stopped. Check its connection and try again."
                 ensure_open("Opening the microphone", "Keep holding right Shift.")
-                if press.ended():
+                if recording.ended():
                     raise Retry("Keep holding right Shift until you see “Speak now”.")
-                with devices.microphone(press.capture) as healthy:
-                    deadline = trial.clock.now() + 8
-                    while not press.ended():
-                        healthy()
-                        ensure_open("🎙 Speak now", "Say a few words, then release right Shift to hear them.")
+                deadline = trial.clock.now() + 8
+                with devices.record(recording.capture) as healthy:
+                    while True:
                         if trial.clock.now() >= deadline:
                             raise Retry(
                                 "The recording reached eight seconds. Release right Shift and try a shorter phrase."
                             )
+                        healthy()
+                        if recording.ended():
+                            break
+                        ensure_open("🎙 Speak now", "Say a few words, then release right Shift to hear them.")
                         await trial.clock.sleep(0.05)
-                    healthy()
-            level = dbfs(operation.pcm[:])
+            level = dbfs(recording[:])
             if level is None or level < -60:
                 raise Retry("The microphone heard too little sound. Check its input level and speak closer.")
             failure = "Playback stopped early. Check the output device and volume."
@@ -266,34 +292,3 @@ async def run(trial: Trial, expected: Route, operation: Operation) -> None:
         raise Retry(failure) from error
     finally:
         operation.pcm.discard()
-
-
-class Gesture:
-    """[LAW:no-ambient-temporal-coupling] Only a release of this deliberate hold can finish the clip."""
-
-    def __init__(self, recording: Recording) -> None:
-        self.state: pushtotalk.PushToTalk = pushtotalk.Idle()
-        self.started = False
-        self.finished: KeyEvent | None = None
-        self.recording = recording
-
-    def heard(self, event: KeyEvent) -> None:
-        if self.finished:
-            return
-        self.state, moves = pushtotalk.step(self.state, event)
-        if "start" in moves:
-            self.started = True
-        if "stop" in moves or "timeout" in moves:
-            self.finished = event
-
-    def ended(self) -> bool:
-        if isinstance(self.finished, Released):
-            return True
-        if self.finished or not isinstance(self.state, pushtotalk.Talking):
-            raise Retry("Hands missed the release. Let go of right Shift and try again.")
-        return False
-
-    def capture(self, frame: bytes) -> None:
-        # Input callbacks and the release reach the same event loop. A late frame belongs to no check.
-        if not self.finished and isinstance(self.state, pushtotalk.Talking):
-            self.recording.capture(frame)

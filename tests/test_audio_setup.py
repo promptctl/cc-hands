@@ -421,7 +421,7 @@ def test_output_delayed_beyond_the_clip_deadline_receives_no_samples(tmp_path: P
 
 
 @pytest.mark.parametrize("interruption", ["Close", "timeout"])
-@pytest.mark.parametrize("stalled", ["microphone", "output"])
+@pytest.mark.parametrize("stalled", ["route", "microphone", "output"])
 def test_late_driver_cannot_play_old_audio_when_the_window_returns(
     tmp_path: Path, interruption: str, stalled: str
 ) -> None:
@@ -430,7 +430,7 @@ def test_late_driver_cannot_play_old_audio_when_the_window_returns(
 
 
 async def late_driver(tmp_path: Path, interruption: str, stalled: str) -> None:
-    # Keep the driver inside close or open until the independent supervisor has actually returned.
+    # Keep the driver inside a route check, input close or output open until the independent supervisor has actually returned.
     desk = Desk(tmp_path)
     clock = VirtualClock()
     opened = threading.Event()
@@ -443,16 +443,23 @@ async def late_driver(tmp_path: Path, interruption: str, stalled: str) -> None:
         opened.set()
         _ = unblock.wait()
 
+    def route() -> Route:
+        if stalled == "route" and desk.capture:
+            delay()
+        return desk.current()
+
     def driver(operation: Operation) -> None:
         try:
             attempts.append(operation)
-            trial = Trial(desk.clock, desk.current, desk.devices, desk.progress, desk.tap, desk.watch)
+            trial = Trial(desk.clock, route, desk.devices, desk.progress, desk.tap, desk.watch)
             with pytest.raises(Retry):
                 trial.check(ROUTE, operation)
         finally:
             ended.set()
 
-    if stalled == "microphone":
+    if stalled == "route":
+        desk.fault = "stall"
+    elif stalled == "microphone":
         desk.input_close = delay
     else:
         desk.before_take = delay
@@ -460,7 +467,13 @@ async def late_driver(tmp_path: Path, interruption: str, stalled: str) -> None:
     active = asyncio.create_task(work)
     try:
         assert await off_loop(opened.wait, "driver reached the gate")
-        assert desk.listening == (stalled == "microphone")
+        assert desk.listening == (stalled != "output")
+        if stalled == "route":
+            assert desk.capture
+            assert desk.key
+            _ = desk.capture(PHRASE, 320, None, 0)
+            desk.key(Released())
+            _ = desk.capture(b"\x01\x77" * 320, 320, None, 0)
         assert attempts[0].pcm[:] == PHRASE
         visible = interruption != "Close"
         clock.advance(11)
@@ -468,9 +481,11 @@ async def late_driver(tmp_path: Path, interruption: str, stalled: str) -> None:
             await active
         visible = True
         assert not desk.listening
+        assert desk.capture
+        _ = desk.capture(PHRASE, 320, None, 0)
         assert attempts[0].pcm[:] == b""
     finally:
         unblock.set()
     assert await off_loop(ended.wait, "cleaned up")
-    assert desk.sent == ([] if stalled == "microphone" else [b""])
+    assert desk.sent == ([b""] if stalled == "output" else [])
     desk.released()
