@@ -145,7 +145,9 @@ def _target(window: QuestionsAtStart, words: str, decision: Decision | None) -> 
         # The reason can name a project or ask the session to repeat an operation.
         words = words.removesuffix(" " + as_heard(decision.message))
     if isinstance(decision, Answers):
-        if words.removeprefix("please ").removesuffix(" please") in {"repeat", "repeat that", "repeat the question"}:
+        # Classify the command before masking free text. A proposed answer can quote
+        # the whole request, including its project or request number.
+        if re.match(r"(?:(?:can|could|would) you )?(?:please )?repeat\b", words):
             return None
         # An option can itself be a project name. A follow-up may supply just the last answer.
         for value in decision.chosen:
