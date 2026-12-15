@@ -170,6 +170,10 @@ class DirectedActions:
             gone.add_done_callback(lambda _: self._clients.pop(destination, None))
         return self._clients[destination]
 
+    def replaying(self, destination: ReplyTo | None) -> None:
+        if client := self._client(destination):
+            client.questions.unselect()
+
     def question(self, question: Asking, words: str) -> tuple[ReplyTo, Labelled] | None:
         destination = self._listener()
         client = self._client(destination)

@@ -141,7 +141,7 @@ class Conversation:
             self.clock,
             sessions=self.sessions,
         )
-        self.player = Player(lambda _: None)
+        self.player = Player(lambda _: None, self.spans.reply_address, replaying=self.actions.replaying)
         self.focus = Refocus(self.sessions, self.home, lambda _: None)
         door = brain_door(self.sessions, self.home, self.player, self.focus, lambda: None, Switches(self.player))
         self.held = HeldSummaries()

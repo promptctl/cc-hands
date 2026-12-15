@@ -40,6 +40,7 @@ class _DeskTail:
 
     played: asyncio.Future[bool]
     receipt: PlaybackReceipt | None = None
+    due: float | None = None
 
     def acknowledge(self, receipt: PlaybackReceipt) -> asyncio.Future[bool]:
         if self.played.done():
@@ -146,14 +147,14 @@ class RoutedSpeaker(BaseOutputTransport):
                 self._writing, self._receipt = synthesis, receipt
                 self._written_seconds = 0.0
                 self._last_sound = None
-                # The shared page follows the floor. Pin the whole readback to
-                # the device that starts it, even if another device takes over.
+                # [LAW:one-source-of-truth] Only the phone can report playback. Use the same
+                # acknowledged samples for a resumable answer and an actionable readback.
                 self._readback_call = None
-                if isinstance(receipt, ReadbackReceipt):
+                if receipt is not None:
                     gate = self._floor_control.gate
                     if isinstance(synthesis.reply_to, ClientCall):
                         self._readback_call = synthesis.reply_to
-                    elif synthesis.reply_to == "conversation" and gate.place == "phone":
+                    elif synthesis.reply_to != "desk" and gate.place == "phone":
                         self._readback_call = gate.phone_call
                         if gate.phone_call is None:
                             self._receipt = None
@@ -209,7 +210,7 @@ class RoutedSpeaker(BaseOutputTransport):
                             await asyncio.shield(sound.acknowledge(receipt))
                         finally:
                             sound.receipt = None
-                    elif end.synthesis.reply_to != "desk" and (call is not None or not isinstance(receipt, ReadbackReceipt)):
+                    elif call is not None:
                         receipt.confirm()
             case _:
                 pass
@@ -221,6 +222,12 @@ class RoutedSpeaker(BaseOutputTransport):
         # and the user's turn edges pass through on their way out.
         was = self.hands_speaking
         match frame:
+            case InterruptionFrame():
+                # [LAW:no-ambient-temporal-coupling] An interruption and the DAC callback can be
+                # due on the same loop step. Settle the known device position before reporting the cut.
+                tail = self._tail
+                if tail is not None and tail.due is not None and tail.due <= self._clock.now():
+                    self.played_through(tail, tail.due)
             case BotStartedSpeakingFrame():
                 self._speaking.add("hands")
             case BotStoppedSpeakingFrame():
@@ -265,6 +272,7 @@ class RoutedSpeaker(BaseOutputTransport):
         if tail.played.done() or tail is not self._tail:
             return
         if at > self._clock.now():
+            tail.due = at
             _ = self._clock.call_at(at, lambda: self.played_through(tail, at))
             return
         tail.settle(True)
@@ -303,7 +311,7 @@ class RoutedSpeaker(BaseOutputTransport):
         if synthesis is not None and self._readback is not None and call is not None:
             if self._readback_failed:
                 return False
-            # Play long spoken choices as they are produced. Each one-second segment is acknowledged on this call.
+            # Long answers start playing during synthesis. The call acknowledges each segment.
             segment = 2 * frame.sample_rate
             player: ReadbackPlayer = self._phone
             self._readback.extend(frame.audio)

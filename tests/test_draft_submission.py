@@ -9,7 +9,7 @@ from typing import Literal
 from faketerminals import PASTE_END, PASTE_START
 from pipecat.frames.frames import InterruptionFrame
 from test_draft_review import BILL, CORRECTED, QUESTION, SHOP, Conversation, HeldLines, call, start
-from test_playback import spoken_line
+from test_playback import ended, spoken_line
 
 from hands.core.effects import Allow, AllowWith, Approve, Asking, Deny, HookReply, Withdraw
 from hands.core.events import Abandoned, Ended, Joined, PermissionRequested, StatusReported, ToolFinished
@@ -503,3 +503,36 @@ async def repeat_question(tmp_path: Path, *, withdrawn: bool) -> None:
         _ = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Allow it."))
         assert waiting.result() == Allow()
     assert not desk.terminal.read
+
+
+async def test_resuming_a_withdrawn_question_cannot_redirect_a_bare_answer_to_the_next_project(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "sample.db"})
+    old = "Billing wants to edit the sample. Allow that?"
+    waiting, original = present(desk, BILL, "old", edit, old, played=False)
+    interrupted = spoken_line(Labelled(old, "the question from Billing", original))
+    interrupted.reply_to = "desk"
+    desk.player.handed(interrupted)
+    desk.player.played(InterruptionFrame())
+    assert waiting.cancel()
+    await desk.sessions.apply(Abandoned(BILL, RequestId("old"), 2))
+
+    current = "Shop wants to edit the sample. Allow that?"
+    shop, heard = present(desk, SHOP, "new", edit, current)
+    fresh = spoken_line(Labelled(current, "the question from Shop", heard))
+    fresh.reply_to, fresh.receipt = "desk", heard
+    desk.player.handed(fresh)
+    desk.player.played(fresh)
+    desk.player.played(ended(current))
+    desk.player.played(InterruptionFrame())
+    output = HeldLines(desk.player)
+    desk.player.lines = output
+    _ = await call(desk, "resume")
+    [recording] = output.held
+    assert recording.text == old
+    _ = await call(desk, "answer_permission", request="new", decision="allow", response=response(desk, "Allow it."))
+    assert not shop.done()
+    _ = await call(desk, "repeat_decision", request="new", response=response(desk, "Repeat Shop."))
+    _ = await call(desk, "answer_permission", request="new", decision="allow", response=response(desk, "Allow it."))
+    assert shop.result() == Allow()

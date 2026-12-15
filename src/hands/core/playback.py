@@ -125,10 +125,9 @@ def begun(playback: Playback) -> Playback:
     return Playback(pressed_on=playback.pressed_on, interrupted=playback.bookmarks[-BOOKMARKS:])
 
 
-def queued(playback: Playback, line: Line) -> Playback:
-    """Hands will hand the speaker this line, and knows it before it does: the rest of the reading playing, or a new
-    one, as for each line handed."""
-    start = begun(playback) if playback.over else playback
+def queued(playback: Playback, line: Line, *, continuing: bool = False) -> Playback:
+    """More words of the same streamed reply belong together even if the speaker caught up between them."""
+    start = begun(playback) if playback.over and not continuing else playback
     return replace(start, coming=(*start.coming, recording(line)))
 
 

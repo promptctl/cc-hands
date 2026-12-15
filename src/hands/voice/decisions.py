@@ -49,6 +49,10 @@ class Questions:
 
         return played
 
+    def unselect(self) -> None:
+        # A replay can ask about a different project. A bare answer no longer identifies this request.
+        self._selected = None
+
     def pending(self, live: Mapping[SessionId, Session]) -> None:
         self._readings = {
             request: reading for request, reading in self._readings.items()

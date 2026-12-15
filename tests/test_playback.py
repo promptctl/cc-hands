@@ -18,7 +18,6 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
     TTSTextFrame,
 )
-from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameCallback, FrameDirection, FrameProcessor
 from pipecat.services.pocket_tts.tts import PocketTTSSettings
@@ -60,7 +59,7 @@ from hands.voice.braindoor import playback_tools
 from hands.voice.clips import ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText
 from hands.voice.player import LineFrame, LineText, Player, RoutedText, SkippedLine, line_frame, said
-from hands.voice.spoken import FenceAggregator, SpokenForm
+from hands.voice.spoken import SpokenForm
 from hands.voice.tool import audited
 from hands.voice.voices import ClientVoice, SaidInTTS
 
@@ -639,23 +638,26 @@ class Listening(IdentityFilter):
         await super().process_frame(frame, direction)
 
 
-async def test_resume_keeps_the_unsynthesized_sentence_across_a_side_answer_and_its_repeat() -> None:
+@pytest.mark.parametrize("reply_ended", [True, False])
+async def test_resume_keeps_the_unsynthesized_sentence_across_a_side_answer_and_its_repeat(reply_ended: bool) -> None:
     player = Player(lambda _: None, lambda: ReplyAddress("desk"))
     tts, output, heard = Backlogged(), Listening(), Heard()
-    pieces = LLMTextProcessor(text_aggregator=FenceAggregator())
-    async with running([pieces, player.lines, tts, output, heard], [player.watching(tts, output)]) as run:
+    async with running([player.lines, tts, output, heard], [player.watching(tts, output)]) as run:
         await run.worker.queue_frame(ReplyStarted(reply_to="desk"))
         await run.worker.queue_frame(ReplyText("The parser changed. The tests passed. The build passed.", clip=None))
-        await run.worker.queue_frame(LLMFullResponseEndFrame())
-        await tts.queued_end
-        assert tts.held is not None
+        if reply_ended:
+            await run.worker.queue_frame(LLMFullResponseEndFrame())
+            await tts.queued_end
+            assert tts.held is not None
         _ = await heard.until(2, TTSTextFrame)
         cut = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
         assert (await cut)["desk"] == Bookmark(own("The parser changed.", "The tests passed.", "The build passed."), 1)
 
         await run.worker.queue_frame(ReplyStarted(reply_to="desk"))
-        await run.worker.queue_frame(ReplyText("Shop is open. Billing is idle.", clip=None))
+        await run.worker.queue_frame(ReplyText("Shop is open. B", clip=None))
+        _ = await heard.until(3, TTSTextFrame)
+        await run.worker.queue_frame(ReplyText("illing is idle.", clip=None))
         await run.worker.queue_frame(LLMFullResponseEndFrame())
         _ = await heard.until(4, TTSTextFrame)
         await run.worker.queue_frame(InterruptionFrame())
