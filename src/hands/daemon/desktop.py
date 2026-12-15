@@ -1,12 +1,11 @@
 """The local application's entry point, shared by Finder and its command-line tools."""
 
-import asyncio
 import ctypes
 import fcntl
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -421,8 +420,10 @@ def main() -> int:
                     )
 
                 def phone(owner: service.Observed, revoke: str | None) -> Checking:
-                    job: Coroutine[object, object, Page] = pairing(owner, revoke)
-                    future = asyncio.run_coroutine_threadsafe(job, supervisor)
+                    def request() -> Awaitable[Page]:
+                        return pairing(owner, revoke)
+
+                    future = service.submit(supervisor, request)
 
                     def cancel() -> None:
                         _ = future.cancel()

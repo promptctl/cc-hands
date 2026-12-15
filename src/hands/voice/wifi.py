@@ -265,6 +265,9 @@ def routes(wifi: Wifi, token: str, record: Record, disconnect: Disconnect) -> li
     async def identify(_request: web.Request) -> web.Response:
         return web.Response(text=wifi.listener, headers={"Cache-Control": "no-store"})
 
+    async def active(_request: web.Request) -> web.Response:
+        return web.Response(status=204)
+
     async def redeem(request: web.Request) -> web.Response:
         grant = wifi.pairing.redeem(request.headers.get("Authorization", ""))
         if grant is None:
@@ -300,8 +303,13 @@ def routes(wifi: Wifi, token: str, record: Record, disconnect: Disconnect) -> li
     probe_listener: Handler = identify
     request_address: Handler = connect
     scan: Handler = redeem
+    status: Handler = active
+    paired = bearer_only(wifi.clock, "phone.paired", record, token)
     authorized = bearer_only(wifi.clock, "phone.address", record, token, local=True)
-    return [web.get(PROBE, probe_listener), web.post(PREPARE, authorized(request_address)), web.post(REDEEM, scan)]
+    return [
+        web.get(PROBE, probe_listener), web.post(PREPARE, authorized(request_address)),
+        web.post(REDEEM, scan), web.get("/phone/paired", paired(status)),
+    ]
 
 
 async def current(

@@ -184,3 +184,41 @@ async def test_stopping_the_service_does_not_wait_for_dns(tmp_path: Path) -> Non
     assert desk.service.pairing.current is None
     with pytest.raises(Unavailable, match="changed"):
         _ = await offer(desk.service, 47616)
+
+
+async def test_disconnect_before_the_last_byte_stops_a_control_from_acting() -> None:
+    clock, app, gate = VirtualClock(), web.Application(), Gate()
+    pairing = Pairing(clock)
+    app[PAIRING] = pairing
+    scan = issued(pairing)
+    grant = pairing.redeem(bearer(scan.code))
+    assert grant is not None
+
+    async def read() -> bytes:
+        if gate.reached.done():
+            return b""
+        gate.reached.set_result(None)
+        await gate.released
+        return b'{"turn":"turn-1"}'
+
+    def piece() -> Awaitable[bytes]:
+        return read()
+
+    payload = Mock(readany=piece)
+    request = make_mocked_request(
+        "POST", "/brain/stop", headers={"Authorization": bearer(grant.token)}, app=app, payload=payload,
+    )
+    actions: list[str] = []
+
+    async def stop(_request: web.Request) -> web.Response:
+        actions.append("stop")
+        return web.Response()
+
+    handler: Handler = stop
+    protected = bearer_only(clock, "brain.stop", lambda _: None, "installation")(handler)
+    waiting = asyncio.ensure_future(protected(request))
+    await gate.reached
+    assert pairing.revoke(scan.reference) is grant
+    gate.released.set_result(None)
+    assert (await waiting).status == 401
+    assert actions == []

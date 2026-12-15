@@ -1151,8 +1151,10 @@ async def check_scan(browser: Opened, hands: Hands, chrome: Browser, invitation:
     await browser.context.add_init_script("""
         if (location.protocol.startsWith("http")) {
             window.tracks = [];
+            window.requestsForAudio = 0;
             const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
             navigator.mediaDevices.getUserMedia = async (...args) => {
+                window.requestsForAudio++;
                 const stream = await ask(...args);
                 tracks.push(...stream.getAudioTracks());
                 return stream;
@@ -1162,7 +1164,7 @@ async def check_scan(browser: Opened, hands: Hands, chrome: Browser, invitation:
     page = await browser.open(invitation.link)
     await expect(page.get_by_role("button", name="Phone wake word")).to_be_visible()
     await expect(page.get_by_role("button", name="Connect")).to_be_enabled()
-    assert await page.evaluate("tracks.length") == 0
+    assert await page.evaluate("requestsForAudio") == 0
     assert page.url.endswith("#paired")
     grant = hands.pairing.grant
     assert grant is not None
@@ -1187,10 +1189,25 @@ async def check_scan(browser: Opened, hands: Hands, chrome: Browser, invitation:
         await expect(page.locator("#state")).to_contain_text("disconnected")
         assert not hands.gate.gate.at_phone
         assert await page.evaluate("tracks.length > 0 && tracks.every(t => t.readyState === 'ended')")
+        await expect(page.locator("#talk")).to_be_disabled()
+        _ = await page.reload()
+        await expect(page.locator("#talk")).to_be_disabled()
+        assert await page.evaluate("requestsForAudio") == 0
         assert await companion.evaluate("""async () => {
             const {asked, PAGE_OPEN} = await import('/hands.js');
             return (await asked(PAGE_OPEN, "GET", "/conversation/moments")).status;
         }""") == 401
+        waiting = hands.pairing.invite(str(hands.origin).rstrip("/"))
+        assert isinstance(waiting, Invitation)
+        idle = await browser.open(waiting.link)
+        await expect(idle.locator("#views")).to_be_visible()
+        idle_grant = hands.pairing.revoke(waiting.reference)
+        assert idle_grant is not None
+        await calls.disconnect(idle_grant)
+        _ = await idle.evaluate("document.querySelector('#talk').dispatchEvent(new PointerEvent('pointerdown'))")
+        await expect(idle.locator("#talk")).to_be_disabled()
+        await expect(idle.locator("#state")).to_contain_text("disconnected")
+        assert await idle.evaluate("requestsForAudio") == 0
         replacement = hands.pairing.invite(str(hands.origin).rstrip("/"))
         assert isinstance(replacement, Invitation)
         other = await replay.open(replacement.link)

@@ -41,7 +41,17 @@ async function access() {
 }
 
 let token = await access();
-export const carriesToken = token !== "";
+export let carriesToken = token !== "";
+export function retirePairing() {
+  if (!paired || !carriesToken) return;
+  try {
+    if (sessionStorage.getItem(storageKey) === token) sessionStorage.removeItem(storageKey);
+  } catch {}
+  carriesToken = false;
+  token = "";
+  pairingProblem = "Phone disconnected. " + rescan;
+  dispatchEvent(new Event("hands-disconnected"));
+}
 export const paired = token.startsWith("phone.");
 export function authorizeDetector(worker, rate) { worker.postMessage({ rate, token }); }
 export function detectorAccess(credential) { token = credential; }
@@ -82,6 +92,7 @@ async function crossed(signal, method, path, body, within, cache, readBody) {
   } catch (error) {
     return lost(signal, error.name === "TimeoutError" ? `hands did not answer within ${Math.round(within / 1000)} s` : `hands is out of reach: ${error.message}`);
   }
+  if (response.status === 401) retirePairing();
   // A refusal is always words, whatever the request wanted.
   let answer;
   try {

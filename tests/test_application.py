@@ -748,3 +748,44 @@ def test_phone_code_and_disconnect_belong_to_the_offering_run(tmp_path: Path, ac
     else:
         assert app.visit(shown, Action.OTHER).title == "Disconnecting phone…"
         assert actions == [None, invite.reference]
+
+
+def test_withdrawing_a_guide_request_before_start_or_while_waiting_leaves_the_supervisor_available() -> None:
+    loop = Untimed()
+    entered = threading.Event()
+    retired = threading.Event()
+    visits: list[str] = []
+
+    async def slow() -> None:
+        visits.append("started")
+        entered.set()
+        try:
+            await asyncio.Future[None]()
+        finally:
+            retired.set()
+
+    def request() -> Awaitable[None]:
+        return slow()
+
+    # Before the supervisor takes its first callback there is no coroutine to abandon.
+    first = service.submit(loop, request)
+    assert first.cancel()
+    held = service.submit(loop, request)
+    worker = threading.Thread(target=loop.run_forever)
+    worker.start()
+    try:
+        assert entered.wait()
+        assert held.cancel()
+        assert retired.wait()
+
+        def next_page() -> Awaitable[str]:
+            ready = loop.create_future()
+            ready.set_result("ready")
+            return ready
+
+        assert service.on_supervisor(loop, next_page) == "ready"
+        assert visits == ["started"]
+    finally:
+        assert tell(loop, loop.stop)
+        worker.join()
+        loop.close()

@@ -5,6 +5,7 @@ reach the port; what they read and change is not.
 """
 
 from collections.abc import Awaitable, Callable
+from typing import Protocol
 
 from aiohttp import web
 
@@ -24,6 +25,10 @@ NO_TOKEN = "this page's address is missing the phone's token; open it from the a
 # Why such a request was refused, as each record of a refusal says it: [LAW:one-source-of-truth] one wording, whichever
 # route refused it.
 REFUSED = "sent without the phone's token"
+
+
+class Body(Protocol):
+    def read(self) -> Awaitable[bytes]: ...
 
 
 def paired(request: web.Request) -> Grant | None:
@@ -57,6 +62,13 @@ def bearer_only(
                 if (refused := refusal(request, token, local=local)) is not None:
                     fail(REFUSED)
                     return refused
+                if request.method == "POST" and (grant := paired(request)) is not None:
+                    # aiohttp caches read(). No control can act on a body still arriving at disconnect.
+                    body: Body = request
+                    _ = await body.read()
+                    if not grant.active:
+                        fail("phone disconnected")
+                        return web.Response(status=401, text=RESCAN)
                 answer = await handler(request)
                 # A long poll can outlive the phone that asked for its contents.
                 if (refused := refusal(request, token, local=local)) is not None:

@@ -1,7 +1,7 @@
 // The call: the shell's own (app.html), run once as the document loads and never mounted or unmounted, so a move between
 // the app's views is no move of the call's. It takes the elements of the shell's hero by id, and the transcript the Call view
 // (views/call.js) shows: the call writes it whether that view is shown or not.
-import {PAGE_OPEN, asked, carriesToken, paired, pairingProblem, wording} from "/hands.js";
+import {PAGE_OPEN, asked, carriesToken, paired, pairingProblem, retirePairing, wording} from "/hands.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
@@ -241,7 +241,7 @@ function turnTold(made, message) {
 // of the transcript.
 function told(made, message) {
   if (message.kind === "disconnected") {
-    if (made === call) disconnected();
+    if (made === call) retirePairing();
     return;
   }
   if (message.kind === "pcm" || message.kind === "play" || message.kind === "retire") {
@@ -448,10 +448,18 @@ function readbacks(audio, tell) {
 
 async function connect(claim) {
   talk.disabled = true;
+  if (paired && !media) {
+    // A code can be withdrawn while this tab sits at Connect, even after a reload.
+    const permission = await asked(PAGE_OPEN, "GET", "/phone/paired", undefined, OFFER_MS);
+    if (!carriesToken) return;
+    if (permission.kind !== "answered") { end("Check your Wi-Fi and try Connect again."); return; }
+  }
   if (!media) media = await open();
+  if (!carriesToken) { end(pairingProblem); return; }
   const {audio, tap} = media;
   // A page brought back from the background may find its microphone asleep: a call over it would send nothing.
   await audio.resume();
+  if (!carriesToken) return;
   const pc = new RTCPeerConnection();
   pc.addTransceiver("audio", {direction: "recvonly"});
   pc.ontrack = (event) => { out.srcObject = new MediaStream([event.track]); out.play(); };
@@ -631,8 +639,7 @@ async function connect(claim) {
         await pc.setRemoteDescription(outcome.body);
         break;
       case "refused":
-        if (paired && outcome.status === 401) disconnected();
-        else if (paired && outcome.status === 409) end(outcome.text);
+        if (paired && outcome.status === 409) end(outcome.text);
         else if (outcome.status === 409) end("Another page has hands' phone. Press Connect to take it here.");
         else if (outcome.transient) dropped(made, `hands could not answer: ${outcome.text}.`);
         else end(`Could not connect: ${outcome.text}`);
@@ -694,14 +701,11 @@ function end(why) {
   wanted = false; tries = 0;
   hangUp();
   if (media) { media.stream.getTracks().forEach((t) => t.stop()); media.audio.close(); media = null; }
-  talk.disabled = false; talk.textContent = "Connect";
-  say(why, true);
+  talk.disabled = Boolean(pairingProblem); talk.textContent = "Connect";
+  say(pairingProblem || why, true);
 }
 
-function disconnected() {
-  end("Phone disconnected. Choose Connect phone on the Mac and scan a new code.");
-  talk.disabled = true;
-}
+addEventListener("hands-disconnected", () => end(pairingProblem));
 
 function place(claim) {
   say(claim === "take" ? "Connecting…" : "Calling hands again…");
