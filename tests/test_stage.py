@@ -34,6 +34,7 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.errors import ErrorCategory
 from spoken import Received, Spoken
+from test_completed_answers import HOW, finish_how_to, finish_suite, listening
 from test_draft_review import BILL, QUESTION, SHOP, Conversation
 from test_draft_review import call as draft_call
 from test_draft_review import start as start_conversation
@@ -3589,3 +3590,62 @@ async def through_stage(tmp_path: Path, *, early: bool, opener: Trigger = "push-
         [send] = [moment for moment in recall(desk.home.audit, (), 20).moments if moment.kind == "sent"]
         assert send.heading == ("not sent to Shop" if early else "sent to Shop")
         assert (answer.text if early else "just the unit tests") in send.text
+
+
+async def test_two_questions_reach_one_brain_and_play_in_order(tmp_path: Path) -> None:
+    desks: list[Conversation] = []
+
+    def connected(spans: CallSpans, _floor: FloorControl) -> DirectedActions:
+        desk = Conversation(tmp_path, spans)
+        desks.append(desk)
+        return desk.actions
+
+    async with stage_on(connected) as rig:
+        [desk] = desks
+        await start_conversation(desk)
+        user: InputQueue = rig.worker
+        stage: StageControl = rig
+        async with listening(desk) as notices:
+            await finish_how_to(desk, notices)
+            assert rig.out.said() == []
+            assert not rig.brain.asked
+            await user.queue_frame(UserWords("What did Shop say?"))
+            await stage.until(lambda: len(rig.brain.asked) == 1)
+            first, _ = rig.request()
+            tell = "mcp__hands__tell_turn"
+            rig.calls(first, ("t1", tell))
+            with rig.call_spans.running("t1"):
+                result = result_of(await desk.tools["tell_turn"].body(session=SHOP))
+            assert HOW in str(result["turn"])
+            follow, _ = rig.request(answering(tell, result))
+            how = "Shop says to use make unit. No tests ran."
+            rig.stream(follow, how)
+            await stage.until(lambda: how in rig.out.said())
+            rig.brain.end()
+            await stage.until(lambda: len(turns(rig.recorded)) == 1)
+
+            await finish_suite(desk, notices)
+            assert rig.out.said() == [how]
+            await user.queue_frame(UserWords("Which tests failed in Shop?"))
+            await stage.until(lambda: len(rig.brain.asked) == 2)
+            second, _ = rig.request()
+            expand = "mcp__hands__expand"
+            rig.calls(second, ("t2", expand))
+            with rig.call_spans.running("t2"):
+                failed = result_of(await desk.tools["expand"].body(session=SHOP, part="the tests"))
+            parts = str(failed["parts"])
+            assert "test_divides" in parts
+            assert "test_names" in parts
+            assert "2 failed" in parts
+            assert HOW not in parts
+            assert result["answer_id"] != failed["answer_id"]
+            final, _ = rig.request(answering(expand, failed, "t2"))
+            failures = "Shop had two failures, test divides and test names."
+            rig.stream(final, failures)
+            await stage.until(lambda: failures in rig.out.said())
+            rig.brain.end()
+            await stage.until(lambda: len(turns(rig.recorded)) == 2)
+            assert rig.out.said() == [how, failures]
+            assert len(rig.brain.asked) == 2
+            assert not desk.children.asked
+            assert not desk.writes

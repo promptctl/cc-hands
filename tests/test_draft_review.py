@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal, override
 
 from conftest import new_sessions
+from fakechildren import FakeChildren
 from faketerminals import FakeFritters
 from pipecat.frames.frames import Frame, InterruptionFrame
 from pipecat.processors.frame_processor import FrameDirection
@@ -19,6 +20,7 @@ from hands.core.effects import Input, Text, Type
 from hands.core.events import Ended, Joined
 from hands.core.session import Membership, SessionId
 from hands.sessions.audit import Entry, Record
+from hands.sessions.delta import Changes
 from hands.sessions.focus import focused
 from hands.sessions.home import Home
 from hands.sessions.hostaction import Operation, Outcome
@@ -34,6 +36,7 @@ from hands.voice.braindoor import brain_door
 from hands.voice.clips import ReplyAddress
 from hands.voice.directed import DirectedActions
 from hands.voice.modelswitch import Switches
+from hands.voice.narrator import HeldSummaries
 from hands.voice.player import LineFrame, Lines, Player
 from hands.voice.refocus import Refocus
 from hands.voice.selection import ConversationSelections
@@ -66,7 +69,7 @@ class NoHostActions:
 
 
 class Conversation:
-    def __init__(self, directory: Path, spans: CallSpans | None = None, *, record: Record | None = None) -> None:
+    def __init__(self, directory: Path, spans: CallSpans | None = None, *, record: Record | None = None, changes: Changes | None = None) -> None:
         self.clock = VirtualClock()
         self.home = Home(directory / "desk")
         self.writes: list[Type[Input]] = []
@@ -103,7 +106,7 @@ class Conversation:
 
         adapter: Callable[[Type[Text]], Awaitable[SubmitPrompt]] = prepare
         self.sessions = new_sessions(
-            clock=self.clock, prepare_prompt=adapter, record=self.events.append if record is None else record
+            clock=self.clock, changes=changes, prepare_prompt=adapter, record=self.events.append if record is None else record
         )
         self.hosts = HostRegistry()
         self.reporter = Reporter(self.sessions, asyncio.Event(), self.clock, 5)
@@ -139,10 +142,14 @@ class Conversation:
         self.player = Player(lambda _: None)
         self.focus = Refocus(self.sessions, self.home, lambda _: None)
         door = brain_door(self.sessions, self.home, self.player, self.focus, lambda: None, Switches(self.player))
+        self.held = HeldSummaries()
+        self.children = FakeChildren(self.clock)
         acts = every_act(
             self.sessions,
             self.home,
             self.hosts.snapshot,
+            held_summaries=self.held,
+            children=self.children,
             read_detail=details,
             current_selection=choices.current,
             local_host=DESK,

@@ -20,9 +20,8 @@ from loguru import logger
 from hands import spotify
 from hands.brain.usage import Usage
 from hands.clock import Clock
-from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld
+from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld, delivery
 from hands.core.delta import Delta
-from hands.core.drilldown import drill
 from hands.core.effects import Allow, Answers, Approve, Command, Decision, Deny, KeepPlanning, ModeAfterPlan
 from hands.core.keyboard import Interrupt, SendCommand
 from hands.core.place import Modality
@@ -36,6 +35,7 @@ from hands.core.session import (
 )
 from hands.core.standing import phase, spoken_state, standing_of
 from hands.core.summaries import Due, cut, turn_digest
+from hands.core.summarytree import THE_TESTS
 from hands.core.tmux import InPane, NotInTmux, Pane, PaneUnread, Unanswered
 from hands.core.turn import Budget, Happening, Opening, body, describe, turns
 from hands.sessions import attention as settings
@@ -70,15 +70,23 @@ from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
 from hands.spotify import osascript
+from hands.voice.answers import CompletedAnswer
 from hands.voice.directed import ActionTools, directed_tools, host_start_tool
 from hands.voice.drafts import draft_tools
 from hands.voice.listening import Listening, ListeningMode
 from hands.voice.modelswitch import OwnModel, chosen
-from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
+from hands.voice.narrator import HeldSummaries, set_to
 from hands.voice.offeredmodels import OfferedModel
 from hands.voice.readback import identifier, keyboard_readback, spoken_mode, spoken_name
-from hands.voice.selection import Selection, follow_session_tool, session_detail_tool, session_overview_tool
-from hands.voice.speech import answer_readback, told
+from hands.voice.selection import (
+    Choice,
+    CompletedQuestion,
+    Selection,
+    follow_session_tool,
+    session_detail_tool,
+    session_overview_tool,
+)
+from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Result, Tool, tool
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
@@ -145,6 +153,19 @@ def acts(
     (tests/test_brain_eval.py) judges the prompt against them served the same way, so a tool added here is one the
     eval's model is offered too.
     """
+
+    def completed(choice: Choice, question: CompletedQuestion, answer_id: str) -> Result | None:
+        ref = choice.row["ref"]
+        if ref["host"] != local_host:
+            return {"error": "This session is on another host. Hands cannot read its completed turn here."}
+        session = ref["session_id"]
+        if not choice.matches_local(sessions.listing(session)):
+            return None
+        answer = CompletedAnswer.read(sessions, held_summaries, session)
+        if question == "answer":
+            return answer.tell(sessions, answer_id)
+        return answer.expand(held_summaries, THE_TESTS.name, answer_id)
+
     local: list[Tool[Answer]] = []
     launch: list[Tool[Answer]] = []
     if local_sessions:
@@ -174,7 +195,7 @@ def acts(
     )
     return [
         session_overview_tool(hosts, current_selection),
-        follow_session_tool(read_detail, current_selection, hosts),
+        follow_session_tool(read_detail, current_selection, hosts, completed if local_sessions else None),
         session_detail_tool(read_detail, current_selection),
         *directed_tools(directed),
         host_start_tool(directed),
@@ -661,40 +682,19 @@ def tell_turn_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Re
         """What a session's last finished turn did, as hands tells a turn when it finishes, and how it stands now.
 
         This moves working focus to the session whose turn you tell. For a question about a session from the
-        spoken list use follow_session. Otherwise tell the user how the last turn went as the returned turn says to. `now` is how the session stands at this moment, as list_sessions says it: a question the turn ended
+        spoken list use follow_session. Give the conclusion briefly. Keep answer_id for follow-up questions. `now` is how the session stands at this moment, as list_sessions says it: a question the turn ended
         on may have been answered at the keyboard since, and a session working again is no longer waiting on it.
 
         Args:
             session: The session's id, from list_sessions.
         """
-        id = SessionId(session)
-        live = sessions.live_session(id)
-        if live is None:
-            return {"error": f"no running session has the id {id!r}; take one from list_sessions"}
-        name = spoken_name(sessions, id)
-        now = spoken_state(live)
-        match held_summaries.of(id):
-            case None:
-                # [LAW:no-silent-failure] said as what it is, never as a turn that did nothing.
-                return {
-                    "error": f"no turn of {name} has finished since hands started; read_session reads what it did before"
-                }
-            case TurnSummaries(summaries=(), unread=False):
-                turn = f"[hands] The Claude Code session {name} finished a turn with nothing in it hands could tell. Tell the user so."
-            case TurnSummaries(summaries=summaries, unread=unread):
-                failed = (
-                    f"[hands] hands could not read {'the rest of ' if summaries else ''}the turn the Claude Code session {name} finished. Tell the user so.",
-                )
-                turn = "\n\n".join(
-                    (*(told(id, name, (summary,), "full") for summary in summaries), *(failed if unread else ()))
-                )
-        return {"turn": turn, "now": now}
+        return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).tell(sessions)
 
     return tool(tell_turn)
 
 
 def expand_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Result]:
-    async def expand(session: str, part: str = "") -> Result:
+    async def expand(session: str, part: str = "", answer_id: str = "") -> Result:
         """More of the last turn a session finished: with no part, the parts it opens into, such as the change, the
         tests, or the commit, each in a line; with a part, that part's records, at more length each time it is asked for.
 
@@ -703,32 +703,11 @@ def expand_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Resul
         Args:
             session: The id of the session whose turn you just told, from the [hands] message that told it or from list_sessions.
             part: The part the user wants more of, by the name a call with it empty gave, such as "the tests". Empty for the list of parts.
+            answer_id: Copy this from the answer for follow-ups about that same turn. Omit for a new question.
         """
-        id = SessionId(session)
-        name = spoken_name(sessions, id)
-        held = held_summaries.of(id)
-        if held is None or not held.parts:
-            # [LAW:no-silent-failure] said as what it is, never as a turn with nothing in it.
-            return {
-                "error": f"hands holds no finished turn of {name} to open; read_session and read_turn read what it did"
-            }
-        topic = part.strip().lower()
-        chosen = held.parts if not topic else tuple(segment for segment in held.parts if segment.topic.name == topic)
-        if not chosen:
-            named = ", ".join(dict.fromkeys(segment.topic.name for segment in held.parts))
-            return {"error": f"the last turn of {name} has no part {part!r}; its parts are {named}"}
-        # The turn as a whole is told only as its parts' lines, the first rung, however often it is asked for: told
-        # deeper, every part at once would be more than one answer can carry. A part asked for by name opens at the
-        # rung below its line, and a rung further each time it is asked for: [LAW:one-source-of-truth] its depth is
-        # counted by the part, so the list asked for between two askings neither moves nor repeats it.
-        depth = held_summaries.open(id, topic) + 1 if topic else 0
-        drilled = drill(chosen, depth)
-        # [LAW:nothing-unseen] the depth rides on the result, so the call's event says how far down this asking went.
-        return {
-            "parts": [{"part": topic, "told": told} for topic, told in drilled.told],
-            "deeper": drilled.deeper,
-            "depth": depth,
-        }
+        return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).expand(
+            held_summaries, part, answer_id
+        )
 
     return tool(expand)
 

@@ -67,6 +67,7 @@ class TurnSummaries:
     summaries: tuple[News, ...]
     unread: bool = False
     opened: tuple[str, ...] = ()
+    source: Summarise | None = None
 
     @property
     def parts(self) -> tuple[Segment, ...]:
@@ -84,11 +85,13 @@ class HeldSummaries:
     def __init__(self) -> None:
         self._last: dict[SessionId, TurnSummaries] = {}
 
-    def put(self, session: SessionId, turn: PromptId | None, told: News | None) -> None:
+    def put(
+        self, session: SessionId, turn: PromptId | None, told: News | None, *, source: Summarise | None = None
+    ) -> None:
         """`told` is None when the telling found nothing new: the turn held stays as it is, and another replaces it."""
-        held = self._held(session, turn)
+        held = self._held(session, turn, source)
         self._last[session] = (
-            replace(held, unread=False) if told is None else TurnSummaries(turn, (*held.summaries, told))
+            replace(held, unread=False) if told is None else TurnSummaries(turn, (*held.summaries, told), source=source)
         )
 
     def open(self, session: SessionId, part: str) -> int:
@@ -97,13 +100,24 @@ class HeldSummaries:
         self._last[session] = replace(held, opened=(*held.opened, part))
         return held.opened.count(part)
 
-    def unread(self, session: SessionId, turn: PromptId | None) -> None:
-        self._last[session] = replace(self._held(session, turn), unread=True)
+    def unread(self, session: SessionId, turn: PromptId | None, *, source: Summarise | None = None) -> None:
+        self._last[session] = replace(self._held(session, turn, source), unread=True)
 
-    def _held(self, session: SessionId, turn: PromptId | None) -> TurnSummaries:
-        """The summaries held for `turn`, or none where the turn held is another."""
+    def _held(self, session: SessionId, turn: PromptId | None, source: Summarise | None) -> TurnSummaries:
+        """A continuation can name another prompt queued into the same turn."""
         held = self._last.get(session)
-        return held if held is not None and turn is not None and held.turn == turn else TurnSummaries(turn, ())
+        if held is not None and turn is not None:
+            prior = held.source
+            if prior is None and source is None and held.turn == turn:
+                return held
+            if (
+                prior
+                and source
+                and prior.generation == source.generation
+                and (held.turn == turn or prior.ids & source.ids)
+            ):
+                return replace(held, turn=turn, source=source)
+        return TurnSummaries(turn, (), source=source)
 
     def of(self, session: SessionId) -> TurnSummaries | None:
         return self._last.get(session)
@@ -127,16 +141,34 @@ async def narrate(
     `aloud`, what the user set hands to say unprompted, and `overlays` are read at every finished turn and every session
     ending, so a change to either is heard from the next one.
     """
-    read = changes or NoChanges()
+    read: Changes = changes or NoChanges()
     while True:
         story = await sessions.story()
         utterance = utterances.heard(story.session, story)
         match story:
             case Summarise(session=session, turn=turn, closing=closing):
                 delivered = delivery(await set_to(aloud), await _overlay(overlays, session))
+                delta = await read.taken(session)
+                # Consume the comparison in order even when its process was replaced in the queue.
+                if not sessions.owns(story):
+                    utterance.annotate(replaced=True)
+                    utterance.settle("noted")
+                    continue
                 told = await summarise_turn(
-                    tails, session, turn, closing, utterance, await read.taken(session), delivered, held_summaries
+                    tails,
+                    session,
+                    turn,
+                    closing,
+                    utterance,
+                    delta,
+                    delivered,
+                    held_summaries,
+                    source=story,
                 )
+                if not sessions.owns(story):
+                    held_summaries.gone(session)
+                    utterance.annotate(replaced=True)
+                    told = None
             case SessionGone(session=session):
                 held_summaries.gone(session)
                 attention = await set_to(aloud)
@@ -160,6 +192,8 @@ async def summarise_turn(
     delta: Delta,
     delivered: Delivery,
     held_summaries: HeldSummaries,
+    *,
+    source: Summarise | None = None,
 ) -> Finished | Unread | None:
     """Summarise what the turn did beyond what was told before, and what the floor hands the model of it as the turn
     finishes; None when there is nothing new, or when it is held until the user asks.
@@ -175,11 +209,14 @@ async def summarise_turn(
     except _FAILURES as error:
         _unread(session, error)
         utterance.fail(f"the turn could not be read: {type(error).__name__}: {error}")
-        held_summaries.unread(session, turn)
+        held_summaries.unread(session, turn, source=source)
         return _delivered(delivered, lambda _: Unread(session))
     if told is None or not (told.turn.steps or delta):
         logger.info(f"session {session} stopped with no untold turn, so there is nothing to tell")
-        held_summaries.put(session, turn, None)
+        if told is None:
+            held_summaries.unread(session, turn, source=source)
+        else:
+            held_summaries.put(session, turn, None, source=source)
         return None
     subagents, unread = await _subagents(session, told)
     tree = summary_tree(told.turn, delta, subagents)
@@ -212,7 +249,7 @@ async def summarise_turn(
     # Marked told however it is delivered, so the tail lets the steps go: what is kept of them is the tree's parts, held
     # with the telling until the session's next turn, for the user to open.
     await tails.spoken(told)
-    held_summaries.put(session, turn, news)
+    held_summaries.put(session, turn, news, source=source)
     return _delivered(delivered, lambda amount: Finished(session, (news,), amount))
 
 

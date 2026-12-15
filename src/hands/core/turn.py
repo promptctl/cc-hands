@@ -53,7 +53,8 @@ class Ran:
     ref: Ref | None
     command: str
     purpose: str | None
-    failed: bool
+    # No result was recorded. The request alone says nothing about execution.
+    failed: bool | None
     output: str
     git: tuple[GitChange, ...]
 
@@ -403,6 +404,8 @@ def describe(happening: Happening, budget: Budget) -> str:
             return f"Claude said:\n{_cut(text, budget.said)}"
         case Edited(path=path, created=created, change=change):
             return f"Claude {'wrote' if created else 'edited'} {path}:\n{_cut(change, budget.result)}"
+        case Ran(command=command, failed=None):
+            return f"Claude requested {_cut(command, budget.input)}. No result was recorded."
         case Ran(command=command, purpose=purpose, failed=failed, output=output, git=git):
             ran = f"Claude ran {_cut(command, budget.input)}"
             did = "".join(f"\n{_git(change)}" for change in git)

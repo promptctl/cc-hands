@@ -582,7 +582,7 @@ async def test_a_call_told_before_its_result_came_is_not_told_again_when_the_res
     tails = await following(transcript)
     told = await tails.tell(SID, None, None)
     assert told is not None
-    assert told.turn.steps == (Ran(None, "sleep 60", None, failed=False, output="(no result)", git=()),)
+    assert told.turn.steps == (Ran(None, "sleep 60", None, failed=None, output="(no result)", git=()),)
     assert await marked(tails, told) == [
         f"session {SID} turn 1 was told through step 1: let go of 1 steps, 1 of them calls with no result yet, 0 untold are held"
     ]

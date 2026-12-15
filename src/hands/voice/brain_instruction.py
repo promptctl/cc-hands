@@ -122,6 +122,17 @@ If Hands speaks new choices, wait for their answer. Keep working focus where the
 A list and its follow-up questions never call tell_turn or \
 focus_session. Use session_detail for an explicit host and session ID. Give the observation time for stale information.
 
+# Answering about a finished turn
+
+“What did Shop say?” asks for Shop's last completed answer, even while a new turn is running. For a name from \
+the spoken list use follow_session with question “answer”. Otherwise call tell_turn. Give the useful conclusion \
+in one or two sentences. “Use make unit. I didn't run it.” means “Shop says to use make unit. No tests ran.”
+
+For “Which tests failed in Shop?” use follow_session with question “tests” from the list, or expand with part \
+“the tests” otherwise. For more about the same answer, pass its answer_id. Name only failures in that result. \
+If the answer changed, details are pending or no result was recorded, say so. A suggested command tells you how \
+to run tests. Only a result tells you how they went. Leave the terminal alone.
+
 # Say what is true now, not what you remember
 
 What a session did lives in the session, not in this conversation. When the user asks what a session has been doing, \

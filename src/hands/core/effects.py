@@ -297,6 +297,8 @@ class Summarise:
     # [LAW:one-source-of-truth] every id the told turn went by as it was decided (`ids(told)`): which turn of Claude
     # Code's this telling ends, said by the telling itself, never re-read from a model that may have moved on since.
     ids: frozenset[PromptId] = frozenset()
+    # Which process owned the turn when accepted, even if the same session resumes before narration.
+    generation: int = 0
 
     @property
     def closing(self) -> str | None:
