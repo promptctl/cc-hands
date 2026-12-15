@@ -13,8 +13,9 @@ export UV_CONCURRENT_BUILDS=2 GOMAXPROCS=3 RAYON_NUM_THREADS=3
 
 wheel=(inputs/*.whl)
 [[ "${#wheel[@]}" == 1 ]]
+number=$(git rev-list --count HEAD)
 identity=(--team "$TEAM" --publisher "$PUBLISHER" --version "${TAG#v}" --revision "$REVISION"
-          --number "$(git rev-list --count HEAD)" --zone "$HANDS_PHONE_ZONE" --wheel "${wheel[0]}")
+          --number "$number" --zone "$HANDS_PHONE_ZONE" --wheel "${wheel[0]}")
 scripts/build-mac-app.sh "${wheel[0]}"
 # Check the packaged phone listener with a new identity. The operator's independent
 # evidence covers quota, older clients and recovery, which one order cannot prove.
@@ -34,11 +35,13 @@ isolated() {
     env -i HOME="$account" CFFIXED_USER_HOME="$account" PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" \
         OPENBLAS_NUM_THREADS=2 VECLIB_MAXIMUM_THREADS=2 /usr/bin/sandbox-exec -f tests/offline.sb "$@"
 }
+# [LAW:one-source-of-truth] Probe the signed launcher against the same independent Git build as the installer.
+isolated "$app/Contents/MacOS/Hands" --check-install "$number"
 isolated "$app/Contents/MacOS/Hands" --setup-status
 isolated "$runtime/bin/python3.12" -IB scripts/verify-mac-discovery.py "$PINNED_CLAUDE" "$MOCK_ANTHROPIC"
 isolated "$runtime/bin/python3.12" -IB scripts/verify-mac-commands.py
 python3.12 scripts/verify-mac-speech.py "$app" --from-cache "$SPEECH_CACHE"
-PYTHONDONTWRITEBYTECODE=1 "$runtime/bin/python3.12" -B scripts/verify-mac-pkg.py "$out/Hands.pkg"
+"$runtime/bin/python3.12" -EsB scripts/verify-mac-pkg.py "$out/Hands.pkg"
 clang -arch arm64 -fobjc-arc -Werror -framework AppKit -framework AVFoundation \
     -o "$RUNNER_TEMP/check-menu" scripts/verify-mac-menu.m
 "$RUNNER_TEMP/check-menu"
