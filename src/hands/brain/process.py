@@ -101,6 +101,7 @@ from hands.sessions.child import (
     said,
     tail,
 )
+from hands.sessions.delta import Changes, NoChanges
 from hands.sessions.files import Unread, replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
 from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_SECONDS, brain_hook, hook_url, kept
@@ -1639,14 +1640,23 @@ def reported(was: LoginExpired | None, running: ClaudeTurn, ending: TurnEnding |
             return was
 
 
-def model(clock: Clock, record: Record, told: Callable[[Story], None], took: Callable[[Submitted], None]) -> Sessions:
+# The brain's model, as the brain builds it of its own clock, the record its events go to, and the two sinks it hears the
+# model through: each turn told, and where each prompt's words went (`Brain._told`, `Brain._took`).
+type SessionsOn = Callable[[Clock, Record, Callable[[Story], None], Callable[[Submitted], None]], Sessions]
+# The brain's reader, as the brain builds it of its model and the step it applies what is read through (`Brain._apply`).
+type ReaderOn = Callable[[Sessions, Callable[[Event], "asyncio.Future[None]"]], Reader]
+
+
+def model(
+    changes: Changes, clock: Clock, record: Record, told: Callable[[Story], None], took: Callable[[Submitted], None]
+) -> Sessions:
     """The brain's Claude Code session, as the one model of a Claude Code turn reads every working session, in a registry
     of its own: where each prompt's words went handed to `took`, and each turn it tells to `told`, in the order the model
-    decided them.
+    decided them; what each turn changed in its repository read by `changes`. Bound to its `changes`, it is a `SessionsOn`.
 
     [LAW:one-type-per-behavior] the registry working sessions live in, another of it: its effects are the same, and of
-    them only the summaries are the brain's to hear. It works in an empty directory, so no repository is read; and what
-    its turns say is the brain's stage's to say, from the wire, never what the model makes of its session.
+    them only the summaries are the brain's to hear. What its turns say is the brain's stage's to say, from the wire,
+    never what the model makes of its session.
     """
     # [LAW:one-source-of-truth] the brain's Stop held as long as its hook declares it is waited on (hookconfig).
     # It types into no session and reads no pane: the brain types into its own Claude Code through its BrainTypist.
@@ -1655,11 +1665,20 @@ def model(clock: Clock, record: Record, told: Callable[[Story], None], took: Cal
         record,
         typist=untyped,
         keyboards=unread,
+        changes=changes,
         story_sink=told,
         heard_sink=_ignored,
         submitted_sink=took,
         stop_hold=TAKE_SECONDS,
     )
+
+
+class BrainReader(Reader):
+    """[LAW:single-enforcer] the one reader of the brain's Claude Code, its status and transcript, into its model, as
+    every working session's is read: what it reads applied through `apply`. The class is its own `ReaderOn`."""
+
+    def __init__(self, sessions: Sessions, apply: Callable[[Event], "asyncio.Future[None]"]) -> None:
+        super().__init__(sessions, Tails(sessions), apply)
 
 
 def _ignored(_heard: Heard) -> None:
@@ -1728,6 +1747,8 @@ class Brain:
         record: Record,
         launched: Span,
         clock: Clock,
+        model: SessionsOn,
+        reader: ReaderOn,
         reading: Callable[[Reader], Awaitable[None]],
     ) -> None:
         self._claude = claude
@@ -1756,10 +1777,10 @@ class Brain:
         # makes is read off it and waited on it.
         self._clock = clock
         # [LAW:one-source-of-truth] Claude Code's turns in the brain, as the one model of a turn reads them: which runs,
-        # which waits in its queue, and which is over.
+        # which waits in its queue, and which is over. Built on the brain's one clock and record, heard through its sinks.
         self._sessions = model(clock, record, self._told, self._took)
         # [LAW:single-enforcer] the brain's status and transcript, read as every working session's are, on the same period.
-        self._reader = Reader(self._sessions, Tails(self._sessions), self._apply)
+        self._reader = reader(self._sessions, self._apply)
         # [LAW:single-enforcer] the input is the user's, and only two things are ever typed into it: a turn, and the
         # keys that stop one. A turn keeps it until its hook says Claude Code took the turn, and a stop's keys go in alone.
         self._input = asyncio.Lock()
@@ -2458,16 +2479,14 @@ class Brain:
                     await self._heard()
                 except Exception as error:
                     # [LAW:no-silent-failure] a hook the model may not have heard, as one that did not parse (`_unread`):
-                    # which turn a telling ends is no longer known, and is not guessed. A start opens no turn: the brain
-                    # is adrift only where it did not enter the session it names.
+                    # which turn a telling ends is no longer known, and is not guessed.
                     why = f"the brain's {event} hook could not be heard: {error!r}"
                     self._unheard(event, why)
                     match hook.happened:
-                        case Joined(membership=membership) if self._session.id() == membership.id:
-                            # The brain entered the session the start names all the same (`_moved_by`).
-                            logger.opt(exception=error).error(why)
                         case Joined():
-                            self._adrift_by(why)
+                            # A start opens no turn, so no order is lost by it, and the brain entered the session it names
+                            # all the same (`_moved_by`, in the `finally` above).
+                            logger.opt(exception=error).error(why)
                         case _:
                             self._lost(why, error)
                     return {}
@@ -2953,6 +2972,9 @@ async def start(
                     record,
                     here(),
                     clock,
+                    # [LAW:effects-at-boundaries] it works in an empty directory, so its model reads no repository.
+                    partial(model, NoChanges()),
+                    BrainReader,
                     read_every(READ_SECONDS),
                 )
                 # The brain exists, and has taken over its pane and all else the start took: it lets go of each as it

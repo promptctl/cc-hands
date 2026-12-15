@@ -26146,13 +26146,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `press`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -26587,13 +26580,6 @@
       "severity": "error"
     },
     {
-      "column": 12,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of `read` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 18,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -26640,13 +26626,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_modelled` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `read`",
       "severity": "error"
     },
     {
@@ -26748,13 +26727,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `read`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -26769,24 +26741,10 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `asked`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_reader` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_brain_turns.py",
-      "name": "bad-assignment",
-      "concise_description": "`(_hook: object) -> Future[HookReply]` is not assignable to attribute `asked` with type `(hook: PermissionHook) -> Future[HookReply]`",
       "severity": "error"
     },
     {
@@ -27263,20 +27221,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_heard` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_brain_turns.py",
-      "name": "protected-access",
-      "concise_description": "Protected attribute `_heard` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `_heard`",
       "severity": "error"
     },
     {
@@ -27910,20 +27854,6 @@
       "severity": "error"
     },
     {
-      "column": 22,
-      "path": "tests/test_brain_turns.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `hook` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `hooked`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -28267,20 +28197,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `_perform`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -28330,20 +28246,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `type`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "bad-assignment",
-      "concise_description": "`(_text: str, _submit: str) -> None` is not assignable to attribute `type` with type `(text: str, submit: str) -> None`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -28362,13 +28264,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `type`",
       "severity": "error"
     },
     {
@@ -28869,24 +28764,10 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `hooked`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_reader` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_brain_turns.py",
-      "name": "bad-assignment",
-      "concise_description": "`(_hook: object) -> Coroutine[Unknown, Unknown, None]` is not assignable to attribute `hooked` with type `(hook: Hook) -> Coroutine[Unknown, Unknown, Literal['decided', 'let go', 'released'] | None]`",
       "severity": "error"
     },
     {

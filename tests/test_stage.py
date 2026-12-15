@@ -115,6 +115,7 @@ from hands.core.wire import (
 from hands.daemon.run import report_own
 from hands.sessions.audit import AuditLog, Entry
 from hands.sessions.delivery import Connecting
+from hands.sessions.delta import NoChanges
 from hands.sessions.model_facts import (
     ModelActedUntold,
     ModelFact,
@@ -463,7 +464,7 @@ async def stage_on(
 ) -> AsyncGenerator[Rig, None]:
     clock = VirtualClock()
     # The brain's model on the stage's one clock: what it holds is timed as the stage times it.
-    brain = FakeBrain(sessions=model(clock, lambda _: None, lambda _: None, lambda _: None))
+    brain = FakeBrain(sessions=model(NoChanges(), clock, lambda _: None, lambda _: None, lambda _: None))
     recorded: list[Entry] = []
     standing = [TAIL]
     refocused: list[tuple[SessionId, int]] = []
