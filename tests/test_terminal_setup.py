@@ -1,5 +1,6 @@
 """Terminal installation consent and recovery on an account with its own commands and login."""
 
+import shutil
 from collections.abc import Awaitable, Mapping
 from pathlib import Path
 from typing import override
@@ -55,6 +56,8 @@ class Account(FakeChildren):
                 self.search,
                 str(self.login.account / "managed"),
                 str(self.login.account),
+                "none",
+                "",
                 "",
             )
             probe = exited(0, FRAME + "\0".join(fields).encode())
@@ -256,3 +259,26 @@ def test_a_different_helper_needs_consent_bound_to_its_actual_build(
     assert "wrapper" in result.detail
     assert str(helper) not in account.asked[-1].argv[-1]
     assert helper.read_text() == "different build"
+
+
+@pytest.mark.parametrize("replacement", [True, False])
+def test_disconnect_preserves_a_concurrent_profile_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: bool
+) -> None:
+    profile = tmp_path / "login"
+    _ = profile.write_bytes(b"before\ncommands\n")
+    copystat = shutil.copystat
+
+    def edit(source: Path, destination: Path) -> None:
+        copystat(source, destination)
+        if replacement:
+            other = tmp_path / "replacement"
+            _ = other.write_bytes(b"after!\ncommands\n")
+            _ = other.replace(profile)
+        else:
+            _ = profile.write_bytes(b"after!\ncommands\n")
+
+    monkeypatch.setattr(shutil, "copystat", edit)
+    with pytest.raises(terminal.Conflict, match="changed"):
+        terminal.amend(profile, b"commands\n", remove=True)
+    assert profile.read_bytes() == b"after!\ncommands\n"

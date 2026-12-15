@@ -12,14 +12,17 @@ be sent to, and whether a leading slash is escaped are all settled in the core b
 reaches here `[LAW:single-enforcer]`.
 """
 
-import asyncio
 import json
 import socket
+from asyncio import to_thread
 from dataclasses import dataclass
 from pathlib import Path
 
+from hands.clock import Clock
 from hands.core.effects import Command, Fritter, Input, Key, Text
+from hands.core.screen import Box, typable
 from hands.core.session import Keystroke, PromptText, Submit
+from hands.sessions.payload import Payload, Rejected
 from hands.sessions.terminals import Unconfirmed, Untyped
 
 # How long the exchange may take. fritter answers as soon as its one write is done.
@@ -64,7 +67,7 @@ class Typist:
         Untyped saying why if it has not. Types nothing."""
         self._ask({"pid": self.pid, "kind": "pasting"})
 
-    def _ask(self, request: dict[str, object]) -> None:
+    def _exchange(self, request: dict[str, object]) -> object:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(self.answer)
             try:
@@ -80,7 +83,49 @@ class Typist:
                 raise Unconfirmed(
                     f"the fritter wrapping {self.pid} at {self.socket} was asked to type and never said whether it did: {error}"
                 ) from error
-        match _answer(said):
+        return _answer(said)
+
+    def screen(self) -> tuple[Box, str]:
+        # A lost response to a read is a definite refusal. No typing request has been made.
+        try:
+            reply = Payload.of(self._exchange({"pid": self.pid, "kind": "screen"}), "Terminal response")
+            if not reply.flag("ok"):
+                reason = reply.text("reason")
+                if "no request kind" in reason:
+                    raise Untyped("Start claude in a new window connected by Hands setup.")
+                raise Untyped(reason)
+            box = typable(reply.text("screen"))
+            token = reply.text("token")
+        except (Rejected, Unconfirmed) as error:
+            raise Untyped("Can’t read the terminal. Check Claude Code before trying again.") from error
+        if not isinstance(box, Box) or not token:
+            raise Untyped("Return to the regular Claude Code prompt in Terminal before sending.")
+        if box.drafted:
+            raise Untyped("Finish or save what you’re typing in Terminal first.")
+        return box, token
+
+    def guarded(self, input: Input, token: str) -> None:
+        # Old helpers ignore unknown fields, so a guarded write has its own request kind.
+        match input:
+            case Key(key=key):
+                self._ask({"pid": self.pid, "kind": "guarded_key", "key": key})
+            case Text() as text:
+                self._ask(
+                    {"pid": self.pid, "kind": "guarded_text", "text": text.typed, "submit": "enter", "token": token}
+                )
+            case Command() as command:
+                self._ask(
+                    {
+                        "pid": self.pid,
+                        "kind": "guarded_command",
+                        "command": command.word,
+                        "text": command.args or "",
+                        "token": token,
+                    }
+                )
+
+    def _ask(self, request: dict[str, object]) -> None:
+        match self._exchange(request):
             case {"ok": True}:
                 return
             case {"ok": False, "reason": str() as reason}:
@@ -106,11 +151,23 @@ def _answer(said: bytes) -> object:
 class FritterSockets:
     """The fritters that wrapped sessions, each asked at its control socket and given `answer` seconds to answer."""
 
-    def __init__(self, answer: float = ANSWER_TIMEOUT) -> None:
+    def __init__(self, answer: float = ANSWER_TIMEOUT, *, guard: Clock | None = None) -> None:
         self._answer = answer
+        self._guard = guard
 
     async def type(self, fritter: Fritter, input: Input) -> None:
-        await asyncio.to_thread(_by_fritter, Typist(fritter.socket, fritter.pid, self._answer), input)
+        typist = Typist(fritter.socket, fritter.pid, self._answer)
+        if self._guard is None:
+            await to_thread(_by_fritter, typist, input)
+            return
+        token = ""
+        if not isinstance(input, Key):
+            before, _ = await to_thread(typist.screen)
+            await self._guard.sleep(0.02)
+            after, token = await to_thread(typist.screen)
+            if before != after:
+                raise Untyped("The input in Terminal changed. Check the prompt before trying again.")
+        await to_thread(typist.guarded, input, token)
 
 
 def _by_fritter(typist: Typist, input: Input) -> None:

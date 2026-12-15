@@ -1,17 +1,23 @@
 """Run the app's session setup in two disposable accounts, using the same arguments and sandbox as verify-mac-account."""
 
+import asyncio
 import json
+import os
+import select
 import shlex
 import subprocess
 import sys
 import tempfile
+import termios
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from pathlib import Path
 from typing import override
 
 from hands.brain.configdir import this_machine
 from hands.clock import SYSTEM
+from hands.core.effects import Fritter, Text, Type
+from hands.core.session import PromptText
 from hands.daemon import desktop, discovery, terminal
 from hands.daemon.starting import invocation
 from hands.sessions import hookconfig, spool
@@ -19,6 +25,9 @@ from hands.sessions.child import Captured, Outcome, Ran, SpawnedChildren
 from hands.sessions.home import Home
 from hands.sessions.marketplace import Catalog
 from hands.sessions.payload import Payload
+from hands.sessions.terminals import Untyped, type_into
+from hands.sessions.tmux import found_in
+from hands.sessions.typing import FritterSockets, Typist
 from hands.sessions.waitstatus import Exited
 
 
@@ -49,6 +58,66 @@ def received(home: Home) -> Counter[str]:
                     assert record.hook.session_id() == file.stem
                     events[record.hook.text("hook_event_name")] += 1
     return events
+
+
+def interactive(home: Home, env: dict[str, str], separate: Path | None) -> None:
+    start = 'cd "$HOME/Shop Project" && exec claude --model sonnet'
+    master, tty = os.openpty()
+    termios.tcsetwinsize(tty, (34, 110))
+    script = f"exec {shlex.quote(str(separate))}" if separate else start
+    with subprocess.Popen(
+        ["/bin/zsh", "-ilc", script],
+        env={**env, "LANG": "en_US.UTF-8"},
+        cwd=env["HOME"],
+        stdin=tty,
+        stdout=tty,
+        stderr=tty,
+    ) as child:
+        os.close(tty)
+        try:
+            if separate:
+                _ = os.write(master, start.encode() + b"\n")
+            sent = False
+            reason = "waiting for SessionStart"
+            end = SYSTEM.now() + 20
+            while SYSTEM.now() < end:
+                if select.select([master], [], [], 0.15)[0]:
+                    data = os.read(master, 65536)
+                    if not data:
+                        break
+                for file in home.spool.glob(f"*{spool.EVENTS}"):
+                    for line in file.read_bytes().splitlines():
+                        if not line.strip():
+                            continue
+                        event = spool.parse_record(home.spool, line)
+                        if not isinstance(event, spool.Heard) or not event.fritter:
+                            continue
+                        target = Fritter(event.fritter, event.pid)
+                        if event.hook.text("hook_event_name") == "UserPromptSubmit":
+                            assert sent
+                            assert event.hook.text("prompt").strip() == "say hello"
+                            print("The interactive Claude Code prompt reached the matching session hook.", flush=True)
+                            return
+                        if sent or event.hook.text("hook_event_name") != "SessionStart":
+                            continue
+                        try:
+                            _ = Typist(event.fritter, event.pid).screen()
+                        except Untyped as error:
+                            reason = str(error)
+                            continue
+                        terminals = found_in(SpawnedChildren(SYSTEM, lambda _: None), env)
+                        request = Type(event.hook.session_id(), target, Text(PromptText("say hello")))
+                        task: Coroutine[object, object, None] = type_into(
+                            terminals, FritterSockets(guard=SYSTEM), request, require_wrapper=True
+                        )
+                        asyncio.run(task)
+                        sent = True
+                        reason = "waiting for acceptance"
+            raise RuntimeError(reason)
+        finally:
+            os.close(master)
+            if child.poll() is None:
+                child.terminate()
 
 
 def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], *, existing: bool) -> None:
@@ -123,6 +192,11 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     else:
         assert result.title == "Session discovery is set up", (result.title, result.detail)
         assert guide.page().title == result.title
+        assert result.advance
+        assert result.action == "Connect commands"
+        connected = result.advance()
+        assert connected.title == "Terminal is ready", (connected.title, connected.detail)
+        assert guide.page().title == connected.title
         assert shell(turn) == 1
     # The mock requests a harmless permission. One turn is the limit and no permission is given.
     expected = Counter(["SessionStart", "UserPromptSubmit", "PermissionRequest", "SessionEnd"])
@@ -136,8 +210,15 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         assert received(development) == expected, received(development)
         assert settings.read_bytes() == before
         assert not (project / "permission-sentinel").exists()
+        interactive(home, env, windows.launch)
         print("A test terminal reached the app alone. The next ordinary login reached development alone.")
     else:
+        interactive(home, env, None)
+        connected = guide.page()
+        assert connected.alternative
+        removed = connected.alternative[1]()
+        assert removed.title == "Terminal commands removed", (removed.title, removed.detail)
+        assert profile.read_text() == original
         assert shell("claude plugin disable hands@cc-hands --scope user") == 0
         disabled = settings.read_bytes()
         assert "disabled" in guide.page().detail

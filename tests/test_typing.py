@@ -12,10 +12,12 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from faketerminals import FakeFritters, FakeTerminals
 
-from hands.core.effects import Command, Fritter, Input, Key, Text
+from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.session import CommandName, PromptText, SessionId
-from hands.sessions.terminals import Unconfirmed, Untyped
+from hands.core.tmux import Pane
+from hands.sessions.terminals import Unconfirmed, Untyped, type_into
 from hands.sessions.typing import FritterSockets, Typist
 
 SID = SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000001")
@@ -190,3 +192,23 @@ def test_a_fritter_that_never_answers_does_not_hold_the_daemon(short_dir: Path) 
             Typist(path, pid=4242, answer=0.3).type(PromptText("hello"), "enter")
     finally:
         fritter.close()
+
+
+def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
+    typed = Type(SID, Pane(Path("/tmux"), "%2", "shop", 1), Text(PromptText("keep this draft")))
+    with pytest.raises(Untyped, match="new terminal"):
+        asyncio.run(type_into(FakeTerminals(), FakeFritters(), typed, require_wrapper=True))
+
+
+@pytest.mark.parametrize("screen", ["────\n❯\u00a0private\n────", "────\n!\u00a0\n────", "❯ Yes"])
+def test_no_typing_into_a_draft_shell_or_dialog_and_no_screen_in_the_refusal(
+    screen: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reply(self: Typist, request: dict[str, object]) -> object:
+        assert request == {"pid": 4242, "kind": "screen"}
+        return {"ok": True, "screen": screen, "token": "seen"}
+
+    monkeypatch.setattr(Typist, "_exchange", reply)
+    with pytest.raises(Untyped) as error:
+        _ = typist(Path("/socket")).screen()
+    assert "private" not in str(error.value)

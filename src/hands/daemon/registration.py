@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Protocol
 
 from hands.brain import configdir
+from hands.daemon.terminal import Resolution
 from hands.sessions import marketplace
 from hands.sessions.files import Unread
 from hands.sessions.hookconfig import PLUGIN_ID
@@ -81,6 +82,14 @@ class Listing:
             and self.source.text("source") == "directory"
             and self.source.text("path") == str(catalog.home.marketplace)
         )
+
+    def select(self, catalog: Catalog, found: Resolution) -> Action:
+        action = self.action(catalog)
+        if found.separate(catalog.home):
+            if self.inline_disabled:
+                raise Restricted("This account limits session-only Hands plugins.")
+            return Action.SEPARATE
+        return action
 
     def action(self, catalog: Catalog) -> Action:
         if not self.source:

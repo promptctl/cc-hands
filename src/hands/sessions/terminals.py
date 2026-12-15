@@ -175,12 +175,16 @@ class Fritters(Protocol):
         ...
 
 
-async def type_into(terminals: Terminals, fritters: Fritters, typed: Type[Input]) -> None:
+async def type_into(
+    terminals: Terminals, fritters: Fritters, typed: Type[Input], *, require_wrapper: bool = False
+) -> None:
     """Type `typed`'s input into its session by its writer: the fritter that wrapped it, or the tmux pane it runs in."""
     match typed.writer:
         case Fritter() as fritter:
             await fritters.type(fritter, typed.input)
         case Pane() as pane:
+            if require_wrapper:
+                raise Untyped("Open a new terminal connected by Hands setup and run claude in the project.")
             await terminals.type(pane, typed.input)
 
 

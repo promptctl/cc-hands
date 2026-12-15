@@ -19,6 +19,7 @@ import (
 // kind, and the kind says which, so there is no request that names both and no reader
 // that has to guess.
 type request struct {
+	Token   string `json:"token,omitempty"`
 	Pid     int    `json:"pid"`     // the process the caller means to type into; see inject
 	Kind    string `json:"kind"`    // "text", "command", "key", or "pasting", which types nothing
 	Text    string `json:"text"`    // kinds "text" and "command": the characters to paste, already escaped by the caller
@@ -28,6 +29,8 @@ type request struct {
 }
 
 type response struct {
+	Screen string `json:"screen,omitempty"`
+	Token  string `json:"token,omitempty"`
 	OK     bool   `json:"ok"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -105,7 +108,7 @@ func (w *Wrapped) answer(connection net.Conn) {
 func reply(connection net.Conn, answer response) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {
-		warn("cannot encode the reply %+v: %v", answer, err)
+		warn("cannot encode the reply: %v", err)
 		return
 	}
 	if _, err := connection.Write(append(encoded, '\n')); err != nil {
@@ -136,6 +139,15 @@ func (w *Wrapped) inject(asked request) response {
 		}
 		return response{OK: true}
 	}
+	w.writing.Lock()
+	defer w.writing.Unlock()
+	if w.guard != nil {
+		return w.guarded(asked)
+	}
+	return w.send(asked)
+}
+
+func (w *Wrapped) send(asked request) response {
 	keys, err := w.keys(asked)
 	if err != nil {
 		return refuse(err.Error())
@@ -159,8 +171,6 @@ const loneEscape = 100 * time.Millisecond
 // child's input, so it owns that silence: whatever comes next, a request or the user's own
 // keys, waits behind the ESC until it has been read alone.
 func (w *Wrapped) typeIn(keys []byte) error {
-	w.writing.Lock()
-	defer w.writing.Unlock()
 	if _, err := w.master.Write(keys); err != nil {
 		return err
 	}

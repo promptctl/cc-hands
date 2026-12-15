@@ -32,7 +32,7 @@ import (
 	"golang.org/x/term"
 )
 
-const usage = "usage: fritter [--socket-dir DIR] [--ended FILE] -- COMMAND [ARGS...]"
+const usage = "usage: fritter [--guarded] [--socket-dir DIR] [--ended FILE] -- COMMAND [ARGS...]"
 
 // Exit codes fritter itself produces. Anything else is the child's own, passed through
 // unchanged, because a wrapper that rewrote its child's exit code would make every
@@ -81,6 +81,9 @@ func run(args []string, stdin *os.File, stdout io.Writer) int {
 		fmt.Fprintf(os.Stderr, "fritter: %v\n", err)
 		return failed
 	}
+	if options.guarded {
+		wrapped.guard = observe()
+	}
 	go wrapped.serve(socket.listener)
 
 	ended, err := wrapped.run(stdin, stdout, killed)
@@ -100,9 +103,10 @@ func run(args []string, stdin *os.File, stdout io.Writer) int {
 }
 
 type options struct {
-	dir   string
-	ended string // "" when how the child ended is not to be written
-	argv  []string
+	guarded bool
+	dir     string
+	ended   string // "" when how the child ended is not to be written
+	argv    []string
 }
 
 // parse splits fritter's own arguments from the command it wraps at the "--" that
@@ -125,6 +129,11 @@ func parse(args []string) (options, error) {
 			}
 			parsed.ended = given["--ended"]
 			return parsed, nil
+		case "--guarded":
+			if parsed.guarded {
+				return options{}, fmt.Errorf("--guarded is given twice")
+			}
+			parsed.guarded = true
 		case "--socket-dir", "--ended":
 			flag := args[i]
 			if i+1 >= len(args) || args[i+1] == "" {

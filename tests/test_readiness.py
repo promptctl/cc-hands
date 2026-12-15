@@ -415,6 +415,15 @@ def test_a_session_started_outside_fritter_in_front_of_its_tmux_pane_is_typed_in
     )
 
 
+def test_the_app_can_see_an_older_session_without_treating_its_pane_as_a_safe_keyboard(root: Path) -> None:
+    home = Home(root / "app", application=True)
+    joined(home, "old", 4001, None)
+    result = readiness.sessions(processes(Running(4001)), home, installed(root), lambda _: [PANE])
+    assert isinstance(result, Missing)
+    assert "/code/old" in result.detail
+    assert "new window" in result.fix
+
+
 def unwrapped(pane: Keyboard) -> readiness.Finding:
     member = Membership(
         SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000007"), 7, Path("/code/bare"), Path("/nowhere/t.jsonl")

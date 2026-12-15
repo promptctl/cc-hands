@@ -33,6 +33,7 @@ from hands.daemon import registration, terminal
 from hands.daemon.backend import backend as resolve
 from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
+from hands.daemon.shellcommands import Pair
 from hands.daemon.terminal import config_dir as config_dir
 from hands.sessions import child, heartbeat, liveness, marketplace, waitstatus, wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
@@ -110,11 +111,11 @@ def check(
     if granted is None:
         return [tmux(path), installed(children, path), reached, running]
     return [
-        claude(path),
+        *([] if home.application else [claude(path)]),
         portaudio(),
         tmux(path),
         installed(children, path),
-        shim(home, path),
+        *([] if home.application else [shim(home, path)]),
         app_plugin(children, home, machine) if home.application else plugin(children, home, path),
         reached,
         grant(granted),
@@ -330,7 +331,9 @@ def app_plugin(children: Children, home: Home, machine: configdir.Machine) -> Fi
         app = Path(sys.prefix).parents[1] / "MacOS/Hands"
         catalog = marketplace.Catalog.bundled(home, app)
         with terminal.commands(terminal.Login.of(os.environ, home), children) as client:
-            mode = registration.Listing.read(client, client.found.config, machine).action(catalog)
+            mode = registration.Listing.read(client, client.found.config, machine).select(catalog, client.found)
+            if mode == registration.Action.CONNECTED and not Pair(catalog).selected(client.found):
+                return Missing("Terminal commands", "New windows need this app’s commands", "Connect commands in Hands setup")
     except (terminal.Conflict, registration.Restricted) as error:
         return Missing("plugin unavailable", str(error), "Review plugin access in Hands setup")
     except (OSError, Rejected):
@@ -338,7 +341,7 @@ def app_plugin(children: Children, home: Home, machine: configdir.Machine) -> Fi
     if mode == registration.Action.CONNECTED:
         return Ready("plugin installed", "The app’s plugin is enabled. Start a session or use /reload-plugins.")
     if mode == registration.Action.SEPARATE:
-        return Missing("separate plugin", "Ordinary terminals use another plugin", "Use Hands’ test terminal")
+        return Missing("separate plugin", "Ordinary terminals have their own commands or plugin", "Use Hands’ test terminal")
     return Missing("plugin unavailable", "Terminal needs the app’s plugin", f"Open Hands setup and choose {mode}")
 
 
@@ -488,7 +491,7 @@ def sessions(processes: Processes, home: Home, path: str, keyboards: Keyboards) 
     # One read of the panes, for every session the check looks at.
     joining = found.sessions if isinstance(found, Unrecorded) else []
     pids = [*(member.pid for member in running), *(session.process.pid for session in joining)]
-    return sessions_found(running, listening, unreadable, found, dict(zip(pids, keyboards(pids), strict=True)))
+    return sessions_found(running, listening, unreadable, found, dict(zip(pids, keyboards(pids), strict=True)), application=home.application)
 
 
 SESSIONS = "running sessions"
@@ -647,6 +650,7 @@ def sessions_found(
     unreadable: Sequence[liveness.Unreadable],
     unrecorded: Unrecorded | Unfindable,
     keyboards: Mapping[int, Keyboard],
+    *, application: bool = False,
 ) -> Finding:
     """What the running sessions are to hands, given which fritter sockets are there, which files did not parse, which
     sessions at a terminal hands has no record of, and the tmux pane in front of each session, by its pid."""
@@ -676,7 +680,7 @@ def sessions_found(
                 if undescribed
                 else []
             )
-    reached = [*(_typable(member, listening, keyboards[member.pid]) for member in running), *unjoined]
+    reached = [*(_typable(member, listening, keyboards[member.pid], application=application) for member in running), *unjoined]
     files = [
         Missing(str(file.path), f"{file.path} names no session hands can read ({file.error})", "hands run removes it")
         for file in unreadable
@@ -756,8 +760,10 @@ def _behind(pane: Pane) -> str:
     return f"and another program has the keyboard of the tmux pane it runs in, {pane.id} (window {pane.window} of {pane.session})"
 
 
-def _typable(member: Membership, listening: Collection[Path], pane: Keyboard) -> Finding:
+def _typable(member: Membership, listening: Collection[Path], pane: Keyboard, *, application: bool) -> Finding:
     where = f"{member.cwd} (pid {member.pid})"
+    if application and member.fritter not in listening:
+        return Missing(where, f"Hands sees {where} but can’t type there", "Open a new window connected by Hands setup and run claude in the project")
     # [LAW:single-enforcer] a session's reach is judged by the writer that would type into it, and by no other test.
     match writer(member, pane):
         case Fritter(socket) if socket not in listening:

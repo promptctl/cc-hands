@@ -31,6 +31,7 @@ class Account(FakeChildren):
         self.home = desktop.application_home(root)
         self.login = terminal.Login.of({"HOME": str(root)}, self.home)
         self.command = executable(self.login.command, "verified")
+        self.hands = ("none", "")
         self.sources: list[dict[str, str]] = []
         self.plugins: list[dict[str, object]] = []
         self.edits: list[str] = []
@@ -65,7 +66,15 @@ class Account(FakeChildren):
     def reply(self, script: str) -> bytes:
         if script == terminal.PROBE:
             return "\0".join(
-                ("command", str(self.command), str(self.command.parent), str(self.config), str(self.login.account), "")
+                (
+                    "command",
+                    str(self.command),
+                    str(self.command.parent),
+                    str(self.config),
+                    str(self.login.account),
+                    *self.hands,
+                    "",
+                )
             ).encode()
         if "plugin marketplace list" in script:
             return json.dumps(self.sources).encode()
@@ -243,3 +252,57 @@ async def test_two_projects_join_once_and_only_the_survivor_returns_quietly(tmp_
         assert heard.heard() == 0
         await emit(heard, {**shop, **end}, pid=401)
         assert again.live_members() == []
+
+
+@pytest.mark.parametrize("kind", ["command", "alias", "function"])
+def test_a_foreign_hands_command_precedes_even_the_first_marketplace_change(tmp_path: Path, kind: str) -> None:
+    account = Account(tmp_path)
+    before = account.setup.page()
+    account.hands = (kind, str(tmp_path / "development/hands") if kind == "command" else "")
+    consent = click(before, "Connect sessions")
+    assert consent.action == "Use a test terminal"
+    assert account.edits == []
+    _ = (account.config / "settings.json").write_text('{"enabledPlugins":{"hands@inline":false}}')
+    assert "limits" in click(consent, "Use a test terminal").detail
+    assert account.edits == []
+
+
+def test_repair_replaces_a_missing_helper_but_leaves_foreign_content_and_later_profile_edits(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    profile = account.login.profile(str(tmp_path))
+    earlier = b"export MY_SETTING=before\n"
+    later = b"export LATER_SETTING=after\n"
+    _ = profile.write_bytes(earlier)
+    pair = discovery.Pair(account.catalog)
+    pair.connect(account.login, profile)
+    assert pair.current()
+    account.home.fritter.unlink()
+    assert not pair.current()
+    pair.connect(account.login, profile)
+    assert pair.current()
+    with profile.open("ab") as file:
+        _ = file.write(later)
+    assert profile.read_bytes() == earlier + pair.entry + later
+    command = account.home.commands / "hands"
+    original = command.read_bytes()
+    _ = command.write_bytes(b"foreign")
+    with pytest.raises(terminal.Conflict):
+        pair.remove(account.login, profile)
+    with pytest.raises(terminal.Conflict):
+        pair.connect(account.login, profile)
+    assert command.read_bytes() == b"foreign"
+    _ = command.write_bytes(original)
+    pair.remove(account.login, profile)
+    assert profile.read_bytes() == earlier + later
+
+
+def test_repair_does_not_follow_a_replacement_link(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    pair = discovery.Pair(account.catalog)
+    pair.install()
+    foreign = executable(tmp_path / "outside", "untouched")
+    account.home.fritter.unlink()
+    account.home.fritter.symlink_to(foreign)
+    with pytest.raises(terminal.Conflict):
+        pair.install()
+    assert foreign.read_text() == "untouched"
