@@ -9,7 +9,7 @@ from typing import TypeGuard
 
 from hands.daemon import account, audiosetup, cli, indicator, readiness, service
 from hands.daemon.diagnostics import Inspection
-from hands.daemon.guidance import Page
+from hands.daemon.guidance import STOP_VOICE, Page
 from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
 from hands.sessions.files import replace_whole
@@ -167,8 +167,8 @@ class Application:
         )
         if not mic or not key:
             return Inspection(
-                "Check permissions · Hands.app", f"{access}\n\nPause voice to restore access and try a local recording.",
-                "Pause for local check", lambda: self.playback(state),
+                "Check permissions · Hands.app", f"{access}\n\nStop voice to restore access and try a local recording. {STOP_VOICE}",
+                "Stop for local check", lambda: self.playback(state),
                 ("Check projects", self.check_projects), owner=state,
             )
         if state.history_gap:
@@ -195,11 +195,11 @@ class Application:
     def sound(self, owner: service.Observed, access: str) -> Page:
         return Inspection(
             "Check voice · Hands.app",
-            f"{access}\n\nPause voice to check right Shift and play your words back locally. "
-            "Nothing goes to Claude during local playback. Your projects stay open. "
+            f"{access}\n\nStop voice to check right Shift and play your words back locally. {STOP_VOICE} "
+            "Nothing goes to Claude during local playback. "
             "Confirm what you heard or reopen Hands to resume voice.\n\n"
             "To test Claude separately, ask a new question by voice. Your words and session context go to Claude.",
-            "Pause for local check", lambda: self.playback(owner),
+            "Stop for local check", lambda: self.playback(owner),
             ("Try Claude", lambda: self.ask(owner)), owner=owner,
         )
 
@@ -341,7 +341,7 @@ class Application:
             self.show(Menu("⚠︎ Sign in", "Your Claude sign-in expired"))
             return Page(
                 "Your Claude sign-in expired",
-                "Stop voice to sign in again. Your project sessions will stay open. Your last request won’t be repeated.",
+                f"Stop voice to sign in again. {STOP_VOICE} Your last request won’t be repeated.",
                 "Check again",
                 self.status,
                 ("Stop voice to sign in", lambda: self.renew(state)),
