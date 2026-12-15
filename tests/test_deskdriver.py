@@ -1154,9 +1154,9 @@ async def test_a_hold_reached_mid_question_ends_one_clip_with_its_original_trigg
         await stopped(driving)
 
 
-@pytest.mark.parametrize("mode", ["off", "conversation"])
-async def test_a_hold_before_the_last_word_cannot_confirm_when_a_follow_up_takes_over(
-    tmp_path: Path, mode: ListeningMode
+@pytest.mark.parametrize(("mode", "speech_first"), [("off", False), ("conversation", False), ("conversation", True)])
+async def test_switching_triggers_cannot_confirm_a_draft_the_recording_started_before_hearing(
+    tmp_path: Path, mode: ListeningMode, speech_first: bool
 ) -> None:
     desk = Conversation(tmp_path)
     await start_conversation(desk)
@@ -1171,23 +1171,41 @@ async def test_a_hold_before_the_last_word_cannot_confirm_when_a_follow_up_takes
     rig.clock = desk.clock
     floor = FloorControl(desk.clock, lambda _: None)
     floor.on_desk_capture(desk.actions.desk_capture)
-    driving = rig.start(floor=floor)
+    ears = HeldDetection()
+    ears.finish.set()
+    driving = rig.start(ears, floor=floor)
     try:
         await rig.choose(mode)
         key = rig.keys[0]
         pressed = desk.clock.now()
-        key(Pressed(pressed))
+        if speech_first:
+            await rig.hear(b"s")
+            await rig.until(lambda: floor.gate.state == "arming")
+            ears.finish.clear()
+            ears.entered.clear()
+        else:
+            key(Pressed(pressed))
+        turn = floor.gate.turn
+        assert desk.actions.offered_on_press("desk", turn) is None
         desk.clock.advance(0.1)
         receipt.confirm()
         assert desk.actions.offered("desk") is not None
         await rig.say(HandsStoppedSpeaking(desk.clock.now(), "desk"))
-        await rig.until(lambda: bool(rig.windows))
+        if speech_first:
+            pressed = desk.clock.now()
+            key(Pressed(pressed))
+        else:
+            await rig.until(lambda: bool(rig.windows))
         desk.clock.advance(0.1)
         await rig.hear(b"S")
-        await rig.until(lambda: floor.gate.turn_open)
-        turn = floor.gate.turn
+        if speech_first:
+            await ears.entered.wait()
+        else:
+            await rig.until(lambda: floor.gate.turn_open)
         key(LongPressed(pressed))
         key(Released())
+        ears.finish.set()
+        await rig.choose(mode)
         assert floor.gate.ended == ("sent",)
         assert desk.actions.offered_on_press("desk", turn) is None
         assert not desk.writes
