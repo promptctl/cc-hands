@@ -76,7 +76,17 @@ class Application:
     first: Callable[[], Page]
     repair_speech: Callable[[], Page]
     terminal: Terminal
+    connection: Callable[[], Page]
+    publish: Callable[[Menu | None], None]
+    stop_checks: Callable[[], None]
     menu: Menu | None = field(default=None, init=False)
+
+    def show(self, menu: Menu | None) -> None:
+        # [LAW:no-ambient-temporal-coupling] Remove the hand as soon as the service
+        # stops. A sign-in or Terminal check can take much longer than the stop.
+        if self.menu != menu:
+            self.menu = menu
+            self.publish(menu)
 
     def visit(self, current: Page | None, action: Action) -> Page:
         match action:
@@ -118,6 +128,8 @@ class Application:
             state = checkpoint.read_bytes()
             if state == b"ready":
                 return self.start()
+            if state == b"terminal":
+                return self.connection()
             if state == b"renew":
                 return self.renewal().page()
         return self.signed.resume(self.first, self.audio.resume)
@@ -157,7 +169,7 @@ class Application:
             wide.annotate(stopped=stopped)
         if not stopped:
             return self.status()
-        self.menu = None
+        self.show(None)
         return self.login()
 
     def check_account(self) -> Page:
@@ -169,8 +181,8 @@ class Application:
     def review(self) -> Page:
         if not self.voice.stop_for_setup():
             return self.status()
-        self.menu = None
-        return self.audio.back()
+        self.show(None)
+        return self.save("terminal", self.connection, self.review)
 
     def status(self) -> Page:
         return self.display(self.voice.read())
@@ -179,7 +191,7 @@ class Application:
         if isinstance(state, (Remedy, heartbeat.Unreadable, service.Starting)) or state.expired:
             self.terminal.cancel()
         if isinstance(state, heartbeat.Unreadable):
-            self.menu = Menu("⚠︎ Hands", "Can’t read voice status")
+            self.show(Menu("⚠︎ Hands", "Can’t read voice status"))
             return Page(
                 "Can’t read voice status",
                 "Check access to the Hands data folder. You can still choose Quit Hands from the menu.",
@@ -187,12 +199,12 @@ class Application:
                 self.status,
             )
         if isinstance(state, Remedy):
-            self.menu = None
+            self.show(None)
             return self.failed(state)
         if isinstance(state, service.Starting) or (
             isinstance(state.verdict, heartbeat.Up) and state.verdict.status.lifecycle == "starting"
         ):
-            self.menu = Menu("Hands…", "Starting voice…")
+            self.show(Menu("Hands…", "Starting voice…"))
             return Page(
                 "Starting voice",
                 "Hands is checking the speech files, your Claude connection and the talk key. "
@@ -203,7 +215,7 @@ class Application:
         verdict = state.verdict
         shown = indicator.show(None, verdict, self.signed.clock.wall())
         if state.expired:
-            self.menu = Menu("⚠︎ Sign in", "Your Claude sign-in expired")
+            self.show(Menu("⚠︎ Sign in", "Your Claude sign-in expired"))
             return Page(
                 "Your Claude sign-in expired",
                 "Stop voice to sign in again. Your project sessions will stay open. Your last request won’t be repeated.",
@@ -212,7 +224,7 @@ class Application:
                 ("Stop voice to sign in", lambda: self.renew(state)),
             )
         if isinstance(verdict, heartbeat.Unresponsive):
-            self.menu = Menu(shown.title, "Voice stopped responding")
+            self.show(Menu(shown.title, "Voice stopped responding"))
             return Page(
                 "Voice stopped responding",
                 "Choose Quit Hands in the menu bar, then reopen Hands in Applications.",
@@ -220,12 +232,12 @@ class Application:
                 self.status,
             )
         if shown.degraded:
-            self.menu = Menu(shown.title, "Check Hands", True)
+            self.show(Menu(shown.title, "Check Hands", True))
             return Page(
                 "Check Hands", heartbeat.describe(verdict, self.signed.clock.wall()), "Check again", self.status
             )
         listening = isinstance(verdict.status.writer, heartbeat.Run) and verdict.status.writer.listening
-        self.menu = Menu(shown.title, "Listening" if listening else "Ready to talk", True)
+        self.show(Menu(shown.title, "Listening" if listening else "Ready to talk", True))
         return Page(
             "Hands is listening" if listening else "Hands is ready",
             "Close this window and hold right Shift on its own. When 🎙 appears, ask “Which sessions are open?” "
@@ -288,6 +300,7 @@ class Application:
     def quit(self) -> bool:
         with wide.unit("app.quit", self.signed.record, wide.begun(self.signed.clock)):
             self.terminal.cancel(closing=True)
+            self.stop_checks()
             ended = self.voice.quit()
             wide.annotate(stopped=ended)
             if not ended:

@@ -3,7 +3,7 @@
 #import "../mac-app/setup.m"
 #include <assert.h>
 
-typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, Quitting };
+typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Quitting };
 
 @interface MenuCheck : HandsSetupWindow
 @property Scenario scenario;
@@ -21,7 +21,7 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, Quitting };
 - (void)settle {
     [super settle];
     if (!self.busy && self.scenario != Quitting) {
-        assert(self.clicks == (self.scenario == Unchanged ? 1 : 0));
+        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected ? 1 : 0));
         CFRunLoopStop(CFRunLoopGetMain());
     }
 }
@@ -33,14 +33,24 @@ static bool check(void *context, HandsAction action) {
     switch (action) {
         case HandsPoll: {
             dispatch_sync(dispatch_get_main_queue(), ^{
-                [guide perform:HandsNext];
+                if (guide.scenario == StillConnected || guide.scenario == Disconnected) {
+                    [guide perform:HandsTerminal];
+                    if (guide.scenario == Disconnected) [guide showMenu:nil detail:nil terminal:NO];
+                } else {
+                    [guide perform:HandsNext];
+                }
                 if (guide.scenario == Quitting) [guide quit:nil];
             });
-            if (guide.scenario == Replaced) HandsPage(context, "New choice", "", "Confirm", NULL);
+            if (guide.scenario != Unchanged) HandsPage(context, "New choice", "", "Confirm", NULL);
             if (guide.scenario == Quitting) dispatch_semaphore_wait(guide.quitEntered, DISPATCH_TIME_FOREVER);
             break;
         }
+        case HandsTerminal:
+            assert(guide.scenario == StillConnected);
+            guide.clicks += 1;
+            break;
         case HandsNext:
+            assert(guide.scenario == Unchanged);
             guide.clicks += 1;
             break;
         case HandsQuit:
@@ -65,7 +75,7 @@ int main(void) {
             CFRunLoopRun();
             assert(!guide.busy && (!guide.quitting || guide.stopped));
         }
-        puts("Status read kept the current click, dropped a stale click and let Quit through.");
+        puts("Status read preserved valid page and menu clicks, dropped stale ones and let Quit through.");
     }
     return 0;
 }

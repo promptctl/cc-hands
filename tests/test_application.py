@@ -19,7 +19,7 @@ from test_threads import Untimed
 
 from hands.brain import process
 from hands.daemon import audiosetup, service
-from hands.daemon.application import Action, Application, Checking, Terminal
+from hands.daemon.application import Action, Application, Checking, Menu, Terminal
 from hands.daemon.cli import check_port
 from hands.daemon.guidance import Page
 from hands.daemon.run import Startup, local_audio
@@ -78,6 +78,8 @@ class MacApp:
         self.started: list[Voice] = []
         self.checked = Future[Page]()
         self.cancelled = False
+        self.checks_closed = threading.Event()
+        self.published: list[Menu | None] = []
         self.holder: int | None = None
         self.beat: heartbeat.Verdict = heartbeat.NeverRan(self.mac.home.status)
         self.app = self.launch()
@@ -106,6 +108,9 @@ class MacApp:
             lambda: Page("Welcome", "", "Start"),
             speech,
             Terminal(lambda: Checking(self.checked, cancel)),
+            lambda: Page("Connect Terminal", "", "Connect"),
+            self.published.append,
+            self.checks_closed.set,
         )
         return app
 
@@ -306,6 +311,7 @@ def test_the_terminal_check_cannot_outlive_its_service(tmp_path: Path, end: str)
     assert not fixture.checked.done()
     if end == "quit":
         assert app.quit()
+        assert fixture.checks_closed.is_set()
     else:
         if end == "exit":
             fixture.started[-1].result = Exited(1)
@@ -329,9 +335,25 @@ def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path)
     assert "✋" not in app.menu.title
     fixture.report()
     assert click(checking, "Check again").title == "Hands is ready"
-    assert app.review().title == "Local speech"
+    seen: list[Menu | None] = []
+
+    def review() -> Page:
+        seen.append(fixture.published[-1])
+        return Page("Connect Terminal", "", "Connect")
+
+    app.connection = review
+    pending = app.visit(checking, Action.TERMINAL)
+    fixture.checked.set_result(
+        Page("Check your Terminal connection", "", "Back", app.status, ("Stop voice and review setup", app.review))
+    )
+    failed = app.visit(pending, Action.POLL)
+    assert click(failed, "Stop voice and review setup").title == "Connect Terminal"
+    assert seen == [None]
     assert not app.menu
     assert fixture.started[0].stops == 1
+    fixture.holder = None
+    assert fixture.launch().open().title == "Connect Terminal"
+    assert len(fixture.started) == 1
 
 
 def test_an_unreaped_child_prevents_replacement_and_login(tmp_path: Path) -> None:

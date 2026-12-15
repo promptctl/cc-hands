@@ -23,7 +23,7 @@ from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
 
 if TYPE_CHECKING:
-    from hands.daemon.application import Application
+    from hands.daemon.application import Application, Menu
 
 
 def application_home(account: Path) -> Home:
@@ -221,6 +221,16 @@ def progress(title: str, detail: str) -> bool:
     return result
 
 
+def publish(menu: "Menu | None") -> None:
+    show_menu = ctypes.CDLL(None).HandsMenu
+    show_menu.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_bool]
+    show_menu.restype = None
+    if menu:
+        show_menu(menu.title.encode(), menu.detail.encode(), menu.terminal)
+    else:
+        show_menu(None, None, False)
+
+
 def guide(controller: "Application") -> None:
     """AppKit owns the main thread. Quit addresses only the service, independently of the guide worker."""
     from hands.daemon.application import Action
@@ -231,14 +241,11 @@ def guide(controller: "Application") -> None:
     native.HandsGuide.restype = None
     native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
     native.HandsPage.restype = None
-    native.HandsMenu.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_bool]
-    native.HandsMenu.restype = None
 
     current: Page | None = None
 
     def refresh(context: int, command: int) -> bool:
         nonlocal current
-        previous = controller.menu
         try:
             if command == Action.QUIT:
                 return controller.quit()
@@ -250,18 +257,12 @@ def guide(controller: "Application") -> None:
             if controller.voice.active:
                 from hands.daemon.application import Menu
 
-                controller.menu = Menu("⚠︎ Hands", "Can’t check voice")
+                controller.show(Menu("⚠︎ Hands", "Can’t check voice"))
             page = Page("Hands couldn’t finish the check", str(error), "Try again", controller.open)
         if page is not current or command != Action.POLL:
             current = page
             other = page.alternative[0].encode() if page.alternative else None
             native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode(), other)
-        menu = controller.menu
-        if menu != previous:
-            if menu:
-                native.HandsMenu(context, menu.title.encode(), menu.detail.encode(), menu.terminal)
-            else:
-                native.HandsMenu(context, None, None, False)
         return True
 
     native.HandsGuide(callback(refresh))
@@ -324,7 +325,8 @@ def main() -> int:
                 from hands.sessions.marketplace import Catalog
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
-                parties = parties_on(this_machine())
+                guide_probes = Probes()
+                parties = parties_on(this_machine(), guide_probes)
                 app = Path(sys.prefix).parents[1] / "MacOS/Hands"
                 shell = terminal.Login.of(configured, home)
                 private = parties.children_on(PROCESS_CLOCK, lambda _: None)
@@ -359,6 +361,7 @@ def main() -> int:
                 connection = discovery.Setup(
                     Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
                 )
+
                 def project() -> Checking:
                     probes = Probes()
                     checks = spawned_children(PROCESS_CLOCK, lambda _: None, probes=probes)
@@ -381,6 +384,9 @@ def main() -> int:
                         lambda: checked(check, ordinary.page),
                         local.page,
                         Terminal(project),
+                        connection.page,
+                        publish,
+                        guide_probes.close,
                     )
                     present(controller)
                 return 0
