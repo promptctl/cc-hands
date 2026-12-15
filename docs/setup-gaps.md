@@ -309,10 +309,11 @@ open another separate window when development owns your normal commands.
 Use that window for both `claude` and `hands recall`. An ordinary new
 terminal still belongs to development.
 
-If your login shell changes and the connection breaks, choose **Project
-Terminal…** and then **Stop voice and review setup**. Hands checks for
-`claude` in the new shell before it checks the plugin. You can leave this
-repair and reopen Hands to use voice with your existing sign-in.
+Hands checks the login shell it saw at startup. If you change shells,
+reopen Hands under the new login and choose **Project Terminal…**.
+If the connection is broken, choose **Stop voice and review setup**.
+Hands checks for `claude` before it checks the plugin. You can leave
+this repair and reopen Hands to use voice with your existing sign-in.
 
 **Quit Hands** stops the app and leaves project terminals open. Open
 Hands in Applications to start again.
