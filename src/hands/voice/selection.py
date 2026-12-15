@@ -4,7 +4,7 @@ import asyncio
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
@@ -18,12 +18,26 @@ from hands.voice.tool import Body, Result, Tool, read_back, tool
 Which = Literal["selected", "listed", "waiting", "last_seen_waiting"]
 
 
+@dataclass
+class FirstRead:
+    """All references to one offered name share the identity learned from its first answer."""
+
+    membership: tuple[str, str] | None = None
+
+    def observe(self, detail: Result) -> Result:
+        hub, host = detail.get("membership"), detail.get("host_membership")
+        if self.membership is None and isinstance(hub, str) and isinstance(host, str):
+            self.membership = hub, host
+        return detail
+
+
 @dataclass(frozen=True)
 class Choice:
     row: Row
     label: str
     session: HostSession
     position: int
+    first: FirstRead = field(default_factory=FirstRead)
 
     @property
     def project(self) -> str:
@@ -91,8 +105,12 @@ def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
 @dataclass(frozen=True)
 class Picked:
     ref: SessionRef
-    choice: Choice | None = None
-    observed: tuple[str, str] | None = None
+    choice: Choice | None
+    first: FirstRead
+
+    @property
+    def observed(self) -> tuple[str, str] | None:
+        return self.first.membership
 
     def accepts(self, detail: Result, hosts: tuple[HostView, ...]) -> bool:
         if detail.get("kind") in ("gone", "absent"):
@@ -175,21 +193,10 @@ class Selection:
     def select(self, ref: SessionRef, choice: Choice | None = None) -> Picked:
         self._clarification_at = self._next()
         self._clarifying = ()
-        self._selected = Picked(ref, choice)
+        # Each selection is a new decision for action confirmation. A repeated
+        # name still refers to the same session, even after visiting another one.
+        self._selected = Picked(ref, choice, choice.first if choice is not None else FirstRead())
         return self._selected
-
-    def observed(self, picked: Picked, detail: Result) -> Result:
-        membership, generation = detail.get("membership"), detail.get("host_membership")
-        if (
-            self._selected is picked
-            and picked.observed is None
-            and isinstance(membership, str)
-            and isinstance(generation, str)
-            and (picked.choice is None or picked.choice.row["membership"] == membership)
-        ):
-            # Further reads and proposals refer to the session that answered the first time.
-            self._selected = replace(picked, observed=(membership, generation))
-        return detail
 
     def changed(self, hosts: tuple[HostView, ...]) -> Result:
         """Retire a stale reference. The new choices become usable only once heard."""
@@ -351,7 +358,7 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
             return selection.changed(now)
         if offered is not None:
             detail = {**detail, "project": offered.project, "label": offered.label}
-        return selection.observed(picked, detail)
+        return picked.first.observe(detail)
 
     body: Body[Result] = follow_session
     return tool(body)
@@ -369,7 +376,7 @@ def session_detail_tool(read: ReadDetail, current: Callable[[], Selection | None
             return {"error": str(error)}
         if (selection := current()) is not None:
             picked = selection.select(ref)
-            return selection.observed(picked, await read(ref))
+            return picked.first.observe(await read(ref))
         return await read(ref)
 
     body: Body[Result] = session_detail

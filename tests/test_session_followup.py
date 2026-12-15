@@ -541,3 +541,23 @@ async def test_an_older_host_can_identify_a_restart_by_its_first_answer() -> Non
     assert (await explicit.body(host=EAST, session_id=IDLE.id))["text"] == "east asks about same"
     hosts.member = "third"
     assert (await follow.body(which="selected"))["kind"] == "absent"
+
+
+async def test_repeating_a_name_after_visiting_another_project_keeps_the_first_answer_on_an_older_host() -> None:
+    hosts = Hosts()
+    hosts.report(EAST, 0, IDLE)
+    hosts.report(WEST, 0, replace(IDLE, name="release"))
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body(include_quiet=True)
+    assert (await follow.body(which="listed", name="review"))["text"] == "east asks about same"
+    assert (await follow.body(which="listed", name="release"))["text"] == "west asks about same"
+    hosts.member = "restart"
+    repeated = await follow.body(which="listed", name="review")
+    assert repeated["kind"] == "absent"
+    assert "text" not in repeated
+    assert (await follow.body(which="listed", name="review"))["text"] == "east asks about same"
+    hosts.member = "another restart"
+    assert (await follow.body(which="listed", position=2))["kind"] == "absent"
