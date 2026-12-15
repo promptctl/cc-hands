@@ -2,16 +2,18 @@
 
 import asyncio
 import datetime
+import json
 import ssl
 from collections.abc import Awaitable, Coroutine
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from aiohttp import web
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from phone_issuer import Order, order
+from phone_issuer import Order, order, registration
 from test_completed_answers import Gate
 
 from hands.clock import Clock
@@ -103,6 +105,48 @@ class NetworkAtDesk:
                 raise wifi.Unavailable(wifi.UNREACHABLE)
 
         return verify()
+
+
+async def test_a_second_mac_can_retry_the_same_order_after_an_older_client_finishes(tmp_path: Path) -> None:
+    gate = Gate()
+    orders: list[Order] = []
+
+    class Request:
+        def __init__(self, key: str) -> None:
+            directory = tmp_path / key
+            directory.mkdir()
+            self.csr = wifi.identity(directory, ZONE).csr
+
+        def read(self) -> Awaitable[bytes]:
+            async def body() -> bytes:
+                return json.dumps({"addresses": ["192.168.1.22"], "csr": self.csr, "issue": True}).encode()
+
+            return body()
+
+    def submit(request: Order) -> Awaitable[str]:
+        async def issue() -> str:
+            orders.append(request)
+            if len(orders) == 1:
+                gate.reached.set_result(None)
+                await gate.released
+            return "issued"
+
+        return issue()
+
+    first, second = Request("earlier"), Request("candidate")
+    accept = registration(ZONE, submit)
+    pending: asyncio.Future[web.Response] = asyncio.ensure_future(accept(first))
+    await gate.reached
+    try:
+        assert (await accept(second)).status == 429
+        assert len(orders) == 1
+    finally:
+        gate.released.set_result(None)
+    assert (await pending).status == 200
+    assert (await accept(second)).status == 200
+    assert orders[0].host != orders[1].host
+    assert (await accept(first)).status == 200
+    assert orders[2].host == orders[0].host
 
 
 async def test_switching_releases_keeps_the_route_but_never_the_paired_tab(tmp_path: Path) -> None:

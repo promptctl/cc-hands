@@ -65,7 +65,9 @@ installation. The first three are prerequisites for the first conversation.
 
 ### 1. Open one installer
 
-The [release workflow](../.github/workflows/release.yml) builds wheels.
+The [release workflow](../.github/workflows/release.yml) prepares a draft
+installer alongside the wheels. It still needs a protected Mac, authorized
+signing and notarization, and a deployed phone address service.
 The [wheel check](../scripts/verify-wheel.sh) already proves that the wheel
 can run without Go, but starts with uv and PortAudio available. A source
 install also builds a Go executable and a native launcher with Clang.
@@ -102,8 +104,8 @@ create `dist/Hands.app`. The build fetches
 pinned sources and packages the locked Python environment, PortAudio,
 tmux, fritter and an audio build of FFmpeg with Opus. The bundle’s
 `Contents/Resources/Notices` lists native images, package terms and
-source archives. Check those terms and supply corresponding sources
-with the release. The build reads the minimum macOS version from the bundled
+source archives. The build puts the matching downloads, scripts, notices
+and toolchain record in `dist/Hands-sources.tar`. The build reads the minimum macOS version from the bundled
 binaries (currently 15.2). The development signature is for local testing.
 Run `scripts/verify-mac-app.sh dist/Hands.app` to check a relocated copy with
 temporary accounts, including one with existing development data.
@@ -133,32 +135,16 @@ be verified on a disposable Mac.
 
 #### Verify a release build
 
-On a protected Mac, provision the Developer ID Application and Developer
-ID Installer identities for the same team and a saved notary profile.
-Keep credentials off pull request runners. The arguments below identify
-the publisher as it appears in the certificate, the team and the profile.
-The profile holds the credentials.
+Follow the [release guide](release.md) to check a tagged build and a
+separate browser download. A local transfer verified the wheel, CLI,
+entitlement, native inventory and source archives. The local installer
+failed the Developer ID check as expected. Rehearsing an install inside a
+temporary folder leaves macOS authorization and Finder handoff untested.
 
-```sh
-uv run --locked python scripts/macpkg.py release dist/Hands.app \
-  --publisher "$PUBLISHER" --team "$TEAM" --notary-profile "$PROFILE"
-```
-
-The [packager](../scripts/macpkg.py) signs the nested code, application
-and installer, submits the package to Apple and validates the stapled
-ticket. Record the reported SHA-256 digest from that successful run.
-Download the candidate with a browser on a separate Mac. Use the
-recorded digest to check the downloaded copy before opening it.
-
-```sh
-uv run --locked python scripts/macpkg.py verify "$HOME/Downloads/Hands.pkg" \
-  --publisher "$PUBLISHER" --team "$TEAM" --sha256 "$CANDIDATE_SHA256"
-```
-
-This check belongs to the release team. The public path still needs
-a normal browser download and double-click with macOS protections on.
-Verify that setup opens as the user and that reopening the package
-leaves one working app.
+The public path still needs a normal download and double-click with
+macOS protections on. Verify that setup opens as the signed-in user,
+reopening the package leaves one working app, and the user can return
+to an existing development installation without repairs.
 
 #### Check speech without a microphone
 

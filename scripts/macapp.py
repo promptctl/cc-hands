@@ -49,9 +49,11 @@ def load_commands(text: str) -> Image:
 
 
 def binaries(app: Path) -> Iterator[Path]:
+    # macOS temporary directories can have both /var and /private/var names.
+    root = app.resolve(strict=True)
     for file in app.rglob("*"):
         if file.is_symlink():
-            if not file.resolve(strict=True).is_relative_to(app):
+            if not file.resolve(strict=True).is_relative_to(root):
                 raise ValueError(f"External link in Hands.app: {file}")
         elif file.is_file() and (file.suffix in {".so", ".dylib"} or os.access(file, os.X_OK)):
             with file.open("rb") as stream:
@@ -76,8 +78,7 @@ def relocate(binary: Path, app: Path, site: Path) -> tuple[int, ...]:
         if library.startswith(SYSTEM):
             continue
         if Path(library).name == "libportaudio.2.dylib":
-            # [LAW:one-source-of-truth] the locked sounddevice wheel carries universal PortAudio.
-            # PyAudio's build-time Homebrew dependency must resolve to that same copy at runtime.
+            # [LAW:one-source-of-truth] the build supplies the same pinned PortAudio to both bindings.
             portaudio = site / "_sounddevice_data/portaudio-binaries/libportaudio.dylib"
             name = "@loader_path/" + os.path.relpath(portaudio, binary.parent)
             edits.extend(("-change", library, name))
@@ -128,9 +129,6 @@ def inventory(notices: Path) -> dict[Path, str]:
                 raise ValueError(f"Missing license information for {dist.name}")
             print(f"https://pypi.org/project/{dist.name}/{dist.version}/", terms or "", *files, sep="\n", file=out)
             print(file=out)
-    with (notices / "sources.txt").open("a") as out:
-        for file in [Path("uv.lock"), Path("fritter/go.sum")]:
-            print(hashlib.sha256(file.read_bytes()).hexdigest(), file, file=out)
     return owners
 
 
@@ -145,6 +143,12 @@ def native_inventory(app: Path, runtime: Path, site: Path, notices: Path) -> tup
             minimum = max(minimum, floor)
             if file.parent == site / "av/.dylibs":
                 source = "FFmpeg + Opus (sources.txt, ffmpeg.txt, opus.txt)"
+            elif file.parent == site / "scipy/.dylibs":
+                source = "GCC 16.2.0 (sources.txt, gcc.rb, scipy license)"
+            elif file == site / "_soundfile_data/libsndfile_arm64.dylib":
+                source = "libsndfile 1.2.2 (sources.txt, libsndfile.txt)"
+            elif file == site / "_sounddevice_data/portaudio-binaries/libportaudio.dylib":
+                source = "PortAudio 19.7 (sources.txt, portaudio.txt)"
             elif file.is_relative_to(site):
                 source = owners[file]
             elif file == runtime / "bin/tmux-server":
@@ -189,6 +193,7 @@ def assemble(app: Path) -> None:
         "CFBundleName": "Hands",
         "HandsDataFormat": "1",
         "HandsRelease": release,
+        "HandsRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "Hands",
         "CFBundleShortVersionString": release.split(".dev")[0],

@@ -78,6 +78,23 @@ terms and issuance limits in the enrollment plan. Each new installation
 needs its own certificate. A network move normally needs only a DNS
 update. Calls and wake models use the Mac’s connection.
 
+A planning example in US dollars uses a [.com domain](https://porkbun.com/tld/com)
+at $11.81 a year and two [1 GiB hosts](https://www.digitalocean.com/pricing/droplets)
+at $6 a month each. One runs the issuer and primary DNS with RFC 2136 updates.
+The other serves secondary DNS. That comes to $155.81 per year before tax,
+backups, monitoring or staff time. Budget operator hours at the actual
+on-call rate. Replace this estimate with the operator's renewal prices,
+coverage and capacity agreement before release.
+
+[Let's Encrypt's published limits](https://letsencrypt.org/docs/rate-limits/)
+include 50 new certificates per registered domain in seven days, with
+one slot replenished about every 202 minutes. Multiple installation names
+share that allowance. Count other services and the candidate probe, check
+how renewals are classified and verify the actual remaining quota. A new
+subdomain or account under the same registered domain cannot provide
+independent capacity. If expected enrollment exceeds the allowance, arrange
+a suitable limit or provider before opening downloads.
+
 The issuer handles one registration at a time. A new certificate holds
 that slot during DNS propagation, normally a minute with the supplied
 settings. A second Mac can get a busy response even for a DNS update.
