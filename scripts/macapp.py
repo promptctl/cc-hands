@@ -76,7 +76,7 @@ def relocate(binary: Path, app: Path, site: Path) -> tuple[int, ...]:
         if library.startswith(SYSTEM):
             continue
         if Path(library).name == "libportaudio.2.dylib":
-            # [LAW:one-source-of-truth] the locked sounddevice wheel carries universal PortAudio.
+            # [LAW:one-source-of-truth] the build supplies the same pinned PortAudio to both bindings.
             # PyAudio's build-time Homebrew dependency must resolve to that same copy at runtime.
             portaudio = site / "_sounddevice_data/portaudio-binaries/libportaudio.dylib"
             name = "@loader_path/" + os.path.relpath(portaudio, binary.parent)
@@ -145,6 +145,12 @@ def native_inventory(app: Path, runtime: Path, site: Path, notices: Path) -> tup
             minimum = max(minimum, floor)
             if file.parent == site / "av/.dylibs":
                 source = "FFmpeg + Opus (sources.txt, ffmpeg.txt, opus.txt)"
+            elif file.parent == site / "scipy/.dylibs":
+                source = "GCC 16.2.0 (sources.txt, gcc.rb, scipy license)"
+            elif file == site / "_soundfile_data/libsndfile_arm64.dylib":
+                source = "libsndfile 1.2.2 (sources.txt, libsndfile.txt)"
+            elif file == site / "_sounddevice_data/portaudio-binaries/libportaudio.dylib":
+                source = "PortAudio 19.7 (sources.txt, portaudio.txt)"
             elif file.is_relative_to(site):
                 source = owners[file]
             elif file == runtime / "bin/tmux-server":
@@ -189,6 +195,7 @@ def assemble(app: Path) -> None:
         "CFBundleName": "Hands",
         "HandsDataFormat": "1",
         "HandsRelease": release,
+        "HandsRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "Hands",
         "CFBundleShortVersionString": release.split(".dev")[0],
