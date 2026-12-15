@@ -209,6 +209,56 @@ async def exercise_engines(local_recognition: bool, local_speech: bool) -> None:
         await end.close()
 
 
+async def test_a_hub_without_cancel_only_receives_completed_holds() -> None:
+    await legacy_hold(local=True)
+    await legacy_hold(local=False)
+
+
+async def legacy_hold(*, local: bool) -> None:
+    sent: list[str | bytes] = []
+    finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    sample = b"\x01\x00" * 320
+
+    async def play(_audio: Audio) -> float:
+        raise AssertionError("no reply was requested")
+
+    async def recognize(number: int, samples: bytes) -> str:
+        assert number == 31
+        assert samples == sample * 2
+        return "finished"
+
+    def send(frame: str | bytes) -> None:
+        sent.append(frame)
+        if isinstance(frame, str) and frame.startswith("{"):
+            finished.set_result(None)
+
+    decoder: Recognize | None = recognize if local else None
+    speaker: Play = play
+    desk = Controller(VirtualClock(), send, decoder, None, speaker, lambda _: None, arms=False)
+    end: Ends = desk
+    try:
+        desk.key_event(Pressed(1))
+        desk.key_event(LongPressed(1))
+        desk.microphone(b"interrupted")
+        desk.key_event(TapInterrupted())
+        desk.key_event(Released())
+        desk.key_event(Pressed(2))
+        desk.microphone(sample)
+        desk.key_event(LongPressed(2))
+        desk.microphone(sample)
+        assert not sent
+        desk.key_event(Released())
+        if local:
+            assert sent == ["press", "release"]
+            desk.message({"kind": "opened", "press": 1, "clip": 31})
+            await finished
+            assert parse_said(sent[-1], 16000) == ClientWords(1, 31, "finished")
+        else:
+            assert sent == ["press", sample, sample, "release"]
+    finally:
+        await end.close()
+
+
 async def test_a_late_decode_cannot_complete_a_different_press_or_a_desk_takeover() -> None:
     class Reads(Protocol):
         def words(self, clip: int) -> Awaitable[str | None]: ...

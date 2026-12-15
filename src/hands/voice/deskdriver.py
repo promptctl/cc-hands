@@ -22,9 +22,9 @@ from abc import ABC
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
-from typing import Any, Literal, cast, get_args, override
+from typing import Any, Literal, Protocol, cast, get_args, override
 
 import numpy as np
 import numpy.typing as npt
@@ -40,7 +40,7 @@ from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, annotate, count, unit
 from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
-from hands.voice.clips import PRE_ROLL_SECONDS, Trigger
+from hands.voice.clips import PRE_ROLL_SECONDS, RATE, Trigger
 from hands.voice.desk import (
     Act,
     ByHand,
@@ -72,7 +72,7 @@ from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.pushtotalk import KeyEvent, TapInterrupted
 from hands.voice.speechfiles import TURN
-from hands.voice.turnlife import Life, TurnDetector, TurnMetrics, Verdict
+from hands.voice.turnlife import Detected, Life, TurnDetector, TurnMetrics, Verdict
 from hands.voice.voiceturn import Judging, TurnEnded
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
@@ -237,11 +237,32 @@ def detector(sample_rate: int) -> SileroVADAnalyzer:
     return vad
 
 
+class DetectorFrames:
+    """[LAW:one-source-of-truth] Hold Silero's incomplete frame here so it can be
+    flushed at the deadline and cleared on a change of input or mode."""
+
+    def __init__(self, samples: int) -> None:
+        self._size = 2 * samples
+        self._pending = b""
+
+    def take(self, audio: bytes) -> bytes:
+        buffered = self._pending + audio
+        end = len(buffered) - len(buffered) % self._size
+        self._pending = buffered[end:]
+        return buffered[:end]
+
+    def finish(self) -> bytes:
+        """Only the detector sees the added silence. Smart Turn and the recording retain the original samples."""
+        pending, self._pending = self._pending, b""
+        return pending.ljust(self._size, b"\x00") if pending else b""
+
+
 class Models:
     """Silero's voice activity detector and Smart Turn, on MLX at the desk and on a Mac hub, on the CPU on a CPU hub."""
 
     def __init__(self, vad: SileroVADAnalyzer, turn: TrimmingSmartTurn) -> None:
         self._vad = vad
+        self._frames = DetectorFrames(vad.num_frames_required())
         self._turn = turn
         # As Pipecat syncs it at each start: the speech Silero takes to be sure of is kept before the segment judged.
         self._turn.update_vad_start_secs(self._vad.params.start_secs)
@@ -255,7 +276,11 @@ class Models:
         return self._turn.warmup_secs
 
     async def detect(self, audio: bytes) -> VADState:
-        return await self._vad.analyze_audio(audio)
+        return await self._vad.analyze_audio(self._frames.take(audio))
+
+    async def finish_detection(self) -> VADState | None:
+        last = self._frames.finish()
+        return await self._vad.analyze_audio(last) if last else None
 
     def heard(self, audio: bytes, speech: bool) -> bool:
         """Give Smart Turn the audio as it is heard; True once the silence after speech has run past `stop_secs`."""
@@ -270,6 +295,7 @@ class Models:
     def reset(self) -> None:
         """Hear on as if nothing came before: Silero is quiet until sure of speech again, and Smart Turn holds none."""
         # Setting the detector's parameters puts it back to quiet, with no speech counted toward starting or stopping.
+        self._frames = DetectorFrames(self._vad.num_frames_required())
         self._vad.set_params(self._vad.params)
         self._turn.clear()
 
@@ -373,14 +399,28 @@ _COUNTED: tuple[str, ...] = (
 WakeWordDetector = Callable[[bytes, bool], Awaitable[Woken | None]]
 
 
+class Finishing(Protocol):
+    def finish_detection(self) -> Awaitable[Detected]: ...
+
+
 @dataclass(frozen=True)
 class Overheard:
     """A buffer of the desk's microphone, with the life of the models it is heard with."""
 
     sample: RoomAudio
     life: Life
-    woken: WakeWordDetector
+    woken: WakeWordDetector | None
     source: object
+
+    def split(self, until: float) -> tuple["Overheard", "Overheard"] | None:
+        """Keep samples from opposite sides of a deadline in separate detector inputs."""
+        cut = round((until - self.sample.at) * RATE) * 2
+        if 0 < cut < len(self.sample.audio):
+            return (
+                replace(self, sample=RoomAudio(self.sample.audio[:cut], self.sample.at)),
+                replace(self, sample=RoomAudio(self.sample.audio[cut:], until)),
+            )
+        return None
 
 
 @dataclass(frozen=True)
@@ -519,21 +559,30 @@ async def drive(
                                 pass
                             case Overheard(source=origin) if origin is not source or desk.listening is None:
                                 continue
-                            case Overheard() as buffer if isinstance(desk.phase, Resting) and desk.phase.quiet:
-                                quiet.append(buffer)
-                                while quiet[0].sample.at < buffer.sample.at - PRE_ROLL_SECONDS:
-                                    _ = quiet.popleft()
-                                continue
-                            case Overheard(sample=sample) as buffer if desk.window is not None and sample.at >= desk.window.until:
-                                # The capture thread's clock, not the order in which timers and the detector
-                                # happened to run, decides whether speech started in time.
+                            case Overheard(sample=sample, life=life, source=origin) as buffer if (
+                                desk.window is not None and sample.at >= desk.window.until
+                            ):
+                                # A 20 ms callback can leave samples in the detector's 32 ms frame.
+                                # Resolve only those samples before considering the next callback.
                                 ready.appendleft(buffer)
-                                change = advance(FollowUpWindowOver(desk.window.until))
+                                end = FollowUpWindowOver(desk.window.until)
+                                if pending_reset is None:
+                                    detector_at_end: Finishing = life
+                                    last = await detector_at_end.finish_detection()
+                                    if origin is source:
+                                        heard.extend(last.changes)
+                                if origin is source:
+                                    heard.append(end)
+                                continue
                             case FollowUpWindowOver() if delayed_input:
                                 # The device is still delivering the last samples from inside the window.
                                 # The first buffer beyond the deadline closes it before detection.
                                 continue
-                            case Overheard(sample=sample, life=life, woken=woken, source=origin):
+                            case Overheard(sample=sample, life=life, woken=woken, source=origin) as buffer:
+                                if desk.window is not None and (parts := buffer.split(desk.window.until)):
+                                    first, after = parts
+                                    sample = first.sample
+                                    ready.appendleft(after)
                                 # Only the audio already processed when the deadline arrives can say
                                 # whether the microphone clock has caught up.
                                 delayed_input = sample.at < clock.now()
@@ -547,13 +596,26 @@ async def drive(
                                     case None:
                                         pass
                                 begun, pending_reset = pending_reset == "full", None
+                                if isinstance(desk.phase, Resting) and desk.phase.quiet:
+                                    # The sender can pause between sentences. Keep listening for an explicit
+                                    # wake immediately. Replay only to the turn detector if the reply ended.
+                                    quiet.append(replace(buffer, woken=None))
+                                    while quiet[0].sample.at < sample.at - PRE_ROLL_SECONDS:
+                                        _ = quiet.popleft()
+                                    if desk.mode == "wake word" and woken is not None:
+                                        wake = await woken(audio, begun)
+                                        if origin is source and wake is not None:
+                                            heard.append(wake)
+                                    continue
                                 # Smart Turn hears speech only with no push-to-talk down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
                                     audio, not isinstance(desk.phase, ByHand | HeldAnswer), turn_of(desk.phase)
                                 )
                                 # The wake word's model is run only where it can open a turn.
-                                wake = await woken(audio, begun) if origin is source and desk.mode == "wake word" else None
+                                wake = None
+                                if origin is source and desk.mode == "wake word" and woken is not None:
+                                    wake = await woken(audio, begun)
                                 if origin is source:
                                     heard.extend(detected.told(() if wake is None else (wake,)))
                                 continue

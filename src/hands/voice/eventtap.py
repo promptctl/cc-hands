@@ -90,19 +90,30 @@ def event_of(kind: int, keycode: int, flags: int, at: Instant) -> KeyEvent:
     return OtherInput()
 
 
+def resume_after_interruption(
+    kind: int,
+    clock: Clock,
+    heard: Callable[[KeyEvent], None],
+    interrupted: Callable[[], None] | None,
+) -> bool:
+    """A running desk resumes after dropping the hold. Setup closes its invalid tap."""
+    if interrupted is not None:
+        interrupted()
+        return False
+    logger.warning("Keyboard monitoring was interrupted. Hold Right Shift again to retry.")
+    heard(event_of(kind, 0, 0, clock.now()))
+    return True
+
+
 def tap(
     clock: Clock, heard: Callable[[KeyEvent], None], *, interrupted: Callable[[], None] | None = None
 ) -> Callable[[], None]:
     """Watch every key on a thread of its own, calling `heard` there with each; returns what stops the watch."""
 
     def callback(_proxy: object, kind: int, event: object, _refcon: object) -> object:
-        if kind in SWITCHED_OFF and interrupted is not None:
-            # A local voice check needs a real release. Its owner will close the invalid tap.
-            interrupted()
-        elif kind in SWITCHED_OFF:
-            # [LAW:no-silent-failure] the missed edge cannot authorize sending a partial turn.
-            logger.warning("Keyboard monitoring was interrupted. Hold Right Shift again to retry.")
-            heard(event_of(kind, 0, 0, clock.now()))
+        if kind in SWITCHED_OFF:
+            if not resume_after_interruption(kind, clock, heard, interrupted):
+                return event
             Quartz.CGEventTapEnable(port, True)
         elif kind == FLAGS_CHANGED:
             keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)

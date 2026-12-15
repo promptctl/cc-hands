@@ -72,42 +72,47 @@ class Controller:
         for move in moves:
             match move:
                 case "arm":
+                    self.before = bytearray()
                     if self.arms:
                         self.send("arm")
-                        self.before = bytearray()
                 case "disarm":
                     if self.arms:
                         self.send("disarm")
                     self.before = None
                 case "start":
-                    self.presses += 1
-                    self.send("press")
-                    recording = Recording(self.presses, asyncio.get_running_loop().create_future())
-                    self.current = recording
-                    self._presses[recording.press] = recording
-                    if self.before:
-                        if self.recognize:
-                            recording.samples.extend(self.before)
-                        else:
-                            for i in range(0, len(self.before), 640):
-                                self.send(bytes(self.before[i : i + 640]))
+                    if self.arms:
+                        self._begin()
+                case "drop":
                     self.before = None
-                case "drop" if self.arms:
                     if self.current is not None:
                         self.send("cancel")
                         _ = self._presses.pop(self.current.press, None)
                         self.current = None
-                # An older hub has only press and release. It cannot cancel a press.
-                case "stop" | "timeout" | "drop":
-                    if self.current is not None:
-                        self.send("release")
-                        recording, self.current = self.current, None
-                        if self.recognize:
-                            task = asyncio.create_task(self._speech.words(recording, self.recognize))
-                            self._decoding.add(task)
-                            task.add_done_callback(self._decoding.discard)
-                        else:
-                            _ = self._presses.pop(recording.press, None)
+                case "stop" | "timeout":
+                    # Older hubs cannot cancel a press. Keep their audio local until the
+                    # gesture completes so a lost tap can still discard the recording.
+                    if not self.arms:
+                        self._begin()
+                    recording, self.current = self.current, None
+                    assert recording is not None
+                    self.send("release")
+                    if self.recognize:
+                        task = asyncio.create_task(self._speech.words(recording, self.recognize))
+                        self._decoding.add(task)
+                        task.add_done_callback(self._decoding.discard)
+                    else:
+                        _ = self._presses.pop(recording.press, None)
+
+    def _begin(self) -> None:
+        self.presses += 1
+        recording = Recording(self.presses, asyncio.get_running_loop().create_future())
+        self.current = recording
+        self._presses[recording.press] = recording
+        self.send("press")
+        before, self.before = self.before, None
+        if before:
+            for i in range(0, len(before), 640):
+                self.microphone(bytes(before[i : i + 640]))
 
     def microphone(self, samples: bytes) -> None:
         if not self.live:

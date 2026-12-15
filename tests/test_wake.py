@@ -35,6 +35,9 @@ class ScriptedEars:
     async def detect(self, audio: bytes) -> VADState:
         return {b"q": VADState.QUIET, b"S": VADState.SPEAKING, b"w": VADState.SPEAKING}[audio]
 
+    async def finish_detection(self) -> VADState | None:
+        return None
+
     def heard(self, audio: bytes, speech: bool) -> bool:
         return False
 

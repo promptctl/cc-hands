@@ -37,6 +37,7 @@ from hands.voice.desk import (
 from hands.voice.deskdriver import (
     MAX_JUDGED_SILENCE_SECS,
     STOP_SECS,
+    DetectorFrames,
     Models,
     TrimmingSmartTurn,
     WakeWordDetector,
@@ -133,7 +134,10 @@ class Rig:
         await self.loaded.wait()
         yield self.turn_detector, unwoken
 
-    def start(self, turn_detector: TurnDetector | None = None, *, floor: FloorControl | None = None) -> asyncio.Task[None]:
+    def start(
+        self, turn_detector: TurnDetector | None = None, *, floor: FloorControl | None = None,
+        woken: WakeWordDetector | None = None,
+    ) -> asyncio.Task[None]:
         def commit(act: Made) -> tuple[Move, ...]:
             return (act.move,) if floor is None else apply_move(floor, act)
 
@@ -142,7 +146,7 @@ class Rig:
                 self.clock,
                 self.tapped,
                 self.overheard,
-                hearing_with(turn_detector or self.turn_detector, unwoken),
+                hearing_with(turn_detector or self.turn_detector, woken or unwoken),
                 self.spoken,
                 self.owner,
                 self.served,
@@ -634,6 +638,79 @@ async def test_quiet_before_the_sender_stops_keeps_the_immediate_answer_without_
         await rig.say(STOPPED_SPEAKING)
         await rig.until(lambda: len(rig.made) == 7)
         assert rig.made_by[2:] == WINDOWED
+    finally:
+        await stopped(driving)
+
+
+async def test_a_wake_in_a_pause_is_heard_before_the_next_sentence() -> None:
+    rig = Rig([], mode="wake word")
+    heard: list[bytes] = []
+
+    async def wake(audio: bytes, _begun: bool) -> Woken | None:
+        heard.append(audio)
+        return Woken(rig.clock.now(), over_hands=False, built_in=False) if audio == b"wake" else None
+
+    driving = rig.start(woken=wake)
+    try:
+        await rig.until(lambda: rig.made == ["listen"])
+        await rig.say(DeskQuiet())
+        _ = await rig.choose("wake word")
+        await rig.hear(b"wake")
+        await rig.drained()
+        _ = await rig.choose("wake word")
+        await rig.say(HandsStartedSpeaking())
+        _ = await rig.choose("wake word")
+        assert heard == [b"wake"]
+        assert rig.made_by == [Made(move, "wake word") for move in ("listen", "arm", "start")]
+    finally:
+        await stopped(driving)
+
+
+class FramedEars(ScriptedEars):
+    """A controlled verdict on a whole Silero frame, with the real callback framing."""
+
+    def __init__(self) -> None:
+        super().__init__([True])
+        self.frames = DetectorFrames(512)
+        self.last = b""
+        self.state = VADState.QUIET
+
+    @override
+    async def detect(self, audio: bytes) -> VADState:
+        if frame := self.frames.take(audio):
+            self.state = VADState.SPEAKING if any(frame) else VADState.QUIET
+        return self.state
+
+    @override
+    async def finish_detection(self) -> VADState | None:
+        self.last = self.frames.finish()
+        self.state = VADState.STARTING if any(self.last) else VADState.QUIET
+        return self.state
+
+
+@pytest.mark.parametrize("inside", [False, True])
+async def test_the_deadline_splits_a_callback_and_resolves_the_last_partial_frame(inside: bool) -> None:
+    rig, ears = Rig([]), FramedEars()
+    driving = rig.start(ears)
+    word = b"\x01\x00" * 160
+    first = word if inside else bytes(320)
+    try:
+        await rig.say(STOPPED_SPEAKING)
+        await rig.until(lambda: bool(rig.windows))
+        rig.clock.advance_to(4.99)
+        rig.audio.put_nowait(RoomAudio(bytes(640), 4.97))
+        await rig.drained()
+        _ = await rig.choose("off")
+        rig.clock.advance_to(5.2)
+        # 480 samples precede the deadline. The last 32 detector samples must be
+        # silence even when speech starts in the second half of this same callback.
+        rig.audio.put_nowait(RoomAudio(first + word, 4.99))
+        for index, audio in enumerate((word * 2, word * 2, bytes(640), bytes(640), bytes(640))):
+            rig.audio.put_nowait(RoomAudio(audio, 5.01 + index * 0.02))
+        await rig.drained()
+        _ = await rig.choose("off")
+        assert ears.last == bytes(640) + first + bytes(64)
+        assert rig.made_by == (WINDOWED if inside else [WINDOWED[0], WINDOWED[-1]])
     finally:
         await stopped(driving)
 

@@ -163,6 +163,8 @@ class Playout:
         self._ahead_bytes = round(sample_rate * WRITE_AHEAD_SECS) * channels * SAMPLE_BYTES
         self._failed = failed
         self._clock = clock
+        # Bytes through the last audible frame in the queue, including whatever precedes it.
+        self._remaining = 0
         self._speech_at: Instant | None = None
         self._played: Callable[[Instant], None] | None = None
         # Called on the device's thread with what each callback took of hands' speech.
@@ -194,21 +196,26 @@ class Playout:
                 if self._stopped:
                     raise OSError("the speaker stream is stopped")
                 room = self._ahead_bytes - len(self._waiting)
-                self._waiting += audio[:room]
-                if synthesis is not None:
-                    self._speech_at = None
+                portion = audio[:room]
+                # The chunker's trailing silence still goes to the device and echo reference.
+                # Only sound in a synthesis can extend the follow-up clock.
+                if synthesis is not None and (sound := portion.rstrip(b"\x00")):
+                    width = self._channels * SAMPLE_BYTES
+                    self._remaining = len(self._waiting) + (len(sound) + width - 1) // width * width
                     self._played = None
-                self._voiced.append((len(audio[:room]), synthesis))
+                self._waiting += portion
+                self._voiced.append((len(portion), synthesis))
                 audio = audio[room:]
 
     def when_played(self, played: Callable[[Instant], None]) -> None:
         """Report the last speech byte's device time, even when the callback beat the writer."""
         with self._room:
             at = self._speech_at
-            if at is None:
+            if self._remaining:
                 self._played = played
                 return
-        played(at)
+        if at is not None:
+            played(at)
 
     def end(self, end: Ended) -> None:
         """Queue the end of a synthesis behind what is waiting: it comes out as its last byte is taken. Never waits, so a
@@ -250,22 +257,22 @@ class Playout:
         with self._room:
             taken = bytes(self._waiting[:size])
             del self._waiting[:size]
-            pieces, ends, offset = self._taken(len(taken))
+            pieces, ends = self._taken(len(taken))
+            if 0 < self._remaining <= size:
+                timing = cast(dict[str, float], time_info)
+                # [LAW:one-source-of-truth] PortAudio times share an origin with each other.
+                # Publish the timestamp and consume its last sample in the same critical section.
+                lead = timing["output_buffer_dac_time"] - timing["current_time"]
+                self._speech_at = now + lead + seconds(self._remaining, self._rate, self._channels)
+                played, self._played = self._played, None
+            self._remaining = max(0, self._remaining - size)
+            at = self._speech_at
             self._room.notify_all()
         output = taken + bytes(size - len(taken))
         try:
             self._echo.add_reference(output, self._rate, self._channels, self._playheads(pieces, ends))
-            if offset is not None:
-                timing = cast(dict[str, float], time_info)
-                # [LAW:one-source-of-truth] PortAudio's times share an origin with each other. Only the
-                # difference is a duration on our clock. Silence and cues after the last speech add nothing.
-                at = now + (timing["output_buffer_dac_time"] - timing["current_time"]) + offset
-                with self._room:
-                    if not any(isinstance(run, tuple) and run[1] is not None for run in self._voiced):
-                        self._speech_at = at
-                        played, self._played = self._played, None
-                if played is not None:
-                    played(at)
+            if played is not None and at is not None:
+                played(at)
             # [LAW:dataflow-not-control-flow] an underrun is before the sound it delays: the underrun and underflowed callbacks
             # since the device last took any of hands' speech are reported with the next of it taken, and a callback that takes
             # none of it, and lets out no end, reports nothing.
@@ -294,11 +301,10 @@ class Playout:
             self._into.pop(end.synthesis, None)
         return tuple(playheads.values())
 
-    def _taken(self, taken: int) -> tuple[tuple[Piece, ...], tuple[Ended, ...], float | None]:
+    def _taken(self, taken: int) -> tuple[tuple[Piece, ...], tuple[Ended, ...]]:
         """Which syntheses the `taken` bytes just taken from what is waiting are of, let go of from its runs, and the ends
         of syntheses now behind every byte taken; under the condition."""
         pieces: list[Piece] = []
-        offset, last = 0.0, None
         ends: list[Ended] = []
         while self._voiced and (taken or isinstance(self._voiced[0], Ended)):
             match self._voiced.popleft():
@@ -307,14 +313,12 @@ class Playout:
                 case (length, synthesis):
                     piece = min(length, taken)
                     duration = seconds(piece, self._rate, self._channels)
-                    offset += duration
                     if synthesis is not None:
                         pieces.append((synthesis, duration))
-                        last = offset
                     if length > piece:
                         self._voiced.appendleft((length - piece, synthesis))
                     taken -= piece
-        return tuple(pieces), tuple(ends), last
+        return tuple(pieces), tuple(ends)
 
 
 class NoInput:
@@ -588,26 +592,27 @@ class Speaker(RoutedSpeaker):
         await self._attached.wait()
         opened = cast(Attached, self.opened)
 
+        loop = asyncio.get_running_loop()
+        audible = frame.audio.count(0) != len(frame.audio)
+        enabled = not isinstance(opened.device, Off)
+        tail = self.desk_chunk() if audible and synthesis is not None and enabled else None
+
         def write() -> None:
-            # [LAW:no-ambient-temporal-coupling] on the writer thread, behind a turn's cue queued ahead of it. An
-            # interruption cancels the await, but the chunk already handed to that thread plays out all the same.
-            if frame.audio.count(0) != len(frame.audio):
+            # [LAW:no-ambient-temporal-coupling] a barge-in can cancel the await while this
+            # write still plays. Register its device callback on the same writer.
+            if audible:
                 self.sounded_at = self._clock.now()
             opened.stream.write(frame.audio, synthesis)
+            if tail is not None:
+                def played(at: Instant) -> None:
+                    _ = tell(loop, self.played_through, tail, at)
 
-        tail = None if synthesis is None else self.desk_chunk()
+                opened.stream.when_played(played)
+
         await opened.writes.settles(write)
-        if tail is not None:
-            if isinstance(opened.device, Off) or opened is not self._held():
-                self._delivered_to = "undelivered"
-                return False
-            self._delivered_to = "desk"
-            loop = asyncio.get_running_loop()
-
-            def played(at: Instant) -> None:
-                _ = tell(loop, self.played_through, tail, at)
-
-            opened.stream.when_played(played)
+        if synthesis is not None and (not enabled or opened is not self._held()):
+            self._delivered_to = "undelivered"
+            return False
         return True
 
     @override
@@ -723,9 +728,12 @@ class GatedMicrophone(GateInput):
         opened = self._held()
         assert opened is not None, "the microphone stream opens in setup"
         self._in_stream = None
+        self.input_lost()
+        return opened
+
+    def input_lost(self) -> None:
         if self._changed is not None:
             self._changed(False)
-        return opened
 
     @property
     def detached(self) -> bool:
@@ -821,6 +829,10 @@ def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
 def _ending(processor: FrameProcessor, stopped: str, error: Exception) -> asyncio.Task[None]:
     """The task, on the loop, that ends the pipeline: its coroutine is made where it runs, and none for a loop already
     closed."""
+    # [LAW:no-ambient-temporal-coupling] reporting the error can block. A release during
+    # that wait must find the same retired recording as a physical unplug.
+    if isinstance(processor, GatedMicrophone):
+        processor.input_lost()
     return task_of(processor, end_input(processor, stopped, error), "ending the pipeline")
 
 

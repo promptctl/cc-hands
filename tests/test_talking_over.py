@@ -178,6 +178,9 @@ class Microphone:
         self._clock.seconds += len(audio) // 2 / RATE
         return await self._models.detect(audio)
 
+    async def finish_detection(self) -> VADState | None:
+        return await self._models.finish_detection()
+
     def heard(self, audio: bytes, speech: bool) -> bool:
         return self._models.heard(audio, speech)
 

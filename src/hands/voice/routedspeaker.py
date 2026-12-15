@@ -197,6 +197,7 @@ class RoutedSpeaker(BaseOutputTransport):
         """A later chunk supersedes a queued stop, including a pause between sentences."""
         if self._quiet_at is not None:
             self._spoken.publish(HandsStartedSpeaking())
+        self._delivered_to = "desk"
         self._tail = object()
         self._quiet_at = None
         return self._tail
