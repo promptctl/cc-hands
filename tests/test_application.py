@@ -12,9 +12,11 @@ from typing import cast
 
 import pytest
 from claudelogin import auth_status
+from conftest import executable
 from fakechildren import exited
 from test_account_setup import Mac
 from test_audio_setup import Desk, click
+from test_terminal_setup import Account
 from test_threads import Untimed
 
 from hands.brain import process
@@ -336,10 +338,13 @@ def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path)
     fixture.report()
     assert click(checking, "Check again").title == "Hands is ready"
     seen: list[Menu | None] = []
+    account = Account(tmp_path)
+    command = executable(account.login.command, "native")
+    account.login = replace(account.login, shell="/bin/bash")
 
     def review() -> Page:
         seen.append(fixture.published[-1])
-        return Page("Connect Terminal", "", "Connect")
+        return replace(account.guide(), proceed=lambda: Page("Check plugins", "", "Connect")).page()
 
     app.connection = review
     pending = app.visit(checking, Action.TERMINAL)
@@ -347,13 +352,24 @@ def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path)
         Page("Check your Terminal connection", "", "Back", app.status, ("Stop voice and review setup", app.review))
     )
     failed = app.visit(pending, Action.POLL)
-    assert click(failed, "Stop voice and review setup").title == "Connect Terminal"
+    offered = click(failed, "Stop voice and review setup")
+    assert offered.action == "Set up Terminal"
+    assert ".bash_profile" in offered.detail
     assert seen == [None]
     assert not app.menu
     assert fixture.started[0].stops == 1
     fixture.holder = None
-    assert fixture.launch().open().title == "Connect Terminal"
-    assert len(fixture.started) == 1
+    reopened = fixture.launch()
+    assert reopened.open().title == "Starting voice"
+    assert len(fixture.started) == 2
+    fixture.report()
+    reopened.connection = review
+    assert reopened.open().title == "Hands is ready"
+    new_offer = reopened.review()
+    account.existing(command)
+    assert click(click(new_offer, "Set up Terminal"), "Continue").title == "Check plugins"
+    assert not fixture.mac.requests
+    assert not fixture.mac.children.asked
 
 
 def test_an_unreaped_child_prevents_replacement_and_login(tmp_path: Path) -> None:

@@ -128,8 +128,6 @@ class Application:
             state = checkpoint.read_bytes()
             if state == b"ready":
                 return self.start()
-            if state == b"terminal":
-                return self.connection()
             if state == b"renew":
                 return self.renewal().page()
         return self.signed.resume(self.first, self.audio.resume)
@@ -182,7 +180,9 @@ class Application:
         if not self.voice.stop_for_setup():
             return self.status()
         self.show(None)
-        return self.save("terminal", self.connection, self.review)
+        # The user can leave an optional Terminal repair without losing a working
+        # voice setup. Reopening starts voice with the same private login.
+        return self.connection()
 
     def status(self) -> Page:
         return self.display(self.voice.read())

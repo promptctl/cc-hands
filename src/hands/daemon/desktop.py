@@ -207,7 +207,7 @@ class TerminalSetup:
                     )
                     return Page(
                         f"Claude Code {result.version} is ready for Terminal",
-                        f"{account} Review any request to trust a folder in that terminal.\n\nHands needs its own sign-in, even if you already use Claude Code.",
+                        f"{account} Review any request to trust a folder in that terminal.\n\nHands uses its own sign-in, separate from Terminal.",
                         "Continue" if self.proceed else "Check again",
                         self.proceed or self.page,
                     )
@@ -362,6 +362,11 @@ def main() -> int:
                     Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
                 )
 
+                def reconnect() -> Page:
+                    # The new login may need the guided PATH step before it can even list plugins.
+                    discover = replace(connection, proceed=controller.start)
+                    return replace(ordinary, proceed=discover.page).page()
+
                 def project() -> Checking:
                     probes = Probes()
                     checks = spawned_children(PROCESS_CLOCK, lambda _: None, probes=probes)
@@ -384,7 +389,7 @@ def main() -> int:
                         lambda: checked(check, ordinary.page),
                         local.page,
                         Terminal(project),
-                        connection.page,
+                        reconnect,
                         publish,
                         guide_probes.close,
                     )
