@@ -1435,7 +1435,14 @@ async def test_quit_releases_the_paired_microphone_instead_of_retrying(browser: 
     await page.locator("#talk").click()
     await expect(page.locator("#talk")).to_have_text("Hold to talk")
     assert await page.evaluate("mic.readyState === 'live'")
-    await hands.phone.stop()
+    def reading() -> tuple[int, int]:
+        return hands.requests.count("/brain"), len(events(hands.recorded, "brain.read"))
+
+    # One initial answer and one request parked on that answer's version.
+    await patiently(lambda: reading() == (2, 1), reading)
+    await hands.quit()
+    assert events(hands.recorded, "brain.read")[-1].facts["page_left"]
+    assert hands.pairing.grant is None
     await expect(page.locator("#state")).to_contain_text("disconnected")
     assert await page.evaluate("mic.readyState === 'ended'")
     await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")

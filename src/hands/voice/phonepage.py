@@ -11,6 +11,7 @@ The page is open to anyone who can reach the port; a call is not. The page sends
 an offer without it is refused.
 """
 
+import asyncio
 import datetime
 import errno
 import html
@@ -40,7 +41,7 @@ from hands.voice.bearerroute import PAIRING, REFUSED, Handler, bearer_only, pair
 from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
-from hands.voice.longpoll import page_left, version_of, waited
+from hands.voice.longpoll import STOPPING, page_left, version_of, waited
 from hands.voice.pagescript import script_route
 from hands.voice.pairing import Grant
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
@@ -144,6 +145,7 @@ def app_page() -> str:
 
 
 class Calls(Protocol):
+    def stop(self) -> Awaitable[None]: ...
     def answer(
         self, offer: Offer, remote: str, began: Begun, *, grant: Grant | None = None,
     ) -> Awaitable[RTCSessionDescription | CallDeclined]: ...
@@ -263,10 +265,21 @@ def phone_pages(
     route and of the pages in a browser.
     """
     app = web.Application()
+    calls: Calls = phone
+    stopping = app[STOPPING] = asyncio.Event()
+
+    async def shutdown(_app: web.Application) -> None:
+        # [LAW:no-ambient-temporal-coupling] aiohttp drains long polls after
+        # shutdown. A full poll can outlast the service's entire quit allowance.
+        stopping.set()
+        if wifi is not None:
+            wifi.stop()
+        await calls.stop()
+
+    app.on_shutdown.append(shutdown)
     if wifi is not None:
         app[WIFI] = wifi
         app[PAIRING] = wifi.pairing
-        calls: Calls = phone
         _ = app.add_routes(wifi_routes(wifi, token, record, calls.disconnect))
     app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
@@ -328,8 +341,6 @@ async def serve_phone(
                     wait = served.answered(answer)
                 await clock.sleep(wait)
     finally:
-        if wifi := pages.get(WIFI):
-            wifi.stop()
         await runner.cleanup()
 
 
