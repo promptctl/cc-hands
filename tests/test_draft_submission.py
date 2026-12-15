@@ -554,8 +554,14 @@ async def test_a_new_listener_can_request_a_fresh_reading_but_cannot_inherit_an_
     assert not waiting.done()
     reading = await call(desk, "repeat_decision", request="color", response=response(desk, "Repeat Shop."))
     assert "Which color?" in str(reading["says"])
-    for words in ("Repeat that", "Repeat the question from Shop", "Could you please repeat request one?"):
-        _ = await call(desk, "answer_question", request="color", answers=[words], response=response(desk, words))
+    for words, value in (
+        ("Repeat that", "Repeat that"),
+        ("Repeat the question from Shop", "Repeat the question from Shop"),
+        ("Could you please repeat request one?", "Repeat request one"),
+        ("Shop, repeat that", "Repeat that"),
+        ("Request one, repeat that", "Request one, repeat that"),
+    ):
+        _ = await call(desk, "answer_question", request="color", answers=[value], response=response(desk, words))
         assert not waiting.done()
     _ = await call(desk, "answer_question", request="color", answers=["Blue"], response=response(desk, "Blue"))
     assert waiting.result() == AllowWith({"answers": {"Which color?": "Blue"}})

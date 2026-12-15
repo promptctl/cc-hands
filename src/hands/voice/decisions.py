@@ -139,6 +139,14 @@ class Clarify:
     """The listener needs to choose among the waiting requests."""
 
 
+def _references(window: QuestionsAtStart, words: str) -> tuple[set[str], set[str], str]:
+    numbers = set(re.findall(r"\brequest \d+\b", words))
+    names = {as_heard(item.label) for item in window.presented if _mentions(words, item.label)}
+    for name in sorted(names | numbers, key=len, reverse=True):
+        words = f" {words} ".replace(f" {name} ", " ").strip()
+    return names, numbers, words
+
+
 def _target(window: QuestionsAtStart, words: str, decision: Decision | None) -> PresentedQuestion | Clarify | None:
     """Parse the spoken reference independently of the model's proposed request ID."""
     if isinstance(decision, Deny | KeepPlanning):
@@ -147,15 +155,15 @@ def _target(window: QuestionsAtStart, words: str, decision: Decision | None) -> 
     if isinstance(decision, Answers):
         # Classify the command before masking free text. A proposed answer can quote
         # the whole request, including its project or request number.
-        if re.match(r"(?:(?:can|could|would) you )?(?:please )?repeat\b", words):
+        _, _, command = _references(window, words)
+        if re.match(r"(?:(?:can|could|would) you )?(?:please )?repeat\b", command):
             return None
         # An option can itself be a project name. A follow-up may supply just the last answer.
         for value in decision.chosen:
             if value and _mentions(words, value):
                 words = f" {words} ".replace(f" {as_heard(value)} ", " answer ").strip()
 
-    numbers = set(re.findall(r"\brequest \d+\b", words))
-    names = {as_heard(item.label) for item in window.presented if _mentions(words, item.label)}
+    names, numbers, words = _references(window, words)
     if numbers or names:
         choices = [
             item for item in window.presented
@@ -165,8 +173,6 @@ def _target(window: QuestionsAtStart, words: str, decision: Decision | None) -> 
         if len(choices) != 1:
             return Clarify()
         [target] = choices
-        for name in names | numbers:
-            words = f" {words} ".replace(f" {name} ", " ").strip()
     else:
         # [LAW:parse-dont-validate] Only an entire unqualified answer can inherit the
         # selected question. “Allow Billing” cannot be read as “Allow” for Shop.
