@@ -12,6 +12,7 @@ from importlib.metadata import distributions, version
 from pathlib import Path
 from typing import cast
 
+APP_ID = "com.promptctl.hands"
 SYSTEM = ("/usr/lib/", "/System/Library/")
 
 
@@ -167,7 +168,7 @@ def assemble(app: Path) -> None:
     minimum = native_inventory(app, runtime, site, resources / "Notices")
     release = version("hands")
     info = {
-        "CFBundleIdentifier": "com.promptctl.hands",
+        "CFBundleIdentifier": APP_ID,
         "CFBundleName": "Hands",
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "Hands",

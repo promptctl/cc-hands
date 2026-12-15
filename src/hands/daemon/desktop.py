@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
@@ -115,6 +116,42 @@ def setup(
         )
 
 
+@dataclass(frozen=True)
+class Page:
+    title: str
+    detail: str
+    action: str
+
+
+def checked(check: Callable[[], str | Failed]) -> Page:
+    """[LAW:one-source-of-truth] Open and Retry ask the same live prerequisites. No saved completion bit."""
+    match check():
+        case Failed(why=why):
+            return Page("Hands couldn’t check your audio", why, "Try again")
+        case str() as result:
+            return Page("Your audio devices", result, "Check again")
+
+
+def guide(check: Callable[[], str | Failed]) -> None:
+    """AppKit owns the main thread and calls us off it, once per check."""
+    native = ctypes.CDLL(None)
+    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+    native.HandsGuide.argtypes = [callback]
+    native.HandsGuide.restype = None
+    native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+    native.HandsPage.restype = None
+
+    def refresh(context: int) -> None:
+        try:
+            page = checked(check)
+        except Exception as error:
+            # An exception cannot unwind through a C callback. Show it here so Retry stays available.
+            page = Page("Setup couldn’t finish the check", str(error), "Try again")
+        native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode())
+
+    native.HandsGuide(callback(refresh))
+
+
 def show(title: str, detail: str) -> None:
     alert = ctypes.CDLL(None).HandsMessage
     alert.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
@@ -132,17 +169,17 @@ def main() -> int:
         if gui or sys.argv[1:] == ["--setup-status"]:
             from hands.daemon.cli import PROCESS_CLOCK, audit_log_of, open_portaudio
 
-            report = setup(home, PROCESS_CLOCK, open_portaudio, audit_log_of(PROCESS_CLOCK, home).record)
-            if isinstance(report, Failed):
-                if gui:
-                    show("Hands couldn’t check your audio", report.why)
-                else:
-                    print(report.why, file=sys.stderr)
-                return report.code
+            def check() -> str | Failed:
+                return setup(home, PROCESS_CLOCK, open_portaudio, audit_log_of(PROCESS_CLOCK, home).record)
+
             if gui:
-                show("Set up Hands", report)
-            else:
-                print(report)
+                guide(check)
+                return 0
+            report = check()
+            if isinstance(report, Failed):
+                print(report.why, file=sys.stderr)
+                return report.code
+            print(report)
             return 0
     except (OSError, ImportError) as error:
         print(f"Hands couldn’t open: {error}", file=sys.stderr)

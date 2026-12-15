@@ -138,7 +138,7 @@ cp -P "$stage"/media/lib/*.dylib "$site/av/.dylibs/"
         cp "$module/LICENSE" "$notices/$(basename "$module").txt"
     done
 )
-clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -o "$app/Contents/MacOS/Hands" mac-app/launcher.m
+clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -o "$app/Contents/MacOS/Hands" mac-app/launcher.m mac-app/setup.m
 "$runtime/bin/python3.12" -IB scripts/macapp.py "$app"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

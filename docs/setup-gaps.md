@@ -1,7 +1,7 @@
 # What it takes to deliver the Hands quickstart
 
 The [README](../README.md) describes the intended Mac experience. **There is
-no Hands.pkg yet.** [Release v0.2.0](https://github.com/promptctl/cc-hands/releases/tag/v0.2.0)
+no public Hands.pkg yet.** [Release v0.2.0](https://github.com/promptctl/cc-hands/releases/tag/v0.2.0)
 contains a Python wheel and a constraints file. The source tree has since
 gained features that the release predates. The notes below describe the
 source tree as of December 14, 2026.
@@ -84,12 +84,58 @@ binaries (currently 15.2). The development signature is for local testing.
 Run `scripts/verify-mac-app.sh dist/Hands.app` to check a relocated copy with
 temporary accounts, including one with existing development data.
 
-This app can show the available audio devices before sign-in. Guided
-account setup, speech downloads and a trusted installer are still needed.
-On a fresh account the app uses `~/.hands`. If that location is already
-in use, the app keeps its data in
-a new folder under `~/Library/Application Support/com.promptctl.hands/`.
-Setup shows the chosen location and remembers it across launches.
+Setup checks the microphone and speakers without recording. Close the
+window and open Hands again to check the current devices. On a fresh
+account, the app uses `~/.hands`. If that location is already in use,
+it creates a new folder under
+`~/Library/Application Support/com.promptctl.hands/`. Setup shows the
+chosen location and remembers it across launches.
+
+#### Rehearse installation on a build machine
+
+After building the app, run these commands from the checkout.
+
+```sh
+uv run --locked python scripts/macpkg.py rehearse dist/Hands.app
+uv run --locked python scripts/verify-mac-pkg.py build/rehearsal/Hands.pkg
+```
+
+The local package has no Developer ID Installer signature. Keep it off
+the release page. The verifier asks Installer to evaluate the product,
+expands the payload into a temporary folder and exercises replacement
+and user setup there. The operating system’s authorization dialog,
+privileged install and handoff into the console session still need to
+be verified on a disposable Mac.
+
+#### Verify a release build
+
+On a protected Mac, provision the Developer ID Application and Developer
+ID Installer identities for the same team and a saved notary profile.
+Keep credentials off pull request runners. The arguments below identify
+the publisher as it appears in the certificate, the team and the profile.
+The profile holds the credentials.
+
+```sh
+uv run --locked python scripts/macpkg.py release dist/Hands.app \
+  --publisher "$PUBLISHER" --team "$TEAM" --notary-profile "$PROFILE"
+```
+
+The [packager](../scripts/macpkg.py) signs the nested code, application
+and installer, submits the package to Apple and validates the stapled
+ticket. Record the reported SHA-256 digest from that successful run.
+Download the candidate with a browser on a separate Mac. Use the
+recorded digest to check the downloaded copy before opening it.
+
+```sh
+uv run --locked python scripts/macpkg.py verify "$HOME/Downloads/Hands.pkg" \
+  --publisher "$PUBLISHER" --team "$TEAM" --sha256 "$CANDIDATE_SHA256"
+```
+
+This check belongs to the release team. The public path still needs
+a normal browser download and double-click with macOS protections on.
+Verify that setup opens as the user and that reopening the package
+leaves one working app. Guided account setup and speech downloads are
+still needed.
 
 **Ready when** a signed installer on a clean Mac supplies the runtime,
 native Claude Code if needed, audio support, tmux and speech models. Show
