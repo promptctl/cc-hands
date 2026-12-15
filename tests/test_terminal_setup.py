@@ -14,6 +14,7 @@ from hands.brain import pinned
 from hands.daemon import terminal
 from hands.daemon.desktop import Page, TerminalSetup
 from hands.sessions.child import Outcome
+from hands.sessions.home import Home
 from hands.sessions.wide import WideEvent
 from hands.sessions.wrapper import shim_script
 from hands.virtualclock import VirtualClock
@@ -28,7 +29,9 @@ class Account(FakeChildren):
 
     def __init__(self, home: Path) -> None:
         super().__init__(VirtualClock(), {"/usr/bin/codesign": exited(0)})
-        self.login = terminal.Login.of({"HOME": str(home), "SHELL": "/bin/zsh", "PATH": "/finder"})
+        self.login = terminal.Login.of(
+            {"HOME": str(home), "SHELL": "/bin/zsh", "PATH": "/finder"}, Home(home / "private hands")
+        )
         self.search = str(home / "commands")
         self.kind = "none"
         self.first = ""
@@ -197,3 +200,41 @@ def test_terminal_integration_refuses_linked_or_ineffective_profiles(tmp_path: P
     assert once.startswith("export EXAMPLE=kept\n")
     assert "already includes" in click(click(no_change, "Try again"), "Set up Terminal").detail
     assert profile.read_text() == once
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_never_offer_or_run_the_brain_as_an_ordinary_command(tmp_path: Path, *, reachable: bool) -> None:
+    account = Account(tmp_path)
+    private = executable(VERSION.claude(account.login.home.brain), "private runtime")
+    candidate = account.login.command
+    candidate.parent.mkdir(parents=True)
+    candidate.symlink_to(private)
+    if reachable:
+        account.existing(candidate)
+    page = account.guide().page()
+    assert "private Claude Code" in page.detail
+    assert [asked.argv[-1] for asked in account.asked] == [terminal.PROBE]
+    assert account.fetches == 0
+
+
+def test_regular_executable_cannot_use_the_private_configuration(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    account.existing(executable(tmp_path / "native/claude", "ordinary"))
+    (tmp_path / "managed").symlink_to(account.login.home.brain)
+    page = account.guide().page()
+    assert "private Claude Code" in page.detail
+    assert [asked.argv[-1] for asked in account.asked] == [terminal.PROBE]
+
+
+def test_broken_forwarder_is_not_ready_even_when_the_ordinary_program_is_valid(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    helper = executable(tmp_path / "dev/fritter", "unrelated")
+    shim = executable(helper.with_name("claude"), shim_script(helper))
+    account.existing(shim)
+    ordinary = executable(tmp_path / "native/claude", "native")
+    account.search += ":" + str(ordinary.parent)
+    account.status = exited(0, FRAME + auth_status(True).encode())
+    result = account.guide().page()
+    assert "wrapper" in result.detail
+    assert str(helper) in account.asked[-1].argv[-1]
+    assert helper.read_text() == "unrelated"

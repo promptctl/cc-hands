@@ -14,9 +14,10 @@ from hands.clock import SYSTEM
 from hands.daemon import terminal
 from hands.daemon.desktop import Page, TerminalSetup
 from hands.sessions.child import Captured, Outcome, Ran, SpawnedChildren
+from hands.sessions.home import Home
 from hands.sessions.waitstatus import Exited
 from hands.sessions.wide import WideEvent
-from hands.sessions.wrapper import shim_script
+from hands.sessions.wrapper import install, shim_script
 
 BUILD = b"""#!/bin/sh
 case "$*" in
@@ -61,9 +62,9 @@ def click(page: Page, button: str) -> Page:
     return page.advance()
 
 
-def session(login: terminal.Login) -> None:
+def session(login: terminal.Login, expected: Path) -> None:
     shop = login.account / "Shop Project"
-    shop.mkdir()
+    shop.mkdir(exist_ok=True)
     controller, tty = os.openpty()
     with subprocess.Popen(
         [login.shell, "-ilc", 'cd "$HOME/Shop Project" && command -v claude && claude'],
@@ -87,12 +88,14 @@ def session(login: terminal.Login) -> None:
                 return seen.decode()
 
             before = until(f"Trust {shop}?")
-            assert str(login.command) in before
+            assert str(expected) in before
             assert "Interactive prompt" not in before
             _ = os.write(controller, b"yes\n")
             _ = until(f"Interactive prompt in {shop}")
             assert process.wait(timeout=5) == 0
-            print(f"{login.shell} resolved ~/.local/bin/claude and reached Shop Project’s prompt after explicit trust")
+            print(
+                f"{login.shell} resolved ~/{expected.relative_to(login.account)} and reached Shop Project’s prompt after explicit trust"
+            )
         finally:
             os.close(controller)
             if process.poll() is None:
@@ -100,7 +103,9 @@ def session(login: terminal.Login) -> None:
 
 
 def verify(shell: str, home: Path) -> None:
-    login = terminal.Login.of({"HOME": str(home), "SHELL": shell, "PATH": "/finder", "LANG": "en_US.UTF-8"})
+    login = terminal.Login.of(
+        {"HOME": str(home), "SHELL": shell, "PATH": "/finder", "LANG": "en_US.UTF-8"}, Home(home / "private")
+    )
     profile = login.profile(str(home))
     original = "export PATH=/usr/bin:/bin\n"
     _ = profile.write_text(original)
@@ -117,26 +122,30 @@ def verify(shell: str, home: Path) -> None:
     assert profile.read_text() == original
     ready = click(connect, "Set up Terminal")
     assert "first run claude" in ready.detail, ready
-    session(login)
+    session(login, login.command)
     installed = profile.read_text()
     _ = profile.write_text(installed + 'if [ -t 1 ]; then alias claude="other private"; fi\n')
     masked = guide.page()
     assert "alias" in masked.detail, masked
-    development = home / "developer"
-    development.mkdir()
-    shim = development / "claude"
+    development = Home(home / "developer")
+    shim = install(development).shim
+    script = shim.read_text()
     _ = shim.write_text(shim_script(Path("/usr/bin/true")))
-    shim.chmod(0o755)
     existing = (
-        installed + 'export PATH="$HOME/developer:$PATH" CLAUDE_CONFIG_DIR="$HOME/managed" TEST_PROVIDER=controlled\n'
+        installed
+        + 'export PATH="$HOME/developer/bin:$PATH" CLAUDE_CONFIG_DIR="$HOME/managed" TEST_PROVIDER=controlled\n'
     )
     _ = profile.write_text(existing)
-    again = click(masked, "Try again")
+    broken = click(masked, "Try again")
+    assert "fritter" in broken.detail, broken
+    _ = shim.write_text(script)
+    again = click(broken, "Try again")
     assert "keep using" in again.detail, again
     managed = terminal.inspect(login, children)
     assert managed == terminal.Ready(login.command.resolve(), home / "managed", RELEASE.version, True)
     assert profile.read_text() == existing
-    assert shim.read_text() == shim_script(Path("/usr/bin/true"))
+    assert shim.read_text() == script
+    session(login, shim)
     assert "private@example.org" not in repr(events)
     print(f"{shell} identified a terminal-only alias and retained the managed account and development wrapper")
 

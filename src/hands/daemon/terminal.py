@@ -7,10 +7,12 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import stat
 import tempfile
 from collections.abc import Coroutine, Mapping
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path
 
 from hands.brain import pinned
@@ -19,7 +21,7 @@ from hands.daemon.readiness import config_dir
 from hands.sessions import wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children, Ran
-from hands.sessions.files import Unread
+from hands.sessions.home import Home
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.waitstatus import Exited
 
@@ -85,9 +87,10 @@ class Login:
     shell: str
     account: Path
     environment: Mapping[str, str]
+    home: Home
 
     @classmethod
-    def of(cls, inherited: Mapping[str, str]) -> "Login":
+    def of(cls, inherited: Mapping[str, str], home: Home) -> "Login":
         account = Path(inherited["HOME"])
         shell = inherited.get("SHELL", "/bin/zsh")
         # Finder's PATH, a venv and the packaged interpreter's environment all differ from a new Terminal.
@@ -106,11 +109,19 @@ class Login:
                 "TERM_PROGRAM": "Apple_Terminal",
                 "TERM": "xterm-256color",
             },
+            home,
         )
+
+    def ordinary(self, path: Path) -> Path:
+        if path.resolve().is_relative_to(self.home.brain.resolve()):
+            raise Conflict(
+                f"{path} points into Hands’ private Claude Code installation. Select your regular Terminal command and account before retrying."
+            )
+        return path
 
     @property
     def command(self) -> Path:
-        return self.account / ".local/bin/claude"
+        return self.ordinary(self.account / ".local/bin/claude")
 
     def run(self, children: Children, script: str) -> tuple[int, bytes]:
         if self.shell not in ("/bin/zsh", "/bin/bash"):
@@ -148,8 +159,10 @@ class Login:
 @dataclass(frozen=True)
 class Resolution:
     real: Path | None
+    fritter: Path | None
     search: str
     config: Path
+    directory_setting: str
     profile: Path
 
 
@@ -167,41 +180,46 @@ def resolution(login: Login, output: bytes) -> Resolution:
         raise Conflict(
             "CLAUDE_CONFIG_DIR changes with the project. A fixed configuration directory is needed to check your account."
         )
-    # A relative entry ahead of Claude can select a different executable after changing into a project.
-    entries: list[str] = []
-    first: Path | None = None
-    for entry in search.split(":"):
-        if not Path(entry).is_absolute():
-            raise Conflict(
-                "Your command search includes a project-relative folder before Claude Code. It could run a different claude in each project."
-            )
-        entries.append(entry)
-        candidate = Path(entry) / "claude"
-        if not candidate.is_file() or not os.access(candidate, os.X_OK):
-            continue
-        if first is None:
-            first = candidate
-        shim = wrapper.shim_of(candidate)
-        if isinstance(shim, wrapper.Stale | Unread):
-            raise Conflict(
-                f"An older or unreadable Hands wrapper at {candidate} is in the way. Repair that installation and retry."
-            )
-        if isinstance(shim, wrapper.Shim):
-            if not shim.fritter.is_file() or not os.access(shim.fritter, os.X_OK):
-                raise Conflict(
-                    f"The Hands wrapper at {candidate} needs its original fritter. Repair that installation and retry."
-                )
-        else:
-            break
-    if (first is not None and first != Path(resolved)) or (first is None and resolved):
+    # [LAW:one-source-of-truth] Only the first command can run a wrapper. It skips all other shims.
+    # A relative directory ahead of the real command could select a different program in each project.
+    absolute = ":".join(takewhile(os.path.isabs, search.split(":")))
+    real = wrapper.real_claude(absolute) if absolute else None
+    if not absolute or (real is None and search != absolute):
+        raise Conflict(
+            "Your command search includes a project-relative folder before Claude Code. It could run a different claude in each project."
+        )
+    first = shutil.which("claude", path=absolute)
+    if (Path(first) if first else None) != (Path(resolved) if resolved else None):
         raise Conflict(
             "Your shell resolves claude differently from its command search path. Check the command selected by Terminal and try again."
         )
+    fritter: Path | None = None
+    if first and Path(first) != real:
+        candidate = Path(first)
+        shim = wrapper.shim_of(candidate)
+        if not isinstance(shim, wrapper.Shim):
+            raise Conflict(
+                f"An older or unreadable Hands wrapper at {candidate} is in the way. Repair that installation and retry."
+            )
+        fritter = shim.fritter
+        if (
+            not fritter.is_absolute()
+            or fritter.parent.resolve() != candidate.resolve().parent
+            or fritter.name != "fritter"
+            or not fritter.is_file()
+            or fritter.is_symlink()
+            or not os.access(fritter, os.X_OK)
+        ):
+            raise Conflict(
+                f"The Hands wrapper at {candidate} needs its original fritter. Repair that installation and retry."
+            )
     return Resolution(
-        wrapper.real_claude(":".join(entries)),
+        real,
+        fritter,
         search,
-        config_dir({"HOME": str(login.account), "CLAUDE_CONFIG_DIR": config}, login.account),
-        login.profile(dotfiles),
+        login.ordinary(config_dir({"HOME": str(login.account), "CLAUDE_CONFIG_DIR": config}, login.account)),
+        config,
+        login.ordinary(login.profile(dotfiles)),
     )
 
 
@@ -235,15 +253,30 @@ def inspect(login: Login, children: Children) -> Offer | Ready:
             )
         _ = verified(children, login.command)
         return Connect(found.profile, login.command.parent)
-    executable = verified(children, found.real)
+    executable = verified(children, login.ordinary(found.real))
     # [LAW:effects-at-boundaries] The provider can be selected by a startup file. No credential, login output
     # or account response becomes a child argument.
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in UPDATER_OFF.items())
-    program = f"{prefix} {shlex.quote(str(executable))}"
-    code, answer = login.run(children, f"{BEGIN}\n{program} --version && {program} auth status --json")
+    program = shlex.quote(str(executable))
+    # The developer's fritter can be a different build. Exercise its actual terminal forwarding to the
+    # verified executable, keeping the account response out of the wrapper.
+    version_command = f"{program} --version"
+    if found.fritter is not None:
+        # Open the output frame inside the nested tty, after the terminal driver echoes its EOF.
+        child = 'test -t 0 && test -t 1 && test -S "$FRITTER_SOCKET" && ' + BEGIN + ' && exec "$1" --version'
+        version_command = shlex.join((str(found.fritter), "--", "/bin/sh", "-c", child, "probe", str(executable)))
+    # The next login can source changed preferences. Check the same selection before touching its account.
+    same = f'[[ "$HOME" = {shlex.quote(str(login.account))} && "${{CLAUDE_CONFIG_DIR-}}" = {shlex.quote(found.directory_setting)} ]]'
+    code, answer = login.run(
+        children, f"{same} || exit 1\n{BEGIN}\n{prefix} {version_command} && {prefix} {program} auth status --json"
+    )
     version, _, status = answer.partition(b"\n")
     match = re.fullmatch(rb"(\d+\.\d+\.\d+) \(Claude Code\)", version.strip())
     if not match:
+        if found.fritter is not None:
+            raise Conflict(
+                f"The Hands wrapper using {found.fritter} couldn’t start Claude Code. Repair that installation and retry."
+            )
         raise Conflict(
             f"The Claude Code at {found.real} couldn’t report a supported version. Update that installation and try again."
         )
@@ -270,7 +303,7 @@ def local_folder(account: Path, directory: Path) -> None:
 def install(login: Login, release: pinned.Pin, source: pinned.Source) -> None:
     """Share the verified download, never the brain's copy or its replace-on-upgrade policy."""
     command = login.command
-    target = login.account / ".local/share/claude/versions" / release.version
+    target = login.ordinary(login.account / ".local/share/claude/versions" / release.version)
     for directory in (command.parent, target.parent):
         local_folder(login.account, directory)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)

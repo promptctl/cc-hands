@@ -255,7 +255,10 @@ def main() -> int:
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
                 children = parties_on(this_machine()).children_on(PROCESS_CLOCK, record)
-                guide(check, TerminalSetup(terminal.Login.of(configured), children, record, pinned.PIN, pinned.RELEASE))
+                guide(
+                    check,
+                    TerminalSetup(terminal.Login.of(configured, home), children, record, pinned.PIN, pinned.RELEASE),
+                )
                 return 0
             report = check()
             if isinstance(report, Failed):
