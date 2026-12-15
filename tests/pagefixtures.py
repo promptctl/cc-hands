@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import BaseTestServer, TestServer
 from conftest import consuming, spawned_on
 from doorbell import Doorbell
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright, expect
@@ -18,11 +17,14 @@ from served import no_session_detail
 from test_brainpage import Brain
 from test_conversationpage import a_log
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
+from yarl import URL
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import AuditLog, Entry
+from hands.sessions.connect import host_port
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
+from hands.sessions.onloopback import on_loopback
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
 from hands.voice.bearerroute import Handler
@@ -31,7 +33,7 @@ from hands.voice.gallerypage import Gallery
 from hands.voice.modelswitch import Switches
 from hands.voice.phone import Phone
 from hands.voice.phoneaddress import address_with_token, phone_token
-from hands.voice.phonepage import phone_pages
+from hands.voice.phonepage import phone_pages, phone_runner
 from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.turnstop import Typed
@@ -69,9 +71,10 @@ MARKED = f"const said = console.error; console.error = (...args) => said({ERROR_
 
 @dataclass
 class Hands:
-    """hands as its pages reach it: the routes it serves the phone, on a port of the test's own, and the fakes behind them."""
+    """hands as its pages reach it: the routes it serves the phone, run as hands runs them, on a port of the test's own,
+    and the fakes behind them."""
 
-    server: BaseTestServer
+    origin: URL
     token: str
     phone: Phone
     brain: Brain
@@ -100,7 +103,7 @@ class Hands:
 
     def address(self, path: str, **query: str) -> str:
         """`path` on this server, carrying the phone's token as `hands phone` prints it."""
-        return address_with_token(str(self.server.make_url(path).with_query(query)), self.token)
+        return address_with_token(str(self.origin.join(URL(path)).with_query(query)), self.token)
 
 
 @pytest.fixture
@@ -188,23 +191,30 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         await received.put(item)
         bell.ring()
 
-    async with consuming(gate, kept), TestServer(pages) as server:
-        yield Hands(
-            server,
-            token,
-            phone,
-            brain,
-            typed,
-            a_log(home.audit),
-            voices,
-            requests,
-            faults,
-            recorded,
-            gate,
-            received,
-            bell,
-        )
-        await phone.stop()
+    async with consuming(gate, kept):
+        runner = phone_runner(pages)
+        host, port = await on_loopback(runner)
+        try:
+            yield Hands(
+                URL(f"http://{host_port(host, port)}/"),
+                token,
+                phone,
+                brain,
+                typed,
+                a_log(home.audit),
+                voices,
+                requests,
+                faults,
+                recorded,
+                gate,
+                received,
+                bell,
+            )
+            await phone.stop()
+        finally:
+            # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
+            # fixture that opens pages takes `hands`, so they have closed by now and hold no read.
+            await runner.cleanup()
 
 
 @dataclass

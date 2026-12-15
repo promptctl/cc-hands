@@ -415,7 +415,7 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     )
     # Everything the page and its worker loaded came from hands, the runtime and the models among it: the runtime's script is
     # imported from a blob of the bytes hands sent, and a blob's address names the origin that made it.
-    origin = str(hands.server.make_url("/"))
+    origin = str(hands.origin)
     assert [url for url in asked_of if not url.removeprefix("blob:").startswith(origin)] == []
     wanted = {
         "/detector.js",
@@ -629,7 +629,7 @@ async def test_a_rate_that_is_not_a_rate_is_refused_by_the_detector_in_words(bro
 async def test_a_page_opened_without_the_phones_token_is_told_so_by_hands_and_says_it_cannot_listen(
     browser: Opened, hands: Hands
 ) -> None:
-    page = await browser.open(address_with_token(str(hands.server.make_url("/")), "not-the-phones-token"))
+    page = await browser.open(address_with_token(str(hands.origin), "not-the-phones-token"))
     await detecting(page)
     assert await page.evaluate("events") == [{"kind": "failed", "why": NO_TOKEN}]
 
@@ -785,8 +785,12 @@ async def test_the_brain_read_waiting_at_hands_ends_as_the_call_view_is_left_and
     await patiently(lambda: reads() == ([True], 1), reads)
     await page.get_by_role("link", name="Sessions").click()
     await expect(page.locator("#sessions-note")).to_be_visible()
-    # Left, the view closes the read hands holds.
+    # Left, the view closes the read hands holds, and the read ends at hands saying the page left, not cut off under it.
     await patiently(lambda: reads() == ([True, False], 0), reads)
+    assert [(event.outcome, event.facts.get("page_left")) for event in events(hands.recorded, "brain.read")] == [
+        ("ok", False),
+        ("ok", True),
+    ]
     await page.get_by_role("link", name="Call").click()
     # Shown again, the view reads as it did when first shown.
     await patiently(lambda: reads() == ([True, False, True], 1), reads)
