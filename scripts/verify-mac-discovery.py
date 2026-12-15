@@ -12,6 +12,7 @@ import termios
 from collections import Counter
 from collections.abc import Callable, Coroutine, Mapping
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import cast, override
 
@@ -20,8 +21,9 @@ from hands.client.media import Devices, Stream
 from hands.clock import SYSTEM, Clock
 from hands.core.effects import Fritter, Text, Type
 from hands.core.session import PromptText
-from hands.daemon import audiosetup, desktop, discovery, loopback, terminal
+from hands.daemon import audiosetup, cli, desktop, discovery, loopback, terminal
 from hands.daemon.guidance import Page
+from hands.daemon.loopback import supervised
 from hands.daemon.starting import invocation
 from hands.sessions import hookconfig, spool
 from hands.sessions.child import Captured, Outcome, Ran, SpawnedChildren
@@ -32,6 +34,7 @@ from hands.sessions.terminals import Untyped, type_into
 from hands.sessions.tmux import found_in
 from hands.sessions.typing import FritterSockets, Typist
 from hands.sessions.waitstatus import Exited
+from hands.voice import talkkey
 from hands.voice.devicechoice import Endpoint
 from hands.voice.pushtotalk import KeyEvent, Pressed, Released
 
@@ -90,8 +93,21 @@ class Fixture:
         )
         route = loopback.Route(Endpoint(1, "Mic", None), Endpoint(2, "Speakers", None))
         trial = loopback.Trial(
-            SYSTEM, lambda: route, lambda _: Devices(SYSTEM, self), lambda *_: True, self.tap, lambda _: nullcontext()
+            SYSTEM,
+            lambda: route,
+            lambda _, active: Devices(SYSTEM, self, active=active),
+            lambda *_: True,
+            self.tap,
+            lambda _: nullcontext(),
         )
+
+        def check(expected: loopback.Route) -> None:
+            def run(operation: loopback.Operation) -> None:
+                replace(trial, active=operation.active, progress=operation.report).check(expected)
+
+            work: Coroutine[object, object, None] = supervised(SYSTEM, lambda: True, trial.progress, run)
+            asyncio.run(work)
+
         return audiosetup.Setup(
             home,
             home.root / "setup-speech",
@@ -100,7 +116,7 @@ class Fixture:
             lambda _: None,
             access,
             trial.route,
-            trial.check,
+            check,
             lambda: Page("Review", "", "Continue"),
         )
 
@@ -208,6 +224,42 @@ def interactive(home: Home, env: dict[str, str], separate: Path | None) -> None:
                 child.terminate()
 
 
+def restart(desk: Path) -> None:
+    """Pause immediately after exec, before the development run has reacquired any resources."""
+    begin = """
+from pathlib import Path
+import sys
+from hands.clock import SYSTEM
+from hands.daemon import cli
+from hands.daemon.starting import execv
+from hands.voice.talkkey import DeskAudio
+events = []
+assert not cli.hold(SYSTEM, DeskAudio(Path(sys.argv[1])), events.append, restarted=False)
+assert events[-1].event == "hands.audio"
+execv([sys.executable, "-IB", "-c", "import sys; print('restarted', flush=True); sys.stdin.read()"])
+"""
+    with subprocess.Popen(
+        [sys.executable, "-IB", "-c", begin, str(desk)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as owner:
+        try:
+            assert owner.stdout
+            assert owner.stdin
+            assert select.select([owner.stdout], [], [], 20)[0]
+            assert owner.stdout.readline() == b"restarted\n"
+            events: list[str] = []
+            with cli.during_setup(SYSTEM, talkkey.DeskAudio(desk), lambda event: events.append(event.event)) as held:
+                assert held == cli.Running(owner.pid)
+            assert events == ["hands.audio"]
+            owner.stdin.close()
+            assert owner.wait(timeout=10) == 0
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+    with cli.during_setup(SYSTEM, talkkey.DeskAudio(desk), lambda _: None) as held:
+        assert not held
+    print("The development restart held the desk across exec and released it on quit.", flush=True)
+
+
 def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], *, existing: bool) -> None:
     development = Home(root / ".hands")
     root.mkdir(parents=True)
@@ -243,6 +295,7 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     guide = discovery.Setup(catalog, login, windows, lambda _: None, this_machine(), audio.begin)
     if existing:
         # The developer registered a plugin but has never created ~/.hands by using it.
+        restart(audio.desk)
         assert home.root == development.root
         assert home.spool != development.spool
         # The application restart goes through the native entry point even when both homes share a path.

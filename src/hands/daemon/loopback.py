@@ -1,6 +1,7 @@
 """One local right Shift recording. No recorder, transcription, session, or network connection."""
 
 import asyncio
+import queue
 import threading
 from collections.abc import Callable, Coroutine
 from contextlib import AbstractContextManager, closing, suppress
@@ -9,6 +10,7 @@ from typing import Protocol
 
 from hands.client.controller import Audio
 from hands.clock import Clock
+from hands.threads import settles_off_loop
 from hands.voice import coreaudio, devicechoice, eventtap, pushtotalk
 from hands.voice.clips import RATE, SECOND, dbfs
 from hands.voice.devicechoice import Choices, Closed, Endpoint, Named, OnDefault
@@ -30,14 +32,63 @@ class Retry(Exception):
     """A reason safe to show and to record, never a driver's error text or device label."""
 
 
+class Operation:
+    """One driver operation. The worker can publish progress but cannot reach a later window."""
+
+    def __init__(self, checking: Callable[[], bool]) -> None:
+        self.checking = checking
+        self.cancelled = threading.Event()
+        self.updates: queue.SimpleQueue[tuple[str, str]] = queue.SimpleQueue()
+
+    def active(self) -> bool:
+        return not self.cancelled.is_set() and self.checking()
+
+    def report(self, title: str, detail: str) -> bool:
+        self.updates.put((title, detail))
+        return self.active()
+
+
+async def supervised[T](
+    clock: Clock, checking: Callable[[], bool], progress: Progress, work: Callable[[Operation], T]
+) -> T:
+    # [LAW:no-ambient-temporal-coupling] CoreAudio can stop returning even from close().
+    # The thread with the deadline must never enter the driver or wait on a stuck worker at exit.
+    operation = Operation(checking)
+    finished = settles_off_loop(lambda: work(operation), "local voice check")
+    deadline = clock.now() + 10
+    try:
+        while True:
+            if not operation.active():
+                raise Retry("Voice check paused. Reopen Hands to try again.")
+            while not operation.updates.empty():
+                if not progress(*operation.updates.get_nowait()):
+                    raise Retry("Voice check paused. Reopen Hands to try again.")
+                deadline = clock.now() + 10
+            if finished.done():
+                return finished.result()
+            if clock.now() >= deadline:
+                raise Retry("An audio device stopped responding. Check its connection and reopen Hands.")
+            await clock.sleep(0.05)
+    finally:
+        # Invalidate callbacks even if the driver outlives this check and the window reopens.
+        operation.cancelled.set()
+        if not finished.done():
+            _ = finished.cancel()
+
+
 @dataclass(frozen=True)
 class Route:
     microphone: Endpoint
     speaker: Endpoint
 
 
-def selected(choices: Choices) -> Route:
-    placement = devicechoice.placed(choices, coreaudio.hardware())
+def selected(
+    choices: Choices,
+    hardware: devicechoice.Hardware,
+    describe: Callable[[int, bool], Endpoint],
+    muted: Callable[[int], bool],
+) -> Route:
+    placement = devicechoice.placed(choices, hardware)
 
     def endpoint(target: devicechoice.DeviceTarget, choice: devicechoice.Choice, *, output: bool) -> Endpoint:
         side = "output" if output else "microphone"
@@ -47,13 +98,13 @@ def selected(choices: Choices) -> Route:
             raise Retry(f"Reconnect the {side} chosen in Hands settings.")
         if not target.device:
             raise Retry(f"Choose a connected {side} in Sound settings.")
-        return coreaudio.endpoint(target.device, output=output)
+        return describe(target.device, output)
 
     route = Route(
         endpoint(placement.input, choices.input, output=False),
         endpoint(placement.output, choices.output, output=True),
     )
-    if coreaudio.muted(route.speaker.device):
+    if muted(route.speaker.device):
         raise Retry("Unmute the output and turn up its volume in Sound settings.")
     return route
 
@@ -66,10 +117,11 @@ def watch_key(clock: Clock, heard: Callable[[KeyEvent], None], lost: Callable[[]
 class Trial:
     clock: Clock
     route: Callable[[], Route]
-    devices: Callable[[Route], Sound]
+    devices: Callable[[Route, Callable[[], bool]], Sound]
     progress: Progress
     tap: Tap = watch_key
     watch: Watch = coreaudio.device_changes
+    active: Callable[[], bool] = lambda: True
 
     def check(self, expected: Route) -> None:
         work: Coroutine[object, object, None] = run(self, expected)
@@ -80,8 +132,11 @@ async def run(trial: Trial, expected: Route) -> None:
     changed = threading.Event()
     lost = threading.Event()
 
+    def accepted() -> bool:
+        return not changed.is_set() and not lost.is_set() and trial.active()
+
     def ensure_open(title: str, message: str) -> None:
-        if not trial.progress(title, message):
+        if not trial.active() or not trial.progress(title, message):
             raise Retry("Voice check paused. Reopen Hands to try again.")
         if lost.is_set():
             raise Retry("Hands lost the talk key. Check Input Monitoring and try again.")
@@ -91,7 +146,7 @@ async def run(trial: Trial, expected: Route) -> None:
     press = Gesture()
     failure = "Check your audio devices in Sound settings."
     try:
-        with trial.watch(changed.set), closing(trial.devices(expected)) as devices:
+        with trial.watch(changed.set), closing(trial.devices(expected, accepted)) as devices:
             failure = "Hands couldn’t watch right Shift. Check Input Monitoring and reopen Hands."
 
             def tap(clock: Clock, into: Callable[[KeyEvent], None]) -> Callable[[], None]:

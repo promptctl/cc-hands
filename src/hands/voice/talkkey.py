@@ -4,6 +4,7 @@ import asyncio
 import fcntl
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from hands.clock import Clock
@@ -13,19 +14,21 @@ def directory() -> Path:
     return Path.home() / "Library/Application Support/Hands Client"
 
 
-def ownership(root: Path) -> AbstractContextManager[bool]:
-    return _claim(root / "talk-key.lock")
-
-
-def audio(root: Path) -> AbstractContextManager[bool]:
+@dataclass(frozen=True)
+class DeskAudio:
     """A desk can own its microphone before acquiring Right Shift or while a client has the key."""
-    return _claim(root / "desk-audio.lock")
+
+    root: Path
+
+    @property
+    def lock(self) -> Path:
+        return self.root / "desk-audio.lock"
 
 
 @contextmanager
-def _claim(path: Path) -> Generator[bool]:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with path.open("ab") as holder:
+def ownership(root: Path) -> Generator[bool]:
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (root / "talk-key.lock").open("ab") as holder:
         try:
             fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

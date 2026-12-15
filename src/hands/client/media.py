@@ -32,7 +32,9 @@ class Devices:
         *,
         microphone: int | None = None,
         speaker: int | None = None,
+        active: Callable[[], bool] = lambda: True,
     ) -> None:
+        self.active = active
         self.input_index = microphone
         self.output_index = speaker
         self.clock = clock
@@ -41,11 +43,13 @@ class Devices:
     @contextmanager
     def microphone(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
         loop = asyncio.get_running_loop()
-        last = self.clock.now()
+        last: float | None = None
         fault: str | None = None
 
         def hear(data: bytes, frames: int, _timing: object, flags: int) -> tuple[None, int]:
             nonlocal last, fault
+            if not self.active():
+                return None, pyaudio.paAbort
             if flags & pyaudio.paInputOverflow or len(data) != frames * 2:
                 fault = "The microphone lost part of the recording."
                 return None, pyaudio.paAbort
@@ -63,8 +67,10 @@ class Devices:
             stream_callback=hear,
         )
 
+        opened = self.clock.now()
+
         def healthy() -> None:
-            if fault or not stream.is_active() or self.clock.now() - last > 1.0:
+            if fault or not stream.is_active() or self.clock.now() - (opened if last is None else last) > 1.0:
                 raise RuntimeError(fault or "The microphone stopped delivering audio.")
 
         try:
@@ -78,6 +84,10 @@ class Devices:
 
         def take(_data: bytes | None, frames: int, _timing: object, flags: int) -> tuple[bytes, int]:
             nonlocal offset, failed
+            # [LAW:single-enforcer] The last point before samples cross the device boundary.
+            if not self.active():
+                failed = True
+                return b"", pyaudio.paAbort
             failed |= bool(flags & pyaudio.paOutputUnderflow)
             chunk = audio.pcm[offset : offset + 2 * frames]
             offset += len(chunk)

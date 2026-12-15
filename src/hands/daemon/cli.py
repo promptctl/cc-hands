@@ -69,6 +69,7 @@ from hands.voice.listening import (
 )
 from hands.voice.offeredmodels import OfferedModel, parse_model
 from hands.voice.portaudio import Listed, Lists, default_input, default_output, listing
+from hands.voice.talkkey import DeskAudio
 
 if TYPE_CHECKING:
     from loguru import Message, Record
@@ -652,21 +653,21 @@ def run_daemon(
     # or a crash the next run must read. A restart's run holds it already, since it holds the home: the run before it
     # beat starting under this pid, which it keeps. Before the settings are read there is no collector: the start ends
     # on the log alone. [LAW:nothing-unseen] so does a start anything else ends before the run's launch could end it.
-    from hands.voice import talkkey
-
     held: heartbeat.Heart | None = None
-    desk = talkkey.audio(talkkey.directory()) if sys.platform == "darwin" else nullcontext(True)
-    with run_start.ending(audit_log.record), watchdog.watching(home.hang, watchdog.HUNG) as watched, desk as available:
+    with run_start.ending(audit_log.record), watchdog.watching(home.hang, watchdog.HUNG) as watched:
         heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, watched.kick, clock)
         try:
             held = None if handover is None else heart
-            if not available:
-                raise CannotStart("Another Hands installation is using audio. Quit it or finish its voice check first.")
             # Read once the home is this run's, before its first heartbeat replaces it. A restart's run before it was
             # told to stop, which is no crash, however long the start took that its last heartbeat may read as gone quiet.
             after_crash = handover is None and crashed_before(clock, parties.processes, home)
             run_start.heard(after_crash=after_crash)
             settings = door(home, pin, parties.machine, environment, model, run_start)
+            if sys.platform == "darwin":
+                from hands.voice import talkkey
+
+                if hold(clock, DeskAudio(talkkey.directory()), audit_log.record, restarted=handover is not None):
+                    raise CannotStart("Another Hands installation is using audio. Quit it or finish its voice check first.")
         except CannotStart as cannot:
             run_start.ended(audit_log.record, cannot)
             refuse(cannot, held)
@@ -885,8 +886,8 @@ class Running:
     pid: int
 
 
-def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, restarted: bool) -> Running | None:
-    """Lock the home for the rest of this process, or the daemon that holds it; None once this process holds it.
+def hold(clock: Clock, home: Home | DeskAudio, record: Callable[[wide.WideEvent], None], *, restarted: bool) -> Running | None:
+    """Lock the home or desk audio for the rest of this process. A competing owner is identified by pid.
 
     [LAW:single-enforcer] the one test of whether a daemon runs on the home, made before anything of the home is
     written: a run that finds it held leaves the heartbeat, the socket, and the indicator to the daemon running.
@@ -902,7 +903,7 @@ def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, 
 
 
 @contextmanager
-def during_setup(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None]) -> Generator[Running | None]:
+def during_setup(clock: Clock, home: Home | DeskAudio, record: Callable[[wide.WideEvent], None]) -> Generator[Running | None]:
     """The same exclusion as a run, held for just one setup action by the serialized guide."""
     if inherited(home.lock) is not None:
         # POSIX closes release *all* of this process's locks on the same file.
@@ -920,16 +921,18 @@ def during_setup(clock: Clock, home: Home, record: Callable[[wide.WideEvent], No
 
 
 def _acquire(
-    clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, restarted: bool
+    clock: Clock, target: Home | DeskAudio, record: Callable[[wide.WideEvent], None], *, restarted: bool
 ) -> Running | int:
-    with wide.unit("hands.hold", record, wide.begun(clock), ("retries",)):
+    path = target.lock
+    event, resource = ("hands.hold", "home") if isinstance(target, Home) else ("hands.audio", "desk audio")
+    with wide.unit(event, record, wide.begun(clock), ("retries",)):
         wide.annotate(pid=os.getpid(), restarted=restarted)
-        home.root.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Never closed: closing any descriptor of the file would let the process's lock go. A restart's run locks again
         # through the one the run before it opened, so restarts open no more of them.
-        descriptor = inherited(home.lock)
+        descriptor = inherited(path)
         if descriptor is None:
-            descriptor = os.open(home.lock, os.O_RDWR | os.O_CREAT, 0o600)
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             os.set_inheritable(descriptor, True)
         while True:
             try:
@@ -944,7 +947,7 @@ def _acquire(
                     os.close(descriptor)
                     wide.annotate(holder=Running(pid))
                     if restarted:
-                        wide.fail(f"a restart's run lost its home to pid {pid}")
+                        wide.fail(f"a restart's run lost its {resource} to pid {pid}")
                     return Running(pid)
                 wide.count(retries=1)
 

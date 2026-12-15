@@ -1,7 +1,8 @@
 """Drive the same guide, gesture, PCM callbacks and drained playback as the app, without personal access."""
 
 import asyncio
-from collections.abc import Callable, Generator
+import threading
+from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -12,14 +13,15 @@ from fakechildren import FakeChildren, exited
 
 from hands.client.media import Devices, Stream
 from hands.clock import Clock
-from hands.daemon import cli, desktop
+from hands.daemon import audiosetup, cli, desktop, loopback
 from hands.daemon.audiosetup import Authorization, Permissions, Setup
 from hands.daemon.guidance import Page
-from hands.daemon.loopback import Retry, Route, Trial
+from hands.daemon.loopback import Operation, Retry, Route, Trial, supervised
 from hands.sessions import wide
+from hands.threads import off_loop
 from hands.virtualclock import VirtualClock
 from hands.voice import talkkey
-from hands.voice.devicechoice import Endpoint
+from hands.voice.devicechoice import Choices, DefaultDevices, Endpoint, Hardware, Named
 from hands.voice.pushtotalk import KeyEvent, OtherInput, Pressed, Released
 
 OPEN = "/usr/bin/open"
@@ -76,6 +78,7 @@ class Desk:
         self.complete = 0
         self.events: list[wide.WideEvent] = []
         self.fault = fault
+        self.before_take: Callable[[], None] = lambda: None
         self.ports: list[Port] = []
         self.listening = False
         self.watching = False
@@ -99,11 +102,14 @@ class Desk:
         return Page("Finished", "Confirmed", "Done")
 
     def current(self) -> Route:
-        if self.fault == "missing":
-            raise Retry("Choose a connected microphone in Sound settings.")
-        if self.fault == "mute":
-            raise Retry("Unmute the output and turn up its volume in Sound settings.")
-        return self.route
+        mic = 0 if self.fault == "missing" else self.route.microphone.device
+        hardware = Hardware(DefaultDevices(mic, self.route.speaker.device))
+        return loopback.selected(
+            Choices(),
+            hardware,
+            lambda _, output: self.route.speaker if output else self.route.microphone,
+            lambda _: self.fault == "mute",
+        )
 
     def setup(self) -> Setup:
         trial = Trial(self.clock, self.current, self.devices, self.progress, self.tap, self.watch)
@@ -123,10 +129,22 @@ class Desk:
             self.proceed,
         )
 
-    def devices(self, route: Route) -> Devices:
+    def devices(self, route: Route, active: Callable[[], bool]) -> Devices:
         self.attempts += 1
         self.terminated = False
-        return Devices(self.clock, self, microphone=route.microphone.device, speaker=route.speaker.device)
+        return audiosetup.devices(self.clock, route, active, lambda: self)
+
+    def get_device_count(self) -> int:
+        return 2
+
+    def get_device_info_by_index(self, device_index: int) -> object:
+        return (self.get_default_output_device_info(), self.get_default_input_device_info())[device_index]
+
+    def get_default_input_device_info(self) -> object:
+        return {"name": self.route.microphone.name, "maxInputChannels": 1, "maxOutputChannels": 0}
+
+    def get_default_output_device_info(self) -> object:
+        return {"name": self.route.speaker.name, "maxOutputChannels": 2, "maxInputChannels": 0}
 
     def tap(self, clock: Clock, heard: Callable[[KeyEvent], None], lost: Callable[[], None]) -> Callable[[], None]:
         assert not self.listening
@@ -156,14 +174,17 @@ class Desk:
         assert self.watching
         assert not self.terminated
         if settings.get("input"):
-            assert settings["input_device_index"] == self.route.microphone.device
+            assert settings["input_device_index"] == 1
+            if self.fault == "slow open":
+                self.clock.advance(2)
             self.capture = cast(Capture, settings["stream_callback"])
             port = Port(True)
         else:
             assert self.ports[-1].closed
             assert not self.listening
-            assert settings["output_device_index"] == self.route.speaker.device
+            assert settings["output_device_index"] == 0
             take = cast(Play, settings["stream_callback"])
+            self.before_take()
             samples, _ = take(None, 160, None, 0)
             if self.fault != "partial":
                 samples += take(None, 160, None, 4 if self.fault == "underflow" else 0)[0]
@@ -204,11 +225,16 @@ class Desk:
         _ = self.capture(b"\x01\x77" * 320, 320, None, 0)
         return True
 
+    @contextmanager
+    def audio_claim(self, root: Path) -> Generator[bool]:
+        with cli.during_setup(self.clock, talkkey.DeskAudio(root), self.events.append) as owner:
+            yield owner is None
+
     def released(self) -> None:
         assert self.terminated
         assert not self.listening
         assert not self.watching
-        with talkkey.ownership(self.locks) as key, talkkey.audio(self.locks) as audio:
+        with talkkey.ownership(self.locks) as key, self.audio_claim(self.locks) as audio:
             assert key
             assert audio
 
@@ -308,7 +334,7 @@ def test_interruptions_never_offer_a_confirmation_and_release_the_devices(
 @pytest.mark.parametrize("resource", ["audio", "right Shift"])
 def test_another_hands_owner_keeps_its_claim_and_blocks_recording(tmp_path: Path, resource: str) -> None:
     desk = Desk(tmp_path)
-    owner = talkkey.ownership if resource == "right Shift" else talkkey.audio
+    owner = talkkey.ownership if resource == "right Shift" else desk.audio_claim
     with owner(desk.locks) as owns:
         assert owns
         refused = click(desk.setup().begin(), "Start check")
@@ -335,3 +361,92 @@ def test_check_the_selected_devices_at_start_and_confirmation(tmp_path: Path, fa
     desk.route = ROUTE
     assert "changed" in click(confirm, "I heard myself").detail
     assert not desk.complete
+
+
+def test_busy_navigation_retries_the_unfinished_move_before_requesting_access(tmp_path: Path) -> None:
+    desk = Desk(tmp_path)
+    desk.microphone = Authorization.UNDETERMINED
+    setup = desk.setup()
+    with cli.during_setup(desk.clock, desk.home, desk.events.append):
+        unavailable = setup.begin()
+    offer = click(unavailable, "Try again")
+    _ = click(offer, "Request Microphone")
+    assert setup.checkpoint.read_bytes() == b"voice"
+    with cli.during_setup(desk.clock, desk.home, desk.events.append):
+        busy = click(setup.resume(), "Review setup")
+    assert click(busy, "Try again").title == "Review"
+    assert setup.checkpoint.read_bytes() == b""
+
+
+def test_never_route_private_playback_to_a_default_replacing_the_named_headphones() -> None:
+    with pytest.raises(Retry, match="Reconnect the output"):
+        _ = loopback.selected(
+            Choices(output=Named("Headphones")),
+            Hardware(DefaultDevices(4, 8)),
+            lambda _, output: ROUTE.speaker if output else ROUTE.microphone,
+            lambda _: False,
+        )
+
+
+def test_opening_time_does_not_count_as_a_missing_audio_callback(tmp_path: Path) -> None:
+    desk = Desk(tmp_path, "slow open")
+    assert click(desk.setup().begin(), "Start check").title == "Did you hear yourself?"
+    assert desk.sent == [PHRASE]
+
+
+def test_device_lost_between_opening_and_first_playback_buffer_gets_no_samples(tmp_path: Path) -> None:
+    desk = Desk(tmp_path)
+
+    def unplug() -> None:
+        assert desk.changed
+        desk.changed()
+
+    desk.before_take = unplug
+    page = click(desk.setup().begin(), "Start check")
+    assert "changed" in page.detail
+    assert desk.sent == [b""]
+    desk.released()
+
+
+@pytest.mark.parametrize("interruption", ["Close", "timeout"])
+def test_late_driver_cannot_play_old_audio_when_the_window_returns(tmp_path: Path, interruption: str) -> None:
+    work: Coroutine[object, object, None] = late_driver(tmp_path, interruption)
+    asyncio.run(work)
+
+
+async def late_driver(tmp_path: Path, interruption: str) -> None:
+    # Keep the driver in open until the window's independent supervisor has actually returned.
+    desk = Desk(tmp_path)
+    clock = VirtualClock()
+    opened = threading.Event()
+    unblock = threading.Event()
+    ended = threading.Event()
+    visible = True
+
+    def delay() -> None:
+        opened.set()
+        _ = unblock.wait()
+
+    def driver(operation: Operation) -> None:
+        try:
+            trial = Trial(desk.clock, desk.current, desk.devices, desk.progress, desk.tap, desk.watch, operation.active)
+            with pytest.raises(Retry):
+                trial.check(ROUTE)
+        finally:
+            ended.set()
+
+    desk.before_take = delay
+    work: Coroutine[object, object, None] = supervised(clock, lambda: visible, lambda *_: True, driver)
+    active = asyncio.create_task(work)
+    try:
+        assert await off_loop(opened.wait, "output reached")
+        visible = interruption != "Close"
+        clock.advance(11)
+        with pytest.raises(Retry, match="responding" if visible else "paused"):
+            await active
+        visible = True
+    finally:
+        unblock.set()
+    assert await off_loop(ended.wait, "cleaned up")
+    assert desk.sent == [b""]
+    desk.released()

@@ -1,7 +1,8 @@
 """Local microphone and keyboard access in the installed application's setup window."""
 
+import asyncio
 import ctypes
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -11,14 +12,14 @@ from hands.client.media import Devices, Hardware
 from hands.clock import Clock
 from hands.daemon import cli, config, loopback
 from hands.daemon.guidance import Page
-from hands.daemon.loopback import Retry, Route
+from hands.daemon.loopback import Retry, Route, supervised
 from hands.sessions import wide
 from hands.sessions.child import Children, Ran
 from hands.sessions.files import replace_whole
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.waitstatus import Exited
-from hands.voice import eventtap, portaudio, talkkey
+from hands.voice import coreaudio, eventtap, portaudio, talkkey
 
 
 class Authorization(IntEnum):
@@ -101,13 +102,13 @@ class Setup:
     def navigate(self, visit: Callable[[], Page], location: str) -> Page:
         with cli.during_setup(self.children.clock, self.home, self.record) as owner:
             if owner:
-                return self.busy()
+                return self.busy(lambda: self.navigate(visit, location))
             # The checkpoint is just a place to return after macOS asks to quit and reopen.
             replace_whole(self.checkpoint, location, 0o600)
         return visit()
 
-    def busy(self) -> Page:
-        return Page("Hands is busy", "Wait for voice or the other setup window to finish.", "Try again", self.resume)
+    def busy(self, retry: Callable[[], Page]) -> Page:
+        return Page("Hands is busy", "Wait for voice or the other setup window to finish.", "Try again", retry)
 
     def settings(self, pane: Pane) -> Page:
         result = self.children.run_blocking("/usr/bin/open", f"x-apple.systempreferences:{pane}", limit=10)
@@ -164,7 +165,7 @@ class Setup:
             try:
                 with cli.during_setup(clock, self.home, self.record) as owner:
                     if owner:
-                        return self.busy()
+                        return self.busy(self.page)
                     wide.annotate(stage="microphone")
                     status = self.access.microphone()
                     if status == Authorization.UNDETERMINED and action == Pane.MICROPHONE:
@@ -215,9 +216,10 @@ class Setup:
 
     def listen(self, route: Route) -> Page:
         wide.annotate(stage="ownership")
-        with talkkey.audio(self.desk) as free, talkkey.ownership(self.desk) as owned:
-            if not free or not owned:
-                resource = "audio" if not free else "right Shift"
+        claim = cli.during_setup(self.children.clock, talkkey.DeskAudio(self.desk), self.record)
+        with claim as busy, talkkey.ownership(self.desk) as owned:
+            if busy or not owned:
+                resource = "audio" if busy else "right Shift"
                 return self.retry(f"Another Hands installation is using {resource}. Stop it normally and try again.")
             wide.annotate(stage="recording")
             self.check(route)
@@ -243,9 +245,14 @@ class Setup:
         )
 
 
-def devices(clock: Clock, route: Route) -> Devices:
+def devices(
+    clock: Clock,
+    route: Route,
+    active: Callable[[], bool],
+    open_audio: Callable[[], portaudio.Lists] = cli.open_portaudio,
+) -> Devices:
     """Select the exact PortAudio endpoints before a single sample can be played."""
-    audio = cli.open_portaudio()
+    audio = open_audio()
 
     def index(name: str, channels: portaudio.Channels) -> int:
         matches = [i for i, device in portaudio.named(audio, channels) if device == name]
@@ -259,6 +266,7 @@ def devices(clock: Clock, route: Route) -> Devices:
             cast(Hardware, audio),
             microphone=index(route.microphone.name, "maxInputChannels"),
             speaker=index(route.speaker.name, "maxOutputChannels"),
+            active=active,
         )
     except BaseException:
         audio.terminate()
@@ -274,10 +282,37 @@ def setup(
     review: Callable[[], Page],
     proceed: Callable[[], Page] | None = None,
 ) -> Setup:
-    def current() -> Route:
-        return loopback.selected(config.load(home).config.devices)
+    app = ctypes.CDLL(None)
+    app.HandsChecking.restype = ctypes.c_bool
+    checking = cast(Callable[[], bool], app.HandsChecking)
+    clock = children.clock
 
-    check = loopback.Trial(children.clock, current, lambda route: devices(children.clock, route), progress)
+    def route() -> Route:
+        return loopback.selected(
+            config.load(home).config.devices,
+            coreaudio.hardware(),
+            lambda device, output: coreaudio.endpoint(device, output=output),
+            coreaudio.muted,
+        )
+
+    def current() -> Route:
+        work: Coroutine[object, object, Route] = supervised(clock, checking, progress, lambda _: route())
+        return asyncio.run(work)
+
+    def check(expected: Route) -> None:
+        def run(operation: loopback.Operation) -> None:
+            trial = loopback.Trial(
+                clock,
+                route,
+                lambda chosen, active: devices(clock, chosen, active),
+                operation.report,
+                active=operation.active,
+            )
+            trial.check(expected)
+
+        work: Coroutine[object, object, None] = supervised(clock, checking, progress, run)
+        asyncio.run(work)
+
     return Setup(
         home,
         checkpoint,
@@ -286,7 +321,7 @@ def setup(
         record,
         Permissions.installed(),
         current,
-        check.check,
+        check,
         review,
         proceed,
     )

@@ -1,6 +1,15 @@
 // The main thread owns AppKit. One worker checks the installation at a time.
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#include <stdatomic.h>
+
+// One serialized guide. The CoreAudio thread needs to reject a buffer after Close
+// without entering AppKit, even if the window has been brought forward again.
+static atomic_bool checking;
+
+bool HandsChecking(void) {
+    return atomic_load(&checking);
+}
 
 // Calls from the embedded interpreter always address this process. Authorization
 // can outlive the setup window. The completion handler must not call into Python.
@@ -51,6 +60,7 @@ typedef void (*HandsCheck)(void *, bool);
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
+    atomic_store(&checking, false);
     self.closing = YES;
     // [LAW:no-ambient-temporal-coupling] Python can shut down only after the last callback returns.
     if (!self.busy) [self finish];
@@ -59,6 +69,7 @@ typedef void (*HandsCheck)(void *, bool);
 - (void)refresh:(id)sender {
     if (self.busy) return;
     self.busy = YES;
+    atomic_store(&checking, true);
     self.action.enabled = NO;
     bool alternative = sender == self.alternative;
     self.alternative.enabled = NO;
@@ -73,6 +84,7 @@ typedef void (*HandsCheck)(void *, bool);
             self.check((__bridge void *)self, alternative);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            atomic_store(&checking, false);
             self.busy = NO;
             [self.progress stopAnimation:nil];
             self.action.enabled = YES;
@@ -160,7 +172,7 @@ bool HandsProgress(const char *title, const char *detail) {
     __block bool open = false;
     dispatch_sync(dispatch_get_main_queue(), ^{
         HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
-        if (controller && !controller.closing) {
+        if (controller && HandsChecking()) {
             controller.title.stringValue = [NSString stringWithUTF8String:title];
             controller.detail.stringValue = [NSString stringWithUTF8String:detail];
             open = true;
