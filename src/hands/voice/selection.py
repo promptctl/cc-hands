@@ -225,6 +225,13 @@ class Selection:
             if self._selected and self._selected.choice and not self._selected.choice.current(hosts):
                 return self.changed(hosts)
             return self._selected or {"error": "No session has been selected in this conversation."}
+        choice = self.resolve(which, name, host, position, hosts)
+        if isinstance(choice, Choice):
+            return self.select(choice.row["ref"], choice)
+        return choice
+
+    def resolve(self, which: Which, name: str, host: str, position: int, hosts: tuple[HostView, ...]) -> Choice | Result:
+        """Look up a spoken destination without changing which session “there” refers to."""
         if (name and not as_heard(name)) or (host and not as_heard(host)):
             return {"error": "Please repeat the project or session name."}
         name, host = as_heard(name), as_heard(host)
@@ -255,7 +262,7 @@ class Selection:
         if len(choices) > 1:
             self._selected = None
             return self._question(choices)
-        return self.select(choices[0].row["ref"], choices[0])
+        return choices[0]
 
     def _question(self, choices: tuple[Choice, ...]) -> Result:
         # [LAW:one-source-of-truth] A clarification repeats labels from the list. Renumbering
@@ -293,6 +300,7 @@ class ConversationSelections:
         self._on_readback = on_readback
         self._application = application
         self._desk = Selection(on_readback, application=application)
+        self._typed = Selection(on_readback, application=application)
         self._remote: tuple[asyncio.Future[None], Selection] | None = None
 
     def current(self) -> Selection | None:
@@ -301,6 +309,8 @@ class ConversationSelections:
     def for_destination(self, destination: ReplyTo | None) -> Selection | None:
         if destination == "desk":
             return self._desk
+        if destination == "conversation":
+            return self._typed
         if not isinstance(destination, ClientCall):
             return None
         gone = self._when_gone(destination)

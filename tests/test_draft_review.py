@@ -5,7 +5,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import override
+from typing import Literal, override
 
 from conftest import new_sessions
 from pipecat.frames.frames import Frame, InterruptionFrame
@@ -22,6 +22,7 @@ from hands.sessions.home import Home
 from hands.sessions.hostlistener import HostOrder, HostReport
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import HostName, HostSnapshot
+from hands.sessions.overview import ReadDetail, SessionRef
 from hands.sessions.reporter import Reporter
 from hands.sessions.wide import root
 from hands.virtualclock import VirtualClock
@@ -46,9 +47,7 @@ class HeldLines(Lines):
         self.held: list[LineFrame] = []
 
     @override
-    async def push_frames(
-        self, frames: Sequence[Frame], direction: FrameDirection = FrameDirection.DOWNSTREAM
-    ) -> None:
+    async def push_frames(self, frames: Sequence[Frame], direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         assert direction is FrameDirection.DOWNSTREAM
         self._player.queued(frames)
         self.held.extend(frame for frame in frames if isinstance(frame, LineFrame))
@@ -70,12 +69,32 @@ class Conversation:
         self.spans = CallSpans()
         self.shop = Membership(SHOP, 401, Path("/work/Shop"), directory / "shop.jsonl", directory / "first.sock")
         self.bill = Membership(BILL, 402, Path("/work/Billing"), directory / "billing.jsonl", directory / "second.sock")
-        choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), self.spans.on_readback)
+        self.destination: Literal["desk", "conversation"] = "desk"
+        choices = ConversationSelections(
+            lambda: self.spans.reply_address().destination, lambda _: asyncio.Future(), self.spans.on_readback
+        )
+
+        async def read(ref: SessionRef) -> Result:
+            session = self.reporter.standing()[ref["session_id"]]
+            return {
+                "ref": ref,
+                "kind": "standing",
+                "host_membership": session.generation,
+                "text": f"Reading {session.id}",
+            }
+
+        details: ReadDetail = read
+
         self.player = Player(lambda _: None)
         self.focus = Refocus(self.sessions, self.home, lambda _: None)
         door = brain_door(self.sessions, self.home, self.player, self.focus, lambda: None, Switches(self.player))
         acts = every_act(
-            self.sessions, self.home, self.hosts.snapshot, current_selection=choices.current, local_host=DESK
+            self.sessions,
+            self.home,
+            self.hosts.snapshot,
+            read_detail=details,
+            current_selection=choices.current,
+            local_host=DESK,
         )
         self.tools = {served.tool.name: served.tool for served in door.serve(acts)}
         self.calls = 0
@@ -100,7 +119,7 @@ async def start(desk: Conversation) -> None:
 async def call(desk: Conversation, tool: str, *, played: bool = True, **arguments: object) -> Result:
     desk.calls += 1
     name = str(desk.calls)
-    desk.spans.opened(name, root(desk.clock), ReplyAddress("desk"))
+    desk.spans.opened(name, root(desk.clock), ReplyAddress(desk.destination))
     with desk.spans.running(name):
         result = result_of(await desk.tools[tool].body(**arguments))
     if played and (receipt := desk.spans.readback_receipt(name)):
@@ -203,6 +222,7 @@ async def test_compaction_keeps_the_draft_but_a_replacement_cannot_inherit_it(tm
     assert (await call(desk, "read_draft"))["says"] == f"Draft for Shop: {QUESTION}"
     await desk.sessions.apply(Ended(SHOP, "other"))
     assert "ended" in str((await call(desk, "read_draft"))["error"])
+    assert "ended" in str((await call(desk, "amend_draft", original="missing", text="new", resolutions=[]))["error"])
     await desk.sessions.apply(Joined(replace(desk.shop, pid=991), "resume"))
     assert "error" in await call(desk, "stage_draft", session="Shop", text="new", resolutions=[])
     assert "ended" in str((await call(desk, "amend_draft", text="new", resolutions=[]))["error"])
@@ -240,4 +260,60 @@ async def test_an_edit_must_address_one_passage_and_keeps_unaffected_spelling(tm
     assert after.words.resolutions == before.words.resolutions
     assert after.words.text == "Compare 4 tests with 3 checks in Parser.ts. Don't run them."
     assert "4 tests" in str(spoken["says"])
+    assert not desk.writes
+
+    _ = await call(
+        desk,
+        "amend_draft",
+        original="Parser.ts",
+        text="Parser.tsx",
+        resolutions=[{"heard": "parser", "meant": "Parser.tsx"}],
+    )
+    reread = await call(desk, "read_draft")
+    assert str(reread["says"]).count("reading 'parser'") == 1
+    assert [r.meant for r in desk.sessions.pending_drafts[SHOP].words.resolutions] == ["Parser.tsx"]
+
+
+async def test_a_closed_project_and_its_namesake_have_independently_addressable_drafts(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await desk.sessions.apply(Joined(desk.shop, "startup"))
+    _ = await call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+    await desk.sessions.apply(Ended(SHOP, "other"))
+    await desk.sessions.apply(Joined(replace(desk.bill, cwd=desk.shop.cwd), "startup"))
+    desk.report()
+    _ = await call(desk, "session_overview", include_quiet=True)
+    _ = await call(desk, "stage_draft", session="Shop", text="What changed?", resolutions=[])
+    question = await call(desk, "discard_draft", draft="Shop")
+    assert question["says"] == "Which draft, draft 1 for Shop, now closed, or draft 2 for Shop?"
+    assert "ended" in str((await call(desk, "read_draft", draft="draft one"))["error"])
+    assert "What changed?" in str((await call(desk, "read_draft", draft="draft two for Shop"))["says"])
+    _ = await call(desk, "discard_draft", draft="draft one")
+    assert list(desk.sessions.pending_drafts) == [BILL]
+    assert "error" in await call(desk, "discard_draft", draft="draft one")
+    edited = await call(desk, "amend_draft", draft="draft two", original="changed", text="failed", resolutions=[])
+    assert "What failed?" in str(edited["says"])
+    assert not desk.writes
+
+
+async def test_a_refused_stage_leaves_the_selected_project_in_place(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    _ = await call(desk, "session_overview", include_quiet=True)
+    chosen = await call(desk, "follow_session", which="listed", name="Billing")
+    assert chosen["text"] == f"Reading {BILL}"
+    assert "error" in await call(desk, "stage_draft", session="Shop", text=" ", resolutions=[])
+    assert (await call(desk, "follow_session", which="selected"))["text"] == chosen["text"]
+    assert not desk.sessions.pending_drafts
+    assert not desk.writes
+
+
+async def test_a_typed_discard_does_not_redirect_a_later_correction(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    desk.destination = "conversation"
+    _ = await call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+    _ = await call(desk, "stage_draft", session=BILL, text="What changed?", resolutions=[])
+    _ = await call(desk, "discard_draft", draft=SHOP)
+    assert "error" in await call(desk, "amend_draft", text="New words", resolutions=[])
+    assert desk.sessions.pending_drafts[BILL].words.text == "What changed?"
     assert not desk.writes

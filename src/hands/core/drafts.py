@@ -124,7 +124,7 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
             return registry, NothingStaged(id)
         # An ended draft can still be discarded. A resume can reuse its id, but
         # only same-process compaction keeps the generation [LAW:no-ambient-temporal-coupling].
-        if isinstance(session, Gone) or session.generation != pending.generation:
+        if not pending.belongs_to(session):
             return registry, SessionEnded(id)
         if isinstance(request, AmendDraft):
             edited = replace(pending, words=request.draft)
