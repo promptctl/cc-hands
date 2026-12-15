@@ -6,9 +6,9 @@ tests/test_timeouts_contract_spawned.py."""
 
 import asyncio
 import signal
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast, override
 
 import pytest
 import timeouts
@@ -270,51 +270,111 @@ def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer
 DEADLINE, RELEASE = 4.0, 2.0
 
 
+class ComingDue(SteppedTime):
+    """SteppedTime whose countdown, once it has come due, fires as it is stopped: SIGALRM, raised as the countdown came
+    due and handled as its stop is called, after the plugin has let go of the bound it timed, as a signal still pending
+    as the stop is called is handled."""
+
+    def run_out(self) -> None:
+        """The clock stepped on to the end of the countdown running: the work it times has taken all of it."""
+        match self.fires:
+            case float(fires):
+                self.clock.advance_to(fires)
+            case None:
+                raise RuntimeError("no countdown is running to run out")
+
+    @override
+    def stop(self) -> None:
+        match self.handler, self.fires:
+            case signal.Handlers(), _:
+                pass
+            case handler, float(fires) if fires <= self.clock.now():
+                handler(signal.SIGALRM, None)
+            case _:
+                pass
+        super().stop()
+
+
+# What a firing ends its test in, whether the test's reports say the deadline stopped it, and whether the run stops: the
+# bound's own timeout where its countdown was armed to its own end, the deadline's stop where it was armed to the deadline.
+type Ended = tuple[type[Failed], bool, bool]
+TIMED_OUT: Ended = (Failed, False, False)
+STOPPED: Ended = (timeouts.Unfinished, True, True)
+
+
+def ran_out(item: pytest.Item, real: ComingDue) -> Ended:
+    """What `item`'s test ends in once its work runs out the countdown of its bound, which comes due as the phase it
+    bounds ends and fires as pytest-timeout's cancel lets the bound go, its record of it gone: in a phase, as `phase`
+    begins one."""
+    item.stash[timeouts.FIRED] = None
+    real.run_out()
+    with pytest.raises(Failed) as firing:
+        item.config.hook.pytest_timeout_cancel_timer(item=item)
+    return (type(firing.value), (UNFINISHED, True) in item.user_properties, bool(item.session.shouldstop))
+
+
 @pytest.mark.parametrize(
-    ("after", "spent", "counts"),
+    ("after", "spent", "counts", "ended"),
     [
-        # The deadline first: the test's own bound counts down to it, and a spent one to its release after it.
-        (DEADLINE, False, DEADLINE),
-        (DEADLINE, True, DEADLINE + RELEASE),
-        # Its own end first: the deadline moves nothing.
-        (OWN + DEADLINE, False, OWN),
-        # The deadline already past: it fires as the work it bounds begins.
-        (-DEADLINE, False, timeouts.SOONEST),
+        # The deadline first: the test's own bound counts down to it, and a spent one to its release after it, and its
+        # firing is the deadline's stop.
+        (DEADLINE, False, DEADLINE, STOPPED),
+        (DEADLINE, True, DEADLINE + RELEASE, STOPPED),
+        # Its own end first: the deadline moves nothing, and its firing is its own timeout.
+        (OWN + DEADLINE, False, OWN, TIMED_OUT),
+        # The deadline already past: it fires as the work it bounds begins, and is the deadline's stop.
+        (-DEADLINE, False, timeouts.SOONEST, STOPPED),
     ],
 )
-def test_a_bound_counts_down_to_its_own_end_or_the_run_s_deadline_whichever_comes_first(
-    pytester: pytest.Pytester, after: float, spent: bool, counts: float
+def test_a_bound_counts_down_to_its_own_end_or_the_run_s_deadline_whichever_comes_first_and_its_firing_is_that_end(
+    pytester: pytest.Pytester, after: float, spent: bool, counts: float, ended: Ended
 ) -> None:
-    clock = VirtualClock()
-    real = SteppedTime(clock)
+    real = ComingDue(VirtualClock())
     item = configured(pytester, Stepping(real, timeouts.Deadline(real.wall() + after, RELEASE)))
 
     timeouts.arm(item, Timer(OWN, "signal", False, False), spent)
+    armed = list(real.history)
 
-    assert real.history == [Started(counts)]
-
-
-# What a firing ends its test in, what the test's reports say, and whether the run stops: the bound's own timeout where it
-# was armed to its own end, the deadline's stop where it was armed to the deadline, whatever the clocks read as it fires.
-type Ended = tuple[type[Failed], list[tuple[str, object]], bool]
-TIMED_OUT: Ended = (Failed, [], False)
-STOPPED: Ended = (timeouts.Unfinished, [(UNFINISHED, True)], True)
+    assert [armed, ran_out(item, real)] == [[Started(counts)], ended]
 
 
 @pytest.mark.parametrize(
-    ("deadline", "ended"), [(OWN + DEADLINE, TIMED_OUT), (DEADLINE, STOPPED), (-DEADLINE, STOPPED)]
+    ("after", "armed", "ended"),
+    [
+        # A deadline that never comes near: the bound counts down to its own end throughout.
+        (
+            100.0,
+            [Started(OWN), Stopped(OWN - BEFORE), Started(SUITE), Stopped(SUITE - SHARED), Started(OWN - BEFORE)],
+            TIMED_OUT,
+        ),
+        # One that comes first only once the shared work, which the test's own bound is not charged, has taken its time:
+        # the shared work and the resumed bound count down to it.
+        (12.0, [Started(OWN), Stopped(OWN - BEFORE), Started(8.5), Stopped(4.5), Started(3.5)], STOPPED),
+        # One that comes first from the start: every countdown is to it, the bound's own end kept apart all the same.
+        (9.5, [Started(9.5), Stopped(7.0), Started(6.0), Stopped(2.0), Started(1.0)], STOPPED),
+    ],
 )
-def test_a_firing_of_a_bound_armed_to_the_run_s_deadline_leaves_its_test_unfinished_and_no_later_test_to_start(
-    pytester: pytest.Pytester, deadline: float, ended: Ended
+def test_a_bound_paused_for_a_shared_fixture_keeps_its_own_remainder_and_resumes_to_whichever_end_comes_first(
+    pytester: pytest.Pytester, after: float, armed: list[Started | Stopped], ended: Ended
 ) -> None:
     clock = VirtualClock()
-    real = SteppedTime(clock)
-    item = configured(pytester, Stepping(real, timeouts.Deadline(real.wall() + deadline, RELEASE)))
+    real = ComingDue(clock)
+    item = configured(pytester, Stepping(real, timeouts.Deadline(real.wall() + after, RELEASE)))
+    config = item.config
+    # The test's own bound, armed as a phase resumes it; its own work; then a shared fixture set up in it. Each system
+    # call takes CALL besides, so the shared work is armed 3.5 s after the bound, and the bound resumes 5 s after that.
     timeouts.arm(item, Timer(OWN, "signal", False, False), spent=False)
+    clock.advance(BEFORE)
+    with timeouts.shared(config, "setup", "shared"):
+        clock.advance(SHARED)
+    resumed = list(real.history)
+    (left,) = [
+        timeouts.rescoping(cast(Mapping[str, object], recorded)).left
+        for name, recorded in item.user_properties
+        if name == timeouts.RESCOPED
+    ]
 
-    firing = timeouts.stopping(item, Failed("Timeout"))
-
-    assert (type(firing), item.user_properties, bool(item.session.shouldstop)) == ended
+    assert [resumed, left, ran_out(item, real)] == [armed, OWN - BEFORE, ended]
 
 
 def reported(outcome: Literal["passed", "failed"], *properties: tuple[str, object]) -> pytest.TestReport:

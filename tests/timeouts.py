@@ -18,6 +18,7 @@ import time
 import traceback
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
 from typing import Literal, Protocol, cast
@@ -158,15 +159,48 @@ class Unfinished(Failed):
 
 @dataclass(frozen=True)
 class Armed:
-    """The timer pytest-timeout armed for `item`, which `fires` at that moment of the run's real time: the test's own
-    bound, or the suite's, once the test's own is `spent`; and whether the run's deadline is what it fires at
-    (`at_deadline`), which stops the test unfinished rather than timing it out."""
+    """The bound armed for `item`, its own `timer`, which comes due at `due` on the run's real time: the test's own, or the
+    suite's, once the test's own is `spent`. Its own, whatever the run's deadline caps the countdown that times it to
+    (`arm`)."""
 
     item: pytest.Item
     timer: Timer
-    fires: float
+    due: float
     spent: bool
-    at_deadline: bool
+
+
+# What the firing of a bound's countdown ends its test in: the bound's own timeout, as pytest-timeout fails a test, or,
+# where the run's deadline comes before the bound's own end, the deadline's stop (`stopping`).
+type End = Literal["timeout", "deadline"]
+
+
+@dataclass(frozen=True)
+class Arming:
+    """A bound as it is armed: its own `timer`, for what it has left, whether the test's own is `spent`, and what the
+    firing of the countdown that times it, capped by the run's deadline, `ends` the test in: its timeout, or the
+    deadline's stop."""
+
+    timer: Timer
+    spent: bool
+    ends: End
+
+
+# [LAW:no-shared-mutable-globals] the bound `arm` is arming, for the length of its call of the hook pytest-timeout arms
+# every timer through, whose settings carry the countdown alone: set and reset by `arm` alone, around that call, and read
+# by the hook's two impls here before the countdown starts, so the record of the bound and the end its firing names are
+# settled before it can fire. None as pytest-timeout arms a test's own bound itself.
+ARMING: ContextVar[Arming | None] = ContextVar("timeouts.arming", default=None)
+
+
+def arming(settings: Settings) -> Arming:
+    """The bound the hook is arming with `settings`: the one `arm` asked for, or, armed by pytest-timeout itself as the
+    test's protocol starts, the test's own, uncapped, whose firing is its timeout."""
+    match ARMING.get():
+        case Arming() as asked:
+            return asked
+        case None:
+            own = Timer.read(settings)
+            return Arming(own, spent=False, ends="timeout")
 
 
 # The suite's own timer, resolved once as the run is configured: `--timeout`, PYTEST_TIMEOUT and the ini file, never a
@@ -176,8 +210,8 @@ SUITE = pytest.StashKey[Timer | None]()
 
 @dataclass(frozen=True)
 class Paused:
-    """`item`'s bound stopped between two of its phases with `left` of it still to run: the test's own, or the suite's,
-    once the test's own is `spent`."""
+    """`item`'s bound stopped between two of its phases with `left` of its own still to run: the test's own, or the suite's,
+    once the test's own is `spent`. The run's deadline caps it afresh as it resumes."""
 
     item: pytest.Item
     timer: Timer
@@ -187,8 +221,8 @@ class Paused:
 
 # [LAW:no-shared-mutable-globals] [LAW:one-source-of-truth] the test's bound right now: armed, paused between its phases,
 # or none. Written only as the run is configured, by the two hooks that arm and cancel a timer, which every arming and
-# cancelling goes through, by `arm`, which records on what pytest-timeout armed whether the test's own bound is spent, and
-# leaves none where it has no timer to arm, by `pause`, and by a failed phase's post-mortem, which keeps the bound it found.
+# cancelling goes through, by `arm`, which leaves none where it has no timer to arm, by `pause`, and by a failed phase's
+# post-mortem, which keeps the bound it found.
 BOUND = pytest.StashKey[Armed | Paused | None]()
 
 
@@ -203,14 +237,13 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_timeout_set_timer(item: pytest.Item, settings: Settings) -> Generator[None, object, object]:
-    """[LAW:single-enforcer] pytest-timeout arms every timer, the ones this plugin asks for among them; this reads off what
-    it armed, once it has: the deadline never comes before the timer's own, so a bound with nothing left by it has
-    expired. Armed by pytest-timeout itself, it is the test's own bound; `arm` says which it armed."""
-    timer = Timer.read(settings)
+    """[LAW:single-enforcer] pytest-timeout arms every timer, the ones this plugin asks for among them; this records the
+    bound it armed (`arming`), once its countdown has started: its own end, read then, never comes before the countdown's,
+    so a bound with nothing left by it has expired, whatever the run's deadline capped its countdown to."""
+    asked = arming(settings)
     armed = yield
-    item.config.stash[BOUND] = Armed(
-        item, timer, item.config.stash[REAL_TIME].now() + timer.seconds, spent=False, at_deadline=False
-    )
+    due = item.config.stash[REAL_TIME].now() + asked.timer.seconds
+    item.config.stash[BOUND] = Armed(item, asked.timer, due, asked.spent)
     return armed
 
 
@@ -232,7 +265,7 @@ class SignalMethod:
         match timer.method:
             case "signal" if threading.current_thread() is threading.main_thread():
                 real = item.config.stash[REAL_TIME]
-                real.handle(saying_where(item, timer))
+                real.handle(saying_where(item, timer, arming(settings).ends))
                 real.start(timer.seconds)
                 self.armed = True
                 return True
@@ -254,18 +287,19 @@ class SignalMethod:
                 return None
 
 
-def saying_where(item: pytest.Item, timer: Timer) -> Handler:
-    """The handler of `item`'s `timer`: pytest-timeout's failure, saying where everything was if it ends the test, ending
-    the test's work wherever it landed (`end`), and spending the test's bound (`spend`): under a debugger it returns, and
-    nothing timed out. The firing is raised where it landed only where its ending has it so (`Ending.raised`); elsewhere
-    the handler returns, and the phase ends in the firing all the same (`phase`)."""
+def saying_where(item: pytest.Item, timer: Timer, ends: End) -> Handler:
+    """The handler of `item`'s `timer`, whose firing `ends` the test in its timeout or the deadline's stop: pytest-timeout's
+    failure, saying where everything was if it ends the test, ending the test's work wherever it landed (`end`), and
+    spending the test's bound (`spend`): under a debugger it returns, and nothing timed out. The firing is raised where it
+    landed only where its ending has it so (`Ending.raised`); elsewhere the handler returns, and the phase ends in the
+    firing all the same (`phase`)."""
 
     def saying(_signum: int, frame: FrameType | None) -> None:
         __tracebackhide__ = True
         try:
             timeout_sigalrm(item, timer.settings)
         except Failed as timed_out:
-            firing = stopping(item, timed_out)
+            firing = stopping(item, timed_out, ends)
         else:
             return
         try:
@@ -285,16 +319,17 @@ def saying_where(item: pytest.Item, timer: Timer) -> Handler:
     return saying
 
 
-def stopping(item: pytest.Item, timed_out: Failed) -> Failed:
-    """What `item`'s bound firing ends its work in: the bound's own timeout, or, where the run's deadline is what it was
-    armed to fire at (`arm`), the deadline's stop, which says so on the test's reports and lets no later test start.
-    [LAW:no-ambient-temporal-coupling] which it is was settled as the bound was armed, never by a clock read as it fires."""
-    match item.config.stash[BOUND]:
-        case Armed(at_deadline=True):
+def stopping(item: pytest.Item, timed_out: Failed, ends: End) -> Failed:
+    """What `item`'s bound firing ends its work in: the bound's own timeout, or, where its countdown was armed to the run's
+    deadline (`arm`), the deadline's stop, which says so on the test's reports and lets no later test start.
+    [LAW:no-ambient-temporal-coupling] which it is, `ends`, was settled as the countdown was armed and bound into its
+    handler, never read off a clock, or off the bound's record, as it fires."""
+    match ends:
+        case "deadline":
             item.user_properties.append((UNFINISHED, True))
             item.session.shouldstop = "the job's deadline passed: no test after the one it stopped starts"
             return Unfinished("not finished on this runner by the job's deadline")
-        case _:
+        case "timeout":
             return timed_out
 
 
@@ -447,18 +482,20 @@ def arm(item: pytest.Item, timer: Timer | None, spent: bool) -> None:
     match timer:
         case None:
             item.config.stash[BOUND] = None
-        case Timer() as armed_with:
+        case Timer() as own:
             config = item.config
-            # [LAW:single-enforcer] the run's deadline caps every bound, here where every one is armed: each counts down
-            # to its own end or the deadline's, whichever comes first (`Deadline.by`).
+            # [LAW:single-enforcer] the run's deadline caps every bound, here where every one is armed: its countdown ends
+            # at its own end or the deadline's, whichever comes first (`Deadline.by`), read once, on the wall clock the
+            # deadline is on. Which it is goes with the countdown into the handler of its firing, and the bound keeps
+            # its own end apart from the cap (`ARMING`).
             left = config.stash[DEADLINE].by(spent) - config.stash[REAL_TIME].wall()
-            capped = replace(armed_with, seconds=max(min(armed_with.seconds, left), SOONEST))
-            config.hook.pytest_timeout_set_timer(item=item, settings=capped.settings)
-            match config.stash[BOUND]:
-                case Armed() as armed:
-                    config.stash[BOUND] = replace(armed, spent=spent, at_deadline=left < armed_with.seconds)
-                case unarmed:
-                    raise RuntimeError(f"pytest-timeout armed {item.nodeid} a timer and its bound reads {unarmed!r}")
+            countdown = replace(own, seconds=max(min(own.seconds, left), SOONEST))
+            asked = Arming(own, spent, ends="deadline" if left < own.seconds else "timeout")
+            token = ARMING.set(asked)
+            try:
+                config.hook.pytest_timeout_set_timer(item=item, settings=countdown.settings)
+            finally:
+                ARMING.reset(token)
 
 
 def spend(item: pytest.Item) -> None:
@@ -526,17 +563,18 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
 
 
 def pause(config: pytest.Config, armed: Armed) -> Paused:
-    """[LAW:single-enforcer] `armed`'s timer cancelled, keeping what it had left for `resume`: the bound, paused."""
-    left = armed.fires - config.stash[REAL_TIME].now()
+    """[LAW:single-enforcer] `armed`'s timer cancelled, keeping what the bound had left of its own for `resume`: the bound,
+    paused."""
+    left = armed.due - config.stash[REAL_TIME].now()
     config.hook.pytest_timeout_cancel_timer(item=armed.item)
     paused = config.stash[BOUND] = Paused(armed.item, armed.timer, left, armed.spent)
     return paused
 
 
 def resume(paused: Paused) -> None:
-    """[LAW:single-enforcer] `paused`'s bound re-armed with what it had left. One paused as it came due, with nothing
-    left, fires as the work it bounds resumes, as `arm` fires one the deadline has left nothing: the one firing path says
-    whether it timed out or the deadline stopped it."""
+    """[LAW:single-enforcer] `paused`'s bound re-armed with what it had left, capped afresh by the run's deadline (`arm`).
+    One paused as it came due, with nothing left, fires as the work it bounds resumes, as `arm` fires one the deadline has
+    left nothing: the one firing path says whether it timed out or the deadline stopped it."""
     arm(paused.item, replace(paused.timer, seconds=max(paused.left, SOONEST)), paused.spent)
 
 

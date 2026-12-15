@@ -27,7 +27,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, assert_never
 
 import planfile
 import reportlogs
@@ -72,6 +72,22 @@ def logged(plan: Plan, paths: Sequence[Path]) -> dict[str, Path]:
     return named
 
 
+def said(came: reportlogs.Came, job: str) -> str | None:
+    """[LAW:types-are-the-program] what the verdict says of a test that came to `came` in `job`, a match over every outcome
+    a test comes to, so an outcome added to it is a type error here until its line is written: None where it is green."""
+    match came:
+        case "passed" | "skipped":
+            return None
+        case "failed":
+            return f"failed in {job}"
+        case "unfinished":
+            return f"not finished by the deadline of {job}"
+        case "cut off":
+            return f"cut off in {job}: its report log ends inside it"
+        case unknown:
+            assert_never(unknown)
+
+
 def ran_as_planned(plan: Plan, logs: Mapping[str, str]) -> list[str]:
     """What keeps `logs`, each job's report log by the name of the job of `plan` that kept it, from being every test of
     `plan` passed in exactly one job: one line a test, for each test with no outcome, with outcomes in two jobs, that
@@ -85,11 +101,6 @@ def ran_as_planned(plan: Plan, logs: Mapping[str, str]) -> list[str]:
     jobs = {test: job.name for job in plan.jobs for test in job.tests}
     # The jobs the deadline stopped, whatever the test it stopped came to: none after it started.
     stopped = {name for each in where.values() for name, tested in each if tested.unfinished}
-    came_to = {
-        "failed": "failed in {}",
-        "unfinished": "not finished by the deadline of {}",
-        "cut off": "cut off in {}: its report log ends inside it",
-    }
     return [
         *(
             f"{test}: not started: {jobs[test]} stopped at its deadline before it"
@@ -104,11 +115,10 @@ def ran_as_planned(plan: Plan, logs: Mapping[str, str]) -> list[str]:
             if len(each) > 1
         ),
         *(
-            f"{test}: {said.format(name)}"
-            for said_of, said in came_to.items()
+            f"{test}: {line}"
             for test, each in sorted(where.items())
             for name, tested in each
-            if tested.came == said_of
+            if (line := said(tested.came, name)) is not None
         ),
         *(
             f"{test}: in no job's plan, reported by {each[0][0]}"
