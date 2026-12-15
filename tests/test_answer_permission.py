@@ -4,24 +4,28 @@ decides it."""
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Coroutine, Mapping
 from pathlib import Path
 
 import pytest
 from conftest import new_sessions, patiently
 from loguru import logger
 from spooled import Listening, Waiting, append, listening, record
+from test_draft_review import Conversation
+from test_draft_review import call as voice_call
 from test_narrator import rendered
+from test_recall import written
 
 from hands.core.effects import Allow, Asking, Heard, HookReply, Narrate, Withdraw
 from hands.core.events import Joined, Located, PermissionRequested, StatusReported, Tick, ToolFinished
-from hands.core.permissions import NotWaiting
+from hands.core.permissions import Answer, NotWaiting, SpokenAnswer
 from hands.core.session import AskedQuestion, Held, Membership, Option, Permission, Plan, Question, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Stamp
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook
 from hands.sessions.reader import Reader
+from hands.sessions.recall import recall
 from hands.sessions.registry import Sessions
 from hands.sessions.tail import Tails
 from hands.sessions.wide import WideEvent
@@ -490,6 +494,7 @@ def test_the_tools_say_their_arguments(sessions: Sessions) -> None:
         ("answer_permission", ("request", "decision")),
         ("answer_question", ("request", "answers")),
         ("answer_plan", ("request", "decision")),
+        ("repeat_decision", ("request",)),
     ]
 
 
@@ -665,3 +670,85 @@ async def test_a_held_request_s_reply_is_never_an_error_though_performing_what_i
     assert not replying.done()
     sessions.answer(asked.request, Allow())
     assert replying.result() == Allow()
+
+
+@pytest.mark.parametrize("received", [False, True])
+async def test_speech_and_recall_wait_for_the_same_hook_write(home: Home, clock: VirtualClock, received: bool) -> None:
+    entries: list[Entry] = []
+    recorded: asyncio.Future[None] = asyncio.Future()
+
+    def record_entry(entry: Entry) -> None:
+        entries.append(entry)
+        if isinstance(entry, WideEvent) and isinstance(entry.facts.get("applied"), Answer):
+            recorded.set_result(None)
+
+    sessions = new_sessions(clock=clock, record=record_entry)
+    member = Membership(SID, 441, Path("/work/Shop"), home.root / "sample.jsonl")
+    await sessions.apply(Joined(member, "startup"))
+    requested = PermissionRequested(SID, 1, RequestId("allow"), Permission("Bash", {"command": "ls"}), None)
+    delivered: asyncio.Future[bool] = asyncio.Future()
+    hook = sessions.hold(requested, delivered=delivered)
+    job: Coroutine[object, object, dict[str, object]] = call(
+        named(sessions, "answer_permission"), request="allow", decision="allow"
+    )
+    confirming = asyncio.create_task(job)
+    assert await hook == Allow()
+    assert not recorded.done()
+    assert not confirming.done()
+    delivered.set_result(received)
+    result = await confirming
+    await recorded
+    _ = written(home, entries)
+    [answer] = [m for m in recall(home.audit, [], 20).moments if m.kind == "answered"]
+    if received:
+        assert "Allowed Bash for Shop" in str(result)
+        assert answer.heading == "allowed in Shop"
+    else:
+        assert "didn’t reach Shop" in str(result)
+        assert "terminal" in str(result)
+        assert answer.heading == "answer undelivered in Shop"
+        assert "terminal" in answer.text
+
+
+async def test_a_gone_fifo_cannot_confirm_a_denial(heard: Listening, sessions: Sessions) -> None:
+    shim, moment = await asked(heard)
+    shim.gone()
+    result = await call(named(sessions, "answer_permission"), request=moment.request, decision="deny")
+    assert "didn’t reach cc-hands" in str(result)
+    assert "terminal" in str(result)
+
+
+async def test_spoken_decisions_reach_the_waiting_program_as_separate_replies(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    operations: list[str] = []
+    reason = "Ask me before changing the database."
+
+    def answer(words: str) -> SpokenAnswer:
+        return SpokenAnswer(desk.actions.questions_at_start("desk"), words)
+
+    async with listening(desk.home, desk.sessions) as heard:
+        for action, choice in (("change the database", "deny"), ("list the tables", "allow")):
+            shim, moment = await asked(heard, {**ASK, "tool_input": {"command": action}})
+            question = f"cc-hands wants to {action}. Allow it?"
+            offered = desk.actions.question(moment, question)
+            assert offered is not None
+            receipt = offered[1].receipt
+            assert receipt is not None
+            receipt.confirm()
+            if choice == "deny":
+                replay = await voice_call(desk, "repeat_decision", request=moment.request, response=answer("Repeat that."))
+                assert replay["says"] == question
+                assert shim.unanswered()
+            result = await voice_call(
+                desk, "answer_permission", request=moment.request, decision=choice,
+                message=reason if choice == "deny" else "",
+                response=answer(f"Deny that. {reason}" if choice == "deny" else "Allow it."),
+            )
+            assert not shim.unanswered()
+            received = decision(await shim.printed())
+            if received == {"behavior": "allow"}:
+                operations.append(action)
+            else:
+                assert received == {"behavior": "deny", "message": reason}
+            assert result["says"] == ("Denied Bash for cc-hands." if choice == "deny" else "Allowed Bash for cc-hands.")
+    assert operations == ["list the tables"]

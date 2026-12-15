@@ -9,8 +9,7 @@ from typing import Literal, Protocol
 from hands.core.drafts import DifferentDraft, DraftOutcome, SendDraft
 from hands.core.effects import Allow, Deny, MaybeTyped, NotTyped, Typed
 from hands.core.keyboard import InBackground, Interrupt, KeyboardOutcome, NothingRunning
-from hands.core.permissions import Answered
-from hands.core.permissions import Outcome as DecisionOutcome
+from hands.core.permissions import Answered, Delivery, Undelivered
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
 from hands.core.session import Held, Permission, PromptText, RequestId, Session, SessionId
 from hands.core.standing import AtDialog, standing_of
@@ -139,7 +138,7 @@ class ActionTarget(Protocol):
     def live_session(self, session: SessionId) -> Session | None: ...
     def draft(self, request: SendDraft) -> Awaitable[DraftOutcome]: ...
     def keyboard(self, request: Interrupt) -> Awaitable[KeyboardOutcome]: ...
-    def answer(self, request: RequestId, decision: Allow | Deny) -> DecisionOutcome: ...
+    def deliver(self, request: RequestId, decision: Allow | Deny) -> Awaitable[Delivery]: ...
 
 
 async def apply(sessions: ActionTarget, action: Action) -> Outcome:
@@ -160,7 +159,10 @@ async def apply(sessions: ActionTarget, action: Action) -> Outcome:
             ):
                 return Outcome("unwritten", "That permission request is no longer waiting.")
             # No await between checking the owning session and handing the decision to this precise hook.
-            if isinstance(sessions.answer(request, decision), Answered):
+            outcome = await sessions.deliver(request, decision)
+            if isinstance(outcome, Undelivered):
+                return Outcome("unwritten", "The answer did not reach the waiting hook. Check the session’s terminal.")
+            if isinstance(outcome, Answered):
                 return Outcome("answered", "The host handed the answer to the waiting permission hook.")
             return Outcome("unwritten", "The host could not apply that answer to the held permission request.")
     match result:

@@ -560,6 +560,8 @@ async def run(
                 listener,
                 clock,
                 starts=listener,
+                sessions=sessions,
+                listener=lambda: floor_control.gate.phone_call or "desk",
             )
             tools = acts(
                 sessions,

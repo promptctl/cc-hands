@@ -43,7 +43,7 @@ class _Held:
     hands the reply to the hook."""
 
     replying: "asyncio.Future[HookReply]"
-    answering: "asyncio.Task[None]"
+    answering: "asyncio.Task[bool]"
 
 
 class Hearing:
@@ -182,13 +182,20 @@ class Hearing:
                     case reply:
                         # Held as it is read, before the session's next record is heard (Reader.asked), and waited on
                         # beside them.
-                        replying = self._reader.asked(said)
+                        delivered: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+                        replying = self._reader.asked(said, delivered=delivered)
                         answering = asyncio.create_task(
                             self._asked(said, reply, replying, begun(self._sessions.clock)),
                             name=f"the answer to {reply.name}",
                         )
-                        held = self._held[reply] = _Held(replying, answering)
-                        answering.add_done_callback(lambda _: self._answered(reply, held))
+                        pending = self._held[reply] = _Held(replying, answering)
+
+                        def done(task: asyncio.Task[bool]) -> None:
+                            # Includes cancellation before the writer started and a failed FIFO open.
+                            delivered.set_result(not task.cancelled() and task.exception() is None and task.result())
+                            self._answered(reply, pending)
+
+                        answering.add_done_callback(done)
             case said:
                 if (
                     self._submitted is not None
@@ -211,7 +218,7 @@ class Hearing:
 
     async def _asked(
         self, said: PermissionHook, reply: Path, replying: "asyncio.Future[HookReply]", began: Begun
-    ) -> None:
+    ) -> bool:
         """Wait for a held request's reply, and hand it to the hook waiting on `reply`."""
         # [LAW:nothing-unseen] one event for each request held, as long as hands held it.
         with unit("permission", self._record, began):
@@ -222,6 +229,8 @@ class Hearing:
                 # [LAW:no-silent-failure] the hook was killed in the instant before its answer reached it.
                 fail(f"the hook of request {said.asked.request} was gone before its reply {decided} reached it")
                 await self._sessions.apply(Abandoned(said.session, said.asked.request, self._sessions.clock.now()))
+                return False
+            return True
 
     def ended(self, path: Path) -> None:
         """A session's file gone while hands read it: pruned by the script, a week unwritten."""

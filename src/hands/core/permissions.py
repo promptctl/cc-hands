@@ -8,6 +8,24 @@ from hands.core.session import Blocker, Held, Permission, Plan, Question, Regist
 
 
 @dataclass(frozen=True)
+class QuestionsAtStart:
+    """The decisions available when this listener started speaking."""
+
+    presented: tuple[RequestId, ...] = ()
+    heard: tuple[RequestId, ...] = ()
+    selected: RequestId | None = None
+
+
+@dataclass
+class SpokenAnswer:
+    """Tools in one spoken turn share the words, the original questions and one decision."""
+
+    questions: QuestionsAtStart
+    words: str
+    used: bool = False
+
+
+@dataclass(frozen=True)
 class Answer:
     request: RequestId
     decision: Decision
@@ -37,6 +55,16 @@ class Unfit:
 
 
 Outcome = Answered | NotWaiting | Unfit
+
+
+@dataclass(frozen=True)
+class Undelivered:
+    """The registry decided the answer but the waiting hook did not receive a complete reply."""
+
+    session: SessionId
+
+
+Delivery = Outcome | Undelivered
 
 
 def answer(registry: Registry, request: Answer) -> tuple[Registry, Outcome, Reply | None]:

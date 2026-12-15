@@ -2,13 +2,15 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from hands.clock import Clock
-from hands.core.effects import Allow, Deny
+from hands.core.effects import Allow, Asking, Deny
+from hands.core.permissions import QuestionsAtStart
 from hands.core.place import ClientCall, ReplyTo
-from hands.core.session import RequestId
+from hands.core.playback import Labelled
+from hands.core.session import RequestId, holds
 from hands.core.spoken import for_confirmation
 from hands.sessions import hoststart
 from hands.sessions.hostaction import AnswerPermission, DirectsActions, Operation, Outcome, PressEscape, SendPrompt
@@ -16,9 +18,12 @@ from hands.sessions.hostregistry import Connected, HostRegistry
 from hands.sessions.hostreport import host_name
 from hands.sessions.overview import ReadDetail, overview
 from hands.sessions.payload import Rejected, prompt_text
+from hands.sessions.registry import Sessions
 from hands.sessions.startsession import Started
 from hands.voice.clips import ReplyAddress
+from hands.voice.decisions import Questions
 from hands.voice.drafts import LocalDraft, submit_draft
+from hands.voice.readback import spoken_name
 from hands.voice.selection import Picked, Selection
 from hands.voice.tool import Body, Result, Tool, read_back, tool
 
@@ -112,6 +117,8 @@ class _Conversation:
     generation: int = 0
     repeat: Receipt | None = None
     physical_offer: tuple[int, Proposal] | None = None
+    questions: Questions = field(default_factory=Questions)
+    physical_questions: tuple[int, QuestionsAtStart] | None = None
 
     def heard(self, proposal: Proposal, at: float) -> None:
         if self.proposal is proposal:
@@ -133,6 +140,9 @@ class DirectedActions:
         hosts: DirectsActions,
         clock: Clock,
         starts: hoststart.StartsProjects | None = None,
+        *,
+        sessions: Sessions | None = None,
+        listener: Callable[[], ReplyTo] = lambda: "desk",
     ) -> None:
         self._address = address
         self._when_gone = when_gone
@@ -142,6 +152,8 @@ class DirectedActions:
         self._read = read
         self._hosts = hosts
         self._starts = starts
+        self._sessions = sessions
+        self._listener = listener
         self._clock = clock
         self._clients: dict[ReplyTo, _Conversation] = {}
 
@@ -157,6 +169,45 @@ class DirectedActions:
             self._clients[destination] = _Conversation()
             gone.add_done_callback(lambda _: self._clients.pop(destination, None))
         return self._clients[destination]
+
+    def question(self, question: Asking, words: str) -> tuple[ReplyTo, Labelled] | None:
+        destination = self._listener()
+        client = self._client(destination)
+        if client is None or self._sessions is None:
+            return None
+        live = self._sessions.live_sessions()
+        client.questions.pending(live)
+        if not holds(live.get(question.session), question.request):
+            return None
+        # The draft remains staged. Its earlier readback no longer owns the next confirmation.
+        client.generation += 1
+        client.proposal = client.repeat = None
+        label = spoken_name(self._sessions, question.session)
+        return destination, client.questions.present(question, label, words, self._clock)
+
+    def questions_at_start(self, destination: ReplyTo, turn: int | None = None) -> QuestionsAtStart:
+        client = self._client(destination)
+        if client is None:
+            return QuestionsAtStart()
+        if turn is None:
+            return self._at(client, self._clock.now())
+        captured = client.physical_questions
+        return captured[1] if captured is not None and captured[0] == turn else QuestionsAtStart()
+
+    def _at(self, client: _Conversation, at: float) -> QuestionsAtStart:
+        if self._sessions is not None:
+            client.questions.pending(self._sessions.live_sessions())
+        return client.questions.at(at)
+
+    def resolve_decision(self, request: RequestId, *, repeat: bool = False) -> Result | None:
+        address = self._address()
+        client = self._client(address.destination)
+        if client is None or self._sessions is None or address.answer is None:
+            return {"error": "No question was presented to this listener before they spoke. Leave it pending."}
+        client.questions.pending(self._sessions.live_sessions())
+        return client.questions.resolve(
+            address.answer, request, repeat=repeat, on_readback=self._on_readback, clock=self._clock
+        )
 
     def offer_draft(self, target: LocalDraft) -> None:
         address = self._address()
@@ -294,8 +345,12 @@ class DirectedActions:
         if offered is not None and at is not None and offered.delivered_at is not None and at < offered.delivered_at:
             offered = None
 
+        began = self._clock.now() if at is None else at
+        questions = self._at(client, began) if client is not None else QuestionsAtStart()
+
         def opened(turn: int) -> None:
             if client is not None:
+                client.physical_questions = turn, questions
                 client.physical_offer = (turn, offered) if offered is not None else None
 
         return opened
@@ -412,6 +467,8 @@ class DirectedActions:
 
 
 class SpokenActions(Protocol):
+    def question(self, question: Asking, words: str) -> tuple[ReplyTo, Labelled] | None: ...
+    def questions_at_start(self, destination: ReplyTo, turn: int | None = None) -> QuestionsAtStart: ...
     def offered_on_press(self, call: ReplyTo, turn: int) -> Proposal | None: ...
     def offered(self, destination: ReplyTo) -> Proposal | None: ...
     def answer(self, offered: Proposal | None, destination: ReplyTo, words: str) -> Receipt | None: ...
@@ -419,6 +476,7 @@ class SpokenActions(Protocol):
 
 
 class ActionTools(Protocol):
+    def resolve_decision(self, request: RequestId, *, repeat: bool = False) -> Result | None: ...
     def offer_draft(self, target: LocalDraft) -> None: ...
     def propose_start(self, host: str, project: str, model: str) -> Awaitable[Result]: ...
     def propose(self, action: Requested, text: str) -> Awaitable[Result]: ...

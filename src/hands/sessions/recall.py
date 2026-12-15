@@ -181,7 +181,7 @@ class Moments:
                     match performed:
                         # A reply to a hook no request was seen for, as a Stop's is, answers no permission.
                         case {
-                            "outcome": "ok",
+                            "outcome": ("ok" | "failed") as result,
                             "effect": {
                                 "type": "Reply",
                                 "session": str(session),
@@ -191,6 +191,8 @@ class Moments:
                         } if request in self._asked:
                             if (answer := _answer(reply)) is not None:
                                 verb, told = answer
+                                if result == "failed":
+                                    verb, told = "answer undelivered", ". Check the terminal."
                                 self._add(
                                     _Said(
                                         when,
