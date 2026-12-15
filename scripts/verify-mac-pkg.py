@@ -114,14 +114,20 @@ def exercise(package: Path, temp: Path) -> None:
         fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _ = run(*preflight)
         # Exercise denied write authority on a disposable target before retrying. No system receipt is created.
+        pending = temp / "pending.app"
+        _ = run("/usr/bin/ditto", payload, pending)
         app.parent.chmod(0o500)
         try:
-            _ = refused("/bin/mv", payload, app)
+            _ = pending.rename(app)
+        except PermissionError:
             assert not list(app.parent.iterdir())
+            assert list(home.iterdir()) == [dev]
             assert (dev / "voice").read_text() == "Original"
+        else:
+            raise AssertionError("The read-only destination allowed an installation")
         finally:
             app.parent.chmod(0o700)
-        _ = run("/usr/bin/ditto", payload, app)
+        _ = pending.rename(app)
         first = handoff(component, app, home)
         holder = run(
             sys.executable,
