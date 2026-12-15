@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
-from hands.core.session import SessionId
+from hands.core.session import DraftName, SessionId
 from hands.core.spoken import spoken, spoken_count
 from hands.sessions.hostregistry import HostView
 from hands.sessions.hostreport import HostName, HostSession
@@ -138,7 +138,25 @@ class Selection:
         self._offered: tuple[Choice, ...] = ()
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
-        self.last_draft: SessionId | None = None
+        self.last_draft: DraftName | None = None
+        self._drafts_at = 0
+        self._drafts: tuple[DraftName, ...] = ()
+
+    def number_drafts(self, names: tuple[DraftName, ...]) -> None:
+        """Keep numbers tied to the drafts in the last clarification this listener heard."""
+        version = self._next()
+
+        def remember() -> None:
+            if version > self._drafts_at:
+                self._drafts_at = version
+                self._drafts = names
+
+        self._on_readback(remember)
+
+    def draft_number(self, name: DraftName) -> int | None:
+        # A new dictation may have identical words and destination. An edit
+        # preserves the original name object, a replacement starts a new one.
+        return next((n for n, heard in enumerate(self._drafts, 1) if heard is name), None)
 
     def offered(self, host: HostName, session: SessionId) -> Choice | None:
         ref = SessionRef(host=host, session_id=session)
@@ -225,13 +243,6 @@ class Selection:
             if self._selected and self._selected.choice and not self._selected.choice.current(hosts):
                 return self.changed(hosts)
             return self._selected or {"error": "No session has been selected in this conversation."}
-        choice = self.resolve(which, name, host, position, hosts)
-        if isinstance(choice, Choice):
-            return self.select(choice.row["ref"], choice)
-        return choice
-
-    def resolve(self, which: Which, name: str, host: str, position: int, hosts: tuple[HostView, ...]) -> Choice | Result:
-        """Look up a spoken destination without changing which session “there” refers to."""
         if (name and not as_heard(name)) or (host and not as_heard(host)):
             return {"error": "Please repeat the project or session name."}
         name, host = as_heard(name), as_heard(host)
@@ -262,7 +273,19 @@ class Selection:
         if len(choices) > 1:
             self._selected = None
             return self._question(choices)
-        return choices[0]
+        return self.select(choices[0].row["ref"], choices[0])
+
+    def destination(self, name: str, hosts: tuple[HostView, ...]) -> Choice | Result:
+        """A new draft names a project in the full inventory. Session follow-ups have their own clarification."""
+        heard = as_heard(name)
+        matches = tuple(c for c in self._offered if heard and c.matches("listed", heard, ""))
+        if not matches:
+            return {"error": "No session matches that name in this conversation’s overview."}
+        if any(not c.current(hosts) for c in matches):
+            return self.changed(hosts)
+        if len(matches) > 1:
+            return self._ask(matches)
+        return matches[0]
 
     def _question(self, choices: tuple[Choice, ...]) -> Result:
         # [LAW:one-source-of-truth] A clarification repeats labels from the list. Renumbering
@@ -275,6 +298,10 @@ class Selection:
                 self._clarifying = choices
 
         self._on_readback(remember)
+        return self._ask(choices)
+
+    @staticmethod
+    def _ask(choices: tuple[Choice, ...]) -> Result:
         if len(choices) > 3:
             question = (
                 f"{len(choices)} sessions match. Which host, work name, or number from the overview did you mean?"

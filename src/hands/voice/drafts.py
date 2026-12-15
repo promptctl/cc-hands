@@ -54,11 +54,12 @@ def corrected(before: Staged, original: str, text: str, resolutions: list[Resolv
         )
     left, right = before.text[:start], before.text[start + len(original) :]
     after = parse_draft(left + text + right, resolutions)
-    kept = tuple(
-        r
-        for r in before.resolutions
-        if r not in after.resolutions and (r.meant not in before.text or r.meant in left or r.meant in right)
-    )
+
+    def untouched(resolution: Resolution) -> bool:
+        spelling = resolution.meant if resolution.meant in before.text else resolution.heard
+        return spelling in left or spelling in right
+
+    kept = tuple(r for r in before.resolutions if r not in after.resolutions and untouched(r))
     return Staged(after.text, kept + after.resolutions)
 
 
@@ -73,16 +74,20 @@ class Review:
     id: SessionId
     pending: PendingDraft
 
+    number: int | None
+
+    @property
+    def label(self) -> str:
+        raw = self.pending.name.label
+        return raw if self.number is None else f"{raw}, draft {self.number}"
+
     def matches(self, name: str) -> bool:
-        return name in self.pending.name.aliases or name in (self.number, as_heard(self.qualified))
-
-    @property
-    def number(self) -> str:
-        return f"draft {self.pending.name.number}"
-
-    @property
-    def qualified(self) -> str:
-        return f"{self.number} for {self.pending.name.label}"
+        if name in self.pending.name.aliases:
+            return True
+        if self.number is None:
+            return False
+        prefix = f"draft {self.number}"
+        return name in (prefix, as_heard(self.label), as_heard(f"{prefix} for {self.pending.name.label}"))
 
 
 def draft_tools(
@@ -93,12 +98,6 @@ def draft_tools(
 ) -> list[Tool[Result]]:
     drafts: Drafts = sessions
 
-    def named(id: SessionId, label: str, aliases: set[str]) -> Destination:
-        # A closed session drops out of the inventory. Its draft still needs a
-        # stable spoken number when another project takes the same name.
-        number = 1 + max((d.name.number for d in sessions.pending_drafts.values()), default=0)
-        return Destination(id, DraftName(label, frozenset(aliases), number))
-
     def local(id: SessionId, listing: Listing[Known] | None) -> Destination:
         label = id if listing is None else identifier(listing)
         aliases = {as_heard(label)}
@@ -106,7 +105,7 @@ def draft_tools(
             aliases.add(as_heard(listing.session.membership.cwd.name))
             if listing.name:
                 aliases.add(as_heard(listing.name))
-        return named(id, label, aliases)
+        return Destination(id, DraftName(label, frozenset(aliases)))
 
     def destination(session: str) -> Destination | Result:
         id = SessionId(session)
@@ -120,7 +119,7 @@ def draft_tools(
             if choice is None:
                 return local(id, listing)
         else:
-            choice = selection.resolve("listed", session, "", 0, snapshot)
+            choice = selection.destination(session, snapshot)
             if not isinstance(choice, Choice):
                 return choice
             if choice.row["ref"]["host"] != local_host:
@@ -135,44 +134,57 @@ def draft_tools(
             or not choice.session.same_choice(host_session(listing.session, listing.name))
         ):
             return {"error": "That session changed or closed. Ask for the current list before drafting."}
-        return named(id, choice.label, choice.names())
+        return Destination(id, DraftName(choice.label, frozenset(choice.names())))
 
     def review(draft: str) -> Review | Result:
         pending = sessions.pending_drafts
         selection = current()
-        if draft and (exact := pending.get(SessionId(draft))) is not None:
-            return Review(SessionId(draft), exact)
+        available = [
+            Review(id, item, selection.draft_number(item.name) if selection else None) for id, item in pending.items()
+        ]
         name = as_heard(draft)
-        available = [Review(id, item) for id, item in pending.items()]
         matches = [r for r in available if not draft or r.matches(name)]
+        if draft and SessionId(draft) in pending:
+            matches = [r for r in available if r.id == draft]
         if len(matches) > 1:
-            labels = ", or ".join(choice(entry, available) for entry in matches)
+            if any(
+                other.matches(as_heard(entry.label)) for entry in matches for other in available if other is not entry
+            ):
+                if selection is None:
+                    return {"error": "Name the draft by its session ID."}
+                selection.number_drafts(tuple(r.pending.name for r in matches))
+                labels = ", or ".join(choice(r, n) for n, r in enumerate(matches, 1))
+            else:
+                labels = ", or ".join(r.label for r in matches)
             return read_back(f"Which draft, {labels}?", "which draft the user meant")
         if not matches:
             label = spoken_name(sessions, SessionId(draft)) if draft else ""
             return {"error": f"There is no draft for {label}." if label else "There is no draft to review."}
         chosen = matches[0]
         # Discarding one of two drafts cannot turn “it” into the survivor.
-        if not draft and selection and selection.last_draft not in (None, chosen.id):
-            return {"error": f"The previous draft is gone. Name {chosen.pending.name.label} to use its draft."}
+        if (
+            not draft
+            and selection
+            and selection.last_draft is not None
+            and selection.last_draft is not chosen.pending.name
+        ):
+            return {"error": f"The previous draft is gone. Name {chosen.label} to use its draft."}
         return chosen
 
-    def choice(entry: Review, available: list[Review]) -> str:
-        label = entry.pending.name.label
-        if any(other.matches(as_heard(label)) for other in available if other is not entry):
-            live = entry.pending.belongs_to(sessions.live_session(entry.id))
-            return entry.qualified if live else entry.qualified + ", now closed"
-        return label
+    def choice(entry: Review, number: int) -> str:
+        live = entry.pending.belongs_to(sessions.live_session(entry.id))
+        label = f"draft {number} for {entry.pending.name.label}"
+        return label if live else label + ", now closed"
 
     def live_draft(draft: str) -> Review | Result:
         target = review(draft)
         if isinstance(target, Review) and not target.pending.belongs_to(sessions.live_session(target.id)):
-            return {"error": readback(SessionEnded(target.id), target.pending.name.label)}
+            return {"error": readback(SessionEnded(target.id), target.label)}
         return target
 
-    def remember(id: SessionId) -> None:
+    def remember(name: DraftName) -> None:
         if (selection := current()) is not None:
-            selection.last_draft = id
+            selection.last_draft = name
 
     async def stage_draft(session: str, text: str, resolutions: list[Resolved]) -> Result:
         """Stage a new prompt for review. Hands reads it back without sending it.
@@ -192,7 +204,7 @@ def draft_tools(
         outcome = await drafts.draft(StageDraft(target.id, words, target.name))
         line = readback(outcome, target.name.label)
         if isinstance(outcome, DraftStaged):
-            remember(target.id)
+            remember(target.name)
             return read_back(line, f"the draft for {target.name.label} read back")
         return {"error": line}
 
@@ -213,9 +225,9 @@ def draft_tools(
         except Rejected as error:
             return {"error": str(error)}
         outcome = await drafts.draft(AmendDraft(target.id, words))
-        label = target.pending.name.label
+        label = target.label
         if isinstance(outcome, DraftAmended):
-            remember(target.id)
+            remember(target.pending.name)
             return read_back(readback(outcome, label), f"the amended draft for {label} read back")
         return {"error": readback(outcome, label)}
 
@@ -228,8 +240,8 @@ def draft_tools(
         target = live_draft(draft)
         if not isinstance(target, Review):
             return target
-        remember(target.id)
-        label = target.pending.name.label
+        remember(target.pending.name)
+        label = target.label
         return read_back(draft_reading(target.pending.words, label), f"the draft for {label} read back")
 
     async def discard_draft(draft: str = "") -> Result:
@@ -242,9 +254,9 @@ def draft_tools(
         if not isinstance(target, Review):
             return target
         outcome = await drafts.draft(DiscardDraft(target.id))
-        label = target.pending.name.label
+        label = target.label
         if isinstance(outcome, DraftDiscarded):
-            remember(target.id)
+            remember(target.pending.name)
             return read_back(readback(outcome, label), f"discarded the draft for {label}")
         return {"error": readback(outcome, label)}
 
@@ -257,9 +269,9 @@ def draft_tools(
         target = review(draft)
         if not isinstance(target, Review):
             return target
-        remember(target.id)
+        remember(target.pending.name)
         outcome = await drafts.draft(SendDraft(target.id))
-        return {"readback": readback(outcome, target.pending.name.label)}
+        return {"readback": readback(outcome, target.label)}
 
     bodies: tuple[Body[Result], ...] = stage_draft, amend_draft, read_draft, discard_draft, send_draft
     return [tool(body) for body in bodies]

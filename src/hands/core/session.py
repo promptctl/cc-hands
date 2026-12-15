@@ -447,7 +447,6 @@ class DraftName:
 
     label: str
     aliases: frozenset[str]
-    number: int
 
 
 @dataclass(frozen=True)

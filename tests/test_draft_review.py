@@ -287,11 +287,12 @@ async def test_a_closed_project_and_its_namesake_have_independently_addressable_
     assert question["says"] == "Which draft, draft 1 for Shop, now closed, or draft 2 for Shop?"
     assert "ended" in str((await call(desk, "read_draft", draft="draft one"))["error"])
     assert "What changed?" in str((await call(desk, "read_draft", draft="draft two for Shop"))["says"])
-    _ = await call(desk, "discard_draft", draft="draft one")
+    removed = await call(desk, "discard_draft", draft="draft one")
+    assert removed["says"] == "Discarded the draft for Shop, draft 1."
     assert list(desk.sessions.pending_drafts) == [BILL]
     assert "error" in await call(desk, "discard_draft", draft="draft one")
     edited = await call(desk, "amend_draft", draft="draft two", original="changed", text="failed", resolutions=[])
-    assert "What failed?" in str(edited["says"])
+    assert edited["says"] == "New draft for Shop, draft 2: What failed?"
     assert not desk.writes
 
 
@@ -317,3 +318,58 @@ async def test_a_typed_discard_does_not_redirect_a_later_correction(tmp_path: Pa
     assert "error" in await call(desk, "amend_draft", text="New words", resolutions=[])
     assert desk.sessions.pending_drafts[BILL].words.text == "What changed?"
     assert not desk.writes
+
+
+async def test_numbered_drafts_are_bound_by_playback_and_never_reassigned_by_staging(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await desk.sessions.apply(Joined(desk.shop, "startup"))
+    await desk.sessions.apply(Joined(replace(desk.bill, cwd=desk.shop.cwd), "startup"))
+    for project in (SHOP, BILL):
+        _ = await call(desk, "stage_draft", session=project, text=QUESTION, resolutions=[])
+    _ = await call(desk, "read_draft", draft="Shop", played=False)
+    assert "error" in await call(desk, "discard_draft", draft="draft two")
+    _ = await call(desk, "read_draft", draft="Shop")
+    assert "draft 2" in str((await call(desk, "read_draft", draft="draft two"))["says"])
+    _ = await call(desk, "discard_draft", draft="draft two")
+    assert list(desk.sessions.pending_drafts) == [SHOP]
+    _ = await call(desk, "stage_draft", session=BILL, text="A replacement.", resolutions=[])
+    assert "error" in await call(desk, "discard_draft", draft="draft two")
+    assert desk.sessions.pending_drafts[BILL].words.text == "A replacement."
+    assert not desk.writes
+
+
+async def test_a_new_project_name_uses_the_full_inventory_after_a_draft_clarification(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    third = replace(
+        desk.bill, id=SessionId("third"), pid=403, transcript=tmp_path / "fees.jsonl", fritter=tmp_path / "third.sock"
+    )
+    for project, title in ((desk.bill, "Shop"), (third, "Fees")):
+        _ = project.transcript.write_text(
+            json.dumps({"type": "custom-title", "customTitle": title, "sessionId": project.id}, separators=(",", ":"))
+            + "\n"
+        )
+    await desk.sessions.apply(Joined(third, "startup"))
+    await start(desk)
+    overview = await call(desk, "session_overview", include_quiet=True)
+    assert "choice 3, Shop" in str(overview["says"])
+    for name in ("Shop", "Billing"):
+        offered = await call(desk, "stage_draft", session=name, text=QUESTION, resolutions=[])
+        assert "Which session" in str(offered["says"])
+        if name == "Shop":
+            _ = await call(desk, "stage_draft", session="choice three Shop", text=QUESTION, resolutions=[])
+    assert list(desk.sessions.pending_drafts) == [SHOP]
+    assert not desk.writes
+
+
+async def test_an_edit_retires_a_spoken_spelling_when_the_phrase_is_removed(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    _ = await call(
+        desk,
+        "stage_draft",
+        session=SHOP,
+        text="Use the token helper",
+        resolutions=[{"heard": "token helper", "meant": "tokenHelper.ts"}],
+    )
+    _ = await call(desk, "amend_draft", original="token helper", text="parser", resolutions=[])
+    assert (await call(desk, "read_draft"))["says"] == "Draft for Shop: Use the parser"

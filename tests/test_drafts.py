@@ -45,8 +45,8 @@ from hands.core.tmux import NotInTmux, Pane
 
 ONE = Membership(SessionId("s1"), pid=1, cwd=Path("/code/a"), transcript=Path("/t/s1.jsonl"))
 TWO = Membership(SessionId("s2"), pid=2, cwd=Path("/code/b"), transcript=Path("/t/s2.jsonl"))
-A = DraftName("a", frozenset({"a"}), 1)
-B = DraftName("b", frozenset({"b"}), 2)
+A = DraftName("a", frozenset({"a"}))
+B = DraftName("b", frozenset({"b"}))
 FIX = Staged(PromptText("/fix the auth middleware"), (Resolution("auth middleware", "authMiddleware.ts"),))
 BETTER = Staged(PromptText("fix the token helper"), ())
 
