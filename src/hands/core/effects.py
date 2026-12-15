@@ -301,6 +301,8 @@ class Summarise:
     generation: int = 0
     # A reference assigned by Sessions to this delivery. It does not change the reducer's decision.
     answer_id: str = field(default="", compare=False)
+    # Which interval of the session's announcement setting this turn finished in.
+    watch: int = field(default=0, compare=False)
 
     def continues(self, prior: "Summarise") -> bool:
         return (

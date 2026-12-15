@@ -14,7 +14,7 @@ from hands.sessions.hostregistry import HostView
 from hands.sessions.hostreport import HostName, HostSession, host_session
 from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
 from hands.sessions.payload import Rejected
-from hands.sessions.registry import Listing
+from hands.sessions.registry import Listing, Sessions
 from hands.voice.tool import Body, Result, Tool, read_back, tool
 
 Which = Literal["selected", "listed", "waiting", "last_seen_waiting"]
@@ -297,7 +297,7 @@ class Selection:
         return self.select(choices[0].row["ref"], choices[0])
 
     def destination(self, name: str, hosts: tuple[HostView, ...]) -> Choice | Result:
-        """A new draft names a project in the full inventory. Session follow-ups have their own clarification."""
+        """Resolve a name from the spoken inventory without changing the follow-up selection."""
         heard = as_heard(name)
         matches = tuple(c for c in self._offered if heard and c.matches("listed", heard, ""))
         if not matches:
@@ -330,6 +330,32 @@ class Selection:
         else:
             question = "Which session, " + ", or ".join(choice.label for choice in choices) + "?"
         return read_back(question, "which session the user meant")
+
+
+def local_choice(
+    session: str, sessions: Sessions, local_host: HostName, hosts: ReadHosts, selection: Selection | None
+) -> Choice | Result | None:
+    """A listed local project, a clarification or refusal, or an ID straight from the local briefing."""
+    if selection is None:
+        return None
+    # [LAW:single-enforcer] Drafts and watches bind to the same name the listener heard.
+    snapshot = hosts()
+    id = SessionId(session)
+    listing = sessions.listing(id)
+    if listing is not None:
+        choice = selection.offered(local_host, id)
+        if choice is None:
+            return None
+    else:
+        choice = selection.destination(session, snapshot)
+        if not isinstance(choice, Choice):
+            return choice
+        if choice.row["ref"]["host"] != local_host:
+            return {"error": "That session is on another host. Choose a local session."}
+        listing = sessions.listing(choice.row["ref"]["session_id"])
+    if not choice.current(snapshot) or not choice.matches_local(listing):
+        return {"error": "That session changed or closed. Ask for the current list."}
+    return choice
 
 
 class ConversationSelections:

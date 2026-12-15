@@ -83,12 +83,13 @@ from hands.voice.selection import (
     CompletedQuestion,
     Selection,
     follow_session_tool,
+    local_choice,
     session_detail_tool,
     session_overview_tool,
 )
 from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
-from hands.voice.tool import Answer, Result, Tool, tool
+from hands.voice.tool import Answer, Result, Tool, read_back, tool
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
 from hands.voice.voicechoice import VOICES, parse_voice, spoken
 from hands.voice.voices import Voices
@@ -179,7 +180,9 @@ def acts(
             *draft_tools(sessions, local_host, hosts, current_selection, directed.offer_draft if directed else None),
             *keyboard_tools(sessions),
             read_screen_tool(sessions, terminals, processes, environment),
-            set_overlay_tool(sessions, overlays),
+            set_overlay_tool(
+                sessions, overlays, lambda name: local_choice(name, sessions, local_host, hosts, current_selection())
+            ),
             *permission_tools(sessions),
             catch_up_tool(sessions, home),
         ])
@@ -1196,38 +1199,41 @@ def close_session_tool(processes: Processes, home: Home, record: Record, session
     return tool(close_session)
 
 
-def set_overlay_tool(sessions: Sessions, overlays: Overlays) -> Tool[Result]:
+def set_overlay_tool(
+    sessions: Sessions, overlays: Overlays, resolve: Callable[[str], Choice | Result | None] = lambda _: None
+) -> Tool[Result]:
     async def set_overlay(session: str, overlay: Overlay) -> Result:
-        """Set how the user hears a session's finished turns: watched, normal, or muted.
+        """Choose which results the listener hears from one local session.
 
-        `watched` tells them each turn it finishes, as it finishes, even with finished turns off. `normal` tells its
-        turns as finished turns are set to be told (attention), and otherwise when they ask (tell_turn); every session is
-        normal until they change it. `muted` tells its turns only when they ask. Whatever its overlay, a session's
-        permission requests, questions, and plans are said: they need an answer. Call this with watched when the user
-        asks to be told when a session finishes, with muted when they ask to stop hearing about it or to mute it, and
-        with normal when they unmute or unwatch it. It lasts until they change it, across restarts. Say the returned
-        readback to the user: it says how the session's turns now reach them, what is set considered.
+        Use watched for “Tell me when Shop finishes a turn”, muted for “Stop announcing Shop” and normal to
+        restore the usual settings. The choice survives a restart. Requests for a decision still come through.
+        Hands speaks the confirmation or asks which session they meant. Wait for their reply.
 
         Args:
-            session: The session's id, from list_sessions.
+            session: The spoken name from the last overview, or a local session ID from the briefing.
             overlay: watched, normal, or muted.
         """
-        try:
+        choice = resolve(session)
+        if choice is None:
             id = SessionId(session)
-            # [LAW:single-enforcer] the registry is the one judge of which sessions are running.
-            live = sessions.live_session(id)
-            if live is None:
-                raise Rejected(f"no running session has the id {id!r}; take one from list_sessions")
-            await asyncio.to_thread(overlays.set, id, overlay)
-        except (Rejected, OSError) as error:
-            return {"error": str(error)}
-        # [LAW:one-source-of-truth] the delivery the narrator computes, from what is set as it reads it, so the readback
-        # says what will happen to the session's next turn.
-        return {
-            "readback": _overlay_readback(
-                spoken_name(sessions, id), await set_to(lambda: settings.attention(overlays.home)), overlay
-            )
-        }
+            label = spoken_name(sessions, id)
+        elif isinstance(choice, Choice):
+            id = choice.row["ref"]["session_id"]
+            label = choice.label
+        else:
+            return choice
+        live = sessions.live_session(id)
+        if live is None:
+            return {"error": f"no running session has the id {id!r}. Take one from list_sessions"}
+        try:
+            await sessions.watches.change(overlays, id, overlay)
+        except OSError as error:
+            return {"error": f"Could not save the announcement setting for {label}. {error}"}
+        attention = await set_to(lambda: settings.attention(overlays.home))
+        owner = sessions.live_session(id)
+        if owner is None or owner.generation != live.generation:
+            return {"error": f"The setting was saved for the previous session. {label} changed or closed."}
+        return read_back(_overlay_readback(label, attention, overlay), f"the announcement setting for {label}")
 
     return tool(set_overlay)
 

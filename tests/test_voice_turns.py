@@ -44,6 +44,7 @@ from test_playback import ended, spoken
 
 from hands.brain import pinned
 from hands.clock import SYSTEM, Clock
+from hands.core.attention import Attention
 from hands.core.effects import Asking, Narrate, SessionGone
 from hands.core.pending import Finished, News
 from hands.core.playback import hands_says
@@ -71,7 +72,7 @@ from hands.voice.clips import Clip, Playhead, Reference, Sound, Synthesis
 from hands.voice.conversation import AssistantTurns, UserTurns, UserWords, cue_receipt, record_turns
 from hands.voice.desk import Act
 from hands.voice.dtln import Model, Stages
-from hands.voice.floor import Floor
+from hands.voice.floor import Announcements, AnnouncementsReady, Floor
 from hands.voice.floorcontrol import Arming, FloorControl, Gate, GatedAudio, GateState, GateWritten, Move, Open, Resting
 from hands.voice.handsvoice import DeskQuiet, HandsStoppedSpeaking
 from hands.voice.latency import LatencyObserver
@@ -113,7 +114,16 @@ class Recorded(FrameProcessor):
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
+        self.record(frame)
+        await self.push_frame(frame, direction)
+
+    def record(self, frame: Frame) -> None:
         match frame:
+            case AnnouncementsReady():
+                ready = Announcements(frame, 0)
+                while announcement := ready.take(Attention()):
+                    self.record(announcement[0])
+                return
             case GatedAudio():
                 self.audio += 1
             case UserWords(words=words):
@@ -143,7 +153,6 @@ class Recorded(FrameProcessor):
                 self.interrupted += 1
             case _:
                 pass
-        await self.push_frame(frame, direction)
 
 
 async def until(out: Recorded, what: Callable[[], bool]) -> None:

@@ -6,27 +6,24 @@ clip it took in transcribed and sent, unless a clip has opened since: that stop 
 press just after it can pass the floor on its way down first, opening the next turn. What waited is
 given back into the aggregator's queue behind the frame that closed the turn, so the user's words reach the model first
 and what hands had to say follows them. A session that stops while the user talks is announced after they let go, never
-over them. As the turn closes, `coalesce` orders what waited: what a session waits on the user for before what a
-session did, each session's finished turns folded into one telling, and what is no longer so dropped: a request
-answered at the keyboard meanwhile, and progress of a turn that ended meanwhile. Nothing else is dropped, since none of
-it had started to play.
-
-This is the one queue what hands tells of the sessions waits in before the model's stage: the brain's stage keeps its
-own queues behind it. The system voice is not in it: it reports the model's own failures, so it is queued past the model, at the TTS.
+over them. The floor sends what waited as a group. The brain can still be busy with the user's
+words, so only when it takes the next announcement does it decide which requests still wait and which results belong
+together. The system voice reports the model's own failures and is queued past the model, at the TTS.
 """
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import override
 
-from pipecat.frames.frames import DataFrame, Frame, UserStoppedSpeakingFrame
+from pipecat.frames.frames import DataFrame, Frame, UninterruptibleFrame, UserStoppedSpeakingFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.clock import Clock
+from hands.core.attention import Attention
 from hands.core.pending import coalesce
 from hands.core.session import Session, SessionId
 from hands.voice.clips import Clip
-from hands.voice.speech import Names, Unprompted, frames, sent
+from hands.voice.speech import Aloud, Names, Narrated, Unprompted, frames, sent
 from hands.voice.turnstop import TurnOpened, TurnResolved
 
 
@@ -89,34 +86,72 @@ class Floor(FrameProcessor):
                 await self.push_frame(frame, direction)
             case _Given(), _Taken(open=False, held=held):
                 self._taken = None
-                await self._let_go(held)
+                if not held:
+                    return
+                await self.push_frame(self._release(held))
             case _Given(), _:
                 # The close of a turn a later press reopened: that turn's own close gives everything back.
                 pass
             case Unprompted() as unprompted, _Taken(held=held):
                 held.append((unprompted, self._now()))
             case Unprompted() as unprompted, None:
-                await self._let_go([(unprompted, self._now())])
+                await self.push_frame(self._release([(unprompted, self._now())]))
             case _:
                 await self.push_frame(frame, direction)
 
-    async def _let_go(self, came: list[tuple[Unprompted, float]]) -> None:
-        """Tell what came, each with when it came, as `coalesce` orders and folds it, with the sessions read as it is let
-        go: what it drops is no longer so, and what is told is sent with what it tells."""
+    def _release(self, came: list[tuple[Unprompted, float]]) -> "AnnouncementsReady":
         now = self._now()
-        held = [each for each, _ in came]
-        told = coalesce([each.pending for each in held], self._live())
         for each, since in came:
             for utterance in each.utterances:
-                # [LAW:nothing-unseen] how long the user's turn held it, from when it came: 0 for what came with no turn open.
                 utterance.annotate(held_ms=round((now - since) * 1000, 3))
-        for dropped in set(range(len(held))).difference(*(each.sources for each in told)):
-            for utterance in held[dropped].utterances:
-                utterance.settle("dropped")
-        for each in told:
-            utterances = tuple(utterance for at in each.sources for utterance in held[at].utterances)
-            for utterance in utterances:
-                # What it was told as, and how many things hands heard were told in it.
-                utterance.annotate(told=type(each.pending).__name__, folded=len(each.sources))
-            for frame in sent(frames(each.pending, self._names), utterances):
-                await self.push_frame(frame)
+        return AnnouncementsReady(tuple(each for each, _ in came), self._names, self._live)
+
+
+@dataclass
+class AnnouncementsReady(DataFrame, UninterruptibleFrame):
+    """One release from the floor, kept together through the user aggregator."""
+
+    notices: tuple[Unprompted, ...]
+    names: Names
+    live: Callable[[], Mapping[SessionId, Session]]
+
+
+class Announcements:
+    """Everything the floor released while the brain was busy, in the order it arrived."""
+
+    def __init__(self, batch: AnnouncementsReady, arrived: float) -> None:
+        self._names = batch.names
+        self._live = batch.live
+        self._waiting: list[tuple[Unprompted, float]] = []
+        self.add(batch, arrived)
+
+    def __bool__(self) -> bool:
+        return bool(self._waiting)
+
+    def add(self, batch: AnnouncementsReady, arrived: float) -> None:
+        self._waiting.extend((notice, arrived) for notice in batch.notices)
+
+    def needs_attention(self) -> bool:
+        return any(notice.current is not None for notice, _ in self._waiting)
+
+    def take(self, attention: Attention) -> tuple[Aloud | Narrated, float] | None:
+        # [LAW:single-enforcer] Only coalesce decides ordering and folds. Keep the remaining
+        # sources separate until their own turn, since the listener may change a watch meanwhile.
+        held = self._waiting
+        eligible = [i for i, (notice, _) in enumerate(held) if notice.current is None or notice.current(attention)]
+        told = coalesce([held[i][0].pending for i in eligible], self._live())
+        retained = {eligible[i] for item in told for i in item.sources}
+        for i, (notice, _) in enumerate(held):
+            if i not in retained:
+                for utterance in notice.utterances:
+                    utterance.settle("dropped")
+        remaining = {eligible[i] for item in told[1:] for i in item.sources}
+        self._waiting = [pair for i, pair in enumerate(held) if i in remaining]
+        if not told:
+            return None
+        next_up = told[0]
+        utterances = tuple(u for i in next_up.sources for u in held[eligible[i]][0].utterances)
+        for utterance in utterances:
+            utterance.annotate(told=type(next_up.pending).__name__, folded=len(next_up.sources))
+        (frame,) = sent(frames(next_up.pending, self._names), utterances)
+        return frame, held[eligible[next_up.sources[0]]][1]
