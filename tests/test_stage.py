@@ -3618,7 +3618,7 @@ async def test_two_questions_reach_one_brain_and_play_in_order(tmp_path: Path) -
                 result = result_of(await desk.tools["tell_turn"].body(session=SHOP))
             assert HOW in str(result["turn"])
             follow, _ = rig.request(answering(tell, result))
-            how = "Shop says to use make unit. No tests ran."
+            how = "Shop uses the unit target in Make. No tests ran."
             rig.stream(follow, how)
             await stage.until(lambda: how in rig.out.said())
             rig.brain.end()
