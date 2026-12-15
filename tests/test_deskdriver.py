@@ -688,28 +688,30 @@ class FramedEars(ScriptedEars):
         return self.state
 
 
-@pytest.mark.parametrize("inside", [False, True])
-async def test_the_deadline_splits_a_callback_and_resolves_the_last_partial_frame(inside: bool) -> None:
+@pytest.mark.parametrize(("at", "before", "inside"), [(4.99, 160, False), (4.99, 160, True), (4.99999, 1, False)])
+async def test_the_deadline_splits_a_callback_and_resolves_the_last_partial_frame(
+    at: float, before: int, inside: bool
+) -> None:
     rig, ears = Rig([]), FramedEars()
     driving = rig.start(ears)
-    word = b"\x01\x00" * 160
-    first = word if inside else bytes(320)
+    word = b"\x01\x00" * 320
+    first = word[:before * 2] if inside else bytes(before * 2)
     try:
         await rig.say(STOPPED_SPEAKING)
         await rig.until(lambda: bool(rig.windows))
-        rig.clock.advance_to(4.99)
-        rig.audio.put_nowait(RoomAudio(bytes(640), 4.97))
+        rig.clock.advance_to(at)
+        rig.audio.put_nowait(RoomAudio(bytes(640), at - 0.02))
         await rig.drained()
         _ = await rig.choose("off")
         rig.clock.advance_to(5.2)
-        # 480 samples precede the deadline. The last 32 detector samples must be
-        # silence even when speech starts in the second half of this same callback.
-        rig.audio.put_nowait(RoomAudio(first + word, 4.99))
-        for index, audio in enumerate((word * 2, word * 2, bytes(640), bytes(640), bytes(640))):
-            rig.audio.put_nowait(RoomAudio(audio, 5.01 + index * 0.02))
+        # Complete the last detector frame with silence even when speech starts
+        # immediately after the deadline in this same device callback.
+        rig.audio.put_nowait(RoomAudio(first + word[len(first):], at))
+        for index, audio in enumerate((word, word, bytes(640), bytes(640), bytes(640)), start=1):
+            rig.audio.put_nowait(RoomAudio(audio, at + index * 0.02))
         await rig.drained()
         _ = await rig.choose("off")
-        assert ears.last == bytes(640) + first + bytes(64)
+        assert ears.last == bytes(640) + first + bytes((512 - 320 - before) * 2)
         assert rig.made_by == (WINDOWED if inside else [WINDOWED[0], WINDOWED[-1]])
     finally:
         await stopped(driving)

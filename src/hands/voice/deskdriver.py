@@ -414,11 +414,16 @@ class Overheard:
 
     def split(self, until: float) -> tuple["Overheard", "Overheard"] | None:
         """Keep samples from opposite sides of a deadline in separate detector inputs."""
-        cut = round((until - self.sample.at) * RATE) * 2
+        # Find the first sample at or after the deadline, even when the nearest
+        # sample is still inside it. Compare timestamps to preserve exact boundaries.
+        index = round((until - self.sample.at) * RATE)
+        if self.sample.at + index / RATE < until:
+            index += 1
+        cut = index * 2
         if 0 < cut < len(self.sample.audio):
             return (
                 replace(self, sample=RoomAudio(self.sample.audio[:cut], self.sample.at)),
-                replace(self, sample=RoomAudio(self.sample.audio[cut:], until)),
+                replace(self, sample=RoomAudio(self.sample.audio[cut:], self.sample.at + index / RATE)),
             )
         return None
 
