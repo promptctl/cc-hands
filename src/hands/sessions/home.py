@@ -14,12 +14,6 @@ class Home:
     root: Path
     application: bool = False
 
-    @classmethod
-    def named(cls, root: Path) -> "Home":
-        """An explicit --home or HANDS_HOME, including an app restart on its saved home."""
-        home = cls(root)
-        return cls(root, application=True) if home.application_marker.is_file() else home
-
     @property
     def application_marker(self) -> Path:
         """Created only when Hands.app makes a new data directory for itself."""
@@ -182,4 +176,4 @@ def default_home(environment: Mapping[str, str]) -> Home:
     # home in every project; it is refused here, where every reader of the home gets it.
     if not root.is_absolute():
         raise Rejected(f"HANDS_HOME must be an absolute path, got {str(root)!r}")
-    return Home.named(root) if environment.get(HOME_VARIABLE) else Home(root)
+    return Home(root)

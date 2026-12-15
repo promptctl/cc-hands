@@ -49,7 +49,9 @@ fi
 """
     + BEGIN
     + r"""
-builtin printf '%s\000' "$kind" "$resolved" "$PATH" "${CLAUDE_CONFIG_DIR-}" "${ZDOTDIR-$HOME}"
+builtin printf '%s\000' "$kind" "$resolved"
+/bin/sh -c 'printf "%s\000" "$PATH" "${CLAUDE_CONFIG_DIR-}"'
+builtin printf '%s\000' "${ZDOTDIR-$HOME}"
 """
 )
 
@@ -275,7 +277,9 @@ def inspect(login: Login, children: Children, approved: CheckHelper | None = Non
 
 
 def same_account(login: Login, found: Resolution) -> str:
-    return f'[[ "$HOME" = {shlex.quote(str(login.account))} && "${{CLAUDE_CONFIG_DIR-}}" = {shlex.quote(found.directory_setting)} ]]'
+    # Ask a child, since shell-local values are invisible to Claude Code.
+    check = 'test "$HOME" = "$1" && test "${CLAUDE_CONFIG_DIR-}" = "$2"'
+    return shlex.join(("/bin/sh", "-c", check, "hands", str(login.account), found.directory_setting))
 
 
 def check_command(

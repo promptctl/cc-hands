@@ -11,6 +11,7 @@ from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, NoReturn
 
 from hands import footprint
@@ -245,6 +246,11 @@ class Ended:
 
 def invocation(home: Home, *arguments: str) -> list[str]:
     """The command line that runs `hands --home <home> <arguments>` on this Python and this code, whichever `hands` is on PATH."""
+    # [LAW:one-source-of-truth] The app launcher hands the command its own session receiver.
+    # A development restart naming the very same directory must still use the development receiver.
+    if home.application:
+        app = Path(sys.prefix).parents[1] / "MacOS/Hands"
+        return [str(app), "hands", "--home", str(home.root), *arguments]
     # -P: the working directory is kept off the path.
     return [sys.executable, "-P", "-m", "hands.daemon", "--home", str(home.root), *arguments]
 

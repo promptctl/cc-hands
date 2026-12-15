@@ -13,6 +13,7 @@ from typing import override
 from hands.brain.configdir import this_machine
 from hands.clock import SYSTEM
 from hands.daemon import desktop, discovery, terminal
+from hands.daemon.starting import invocation
 from hands.sessions import hookconfig, spool
 from hands.sessions.child import Captured, Outcome, Ran, SpawnedChildren
 from hands.sessions.home import Home
@@ -85,6 +86,9 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         # The developer registered a plugin but has never created ~/.hands by using it.
         assert home.root == development.root
         assert home.spool != development.spool
+        # The application restart goes through the native entry point even when both homes share a path.
+        restarted = subprocess.run(invocation(home, "recall"), env=env, cwd=root, capture_output=True, timeout=30)
+        assert restarted.returncode == 0, restarted.returncode
         other = root / "Development source"
         for relative, contents in catalog.files.items():
             target = other / relative
@@ -94,6 +98,16 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
             _ = target.write_text(contents)
         assert shell(f"claude plugin marketplace add {shlex.quote(str(other))} --scope user --json") == 0
         assert shell("claude plugin install hands@cc-hands --scope user --json") == 0
+    # A shell-local setting cannot grant consent for editing another account.
+    profile = root / ".zlogin"
+    original = profile.read_text()
+    _ = profile.write_text('export PATH="$HOME/.local/bin:/usr/bin:/bin"\nCLAUDE_CONFIG_DIR="$HOME/other"\n')
+    default = root / ".claude"
+    default.mkdir(exist_ok=True)
+    disabled_choice = default / "settings.json"
+    _ = disabled_choice.write_text('{"enabledPlugins":{"hands@cc-hands":false}}')
+    assert "disabled" in guide.page().detail
+    _ = profile.write_text(original)
     before = settings.read_bytes()
     ask = guide.page()
     assert ask.action == ("Use a test terminal" if existing else "Connect sessions"), ask

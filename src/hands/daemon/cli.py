@@ -281,11 +281,11 @@ def parties_on(machine: configdir.Machine) -> Parties:
     )
 
 
-def entry() -> int:
+def entry(application: Home | None = None) -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(parties=parties_on(configdir.this_machine()))
+    return main(parties=parties_on(configdir.this_machine()), application=application)
 
 
 def brain_start(parties: Parties) -> "BrainStart":
@@ -317,6 +317,7 @@ def main(
     release: pinned.Source = pinned.RELEASE,
     *,
     parties: Parties,
+    application: Home | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog="hands")
     parser.add_argument(
@@ -458,7 +459,12 @@ def main(
         # HANDS_HOME is read only when --home is not given, so a bad one never stands in the way of an explicit home.
         # A relative --home is this directory's, made absolute here, since the home is written into the shim.
         named_home = cast(Path | None, vars(arguments)["home"])
-        home = default_home(os.environ) if named_home is None else Home.named(named_home.absolute())
+        if application is not None:
+            if named_home is not None and named_home.absolute() != application.root:
+                raise Rejected("The app uses its own data folder. Open Hands to check its location.")
+            home = application
+        else:
+            home = default_home(os.environ) if named_home is None else Home(named_home.absolute())
     except Rejected as error:
         print(f"hands: {error}", file=sys.stderr)
         return 2

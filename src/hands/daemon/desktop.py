@@ -325,7 +325,7 @@ def main() -> int:
         del sys.argv[1]
     from hands.daemon.cli import entry
 
-    return entry()
+    return entry(home)
 
 
 if __name__ == "__main__":
