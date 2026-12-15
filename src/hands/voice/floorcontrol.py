@@ -29,7 +29,7 @@ from typing import Literal
 from pipecat.frames.frames import InputAudioRawFrame, SystemFrame
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, Modality, Place, modality_at
+from hands.core.place import ClientCall, Modality, Place, ReplyTo, modality_at
 from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
@@ -286,6 +286,11 @@ class Gate:
     def phone_mode(self) -> PhoneListeningMode:
         """The listening mode the phone's page has it in for this call."""
         return "wake word" if "phone" in self.listening else "off"
+
+    @property
+    def listener(self) -> ReplyTo | None:
+        """The listener for a new spoken question. A call may connect during a desk turn."""
+        return self.phone_call if self.place == "phone" else "desk"
 
     @property
     def at_phone(self) -> PhoneListeningMode | None:

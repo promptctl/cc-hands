@@ -24,6 +24,7 @@ from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld, del
 from hands.core.delta import Delta
 from hands.core.effects import Allow, Answers, Approve, Command, Decision, Deny, KeepPlanning, ModeAfterPlan
 from hands.core.keyboard import Interrupt, SendCommand
+from hands.core.permissions import Undelivered
 from hands.core.place import Modality
 from hands.core.session import (
     CommandName,
@@ -89,7 +90,7 @@ from hands.voice.selection import (
 )
 from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
-from hands.voice.tool import Answer, Result, Tool, read_back, tool
+from hands.voice.tool import Answer, Body, Result, Tool, read_back, tool
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
 from hands.voice.voicechoice import VOICES, parse_voice, spoken
 from hands.voice.voices import Voices
@@ -183,7 +184,7 @@ def acts(
             set_overlay_tool(
                 sessions, overlays, lambda name: local_choice(name, sessions, local_host, hosts, current_selection())
             ),
-            *permission_tools(sessions),
+            *permission_tools(sessions, directed),
             catch_up_tool(sessions, home),
         ])
         launch.extend([
@@ -1312,54 +1313,76 @@ def keyboard_tools(sessions: Sessions) -> list[Tool[Result]]:
     return [tool(body) for body in (send_command, interrupt_session)]
 
 
-def permission_tools(sessions: Sessions) -> list[Tool[Result]]:
+def permission_tools(sessions: Sessions, directed: ActionTools | None = None) -> list[Tool[Result]]:
     """answer_permission, answer_question, answer_plan: the only ways a voice answer reaches a session waiting on its dialog."""
 
     async def answer_permission(request: str, decision: str, message: str = "") -> Result:
         """Answer a session's permission request with what the user decided. Call it only after the user has said to allow or deny.
 
-        Say the returned readback to the user.
+        Hands speaks the result.
 
         Args:
             request: The request id given with the permission request.
             decision: "allow" to let the tool run, or "deny" to refuse it.
             message: Only when denying: what the user wants the session to know or do instead, in their words.
         """
-        return await _decide(sessions, request, lambda: parse_decision(decision, message))
+        return await _decide(sessions, request, lambda: parse_decision(decision, message), directed)
 
     async def answer_question(request: str, answers: list[str]) -> Result:
         """Answer the questions a session asked with what the user chose. Call it only once the user has answered every one.
 
-        Say the returned readback to the user.
+        Hands speaks the result.
 
         Args:
             request: The request id given with the questions.
             answers: One answer per question, in the order they were asked: the label of the option the user chose, or their own words when no option fits. Where more than one may be chosen, join the labels with ", ". An empty answer when the user chose none.
         """
-        return await _decide(sessions, request, lambda: Answers(tuple(answers)))
+        return await _decide(sessions, request, lambda: Answers(tuple(answers)), directed)
 
     async def answer_plan(request: str, decision: str, message: str = "") -> Result:
         """Answer a session's plan with what the user decided. Call it only after the user has approved the plan or asked for changes.
 
-        Say the returned readback to the user.
+        Hands speaks the result.
 
         Args:
             request: The request id given with the plan.
             decision: "approve" to approve the plan and go on in the mode the session had before it planned; "auto-accept edits" or "manually approve edits" only when the user says how edits should go; or "keep planning" to send it back.
             message: Only when it keeps planning: what the user wants changed, in their words.
         """
-        return await _decide(sessions, request, lambda: parse_plan_decision(decision, message))
+        return await _decide(sessions, request, lambda: parse_plan_decision(decision, message), directed)
 
-    return [tool(body) for body in (answer_permission, answer_question, answer_plan)]
+    async def repeat_decision(request: str) -> Result:
+        """Replay the pending question this listener heard. Wait for the user to answer in another turn.
+
+        Args:
+            request: The request id given with the permission, question or plan.
+        """
+        if directed is not None and (result := directed.resolve_decision(RequestId(request), None)) is not None:
+            return result
+        return {"error": "No pending question to repeat."}
+
+    bodies: list[Body[Result]] = [answer_permission, answer_question, answer_plan, repeat_decision]
+    return [tool(body) for body in bodies]
 
 
-async def _decide(sessions: Sessions, request: str, decision: Callable[[], Decision]) -> Result:
+async def _decide(
+    sessions: Sessions, request: str, decision: Callable[[], Decision], directed: ActionTools | None
+) -> Result:
     # [LAW:no-silent-failure] the model hears a refused answer and says it; the tool's event keeps it.
     try:
-        outcome = sessions.answer(_request_id(request), decision())
+        identity, choice = _request_id(request), decision()
+        if directed is not None and (refusal := directed.resolve_decision(identity, choice)) is not None:
+            return refusal
+        outcome = await sessions.deliver(identity, choice)
+        if isinstance(outcome, Undelivered):
+            label = spoken_name(sessions, outcome.session)
+            return read_back(
+                f"Your answer didn’t reach {label}. Check its terminal.", f"the failed answer to {label}"
+            )
     except Rejected as error:
         return {"error": str(error)}
-    return {"readback": answer_readback(outcome, lambda id: spoken_name(sessions, id))}
+    line = answer_readback(outcome, lambda id: spoken_name(sessions, id))
+    return read_back(line, "the result of the decision") if directed is not None else {"readback": line}
 
 
 def parse_decision(decision: str, message: str) -> Decision:

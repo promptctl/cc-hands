@@ -76,6 +76,7 @@ class Narrated(DataFrame, UninterruptibleFrame):
     fallback: str
     session: SessionId
     utterances: tuple[Utterance, ...]
+    question: Asking | None = None
 
 
 @dataclass
@@ -114,6 +115,7 @@ class InOwnWords:
     text: str
     fallback: str
     session: SessionId
+    question: Asking | None = None
 
 
 # How something hands tells is said. [LAW:one-type-per-behavior] `sent` is the one place that decides the frames each makes.
@@ -126,9 +128,9 @@ def sent(saying: Saying, utterances: tuple[Utterance, ...]) -> tuple[Aloud | Nar
         case AsWritten(spoken=spoken):
             # In hands' queue, in order with what it hands the brain: the brain's stage sends it with what tells it was heard.
             return (Aloud(spoken, utterances),)
-        case InOwnWords(text=text, fallback=fallback, session=session):
+        case InOwnWords(text=text, fallback=fallback, session=session, question=question):
             # The brain's stage puts the user's words ahead of hands', so it moves the focus itself as it takes the telling.
-            return (Narrated(text, fallback, session, utterances),)
+            return (Narrated(text, fallback, session, utterances, question),)
 
 
 # How a session is attended to as its progress is relayed: what hands is set to say unprompted, whether the session is
@@ -209,6 +211,7 @@ def frames(pending: Pending, names: Names) -> Saying:
                 narration(moment, names),
                 f"{names(moment.session)} is waiting on you about {_what(moment.on)}.",
                 moment.session,
+                moment,
             )
         case Finished(session=session, news=news, amount=amount):
             name = names(session)
@@ -300,7 +303,7 @@ def _turns(news: Sequence[News]) -> str:
 
 
 def narration(moment: Asking, names: Names) -> str:
-    return f"[hands] The Claude Code session {names(moment.session)} {asks(moment.on)} Request id: {moment.request}. {_ask_user(moment.on)}"
+    return f"[hands] The Claude Code session {names(moment.session)} {asks(moment.on)} Request id: {moment.request}. Name the session aloud. {_ask_user(moment.on)} Wait for the user before calling a tool."
 
 
 def brain_asks(on: Permission) -> str:
@@ -344,7 +347,7 @@ def _ask_user(on: Blocker) -> str:
             )
         case Question():
             return (
-                "Put the questions to the user as a person would, with their options, one at a time. "
+                "Read all the questions with their options together, in order, so the user can replay the full set. "
                 "When they have answered all of them, call answer_question with that request id."
             )
         case Plan():

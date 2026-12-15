@@ -560,6 +560,8 @@ async def run(
                 listener,
                 clock,
                 starts=listener,
+                sessions=sessions,
+                listener=lambda: floor_control.gate.listener,
             )
             tools = acts(
                 sessions,

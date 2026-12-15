@@ -55,9 +55,10 @@ from hands.core.brainwork import (
     Stopping,
     Working,
 )
+from hands.core.effects import Asking as SessionQuestion
 from hands.core.effects import Deny
 from hands.core.front import FrontUnread, InFront
-from hands.core.permissions import heard
+from hands.core.permissions import QuestionsAtStart, SpokenAnswer, heard
 from hands.core.place import ClientCall, Modality, PlaybackReceipt, ReplyTo
 from hands.core.playback import Bookmark, InterruptedReadings, Labelled, Line, Own, as_told, hands_says
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
@@ -101,6 +102,7 @@ from hands.sessions.wide import Begun, annotate, begun, child, continuing, count
 from hands.voice.braindoor import ServedTool, silent, whole
 from hands.voice.clips import Clip, ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
+from hands.voice.decisions import decision_note
 from hands.voice.directed import DraftProposal, Proposal, Receipt, SpokenActions, StartProposal
 from hands.voice.floor import Announcements, AnnouncementsReady
 from hands.voice.narrator import set_to
@@ -282,6 +284,8 @@ class _Turn:
     since: Seconds
     # When the turn was asked, by the wall's clock: what the phone's page counts the turn's time from.
     started_at: Epoch
+    dialog: SessionQuestion | SpokenAnswer | None = None
+    joined_listener: UserAsked | None = None
     # The turn of Claude Code's whose requests are this one's, once its first is heard (`BrainStage._of`).
     running: ClaudeTurn | None = None
     # The turn of the stage's that said what this one asked, where hands' words were filed into a turn Claude Code
@@ -448,11 +452,13 @@ class _Turn:
 
     @property
     def reply_to(self) -> ReplyTo | None:
-        return self.asker.reply_to if isinstance(self.asker, UserAsked) else None
+        listener = self.joined_listener or self.asker
+        return listener.reply_to if isinstance(listener, UserAsked) else None
 
     @property
     def clip(self) -> Clip | None:
-        return self.asker.clip if isinstance(self.asker, UserAsked) else None
+        listener = self.joined_listener or self.asker
+        return listener.clip if isinstance(listener, UserAsked) else None
 
     def asking(self) -> Asked | None:
         """The permission the user's next words answer: the one they heard asked, while it is still open."""
@@ -502,6 +508,7 @@ class BrainStage(FrameProcessor):
         self._front = front
         self._client_front = client_front
         self._directed = directed
+        self._questions: WeakKeyDictionary[Clip, QuestionsAtStart] = WeakKeyDictionary()
         self._offers: WeakKeyDictionary[Clip, Proposal] = WeakKeyDictionary()
         # Whether the user can see a screen, read as their words arrive.
         self._modality = modality
@@ -529,9 +536,9 @@ class BrainStage(FrameProcessor):
         # Each thing waiting is kept with when it arrived, and the user's words with when they let go of the key on them,
         # if they did, and the read of the screen begun as they arrived. Hands' queue holds what it says as written beside
         # what it hands the brain, so a session's story is heard in the order it happened.
-        self._words: deque[_Authorized | tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked]]] = (
-            deque()
-        )
+        self._words: deque[
+            _Authorized | tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked], QuestionsAtStart]
+        ] = deque()
         self._hands: deque[Announcements | tuple[Narrated | Aloud, Seconds]] = deque()
         # When the user last let go of the key on words not yet handed to the brain: what their wait is timed from. One, not
         # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (ClipsResolvedTurnStop), and
@@ -600,6 +607,11 @@ class BrainStage(FrameProcessor):
                 arrived = self._clock.now()
                 first = frame.first_clip or frame.clip
                 offered = self._offers.pop(first, None) if first is not None else None
+                questions = QuestionsAtStart()
+                if first is not None:
+                    questions = self._questions.pop(first, questions)
+                elif self._directed is not None:
+                    questions = self._directed.questions_at_start(reply_to)
                 if (
                     self._directed is not None
                     and (receipt := self._directed.answer(offered, reply_to, words)) is not None
@@ -613,7 +625,7 @@ class BrainStage(FrameProcessor):
                     case (let_go, opened):
                         pass
                 front = self._read_front(self._modality(), opened, reply_to, frame.clip)
-                self._words.append((words, arrived, let_go, reply_to, front))
+                self._words.append((words, arrived, let_go, reply_to, front, questions))
                 self._waiting.set()
                 match self._facing():
                     case _Turn(asker=UserAsked() | Unawaited()) as turn if not turn.interrupted:
@@ -636,6 +648,8 @@ class BrainStage(FrameProcessor):
                         offered = self._directed.offered(clip.reply_to)
                     if offered is not None:
                         self._offers[clip] = offered
+                    physical = frame.turn if isinstance(frame, GateTurnOpened) else None
+                    self._questions[clip] = self._directed.questions_at_start(clip.reply_to, physical)
                 await self.push_frame(frame, direction)
             case ClipDiscarded():
                 await self.push_frame(frame, direction)
@@ -723,10 +737,11 @@ class BrainStage(FrameProcessor):
                             )
                         )
                         self._remember(address.destination, f"[hands] Action receipt {receipt.id}: {outcome.message}")
-                case (str() as text, reading):
+                case (str() as text, reading, questions):
                     asker = await reading
-                    await self._ask(text, asker, (), (), arrived, released, taken)
-                case Narrated(text=text, fallback=fallback, session=session, utterances=utterances):
+                    response = SpokenAnswer(questions, text) if questions.presented else None
+                    await self._ask(text, asker, (), (), arrived, released, taken, response)
+                case Narrated(text=text, fallback=fallback, session=session, utterances=utterances, question=question):
                     # [LAW:no-ambient-temporal-coupling] moved as the telling is taken, with the user's last turn ended and
                     # none waiting, since they go first, and before the brain is asked, so its request reads the new focus.
                     await self._refocus(session)
@@ -734,7 +749,9 @@ class BrainStage(FrameProcessor):
                     # of them, in its trace.
                     await self.push_frame(Uttering(utterances))
                     with continuing(utterances[0].begun.span if utterances else None):
-                        failure = await self._ask(text, HandsAsked(), (fallback,), utterances, arrived, None, taken)
+                        failure = await self._ask(
+                            text, HandsAsked(), (fallback,), utterances, arrived, None, taken, question
+                        )
                     match failure:
                         case str():
                             for utterance in utterances:
@@ -779,7 +796,7 @@ class BrainStage(FrameProcessor):
 
     async def _upcoming(
         self,
-    ) -> tuple[tuple[str, asyncio.Future[UserAsked]] | _Authorized | Narrated | Aloud, Seconds, Seconds | None]:
+    ) -> tuple[tuple[str, asyncio.Future[UserAsked], QuestionsAtStart] | _Authorized | Narrated | Aloud, Seconds, Seconds | None]:
         """What is next: the user's words while any wait, since what they said goes ahead of what hands has to tell, all
         that waits of them asked as one turn, with when the last of them arrived and when the user let go of the key on it,
         since the user waits from the last words they said."""
@@ -806,16 +823,20 @@ class BrainStage(FrameProcessor):
         first = self._words.popleft()
         if isinstance(first, _Authorized):
             return first, self._clock.now(), None
-        text, arrived, released, destination, reading = first
+        text, arrived, released, destination, reading, questions = first
         words = [text]
         # [LAW:one-source-of-truth] only consecutive words from the same destination belong in one prompt.
         # The most recent screen reading from that client describes the turn.
-        while self._words and isinstance(next_words := self._words[0], tuple) and next_words[3] == destination:
+        # Answers belong to the questions heard at onset. Never fold two decisions into one tool turn.
+        while (
+            not questions.presented and self._words and isinstance(next_words := self._words[0], tuple)
+            and next_words[3] == destination and not next_words[5].presented
+        ):
             reading.cancel()
             _ = self._words.popleft()
-            text, arrived, released, _, reading = next_words
+            text, arrived, released, _, reading, _ = next_words
             words.append(text)
-        return ("\n\n".join(words), reading), arrived, released
+        return ("\n\n".join(words), reading, questions), arrived, released
 
     async def _ask(
         self,
@@ -826,13 +847,14 @@ class BrainStage(FrameProcessor):
         arrived: Seconds,
         released: Seconds | None,
         taken: Seconds,
+        dialog: SessionQuestion | SpokenAnswer | None,
     ) -> str | None:
         """One turn of the brain's, and its one event; `fallback` is what hands says as written if the brain cannot take it,
         and `utterances` what the turn says of the sessions. `released` is when the user let go of the key on the words
         the turn asks, None for a turn not asked aloud, and `taken` when the turn left its queue. Returns why the turn
         failed, None where it did not."""
         return await self._event(
-            partial(self._typed, text, asker, fallback, utterances, arrived, released, taken), begun(self._clock)
+            partial(self._typed, text, asker, fallback, utterances, arrived, released, taken, dialog), begun(self._clock)
         )
 
     async def _event(self, turn: Callable[[], Awaitable[str | None]], began: Begun) -> str | None:
@@ -857,6 +879,7 @@ class BrainStage(FrameProcessor):
         arrived: Seconds,
         released: Seconds | None,
         taken: Seconds,
+        dialog: SessionQuestion | SpokenAnswer | None,
     ) -> str | None:
         destination = asker.reply_to if isinstance(asker, UserAsked) else None
         pending = self._untold
@@ -882,10 +905,12 @@ class BrainStage(FrameProcessor):
         note = _notes(*notes)
         annotate(barge_ins_told=cuts, told_ms=_ms(self._clock.now() - telling))
         # After the words, so a turn of the user's never opens with [hands], which marks a message as hands' own.
-        typed = _notes(text, _seen(asker), note)
+        choices = decision_note(dialog) if isinstance(dialog, SpokenAnswer) else ""
+        typed = _notes(text, _seen(asker), choices, note)
         # What is typed into the brain for the turn, as it is typed.
         annotate(asked=typed)
         turn = self._turn = self._begin(asker, utterances, here(), _since(arrived, released))
+        turn.dialog = dialog
         asked = asyncio.ensure_future(self._brain.ask(typed, lambda permission: self._put(turn, permission)))
         return await self._turn_of(turn, asked, text, note, fallback, arrived, released, taken)
 
@@ -945,6 +970,22 @@ class BrainStage(FrameProcessor):
                 turn.acknowledging.cancel()
                 turn.over()
             await asyncio.wait({turn.speaking})
+            if (
+                isinstance(turn.dialog, SessionQuestion)
+                and self._directed is not None
+                and not turn.interrupted
+                and asked.exception() is None
+                and isinstance(completed := asked.result(), BrainAnswered)
+                and completed.error is None
+                and (wording := turn.reply.strip())
+            ):
+                await self._floor.wait()
+                if presentation := self._directed.question(turn.dialog, wording):
+                    destination, line = presentation
+                    turn.spoken.append(line.text)
+                    await self.push_frame(
+                        line_frame(line, reply_to=destination, turn_id=turn.span.traceparent, append_to_context=False)
+                    )
             # [LAW:single-enforcer] a refusal the user heard asked is never left to silence, whatever the model did after it.
             refusals = tuple(brain_refused(permission) for permission in turn.unacknowledged)
             annotate(refusals=refusals)
@@ -1350,6 +1391,9 @@ class BrainStage(FrameProcessor):
             elif turn is not asked:
                 # [LAW:nothing-unseen] filed into a turn Claude Code opened itself: that turn says what they asked.
                 asked.joined = turn
+                turn.dialog = asked.dialog
+                if isinstance(asked.dialog, SpokenAnswer) and isinstance(asked.asker, UserAsked):
+                    turn.joined_listener = asked.asker
         elif turn is None:
             turn = self._unawaited(running)
             turn.running, self._turns[running] = running, turn
@@ -1429,7 +1473,11 @@ class BrainStage(FrameProcessor):
                     ),
                     None,
                 )
+                # [LAW:one-source-of-truth] Keep just the current question's reply for a single
+                # labelled line. An earlier notification on the same turn streams independently.
                 match again:
+                    case _ if isinstance(turn.dialog, SessionQuestion) and self._directed is not None:
+                        pass
                     case int():
                         turn.broken[again] = replace(turn.broken[again], repeated=True)
                         turn.said.put_nowait(text.removeprefix(turn.broken[again].heard))
@@ -1474,7 +1522,10 @@ class BrainStage(FrameProcessor):
                     self._clock.wall(),
                     within(self._clock, turn.span),
                 )
-                self._spans.opened(opened.call, ran.span, ReplyAddress(turn.reply_to, turn.span.traceparent, turn.clip))
+                response = turn.dialog if isinstance(turn.dialog, SpokenAnswer) else None
+                self._spans.opened(
+                    opened.call, ran.span, ReplyAddress(turn.reply_to, turn.span.traceparent, turn.clip, response)
+                )
                 turn.working.set()
             case Heard(exchange=exchange, event=BlockStopped(index=index)) if turn.voicing == (exchange, index):
                 turn.close()

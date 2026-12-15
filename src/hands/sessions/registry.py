@@ -66,7 +66,7 @@ from hands.core.events import (
     Unqueuing,
 )
 from hands.core.keyboard import KeyboardOutcome, KeyboardRequest
-from hands.core.permissions import Answer, NotWaiting, Outcome, answer
+from hands.core.permissions import Answer, Answered, Delivery, NotWaiting, Outcome, Undelivered, answer
 from hands.core.reach import SessionEnded
 from hands.core.reducer import reduce
 from hands.core.session import (
@@ -197,6 +197,8 @@ class Sessions:
         self._unread: dict[SessionId, tuple[str, ...]] = {}
         # A blocking hook's connection waits on its future; only a Reply effect resolves one, until shutdown lets them all go.
         self._waiting: dict[RequestId, asyncio.Future[HookReply]] = {}
+        # A spooled hook has a separate writer between deciding a reply and handing it to Claude.
+        self._deliveries: dict[RequestId, asyncio.Future[bool]] = {}
         # Set once, at shutdown: from then on a permission hook is let go as soon as it asks.
         self._released = False
         # The waiting hooks shutdown let go, each marked as its future is resolved: a Stop decided by the reducer just
@@ -373,7 +375,9 @@ class Sessions:
             del self._waiting[event.request]
             self._let_go.discard(event.request)
 
-    def hold(self, event: PermissionRequested) -> "asyncio.Future[HookReply]":
+    def hold(
+        self, event: PermissionRequested, *, delivered: asyncio.Future[bool] | None = None
+    ) -> "asyncio.Future[HookReply]":
         """Hold a permission request in the model now, as it is called, and return the future its hook is answered
         through: resolved only by the reply the model decides for it, an answer or a withdrawal, never with an error;
         cancelled by whoever hears that its hook is gone (hands.sessions.hearing), and by nothing else.
@@ -388,6 +392,8 @@ class Sessions:
             waiting.set_result(Withdraw())
             return waiting
         self._waiting[event.request] = waiting
+        if delivered is not None:
+            self._deliveries[event.request] = delivered
         waiting.add_done_callback(lambda _: self._forget(event.request, waiting))
         try:
             self.hear(event)
@@ -400,6 +406,7 @@ class Sessions:
     def _forget(self, request: RequestId, waiting: "asyncio.Future[HookReply]") -> None:
         if self._waiting.get(request) is waiting:
             del self._waiting[request]
+            _ = self._deliveries.pop(request, None)
         self._let_go.discard(request)
 
     async def waited(self, event: PermissionRequested, replying: "asyncio.Future[HookReply]") -> HookReply:
@@ -431,8 +438,20 @@ class Sessions:
                 waiting.set_result(Withdraw())
                 self._let_go.add(request)
 
+    def deliver(self, request: RequestId, decision: Decision) -> Awaitable[Delivery]:
+        """Decide synchronously and confirm the handoff to the waiting hook before telling the listener."""
+        receipt = self._deliveries.get(request)
+        outcome = self.answer(request, decision)
+
+        async def confirmed() -> Delivery:
+            if isinstance(outcome, Answered) and receipt is not None and not await asyncio.shield(receipt):
+                return Undelivered(outcome.session)
+            return outcome
+
+        return confirmed()
+
     def answer(self, request: RequestId, decision: Decision) -> Outcome:
-        """Answer a held request: decided, and its reply handed to the hook waiting on it, in this call."""
+        """Decide now. The brain's own permission channel takes the decision directly."""
         answered = Answer(request, decision)
         after, outcome, reply = answer(self._registry, answered)
         _ = self._became(after)
@@ -442,19 +461,26 @@ class Sessions:
                 # gave it says what came of it.
                 pass
             case Reply(session=session, request=held, reply=sent):
-                # Performed at once, in no session's order: the session is waiting on this very reply, and its hook is
-                # answered by the time the call returns.
+                # The session waits for this reply. Never enqueue it behind the session's other effects.
                 applying = begun(self._clock)
                 failure = self._reply(session, held, sent)
                 if failure is not None:
                     outcome = NotWaiting(held)
-                performed = [
-                    Performed(reply, "ok" if failure is None else "failed", since(self._clock, applying.began), failure)
-                ]
-                finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-                finished.set_result(None)
+                performed: list[Performed] = []
+                receipt = self._deliveries.get(held)
+
+                async def finished() -> None:
+                    # [LAW:one-source-of-truth] Recall and speech use the same completed write.
+                    error = failure
+                    if error is None and receipt is not None and not await asyncio.shield(receipt):
+                        error = "The hook did not receive the answer."
+                    performed.append(
+                        Performed(reply, "ok" if error is None else "failed", since(self._clock, applying.began), error)
+                    )
+
+                handoff: Awaitable[None] = finished()
                 self._hearing.add(
-                    recording := asyncio.ensure_future(self._applied(answered, performed, finished, applying))
+                    recording := asyncio.ensure_future(self._applied(answered, performed, handoff, applying))
                 )
                 recording.add_done_callback(self._performed)
         return outcome

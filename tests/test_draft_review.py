@@ -18,6 +18,7 @@ from test_playback import ended, spoken_line
 from hands.brain.mcp import CallSpans
 from hands.core.effects import Input, Text, Type
 from hands.core.events import Ended, Joined
+from hands.core.permissions import SpokenAnswer
 from hands.core.session import Membership, SessionId
 from hands.sessions.audit import Entry, Record
 from hands.sessions.delta import Changes
@@ -138,6 +139,7 @@ class Conversation:
             details,
             NoHostActions(),
             self.clock,
+            sessions=self.sessions,
         )
         self.player = Player(lambda _: None)
         self.focus = Refocus(self.sessions, self.home, lambda _: None)
@@ -175,10 +177,12 @@ async def start(desk: Conversation) -> None:
     desk.report()
 
 
-async def call(desk: Conversation, tool: str, *, played: bool = True, **arguments: object) -> Result:
+async def call(
+    desk: Conversation, tool: str, *, played: bool = True, response: SpokenAnswer | None = None, **arguments: object
+) -> Result:
     desk.calls += 1
     name = str(desk.calls)
-    desk.spans.opened(name, root(desk.clock), ReplyAddress(desk.destination, name))
+    desk.spans.opened(name, root(desk.clock), ReplyAddress(desk.destination, name, answer=response))
     with desk.spans.running(name):
         result = result_of(await desk.tools[tool].body(**arguments))
     if played and (receipt := desk.spans.readback_receipt(name)):

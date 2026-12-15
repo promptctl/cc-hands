@@ -3,12 +3,10 @@ the real spool and its kqueue: each record is appended as the script appends it,
 file removed once it is in, which is the change that wakes hands."""
 
 import asyncio
-import fcntl
 import itertools
 import json
 import os
-import sys
-import termios
+import select
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -89,7 +87,9 @@ class Waiting:
 
     def unanswered(self) -> bool:
         """Whether nothing has been written to its FIFO yet: the hook still waits."""
-        return int.from_bytes(fcntl.ioctl(self.descriptor, termios.FIONREAD, bytes(4)), sys.byteorder) == 0
+        # Darwin's FIONREAD reports zero even for a readable O_RDWR FIFO.
+        readable, _, _ = select.select([self.descriptor], (), (), 0)
+        return not readable
 
     def kill(self) -> None:
         """Killed as Claude Code kills it at an Esc, or as its session exits: its TERM trap spools that it went unheard."""

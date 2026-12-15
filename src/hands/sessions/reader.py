@@ -84,7 +84,7 @@ class Reader:
                 await self._apply(happened)
         return None
 
-    def asked(self, hook: PermissionHook) -> "asyncio.Future[HookReply]":
+    def asked(self, hook: PermissionHook, *, delivered: asyncio.Future[bool] | None = None) -> "asyncio.Future[HookReply]":
         """A permission request held in the model now, in this call, with the session it is of joined first: the future
         its hook is answered through (Sessions.hold). [LAW:single-enforcer] the one way a permission request reaches the
         model, a working session's and the brain's alike.
@@ -96,7 +96,7 @@ class Reader:
                 pass
             case joining:
                 self._apply(joining).add_done_callback(_said)
-        return self._sessions.hold(hook.asked)
+        return self._sessions.hold(hook.asked, delivered=delivered)
 
     async def keep_reading(self, period: float) -> None:
         """Read once a period, and wait out what each read decided before the next, until cancelled.

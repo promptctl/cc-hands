@@ -9,10 +9,14 @@ from typing import Literal
 from faketerminals import PASTE_END, PASTE_START
 from test_draft_review import BILL, CORRECTED, QUESTION, SHOP, Conversation, call, start
 
-from hands.core.events import Ended, Joined, StatusReported
-from hands.core.place import ClientCall
+from hands.core.effects import Allow, AllowWith, Approve, Asking, Deny, HookReply, Withdraw
+from hands.core.events import Abandoned, Ended, Joined, PermissionRequested, StatusReported, ToolFinished
+from hands.core.permissions import SpokenAnswer
+from hands.core.place import ClientCall, ReadbackReceipt
+from hands.core.session import AskedQuestion, Blocker, Permission, Plan, Question, RequestId, SessionId
 from hands.core.status import Report, Stamp, Waiting
 from hands.sessions.audit import AuditLog, Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed, segment
+from hands.sessions.hooks import hook_output
 from hands.sessions.recall import recall
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.wide import begun, unit
@@ -206,3 +210,219 @@ async def test_a_draft_leaves_other_session_commands_to_the_brain(tmp_path: Path
         assert desk.actions.answer(None, "desk", "Send it") is None
     assert not desk.terminal.read
     assert desk.sessions.pending_drafts[SHOP].words.text == CORRECTED
+
+
+def present(
+    desk: Conversation, session: SessionId, request: str, on: Blocker, words: str, *, played: bool = True
+) -> tuple[asyncio.Future[HookReply], ReadbackReceipt]:
+    identity = RequestId(request)
+    waiting = desk.sessions.hold(PermissionRequested(session, 1, identity, on, None))
+    offered = desk.actions.question(Asking(session, identity, on), words)
+    assert offered is not None
+    destination, line = offered
+    assert destination == "desk"
+    assert line.text == words
+    assert line.receipt is not None
+    if played:
+        line.receipt.confirm()
+    return waiting, line.receipt
+
+
+def response(desk: Conversation, words: str) -> SpokenAnswer:
+    return SpokenAnswer(desk.actions.questions_at_start(desk.destination), words)
+
+
+async def test_billing_can_interrupt_shop_for_an_immediate_decision(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    _ = await call(desk, "session_overview", include_quiet=True)
+    initial = await call(desk, "stage_draft", session="Shop", text=QUESTION, resolutions=[])
+    assert initial["says"] == f"Draft for Shop: {QUESTION}"
+    earlier = desk.actions.offered("desk")
+    assert earlier is not None
+    await desk.focus(BILL)
+    question = "Billing wants to change the sample database. Allow that?"
+    waiting, _ = present(desk, BILL, "db", Permission("Edit", {"file_path": "sample.db"}), question)
+    assert desk.actions.offered("desk") is None
+    repeat = response(desk, "Repeat that.")
+    assert (await call(desk, "repeat_decision", request="db", response=repeat))["says"] == question
+    _ = await call(desk, "answer_permission", request="db", decision="allow", response=repeat)
+    assert not waiting.done()
+    reason = "Ask me before changing the database."
+    reply = response(desk, f"Deny that. {reason}")
+    assert desk.actions.answer(None, "desk", reply.words) is None
+    result = await call(desk, "answer_permission", request="db", decision="deny", message=reason, response=reply)
+    assert result["says"] == "Denied Edit for Billing."
+    assert waiting.done()
+    assert hook_output(waiting.result()) == {
+        "hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": reason}}
+    }
+    assert desk.sessions.pending_drafts[SHOP].words.text == QUESTION
+    stale = desk.actions.answer(earlier, "desk", "Send it")
+    assert stale is not None
+    assert (await apply(desk, stale)).status == "unwritten"
+    assert not desk.terminal.read
+    changed = await call(desk, "amend_draft", original="the tests", text="just the unit tests", resolutions=[])
+    assert changed["says"] == f"New draft for Shop: {CORRECTED}"
+    assert (await apply(desk, confirm(desk))).status == "written"
+    assert desk.terminal.read == {desk.shop.fritter: f"{PASTE_START} {CORRECTED}{PASTE_END}\r"}
+    assert desk.terminal.recipients == [SHOP]
+
+
+async def test_two_questions_require_a_choice_and_cannot_inherit_an_answer(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "sample.db"})
+    first, _ = present(desk, SHOP, "db", edit, "Shop wants to edit the database. Allow that?")
+    second, _ = present(desk, BILL, "list", Permission("Bash", {"command": "ls"}), "Billing wants to list files. Allow it?")
+    await desk.focus(BILL)
+    ambiguous = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Yes."))
+    assert "Which request" in str(ambiguous["says"])
+    assert not first.done()
+    assert not second.done()
+    _ = await call(desk, "repeat_decision", request="db", response=response(desk, "Shop."), played=False)
+    reading = desk.spans.readback_receipt(str(desk.calls))
+    assert reading is not None
+    stale = response(desk, "Allow Shop.")
+    assert first.cancel()
+    await desk.sessions.apply(Abandoned(SHOP, RequestId("db"), 2))
+    reading.confirm()
+    _ = await call(desk, "answer_permission", request="db", decision="allow", response=stale)
+    _ = await call(desk, "answer_permission", request="list", decision="allow", response=stale)
+    _ = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Yes."))
+    assert not second.done()
+    _ = await call(desk, "repeat_decision", request="list", response=response(desk, "Repeat Billing."))
+    await desk.focus(SHOP)
+    receipt = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Allow it."))
+    assert receipt["says"] == "Allowed Bash for Billing."
+    assert second.result() == Allow()
+    assert first.cancelled()
+    assert not desk.writes
+
+
+async def test_press_echo_and_keyboard_answer_leave_a_later_request_alone(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "sample.db"})
+    question = "Shop wants to edit the database. Allow it?"
+    first, reading = present(desk, SHOP, "db", edit, question, played=False)
+    began = desk.clock.now()
+    desk.clock.advance(0.1)
+    reading.confirm()
+    desk.actions.desk_capture(3, began)
+    early = SpokenAnswer(desk.actions.questions_at_start("desk", 3), "Yes.")
+    for turn in (early, response(desk, question), response(desk, ""), response(desk, "Repeat that.")):
+        _ = await call(desk, "answer_permission", request="db", decision="allow", response=turn)
+    assert not first.done()
+    answer = response(desk, "Yes.")
+    await desk.sessions.apply(ToolFinished(SHOP, 2, edit, None))
+    second, _ = present(desk, SHOP, "other", edit, question)
+    _ = await call(desk, "answer_permission", request="other", decision="allow", response=answer)
+    _ = await call(desk, "answer_permission", request="db", decision="allow", response=answer)
+    assert first.result() == Withdraw()
+    assert not second.done()
+    desk.sessions.release_waiting()
+
+
+async def test_questions_need_all_answers_and_plan_approval_is_distinct(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    asked = Question((AskedQuestion("Color?", (), False), AskedQuestion("Size?", (), False)), {})
+    waiting, _ = present(desk, SHOP, "options", asked, "Shop asks for a color and size.")
+    _ = await call(desk, "answer_question", request="options", answers=["Blue"], response=response(desk, "Blue"))
+    assert not waiting.done()
+    _ = await call(desk, "answer_question", request="options", answers=["Blue", "Large"], response=response(desk, "Large"))
+    assert waiting.result() == AllowWith({"answers": {"Color?": "Blue", "Size?": "Large"}})
+    plan, _ = present(desk, SHOP, "plan", Plan("Add a chart."), "Shop plans to add a chart. Approve?")
+    _ = await call(desk, "answer_plan", request="plan", decision="approve", response=response(desk, "Approve it."))
+    assert plan.result() == Approve("resume")
+    assert not desk.writes
+
+
+async def test_withdrawing_the_named_request_never_redirects_to_an_earlier_selection(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "example"})
+    shop, _ = present(desk, SHOP, "shop", edit, "Shop wants to edit the sample. Allow that?")
+    bill, _ = present(desk, BILL, "bill", edit, "Billing wants to edit its sample. Allow that?")
+    _ = await call(desk, "repeat_decision", request="shop", response=response(desk, "Shop."))
+    answer = response(desk, "Allow Billing.")
+    assert bill.cancel()
+    await desk.sessions.apply(Abandoned(BILL, RequestId("bill"), 2))
+    _ = await call(desk, "answer_permission", request="shop", decision="allow", response=answer)
+    assert not shop.done()
+    for words in ("Shop", "Repeat Shop’s question", "Repeat that please", "Can you say it again?", "Don’t allow that"):
+        _ = await call(desk, "answer_permission", request="shop", decision="allow", response=response(desk, words))
+        assert not shop.done()
+    desk.sessions.release_waiting()
+
+
+async def test_two_requests_from_shop_can_be_selected_and_heard_separately(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    change = "Shop wants to edit a file. Allow that?"
+    listing = "Shop wants to list files. Allow that?"
+    first, _ = present(desk, SHOP, "edit", Permission("Edit", {}), change)
+    second, _ = present(desk, SHOP, "list", Permission("Bash", {"command": "ls"}), listing)
+    choose = await call(desk, "answer_permission", request="edit", decision="allow", response=response(desk, "Shop"))
+    assert choose["says"] == f"Which request do you mean? Request one. {change} Request two. {listing}"
+    pick = response(desk, "Request two.")
+    _ = await call(desk, "answer_permission", request="list", decision="allow", response=pick)
+    assert not second.done()
+    repeat = await call(desk, "repeat_decision", request="list", response=pick)
+    assert repeat["says"] == listing
+    _ = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Yes"))
+    assert second.result() == Allow()
+    assert not first.done()
+    desk.sessions.release_waiting()
+
+
+async def test_a_new_replay_immediately_retires_the_first_selection(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "sample.db"})
+    shop, _ = present(desk, SHOP, "shop", edit, "Shop wants to edit the database. Allow it?")
+    bill, _ = present(desk, BILL, "bill", edit, "Billing wants to edit its database. Allow it?")
+    _ = await call(desk, "repeat_decision", request="shop", response=response(desk, "Shop."))
+    _ = await call(desk, "repeat_decision", request="bill", response=response(desk, "Billing."), played=False)
+    reading = desk.spans.readback_receipt(str(desk.calls))
+    assert reading is not None
+    first = response(desk, "Yes.")
+    second = response(desk, "Allow Billing.")
+    reading.confirm()
+    _ = await call(desk, "answer_permission", request="shop", decision="allow", response=first)
+    _ = await call(desk, "answer_permission", request="bill", decision="allow", response=second)
+    assert not shop.done()
+    assert not bill.done()
+    _ = await call(desk, "repeat_decision", request="shop", response=response(desk, "Shop."))
+    await desk.sessions.apply(ToolFinished(BILL, 2, edit, None))
+    assert bill.result() == Withdraw()
+    for words in ("Allow request two.", "Allow Billing."):
+        _ = await call(desk, "answer_permission", request="shop", decision="allow", response=response(desk, words))
+        assert not shop.done()
+    reason = "Ask me again after the backup. Do not repeat the operation in Billing."
+    _ = await call(
+        desk, "answer_permission", request="shop", decision="deny", message=reason,
+        response=response(desk, f"Deny that. {reason}"),
+    )
+    assert shop.result() == Deny(reason)
+
+
+async def test_a_new_question_cannot_inherit_a_reference_to_a_closed_group(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "sample.db"})
+    first, _ = present(desk, SHOP, "one", edit, "Shop wants to edit the database. Allow it?")
+    second, _ = present(desk, BILL, "two", edit, "Billing wants to edit its database. Allow it?")
+    for who in (SHOP, BILL):
+        await desk.sessions.apply(ToolFinished(who, 2, edit, None))
+    assert first.result() == second.result() == Withdraw()
+    new, _ = present(desk, SHOP, "three", Permission("Bash", {"command": "ls"}), "Shop wants to list files. Allow it?")
+    for phrase in ("Allow request two", "Allow request one", "Allow Billing", "Deny Billing", "Allow request nine"):
+        _ = await call(
+            desk, "answer_permission", request="three", decision="deny" if phrase.startswith("Deny") else "allow",
+            response=response(desk, phrase),
+        )
+        assert not new.done()
+    _ = await call(desk, "answer_permission", request="three", decision="allow", response=response(desk, "Allow it."))
+    assert new.result() == Allow()
