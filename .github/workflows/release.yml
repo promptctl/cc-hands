@@ -1,14 +1,46 @@
 name: release
 
+# The restricted Mac runner group allows only this workflow at refs/heads/master.
 on:
-  push:
-    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vX.Y.Z tag on a tested master commit
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  actions: read
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
 
 jobs:
+  revision:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.tested.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          tested=$(gh run list --workflow test.yml --event push --branch master --commit "$sha" \
+            --status success --limit 1 --json headSha --jq '.[0].headSha')
+          python3 scripts/candidate.py "$TAG" "$sha" "$tested"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   wheel:
+    needs: revision
     strategy:
       matrix:
         os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
@@ -19,17 +51,9 @@ jobs:
         with:
           # hatch-vcs reads the version from the tag, so the history and its tags come too.
           fetch-depth: 0
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
-      # test.yml gates only what merges into master, so a release is a commit on master; a tag on any other commit
-      # would publish code no check ever ran on.
-      - name: The tag is on master
-        run: |
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "release: $GITHUB_REF_NAME names $GITHUB_SHA, which is not on master" >&2; exit 1; }
-      # [LAW:parse-dont-validate] the trigger's glob admits tags like v1.2.3-rc.1, whose PEP 440 version is not the tag's
-      # text; a release tag is vX.Y.Z exactly, so the version hatch-vcs writes is the tag without its v.
-      - name: The tag is vX.Y.Z
-        run: |
-          echo "$GITHUB_REF_NAME" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' || { echo "release: $GITHUB_REF_NAME is not vX.Y.Z" >&2; exit 1; }
       - name: Build the wheel
         run: uv build --wheel
       # [LAW:one-source-of-truth] `uv tool install` of a wheel ignores uv.lock and takes today's versions within
@@ -38,7 +62,7 @@ jobs:
         run: uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements.txt -o dist/constraints.txt
       # [LAW:one-source-of-truth] the wheel's name, platform tag included, is hatch_build.py's; dist holds the one wheel.
       - name: Install it as a stranger would, and run it
-        run: scripts/verify-wheel.sh dist/*.whl dist/constraints.txt "${GITHUB_REF_NAME#v}"
+        run: scripts/verify-wheel.sh dist/*.whl dist/constraints.txt "${TAG#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}
@@ -51,16 +75,61 @@ jobs:
           path: dist/constraints.txt
           if-no-files-found: error
 
-  publish:
-    needs: wheel
+  candidate:
+    needs: [revision, wheel]
+    environment: hands-release
+    runs-on:
+      group: hands-release
+      labels: [self-hosted, macOS, ARM64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-macos-15
+          path: inputs
+      - name: Check service, sign, notarize and exercise the installer
+        env:
+          REVISION: ${{ needs.revision.outputs.sha }}
+          HANDS_PHONE_ZONE: ${{ vars.HANDS_PHONE_ZONE }}
+          PHONE_OPERATOR: ${{ vars.PHONE_OPERATOR }}
+          PHONE_EVIDENCE: ${{ vars.PHONE_EVIDENCE }}
+          TEAM: ${{ vars.APPLE_TEAM }}
+          PUBLISHER: ${{ vars.APPLE_PUBLISHER }}
+          PROFILE: ${{ vars.NOTARY_PROFILE }}
+        run: scripts/release-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/candidate/
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    needs: [revision, candidate]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    permissions:
+      contents: write
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Publish the verified wheels
+      - name: Retrieve the unpublished assets and check against the build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.whl dist/constraints.txt --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          GH_REPO: ${{ github.repository }}
+          REVISION: ${{ needs.revision.outputs.sha }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$REVISION"
+          (cd dist && sha256sum Hands.pkg Hands.json Hands-sources.tar *.whl constraints.txt) > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          gh release create "$TAG" dist/* SHA256SUMS --draft --verify-tag --title "Hands ${TAG#v}" --generate-notes
+          gh release download "$TAG" --dir retrieved
+          cmp SHA256SUMS retrieved/SHA256SUMS
+          (cd retrieved && sha256sum --check ../SHA256SUMS)

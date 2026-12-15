@@ -11,9 +11,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from candidate import digest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from macpkg import INCOMING, Developer, digest, rehearsal_requirement, require_digest, run
+from macpkg import INCOMING, Developer, rehearsal_requirement, require_digest, run
 
 
 def refused(*args: str | Path) -> str:

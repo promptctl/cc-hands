@@ -128,9 +128,6 @@ def inventory(notices: Path) -> dict[Path, str]:
                 raise ValueError(f"Missing license information for {dist.name}")
             print(f"https://pypi.org/project/{dist.name}/{dist.version}/", terms or "", *files, sep="\n", file=out)
             print(file=out)
-    with (notices / "sources.txt").open("a") as out:
-        for file in [Path("uv.lock"), Path("fritter/go.sum")]:
-            print(hashlib.sha256(file.read_bytes()).hexdigest(), file, file=out)
     return owners
 
 

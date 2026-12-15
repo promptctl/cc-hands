@@ -201,6 +201,7 @@ for lib in "$site"/scipy/.dylibs/*.dylib; do codesign --force --sign - "$lib"; d
     done
 )
 clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -framework AVFoundation -o "$app/Contents/MacOS/Hands" mac-app/launcher.m mac-app/setup.m
+(cd "$sources" && shasum -a 256 uv.lock fritter/go.{mod,sum} scripts/* gcc.rb toolchain.txt) >> "$notices/sources.txt"
 "$runtime/bin/python3.12" -IB scripts/macapp.py "$app"
 codesign --force --sign - --entitlements mac-app/Hands.entitlements "$app"
 codesign --verify --strict "$app"
@@ -208,7 +209,7 @@ mkdir "$stage/test-home"
 env -i HOME="$stage/test-home" PATH=/usr/bin:/bin "$app/Contents/MacOS/Hands" --version
 if [[ -e dist/Hands.app ]]; then mv dist/Hands.app "$stage/previous.app"; fi
 cp -R "$notices" "$sources/Notices"
-tar -cf "$stage/Hands-sources.tar" -C "$stage" sources
+COPYFILE_DISABLE=1 tar -cf "$stage/Hands-sources.tar" -C "$stage" sources
 mv "$stage/Hands-sources.tar" dist/
 mv "$app" dist/Hands.app
 echo "Built $PWD/dist/Hands.app"

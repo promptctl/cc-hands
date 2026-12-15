@@ -114,12 +114,13 @@ class Body(Protocol):
     def read(self) -> Awaitable[bytes]: ...
 
 
-def application(zone: str, register: Register) -> web.Application:
+def registration(
+    zone: str, submit: Callable[[Order], Awaitable[str]],
+) -> Callable[[Body], Awaitable[web.Response]]:
     busy = asyncio.Lock()
 
-    async def address(request: web.Request) -> web.Response:
+    async def address(body: Body) -> web.Response:
         try:
-            body: Body = request
             data: object = json.loads(await body.read())
             offer = order(zone, data)
         except (ValueError, TypeError, x509.ExtensionNotFound):
@@ -129,14 +130,21 @@ def application(zone: str, register: Register) -> web.Application:
             return web.Response(status=429)
         async with busy:
             try:
-                chain = await to_thread(register, offer)
+                chain = await submit(offer)
             except (OSError, ValueError, dns.exception.DNSException, subprocess.SubprocessError) as error:
                 print(f"Phone registration failed ({type(error).__name__})", flush=True)
                 return web.Response(status=503)
         return web.Response(text=chain)
 
+    return address
+
+
+def application(zone: str, register: Register) -> web.Application:
+    def submit(request: Order) -> Awaitable[str]:
+        return to_thread(register, request)
+
     app = web.Application()
-    handler: Callable[[web.Request], Awaitable[web.Response]] = address
+    handler = registration(zone, submit)
     _ = app.router.add_post("/v1/address", handler)
     return app
 

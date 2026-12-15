@@ -1,16 +1,17 @@
 """Build a local rehearsal or sign, notarize and check a Hands distribution on a protected Mac."""
 
 import argparse
-import hashlib
+import json
 import plistlib
 import re
 import shlex
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from candidate import Build, digest, inspect, release_version
 from macapp import APP_ID, binaries
 
 PACKAGE_ID = APP_ID + ".staging"
@@ -22,11 +23,6 @@ INSTALL = Path("/Applications/Hands.app")
 def run(*args: str | Path) -> bytes:
     """[LAW:effects-at-boundaries] Fail on the first unsuccessful Apple tool."""
     return subprocess.check_output(args)
-
-
-def digest(path: Path) -> str:
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 @dataclass(frozen=True)
@@ -41,10 +37,20 @@ class Developer:
     def identity(self, kind: str) -> str:
         return f"Developer ID {kind}: {self.publisher} ({self.team})"
 
+    def require_identities(self, keychain: str) -> None:
+        identities = set(re.findall(r'"([^"]+)"', keychain))
+        for kind in ("Application", "Installer"):
+            if self.identity(kind) not in identities:
+                raise ValueError(f"Developer ID {kind} identity unavailable on the release Mac.")
+
     @property
     def requirement(self) -> str:
+        return f'=identifier "{APP_ID}" and {self.publisher_rule}'
+
+    @property
+    def publisher_rule(self) -> str:
         return (
-            f'=identifier "{APP_ID}" and anchor apple generic and certificate leaf[subject.OU] = "{self.team}" '
+            f'anchor apple generic and certificate leaf[subject.OU] = "{self.team}" '
             "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
         )
 
@@ -277,6 +283,35 @@ def release(source: Path, stage: Path, developer: Developer, profile: str) -> Pa
     return package
 
 
+def inspect_package(
+    package: Path, expected: str, expanded: Path, build_id: Build, wheel: Path, sources: Path,
+    developer: Developer | None,
+) -> dict[str, object]:
+    if developer:
+        developer.verify(package, expected)
+    else:
+        require_digest(package, expected)
+    _ = run("/usr/sbin/pkgutil", "--expand-full", package, expanded)
+    component = expanded / "local.pkg"
+    app = component / "Payload/Hands.app"
+    rule = ["-R", developer.requirement] if developer else []
+    _ = run("/usr/bin/codesign", "--verify", "--deep", "--strict", *rule, app)
+    entitlements = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", app)
+    if plistlib.loads(entitlements) != {"com.apple.security.device.audio-input": True}:
+        raise ValueError("The downloaded app lacks its audio input entitlement or requests unexpected access.")
+
+    def verify(image: Path) -> None:
+        if developer:
+            _ = run("/usr/bin/codesign", "--verify", "--strict", "-R", "=" + developer.publisher_rule, image)
+
+    verify(component / "Scripts/replace")
+    details = inspect(app, build_id, wheel, sources, verify)
+    return {
+        "sha256": expected, **asdict(build_id), **details,
+        "signer": developer.identity("Application") if developer else "local rehearsal",
+    }
+
+
 class Arguments(argparse.Namespace):
     operation: str
     app: Path
@@ -285,12 +320,21 @@ class Arguments(argparse.Namespace):
     publisher: str
     notary_profile: str
     sha256: str
+    revision: str
+    version: str
+    number: str
+    zone: str
+    wheel: Path
+    sources: Path
+    expanded: Path
+    report: Path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
     local = commands.add_parser("rehearse")
+    local_check = commands.add_parser("inspect-rehearsal")
     trusted = commands.add_parser("release")
     verify = commands.add_parser("verify")
     for command in (local, trusted):
@@ -299,17 +343,37 @@ def main() -> None:
         _ = command.add_argument("--team", required=True)
         _ = command.add_argument("--publisher", required=True)
     _ = trusted.add_argument("--notary-profile", required=True)
-    _ = verify.add_argument("package", type=Path)
-    _ = verify.add_argument("--sha256", required=True)
+    for check in (verify, local_check):
+        _ = check.add_argument("package", type=Path)
+        _ = check.add_argument("--sha256", required=True)
+        for path in ("expanded", "report"):
+            _ = check.add_argument("--" + path, type=Path, required=True)
+    for check in (trusted, verify, local_check):
+        for field in ("version", "number", "revision", "zone"):
+            _ = check.add_argument("--" + field, required=True)
+        for path in ("wheel", "sources"):
+            _ = check.add_argument("--" + path, type=Path, required=True)
     args = parser.parse_args(namespace=Arguments())
-    if args.operation == "verify":
-        Developer(args.team, args.publisher).verify(args.package, args.sha256)
+    developer = None
+    if args.operation in ("release", "verify"):
+        _ = release_version("v" + args.version)
+        developer = Developer(args.team, args.publisher)
+    if args.operation in ("verify", "inspect-rehearsal"):
+        report = inspect_package(
+            args.package, args.sha256, args.expanded, Build(args.version, args.revision, args.number, args.zone),
+            args.wheel, args.sources, developer,
+        )
+        _ = args.report.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
+        print(args.operation, args.version, args.sha256, report["signer"])
         return
     destination = Path("dist/candidate" if args.operation == "release" else "build/rehearsal").resolve()
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination) as folder:
-        if args.operation == "release":
-            product = release(args.app, Path(folder), Developer(args.team, args.publisher), args.notary_profile)
+        if developer:
+            developer.require_identities(run("/usr/bin/security", "find-identity", "-v").decode())
+            expected = Build(args.version, args.revision, args.number, args.zone)
+            _ = inspect(args.app.resolve(), expected, args.wheel, args.sources, lambda _: None)
+            product = release(args.app, Path(folder), developer, args.notary_profile)
         else:
             product = build(args.app, Path(folder), None)
         ready = product.replace(destination / product.name)
