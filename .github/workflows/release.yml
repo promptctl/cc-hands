@@ -101,7 +101,9 @@ jobs:
           TEAM: ${{ vars.APPLE_TEAM }}
           PUBLISHER: ${{ vars.APPLE_PUBLISHER }}
           PROFILE: ${{ vars.NOTARY_PROFILE }}
-        run: scripts/release-mac.sh
+        run: |
+          scripts/release-mac.sh
+          python3.12 scripts/release_notes.py "$TAG" "$REVISION" dist/candidate > dist/candidate/introduction.txt
       - uses: actions/upload-artifact@v4
         with:
           name: installer
@@ -127,9 +129,21 @@ jobs:
           REVISION: ${{ needs.revision.outputs.sha }}
         run: |
           test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$REVISION"
+          mv dist/introduction.txt introduction.txt
           (cd dist && sha256sum Hands.pkg Hands.json Hands-sources.tar *.whl constraints.txt) > SHA256SUMS
-          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-          gh release create "$TAG" dist/* SHA256SUMS --draft --verify-tag --title "Hands ${TAG#v}" --generate-notes
+          {
+            echo "Tested commit $REVISION"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          gh release create "$TAG" dist/* SHA256SUMS --draft --verify-tag --title "Hands ${TAG#v}" \
+            --notes "$(cat introduction.txt)" --generate-notes
           gh release download "$TAG" --dir retrieved
           cmp SHA256SUMS retrieved/SHA256SUMS
           (cd retrieved && sha256sum --check ../SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: SHA256SUMS
+          if-no-files-found: error
