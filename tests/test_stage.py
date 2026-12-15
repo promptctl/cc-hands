@@ -3518,6 +3518,7 @@ async def test_stage_takes_confirmation_at_the_first_clip_and_speaks_the_receipt
     await through_stage(tmp_path / "ready", early=False)
     await through_stage(tmp_path / "overlap", early=True, opener="conversation mode")
     await through_stage(tmp_path / "late", early=True, opener="follow-up window")
+    await through_stage(tmp_path / "wake", early=True, opener="wake word")
 
 
 class InputQueue(Protocol):
@@ -3570,12 +3571,12 @@ async def through_stage(tmp_path: Path, *, early: bool, opener: Trigger = "push-
         if opener != "push-to-talk":
             _ = floor.move("listen", opener)
         onset = desk.clock.now()
-        if opener == "follow-up window":
-            # Speech was already in the microphone buffer as the window opened.
+        if opener in ("follow-up window", "wake word"):
+            # Speech was in the microphone buffer before the wake or follow-up was detected.
             desk.clock.advance(0.2)
             reading.receipt.confirm()
         assert floor.move("arm", opener, captured_at=onset) == ("arm",)
-        if early and opener != "follow-up window":
+        if early and opener not in ("follow-up window", "wake word"):
             # The last word plays during Shift's hold or speech detection.
             reading.receipt.confirm()
         assert floor.move("start", opener) == ("start",)

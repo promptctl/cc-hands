@@ -28,6 +28,7 @@ from hands.sessions.delivery import (
 from hands.sessions.files import replace_whole
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes, parse_pid, still_running
+from hands.voice.listening import ListeningMode, parse_listening_mode
 
 # Where a hands is in its life: starting until it runs, a run until Pipecat reports its pipeline started; stopped only
 # in the last heartbeat of one told to stop.
@@ -83,6 +84,7 @@ class Run:
     last_audio_out: datetime | None
     listening: bool  # a turn is open: the gate's, by whatever trigger opened it
     degraded: tuple[Degradation, ...]  # each way it is running degraded, in the order the daemon found them
+    mode: ListeningMode = "off"
 
 
 @dataclass(frozen=True)
@@ -118,13 +120,14 @@ class Status:
 
 def encode(status: Status) -> str:
     match status.writer:
-        case Run(last_audio_out=last_audio_out, listening=listening, degraded=degraded):
+        case Run(last_audio_out=last_audio_out, listening=listening, degraded=degraded, mode=mode):
             # A run's file keeps the keys a hands from before agents reads it by.
             own: dict[str, object] = {
                 "writer": "run",
                 **_lifecycle_fields("pipeline", status.lifecycle),
                 "last_audio_out": None if last_audio_out is None else last_audio_out.isoformat(),
                 "listening": listening,
+                "mode": mode,
                 "degraded": [{"kind": each.kind, "brief": each.brief, "said": each.said} for each in degraded],
             }
         case HostAgent(hub=hub, delivery=delivery):
@@ -182,6 +185,7 @@ def _written(fields: Payload) -> tuple[Lifecycle | Refusal, Writer]:
                 None if last_audio_out is None else _instant(last_audio_out),
                 fields.optional_flag("listening"),
                 _degradations(fields),
+                parse_listening_mode(fields.optional_text("mode") or "off"),
             )
         case "host":
             lived = _lifecycle("lifecycle", fields.text("lifecycle"), fields.optional_text("refusal"))
@@ -218,9 +222,10 @@ class Heart:
         *,
         listening: bool,
         degraded: tuple[Degradation, ...],
+        mode: ListeningMode = "off",
     ) -> None:
         """A beat of the run."""
-        self._beat(pipeline, live_sessions, Run(last_audio_out, listening, degraded))
+        self._beat(pipeline, live_sessions, Run(last_audio_out, listening, degraded, mode))
 
     def host_beat(
         self, lifecycle: Lifecycle | Refusal, live_sessions: int, hub: str | None, delivery: Delivery

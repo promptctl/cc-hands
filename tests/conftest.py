@@ -1453,12 +1453,17 @@ class ScriptedEars:
         self._verdicts = list(verdicts)
         self.cleared = 0
         self.resets = 0
+        self.after_wake = False
         # Set to keep Smart Turn thinking until it is let go, as audio goes on being heard.
         self.thinking: asyncio.Event | None = None
         # Set once Smart Turn has been asked, so a test waits on that and not on time passing.
         self.judging = asyncio.Event()
         # Each verdict given, in turn.
         self.given = list[Verdict]()
+
+    @property
+    def pending_samples(self) -> int:
+        return 0
 
     async def detect(self, audio: bytes) -> VADState:
         return {b"q": VADState.QUIET, b"s": VADState.STARTING, b"S": VADState.SPEAKING, b"x": VADState.QUIET}[audio]
@@ -1490,5 +1495,6 @@ class ScriptedEars:
     def clear(self) -> None:
         self.cleared += 1
 
-    def reset(self) -> None:
+    def reset(self, *, after_wake: bool = False) -> None:
         self.resets += 1
+        self.after_wake = after_wake

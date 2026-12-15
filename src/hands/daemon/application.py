@@ -231,18 +231,29 @@ class Application:
                 "Check again",
                 self.status,
             )
+        writer = verdict.status.writer
+        mode = writer.mode if isinstance(writer, heartbeat.Run) else "off"
+        match mode:
+            case "off":
+                label, tip = "Push-to-talk", "Hold right Shift on its own."
+            case "wake word":
+                label, tip = "Wake word", "Say your wake word before each request. Triple-tap right Command to turn it off."
+            case "conversation":
+                label, tip = "Conversation", "Speak without a wake word. Triple-tap right Shift to turn conversation off."
+        title = shown.title if mode == "off" else f"{shown.title} {label}"
         if shown.degraded:
-            self.show(Menu(shown.title, "Check Hands", True))
+            self.show(Menu(title, "Check Hands", True))
             detail = heartbeat.describe(verdict, self.signed.clock.wall())
             if any(item.kind == heartbeat.HISTORY_GAP.kind for item in shown.degraded):
                 detail = f"{audit.RECOVERY}\n\n{detail}"
             return Page("Check Hands", detail, "Check again", self.status)
-        listening = isinstance(verdict.status.writer, heartbeat.Run) and verdict.status.writer.listening
-        self.show(Menu(shown.title, "Listening" if listening else "Ready to talk", True))
+        listening = isinstance(writer, heartbeat.Run) and writer.listening
+        self.show(Menu(title, f"Listening · {label}" if listening else label, True))
         return Page(
             "Hands is listening" if listening else "Hands is ready",
-            "Close this window and hold right Shift on its own. When 🎙 appears, ask “Which sessions are open?” "
-            "Release the key to hear the answer. It’s fine if you haven’t opened a project yet.\n\n"
+            f"{label} · {tip} You can also follow up for five seconds after each reply.\n\n"
+            "To talk by key, hold right Shift. When 🎙 appears, ask “Which sessions are open?” "
+            "Release the key to hear the answer.\n\n"
             "Choose Quit Hands from the hand in the menu bar to stop listening.",
             "Check again",
             self.status,
@@ -285,6 +296,14 @@ class Application:
                     "A speech file is missing or damaged. Hands will keep working files.",
                     "Repair speech",
                     self.repair_speech,
+                )
+            case Remedy.WAKE:
+                return Page(
+                    "The wake word couldn’t load",
+                    "Voice is stopped. Reinstall Hands.pkg to restore Hey Hands. If you chose a custom wake word, "
+                    "restore its model first.",
+                    "Try again",
+                    self.start,
                 )
             case Remedy.BUSY:
                 detail = "Another Hands process is using this folder. Quit it normally and try again."

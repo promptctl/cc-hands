@@ -86,6 +86,7 @@ from hands.voice.listening import (
 from hands.voice.offeredmodels import OfferedModel, parse_model
 from hands.voice.portaudio import Listed, Lists, default_input, default_output, listing
 from hands.voice.talkkey import DeskAudio
+from hands.voice.wakeword import Unheard
 
 if TYPE_CHECKING:
     from loguru import Message, Record
@@ -762,6 +763,11 @@ def run_daemon(
             ran: Literal["quit"] | Handover[Handing] | CannotStart = run_here(
                 clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start, parent
             )
+        except* Unheard as unavailable:
+            if parent is None:
+                raise
+            ran = CannotStart(f"Couldn’t load the wake word. {unavailable}", remedy=Remedy.WAKE)
+            refuse(ran, heart)
         except* PortBusy:
             if parent is None:
                 raise

@@ -862,6 +862,7 @@ async def converse(
             _wall(clock, voice.audio.output().sounded_at),
             sessions.live_count(),
             listening=voice.floor_control.gate.turn_open and not deaf,
+            mode=modes.mode,
             degraded=(*((heartbeat.NO_MICROPHONE,) if desk is not None and desk.microphone_lost else ()), *degraded()),
         )
 

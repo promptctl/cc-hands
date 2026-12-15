@@ -18,21 +18,24 @@ def tapped(events: Sequence[KeyEvent]) -> list[TapKey]:
 
 
 def shift(at: float) -> list[KeyEvent]:
-    return [Pressed(at), Released()]
+    return [Pressed(at), Released(at + 0.05)]
 
 
 def command(at: float) -> list[KeyEvent]:
-    return [CommandPressed(at), CommandReleased()]
+    return [CommandPressed(at), CommandReleased(at + 0.05)]
 
 
 @pytest.mark.parametrize(
     ("events", "made"),
     [
-        # Three presses alone, inside the second: one tap, of Right Command on its third press, and of Right Shift as
-        # its third press is let go, known then not to mean talk.
+        # Each press must finish without a chord or a hold.
         ([*shift(1.0), *shift(1.2), *shift(1.4)], ["right shift"]),
         ([*command(1.0), *command(1.2), *command(1.4)], ["right command"]),
-        ([*command(1.0), *command(1.2), CommandPressed(1.4)], ["right command"]),
+        ([*command(1.0), *command(1.2), CommandPressed(1.4)], []),
+        ([*command(1.0), *command(1.2), CommandPressed(1.4), OtherInput(), CommandReleased(1.5)], []),
+        ([*command(1.0), *command(1.2), CommandPressed(1.4), CommandReleased(2.0)], []),
+        ([*shift(1.0), *shift(1.2), Pressed(1.4), OtherInput(), Released(1.5)], []),
+        ([*shift(1.0), *shift(1.2), Pressed(1.4), Released(2.0)], []),
         ([*shift(1.0), *shift(1.2), Pressed(1.4)], []),
         # Two are nothing.
         ([*shift(1.0), *shift(1.2)], []),

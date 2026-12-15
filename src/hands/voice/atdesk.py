@@ -16,10 +16,15 @@ from hands.voice.deskdriver import WakeWordDetector, drive, loaded
 from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsVoice, RoomAudio
 from hands.voice.listening import Driving
+from hands.voice.pinnedfile import Unserved
 from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector
-from hands.voice.wakemodels import WakeModels
+from hands.voice.wakemodels import Ensured
 from hands.voice.wakeword import Word
+
+
+class WakeFiles(Protocol):
+    def ensured(self, word: Word) -> Awaitable[Ensured]: ...
 
 
 class Microphone(Protocol):
@@ -59,7 +64,7 @@ async def serve_desk(
     speaker: Callable[[], Speaker],
     over_hands: Callable[[], bool],
     built_in: Callable[[], bool],
-    models: WakeModels,
+    models: WakeFiles,
     word: Word,
     taken: Callable[[Move], Awaitable[None]],
     beat: Callable[[], None],
@@ -96,8 +101,9 @@ async def serve_desk(
             case ModeChanged():
                 cued(mode_cue(act))
                 beat()
-            case FollowUpWindowOpened():
-                cued(FOLLOW_UP_WINDOW)
+            case FollowUpWindowOpened(cue=play):
+                if play:
+                    cued(FOLLOW_UP_WINDOW)
 
     @asynccontextmanager
     async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:
@@ -108,7 +114,10 @@ async def serve_desk(
         # [LAW:nothing-unseen] the fetch is its own unit of work, naming the files the wake word is heard with, those it
         # fetched, none once they are kept, and those it wrote over for bytes that were not the pinned ones.
         with unit("desk.fetched", record, begun(clock)):
-            ensured = await models.ensured(word)
+            try:
+                ensured = await models.ensured(word)
+            except Unserved as error:
+                raise wake.Unheard(str(error)) from error
             files = ensured.files
             annotate(**ensured.facts())
         async with (

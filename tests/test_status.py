@@ -69,7 +69,7 @@ def run_of(status: heartbeat.Status | None) -> heartbeat.Run:
 
 
 def test_a_heartbeat_reads_back_as_it_was_written(tmp_path: Path) -> None:
-    written = beat(last_audio_out=None)
+    written = replace(beat(last_audio_out=None), writer=heartbeat.Run(None, False, (), "conversation"))
     heartbeat.write(tmp_path / "status.json", written)
     assert heartbeat.read(tmp_path / "status.json") == written
     assert [path.name for path in tmp_path.iterdir()] == ["status.json"]  # nothing left of the replacement
@@ -83,7 +83,8 @@ def test_a_refused_start_reads_back_with_its_reason(tmp_path: Path) -> None:
 
 def test_a_heartbeat_from_before_turns_were_written_reads_as_no_turn_open(tmp_path: Path) -> None:
     written = beat(listening=False)
-    old = {key: value for key, value in json.loads(heartbeat.encode(written)).items() if key != "listening"}
+    fields: dict[str, object] = json.loads(heartbeat.encode(written))
+    old = {key: value for key, value in fields.items() if key not in ("listening", "mode")}
     (tmp_path / "status.json").write_text(json.dumps(old))
     assert heartbeat.read(tmp_path / "status.json") == written
 

@@ -90,7 +90,7 @@ def taps(t: float, command: bool = False) -> list[Event]:
     return [
         e
         for i in range(3)
-        for e in ([CommandPressed(t + i / 10), CommandReleased()] if command else [Pressed(t + i / 10), Released()])
+        for e in ([CommandPressed(t + i / 10), CommandReleased(t + i / 10 + 0.05)] if command else [Pressed(t + i / 10), Released()])
     ]
 
 
@@ -175,10 +175,10 @@ def test_push_to_talk_opens_a_turn_in_every_listening_mode(mode: ListeningMode) 
             "off",
             [
                 CommandPressed(1.0),
-                CommandReleased(),
+                CommandReleased(1.05),
                 OtherInput(),
                 CommandPressed(1.1),
-                CommandReleased(),
+                CommandReleased(1.15),
                 CommandPressed(1.2),
             ],
             "off",
@@ -276,7 +276,7 @@ def test_conversation_mode_speech_opens_a_turn_and_a_noise_disarms() -> None:
 def test_push_to_talk_over_what_the_voice_has_open_talks_and_leaves_the_gate_to_send_or_take_what_the_voice_had(
     mode: ListeningMode, opening: list[Event]
 ) -> None:
-    # [LAW:single-enforcer] the desk ends nothing of the voice's here: the gate sends its turn, or takes its arming, as push-to-talk arms.
+    # The gate can take an arming or a spoken turn. Only the desk knows if a wake is still waiting.
     _, made = run([*opening, Pressed(2.0), LongPressed(2.0), Released()], at(mode))
     assert moves(made)[-3:] == [
         Made("arm", "push-to-talk"),
@@ -344,7 +344,7 @@ def test_the_voice_opens_nothing_while_push_to_talk_is_down(mode: ListeningMode)
 @pytest.mark.parametrize(
     ("mode", "opening", "opened_by", "heard_for"),
     [
-        ("wake word", [Woken(1.0, over_hands=False, built_in=False)], "wake word", "wake word"),
+        ("wake word", [Woken(1.0, over_hands=False, built_in=False), SpeechStarted(2)], "wake word", "wake word"),
         ("conversation", [SpeechStarted(1.0)], "conversation mode", "conversation mode"),
         # The turn is the follow-up window's, and the room was heard for the wake word.
         ("wake word", [HandsStoppedSpeaking(1.0, "desk"), SpeechStarted(2.0)], "follow-up window", "wake word"),
@@ -475,11 +475,6 @@ def test_hands_stopping_speaking_at_the_desk_opens_the_window_cued_its_end_asked
 @pytest.mark.parametrize(
     ("desk", "stopped", "why"),
     [
-        (
-            at("conversation"),
-            STOPPED_SPEAKING,
-            "conversation",
-        ),  # In conversation mode, speech already opens every turn.
         (run([SpeechStarted(0.5)], at("conversation"))[0], STOPPED_SPEAKING, "conversation"),
         (
             at("off"),
@@ -625,19 +620,21 @@ def test_a_turn_the_window_opened_and_push_to_talk_took_over_leaves_the_gate_dea
     assert desk.phase == Resting("off")
 
 
-@pytest.mark.parametrize(
-    ("mode", "now", "made"),
-    [
-        # The desk heard the room through the window, and hears it on in a listening mode that listens.
-        ("off", "conversation", [ModeChanged("off", "conversation", "tool"), closed("mode")]),
-        ("off", "wake word", [ModeChanged("off", "wake word", "tool"), closed("mode")]),
-        ("wake word", "off", [ModeChanged("wake word", "off", "tool"), Made("deafen", "wake word"), closed("mode")]),
-    ],
-)
-def test_a_change_of_listening_mode_closes_the_window(mode: Unasked, now: ListeningMode, made: list[Act]) -> None:
-    desk, acts = run([STOPPED_SPEAKING, Chosen(now, "tool")], at(mode))
-    assert acts[-len(made) :] == made
-    assert desk.phase == Resting(now)
+@pytest.mark.parametrize("mode", ["off", "wake word", "conversation"])
+def test_a_mode_change_preserves_the_original_follow_up_and_never_opens_another(mode: ListeningMode) -> None:
+    desk, acts = run([STOPPED_SPEAKING, Chosen("conversation", "tool"), *taps(2.0)], at(mode))
+    assert desk.phase == InWindow(FollowUpWindow("off", UNTIL))
+    assert [act.cue for act in acts if isinstance(act, FollowUpWindowOpened)] == [mode != "conversation"]
+    assert run([SpeechStarted(3.0)], desk)[1] == [ARM, START, closed("answered")]
+    ended, made = run([FollowUpWindowOver(UNTIL), SpeechStarted(7.0)], desk)
+    assert made == [DEAFEN, closed("time")]
+    assert ended.phase == Resting("off")
+
+
+def test_an_unanswered_wake_is_dropped_on_exit() -> None:
+    desk, made = run([WOKEN, *taps(3, command=True)], at("wake word"))
+    assert desk.mode == "off"
+    assert moves(made) == [*WAKE, Made("drop", "wake word"), Made("deafen", "wake word")]
 
 
 WINDOW = FollowUpWindow("wake word", UNTIL)

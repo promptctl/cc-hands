@@ -48,6 +48,7 @@ class Remedy(IntEnum):
     ACCOUNT = 26
     ACCOUNT_UNAVAILABLE = 27
     INSTALLATION = 28
+    WAKE = 29
 
 
 class CannotStart(Exception):

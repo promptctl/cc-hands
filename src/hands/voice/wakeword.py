@@ -11,6 +11,10 @@ from pathlib import Path
 THRESHOLD = 0.5
 
 
+class Unheard(Exception):
+    """A model the wake word cannot be heard with, and why."""
+
+
 @dataclass(frozen=True)
 class Word:
     """A wake word: the phrase it was trained on, which is what hands tells the user to say, and the ONNX model trained on
