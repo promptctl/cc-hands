@@ -71,8 +71,30 @@ can run without Go, but starts with uv and PortAudio available. A source
 install also builds a Go executable and a native launcher with Clang.
 `hands install-client` creates [Hands Client](../src/hands/client/app.py),
 which needs an existing hub. It cannot run the whole setup on a new Mac.
-The [current updater](../src/hands/daemon/update.py) builds from `master`
-and can leave some components updated if a later step fails.
+The [source updater](../src/hands/daemon/update.py) builds from `master`.
+The installed app directs you to Hands.pkg instead.
+
+#### Update, repair or remove Hands
+
+Finish your draft and end any call. Choose **Quit Hands** from the hand
+menu. Closing the window leaves voice running. Keep project terminals open.
+Reopen Hands.pkg to update or repair, or open an earlier compatible package
+to go back. The installer checks the staged runtime before switching apps.
+If macOS refuses the request to open the replacement, the installer switches
+back. A crash after macOS accepts that request still needs a manual retry.
+
+Setup rechecks the Terminal connection. Choose **Review setup** if it
+changed. A different plugin version may need **Repair connection**.
+Apps with different data formats cannot replace one another. Sign-in,
+settings, speech files and history stay in the selected home. A phone
+needs a fresh code.
+
+To remove an ordinary Terminal connection, choose **Check setup → Check
+projects → Stop voice and review setup**. Continue to **Remove commands**,
+then **Review plugin → Remove session plugin**. Hands leaves independently
+managed or disabled plugins in place. If you used a separate test terminal,
+close that window when you finish. Quit Hands and move Hands from Applications
+to the Trash. Your local data stays on the Mac.
 
 On an Apple silicon build machine with the tools in the manual route
 and `pkg-config` (Homebrew `pkgconf`), run `scripts/build-mac-app.sh` to
@@ -103,8 +125,9 @@ uv run --locked python scripts/verify-mac-pkg.py build/rehearsal/Hands.pkg
 
 The local package has no Developer ID Installer signature. Keep it off
 the release page. The verifier asks Installer to evaluate the product,
-expands the payload into a temporary folder and exercises replacement
-and user setup there. The operating system’s authorization dialog,
+expands the payload into a temporary folder and exercises two ad hoc
+builds there. It simulates the console session and tests the executable,
+replacement, recovery and version switch without opening a window. The operating system’s authorization dialog,
 privileged install and handoff into the console session still need to
 be verified on a disposable Mac.
 

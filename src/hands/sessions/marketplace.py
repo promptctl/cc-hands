@@ -1,9 +1,13 @@
 """The version of the Claude Code plugin supplied by a particular installed Hands."""
 
+import ctypes
 import json
+import os
 import shlex
+import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -50,6 +54,19 @@ def remote_install(raw: bytes) -> bool:
             return entry.optional_text("readFromFolder") is None
         case _:
             return False
+
+
+def exchange(current: Path, staged: Path) -> None:
+    """Switch two populated directories without breaking the path used by open terminals."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    paths = os.fsencode(current), os.fsencode(staged)
+    if sys.platform == "darwin":
+        status: int = libc.renamex_np(*paths, 2)  # RENAME_SWAP
+    else:
+        status = libc.renameat2(-100, paths[0], -100, paths[1], 2)  # AT_FDCWD, RENAME_EXCHANGE
+    if status:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), current)
 
 
 @dataclass(frozen=True)
@@ -110,8 +127,14 @@ class Catalog:
         return True
 
     def publish(self) -> None:
-        """A repair never writes through a link or into an unrecognized directory."""
+        with self.publishing():
+            pass
+
+    @contextmanager
+    def publishing(self) -> Generator[None]:
+        """Keep the previous hooks available until Claude Code confirms this release."""
         if self.current():
+            yield
             return
         root = self.home.marketplace
         with tempfile.TemporaryDirectory(dir=self.home.root) as stage:
@@ -123,6 +146,13 @@ class Catalog:
             if root.exists():
                 if (root / marker).is_symlink() or not (root / marker).is_file():
                     raise Rejected("Another marketplace occupies this path")
-                backup = Path(tempfile.mkdtemp(prefix="previous-marketplace-", dir=self.home.root))
-                _ = root.rename(backup / "catalog")
-            _ = prepared.rename(root)
+                exchange(root, prepared)
+                try:
+                    yield
+                except BaseException:
+                    exchange(root, prepared)
+                    raise
+            else:
+                # A first registration may have succeeded even if its acknowledgement was lost.
+                _ = prepared.rename(root)
+                yield

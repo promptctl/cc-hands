@@ -50,10 +50,9 @@ def projects(
     if not cancelled():
         detail += f"\n\n{last_send(home.audit, owner.history_gap)}\nCheck the intended terminal before trying again. " \
             "Use hands recall in this app’s terminal for details."
-    if not isinstance(installed, readiness.Ready):
-        detail += f"\n\n{STOP_VOICE}"
+    detail += f"\n\n{STOP_VOICE}"
     return Inspection(
         "Hands.app · Projects and sends", detail, "Check again", again,
-        None if isinstance(installed, readiness.Ready) else ("Stop voice and review setup", repair),
+        ("Stop voice and review setup", repair),
         owner=owner,
     )

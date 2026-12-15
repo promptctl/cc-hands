@@ -301,6 +301,11 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
         send(Fritter(selected.socket, other.pid), "Shop", "wrong", refuse="request is for")
         os.mkfifo(shop / "release")
         send(selected, "Billing", "wrong session", refuse="conversation")
+        # Replace a damaged pair while both old wrappers are alive. Verify delivery through their
+        # original sockets and recall through the newly published commands.
+        home.fritter.unlink()
+        pair.install()
+        assert pair.current()
         draft: Coroutine[object, object, None] = send_reviewed(home, first, shop, billing)
         asyncio.run(draft)
         send(selected, "Shop", "wrong foreground", refuse="keyboard")

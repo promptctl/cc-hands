@@ -3,6 +3,7 @@
 import ctypes
 import fcntl
 import os
+import plistlib
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Mapping
@@ -304,8 +305,29 @@ def show(title: str, detail: str) -> None:
     alert(title.encode(), detail.encode())
 
 
+def check_install(runtime: Path, build: str) -> None:
+    """Load the guide and its catalog before the package changes Applications or opens a real home."""
+    from hands.daemon.audiosetup import Permissions
+    from hands.sessions.marketplace import Catalog
+
+    contents = runtime.parents[1]
+    match plistlib.loads((contents / "Info.plist").read_bytes()):
+        case {"CFBundleVersion": str(number), "HandsRelease": str(release)} if (
+            number == build and release == version("hands")
+        ):
+            _ = Permissions.installed()
+        case _:
+            raise ValueError("The Hands runtime and application versions differ.")
+    with tempfile.TemporaryDirectory() as folder:
+        catalog = Catalog.bundled(Home(Path(folder), application=True), contents / "MacOS/Hands")
+        print(f"Hands {catalog.release} ({build})")
+
+
 def main() -> int:
     gui = len(sys.argv) == 1
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
+        check_install(Path(sys.prefix), sys.argv[2])
+        return 0
     try:
         home = application_home(Path.home())
         configured = environment(os.environ, home, Path(sys.prefix))
@@ -328,7 +350,16 @@ def main() -> int:
                 from threading import Event
 
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, audiosetup, connectphone, diagnostics, discovery, service, speech
+                from hands.daemon import (
+                    account,
+                    audiosetup,
+                    connectphone,
+                    diagnostics,
+                    discovery,
+                    readiness,
+                    service,
+                    speech,
+                )
                 from hands.daemon.application import Application, Checking, Checks
                 from hands.daemon.cli import parties_on, spawned_children
                 from hands.sessions import heartbeat
@@ -451,6 +482,7 @@ def main() -> int:
                         guide_probes.close,
                         projects,
                         phone,
+                        lambda: readiness.app_plugin(private, shell, parties.machine, connection.catalog)[0],
                     )
                     present(controller)
                 return 0

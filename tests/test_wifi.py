@@ -15,10 +15,12 @@ from phone_issuer import Order, order
 from test_completed_answers import Gate
 
 from hands.clock import Clock
+from hands.core.bearer import bearer
 from hands.sessions.authority import signed
 from hands.virtualclock import VirtualClock
 from hands.voice import wifi
-from hands.voice.wifi import prepare
+from hands.voice.pairing import Invitation
+from hands.voice.wifi import offer, prepare
 from hands.voice.wifiname import Network
 
 ZONE = "connect.hands.test"
@@ -86,6 +88,13 @@ class NetworkAtDesk:
             self.clock, directory, ZONE, addresses=lambda: self.ips, register=self.issuer.register, check=self.check,
         )
 
+    def replace_service(self) -> None:
+        self.service.stop()
+        self.service = wifi.Wifi(
+            self.clock, self.service.directory, ZONE,
+            addresses=lambda: self.ips, register=self.issuer.register, check=self.check,
+        )
+
     def check(self, address: str, listener: str) -> Awaitable[None]:
         async def verify() -> None:
             assert self.service.context(urlsplit(address).hostname) is not None
@@ -94,6 +103,31 @@ class NetworkAtDesk:
                 raise wifi.Unavailable(wifi.UNREACHABLE)
 
         return verify()
+
+
+async def test_switching_releases_keeps_the_route_but_never_the_paired_tab(tmp_path: Path) -> None:
+    desk = NetworkAtDesk(tmp_path)
+    initial = await offer(desk.service, 47616)
+    assert isinstance(initial, Invitation)
+    grant = desk.service.pairing.redeem(bearer(initial.code))
+    assert grant
+    desk.issuer.offline = True
+    desk.replace_service()
+    assert not grant.active
+    assert desk.service.pairing.grant is None
+    fresh = await offer(desk.service, 47616)
+    assert isinstance(fresh, Invitation)
+    assert fresh.address == initial.address
+    assert desk.service.pairing.redeem(bearer(initial.code)) is None
+    assert desk.service.pairing.redeem(bearer(fresh.code))
+    desk.replace_service()
+    desk.issuer.published.clear()
+    with pytest.raises(wifi.Unavailable, match="internet connection"):
+        _ = await offer(desk.service, 47616)
+    assert desk.service.pairing.current is None
+    desk.issuer.offline = False
+    assert await prepare(desk.service, 47616) == initial.address
+    assert [order.issue for order in desk.issuer.orders] == [True, False, False, False]
 
 
 async def test_a_new_network_changes_the_name_without_reissuing_the_certificate(tmp_path: Path) -> None:

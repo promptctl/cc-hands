@@ -2,6 +2,9 @@
 
 import fcntl
 import os
+import plistlib
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -10,7 +13,7 @@ from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from macpkg import Developer, digest, require_digest, run
+from macpkg import INCOMING, Developer, digest, rehearsal_requirement, require_digest, run
 
 
 def refused(*args: str | Path) -> str:
@@ -52,33 +55,49 @@ def delivery(package: Path, temp: Path) -> None:
     print("Verified the rehearsal transfer and rejected changed bytes", expected)
 
 
-def handoff(component: Path, app: Path, home: Path) -> str:
-    # Replace only the expanded rehearsal's console and launchctl adapters. The actual package
-    # chooses when to launch, which account, how to drop privileges and which app to open.
-    scripts = component / "Scripts"
-    _ = (scripts / "system.sh").write_text("""console_uid() { /usr/bin/id -u; }
+# The real package still decides when to launch, which account to select and how to drop privileges.
+# Run the installed interpreter without contacting a window server or touching the builder’s account.
+SESSION = """console_uid() { /usr/bin/id -u; }
 free_kb() { /bin/df -k "$1" | /usr/bin/awk 'END {print $4}'; }
 join_session() {
     uid=$(/usr/bin/id -u)
-    [ "$uid" != 0 ] && [ "$#" = 9 ] && [ "$1" = asuser ] && [ "$2" = "$uid" ] &&
+    [ "$uid" != 0 ] && [ "$1" = asuser ] && [ "$2" = "$uid" ] &&
         [ "$3" = /usr/bin/sudo ] && [ "$4" = -n ] && [ "$5" = -H ] && [ "$6" = -u ] &&
-        [ "$7" = "#$uid" ] && [ "$8" = /usr/bin/open ] && [ "$9" = /Applications/Hands.app ] || exit 2
-    exec "$APP/Contents/MacOS/Hands" --setup-status
+        [ "$7" = "#$uid" ] || exit 2
+    if [ "$8" = /usr/bin/open ]; then
+        [ "$#" = 9 ] && [ "$9" = "$APP" ] || exit 3
+        [ "$FAULT" != open ]
+    else
+        [ "$#" = 10 ] && [ "$8" = "$STAGE/Contents/MacOS/Hands" ] && [ "$9" = --check-install ] || exit 4
+        if [ "$FAULT" = runtime ]; then return 1; fi
+        "$8" "$9" "${10}"
+    fi
 }
-""")
-    return subprocess.check_output(
-        [scripts / "postinstall", component, "/Applications", app.parent.parent],
-        env={"PATH": "/usr/bin:/bin", "APP": str(app), "HOME": str(home), "HANDS_HOME": str(home / ".hands")},
-        text=True,
-        timeout=60,
-    )
+"""
+
+
+def clone(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _ = run("/bin/cp", "-cR", source, target)
+
+
+def earlier(payload: Path, old: Path) -> None:
+    """Build an independently sealed earlier release with a different CLI and bundle version."""
+    clone(payload, old)
+    contents = old / "Contents"
+    properties = contents / "Info.plist"
+    info: dict[str, object] = plistlib.loads(properties.read_bytes())
+    info.update(CFBundleVersion="1", CFBundleShortVersionString="0.0.1", HandsRelease="0.0.1")
+    _ = properties.write_bytes(plistlib.dumps(info))
+    metadata, = (contents / "Resources/runtime/lib/python3.12/site-packages").glob("hands-*.dist-info/METADATA")
+    _ = metadata.write_text(re.sub("^Version: .*$", "Version: 0.0.1", metadata.read_text(), count=1, flags=re.MULTILINE))
+    _ = run("/usr/bin/codesign", "--force", "--sign", "-", "--preserve-metadata=entitlements", old)
 
 
 def exercise(package: Path, temp: Path) -> None:
     if os.getuid() == 0:
         raise RuntimeError("Rehearse as an ordinary user.")
     delivery(package, temp)
-    # Ask Installer to evaluate the product. Never run Installer's commit operation on the builder.
     _ = run("/usr/sbin/installer", "-showChoicesXML", "-pkg", package, "-target", "/")
     expanded = temp / "expanded"
     _ = run("/usr/sbin/pkgutil", "--expand-full", package, expanded)
@@ -86,17 +105,38 @@ def exercise(package: Path, temp: Path) -> None:
     scripts = component / "Scripts"
     system = scripts / "system.sh"
     payload = component / "Payload/Hands.app"
-    _ = run("/usr/bin/codesign", "--verify", "--strict", payload)
     target = temp / "startup"
     app = target / "Applications/Hands.app"
     app.parent.mkdir(parents=True)
-    preflight = (scripts / "preinstall", package, "/Applications", target)
-    original = system.read_text()
+    stage = target / INCOMING.relative_to("/") / "Hands.app"
+    home = temp / "developer"
+    dev = home / ".hands"
+    dev.mkdir(parents=True)
+    _ = (dev / "voice").write_text("Original")
+    _ = (dev / "history").write_text("Earlier project")
+    args = (package, "/Applications", target)
+    preflight = (scripts / "preinstall", *args)
+    env = {"PATH": "/usr/bin:/bin", "APP": str(app), "STAGE": str(stage), "HOME": str(home)}
+    exe = app / "Contents/MacOS/Hands"
+
+    def installed(*commands: str) -> str:
+        return subprocess.check_output([exe, *commands], env=env, text=True, timeout=60).strip()
+
+    def commit(fault: str = "", *, failure: str | None = None) -> None:
+        result = subprocess.run(
+            [scripts / "postinstall", *args], env={**env, "FAULT": fault}, text=True, capture_output=True, timeout=120,
+        )
+        if failure is None:
+            assert result.returncode == 0, result.stderr
+            print(result.stdout.strip(), "accepted")
+        else:
+            assert result.returncode != 0, result.stdout
+            assert failure in result.stderr, result.stderr
+
     _ = system.write_text("free_kb() { echo 0; }\nconsole_uid() { echo 0; }\njoin_session() { exit 2; }\n")
     assert "Free at least" in refused(*preflight)
-    absent = subprocess.run([scripts / "postinstall", *preflight[1:]], capture_output=True, text=True, check=True)
-    assert "Sign in" in absent.stderr
-    _ = system.write_text(original)
+    commit(failure="Sign in")
+    _ = system.write_text(SESSION)
     _ = app.write_text("someone else's app")
     assert "backup" in refused(*preflight)
     assert app.read_text() == "someone else's app"
@@ -105,68 +145,78 @@ def exercise(package: Path, temp: Path) -> None:
     assert "backup" in refused(*preflight)
     app.unlink()
 
-    home = temp / "developer"
-    dev = home / ".hands"
-    dev.mkdir(parents=True)
-    _ = (dev / "voice").write_text("Original")
-    _ = (dev / "history").write_text("Earlier project")
+    old = temp / "earlier.app"
+    earlier(payload, old)
+    # The original policy must refuse a foreign signature even when the application ID matches.
+    clone(old, app)
+    assert "backup" in refused(*preflight)
+    shutil.rmtree(app)
+    # Treat exactly these two ad hoc releases as a publisher. Keep the real policy and swap helper.
+    policy = " or ".join(f"({rehearsal_requirement(path)[1:]})" for path in (old, payload))
+    post = scripts / "postinstall"
+    for script in (scripts / "preinstall", post):
+        _ = script.write_text(re.sub("^policy=.*$", "policy=" + shlex.quote(policy), script.read_text(), flags=re.MULTILINE))
+    latest = post.read_text()
+    previous = re.sub("^build=.*$", "build=1", latest, flags=re.MULTILINE)
     with (dev / "hands.lock").open("w") as lock:
         fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _ = run(*preflight)
-        # Exercise denied write authority on a disposable target before retrying. No system receipt is created.
-        pending = temp / "pending.app"
-        _ = run("/usr/bin/ditto", payload, pending)
-        app.parent.chmod(0o500)
-        try:
-            _ = pending.rename(app)
-        except PermissionError:
-            assert not list(app.parent.iterdir())
-            assert list(home.iterdir()) == [dev]
-            assert (dev / "voice").read_text() == "Original"
-        else:
-            raise AssertionError("The read-only destination allowed an installation")
-        finally:
-            app.parent.chmod(0o700)
-        _ = pending.rename(app)
-        first = handoff(component, app, home)
+        clone(old, stage)
+        _ = post.write_text(previous)
+        commit()
+        assert installed("--version") == "hands 0.0.1"
+        _ = installed("hands-attention", "finished", "full")
         holder = run(
-            sys.executable,
-            "-c",
+            sys.executable, "-c",
             "import sys; from hands.daemon.cli import holder; lock = open(sys.argv[1], 'r+'); print(holder(lock.fileno()))",
             dev / "hands.lock",
         )
         assert int(holder) == os.getpid()
-        assert str(home / "Library/Application Support") in first
-        _ = subprocess.run(
-            [app / "Contents/Resources/runtime/bin/hands-attention", "finished", "full"],
-            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
-            check=True,
-            capture_output=True,
-        )
-    # Development has stopped. Reopening and installing the same release retain the chosen home.
+
+    _ = post.write_text(latest)
+    # Preflight and commit both recheck a controller or a child which is still using the app.
+    info = app / "Contents/Info.plist"
+    with info.open("rb") as controller, info.open("rb") as child:
+        for stream in (controller, child):
+            fcntl.flock(stream, fcntl.LOCK_SH)
+        assert "Quit Hands" in refused(*preflight)
+        fcntl.flock(controller, fcntl.LOCK_UN)
+        assert "Quit Hands" in refused(*preflight)
+    assert "compatible Hands.pkg" in refused(scripts / "replace", "check", app, stage, policy, "2")
+    with exe.open("rb"):
+        assert "Quit Hands" in refused(*preflight)
     _ = run(*preflight)
-    backup = app.rename(temp / "first")
-    _ = payload.rename(app)
-    again = handoff(component, app, home)
-    assert first.split("stay in ")[1] == again.split("stay in ")[1]
-    settings = subprocess.check_output(
-        [app / "Contents/Resources/runtime/bin/hands-attention"],
-        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
-        text=True,
-    )
-    assert "I tell each finished turn as it finishes" in settings
+    clone(payload, stage)
+    commit("runtime", failure="unchanged")
+    assert installed("--version") == "hands 0.0.1"
+    commit("open", failure="back in Applications")
+    assert installed("--version") == "hands 0.0.1"
+    # A damaged download cannot be committed, while a damaged installed runtime is repairable.
+    interpreter = "Contents/Resources/runtime/bin/python3.12"
+    (stage / interpreter).unlink()
+    commit(failure="missing")
+    assert installed("--version") == "hands 0.0.1"
+    shutil.rmtree(stage)
+    clone(payload, stage)
+    commit()
+    version = installed("--version")
+    assert version == "hands " + plistlib.loads((payload / "Contents/Info.plist").read_bytes())["HandsRelease"]
+    (app / interpreter).unlink()
+    _ = run(*preflight)
+    clone(payload, stage)
+    commit()
+    assert installed("--version") == version
+    _ = run(*preflight)
+    clone(old, stage)
+    _ = post.write_text(previous)
+    commit()
+    assert installed("--version") == "hands 0.0.1"
+    assert "I tell each finished turn as it finishes" in installed("hands-attention")
+    shutil.rmtree(app)
     assert (dev / "voice").read_text() == "Original"
     assert (dev / "history").read_text() == "Earlier project"
     assert set(dev.iterdir()) == {dev / "voice", dev / "history", dev / "hands.lock"}
-    _ = run("/usr/bin/codesign", "--verify", "--strict", app)
-    _ = (app / "Contents/Resources/runtime/bin/python3.12").unlink()
-    assert "backup" in refused(*preflight)
-    _ = refused("/usr/bin/codesign", "--verify", "--strict", app)
-    _ = app.rename(temp / "damaged")
-    _ = run(*preflight)
-    _ = backup.rename(app)
-    print(first.splitlines()[0])
-    print("Setup resumed across replacement. Development and the backup survived. No system install was attempted.")
+    print("Repaired, rolled back and removed the app. Development survived. No system install was attempted.")
 
 
 if __name__ == "__main__":
