@@ -270,26 +270,34 @@ def main() -> int:
 
             if gui or login:
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, speech
+                from hands.daemon import account, discovery, speech
                 from hands.daemon.cli import parties_on
+                from hands.sessions.marketplace import Catalog
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
                 parties = parties_on(this_machine())
                 app = Path(sys.prefix).parents[1] / "MacOS/Hands"
+                shell = terminal.Login.of(configured, home)
+                private = parties.children_on(PROCESS_CLOCK, lambda _: None)
+
+                def sessions() -> Page:
+                    return discovery.Setup(Catalog.bundled(home, app), shell, private, record).page()
+
                 local = speech.setup(
                     home,
-                    parties.children_on(PROCESS_CLOCK, lambda _: None),
+                    private,
                     configured,
                     Path(sys.executable),
                     record,
                     progress,
                     lambda: signed.page(),
+                    sessions,
                 )
                 signed = account.setup(home, configured, app, parties, PROCESS_CLOCK, record, local.page)
                 if login:
                     return signed.login(sys.argv[2])
                 ordinary = TerminalSetup(
-                    terminal.Login.of(configured, home),
+                    shell,
                     parties.children_on(PROCESS_CLOCK, record),
                     record,
                     pinned.PIN,

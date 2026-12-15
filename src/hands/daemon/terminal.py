@@ -10,7 +10,8 @@ import shlex
 import shutil
 import stat
 import tempfile
-from collections.abc import Coroutine, Mapping
+from collections.abc import Coroutine, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import takewhile
 from pathlib import Path
@@ -253,13 +254,21 @@ def verified(children: Children, command: Path, directory: Path) -> Path:
     return executable
 
 
-def inspect(login: Login, children: Children, approved: CheckHelper | None = None) -> Offer | Ready:
+def resolve(login: Login, children: Children) -> Resolution:
     code, data = login.run(children, PROBE)
     if code:
         raise Conflict("Your login shell ended before the check finished. Check Terminal and try again.")
-    found = resolution(login, data)
+    return resolution(login, data)
+
+
+def inspect(login: Login, children: Children, approved: CheckHelper | None = None) -> Offer | Ready:
+    found = resolve(login, children)
     with tempfile.TemporaryDirectory(prefix="hands-terminal-") as directory:
         return check_command(login, children, found, approved, Path(directory))
+
+
+def same_account(login: Login, found: Resolution) -> str:
+    return f'[[ "$HOME" = {shlex.quote(str(login.account))} && "${{CLAUDE_CONFIG_DIR-}}" = {shlex.quote(found.directory_setting)} ]]'
 
 
 def check_command(
@@ -299,7 +308,7 @@ def check_command(
         child = 'test -t 0 && test -t 1 && test -S "$FRITTER_SOCKET" && ' + BEGIN + ' && exec "$1" --version'
         version_command = shlex.join((str(held), "--", "/bin/sh", "-c", child, "probe", str(executable)))
     # The next login can source changed preferences. Check the same selection before touching its account.
-    same = f'[[ "$HOME" = {shlex.quote(str(login.account))} && "${{CLAUDE_CONFIG_DIR-}}" = {shlex.quote(found.directory_setting)} ]]'
+    same = same_account(login, found)
     code, answer = login.run(
         children, f"{same} || exit 1\n{BEGIN}\n{prefix} {version_command} && {prefix} {program} auth status --json"
     )
@@ -326,6 +335,52 @@ def check_command(
             "Claude Code returned an inconsistent sign-in status. Check your Terminal account and try again."
         )
     return Ready(source, found.config, match[1].decode(), signed_in)
+
+
+@dataclass(frozen=True)
+class Commands:
+    """One action in a verified ordinary login. The helper and the brain never run plugin commands."""
+
+    login: Login
+    children: Children
+    found: Resolution
+    executable: Path
+    original: os.stat_result
+
+    def run(self, *arguments: str) -> bytes:
+        # Keep the interactive login shell, but capture just the CLI response. A tty adds cursor escapes
+        # to plugin list --json and status messages can include unrelated private configuration.
+        real = self.found.real
+        if real is None or real.stat() != self.original or resolve(self.login, self.children) != self.found:
+            raise Conflict("The Terminal installation changed. Check it again before connecting sessions.")
+        argv = shlex.join([str(self.executable), *arguments])
+        prefix = " ".join(f"{key}={value}" for key, value in UPDATER_OFF.items())
+        code, answer = self.login.run(
+            self.children,
+            f"""{same_account(self.login, self.found)} || exit 1
+result=0
+response=$({prefix} {argv} </dev/null 2>/dev/null) || result=$?
+{BEGIN}
+builtin printf '%s' "$response"
+exit "$result" """,
+        )
+        if code:
+            raise Conflict(
+                "Claude Code didn’t accept this plugin command. Check the plugin and your organization’s "
+                "marketplace restrictions in Claude Code, then try again."
+            )
+        return answer
+
+
+@contextmanager
+def commands(login: Login, children: Children) -> Generator[Commands]:
+    found = resolve(login, children)
+    if found.real is None:
+        raise Conflict("Claude Code is missing. Check your Terminal installation and try again.")
+    source = login.ordinary(found.real.resolve(strict=True))
+    original = source.stat()
+    with tempfile.TemporaryDirectory(prefix="hands-connection-") as stage:
+        yield Commands(login, children, found, verified(children, source, Path(stage)), original)
 
 
 def local_folder(account: Path, directory: Path) -> None:

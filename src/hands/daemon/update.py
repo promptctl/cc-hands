@@ -46,7 +46,7 @@ from typing import cast
 
 from hands.daemon import readiness
 from hands.daemon.starting import invocation
-from hands.sessions import child, waitstatus
+from hands.sessions import child, marketplace, waitstatus
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import PLUGIN_ID
@@ -219,6 +219,8 @@ def install(
     for the uv tool environment; or the step that failed. `runs_from` is the environment the running hands runs from,
     and its restart starts it again on, by its own word: None with none running, or one from before its heartbeat said. `caller` is the caller's
     environment, whose Claude Code config the plugin steps run under."""
+    if home.application_marker.is_file():
+        return Failed(Step.WHERE, "Update the installed app by opening the latest Hands.pkg.", ())
     ran: list[Taken] = []
     advised: list[Advised] = []
     # The target and commit installed, once the install step has put it in hands' environment, or the pull has put the
@@ -357,11 +359,7 @@ def install(
                 held = False
             case listing:
                 try:
-                    held = bool(
-                        readiness.installed_everywhere(
-                            judged(Step.PLUGIN_LIST, readiness.PLUGIN_LIST, listing).out.text()
-                        )
-                    )
+                    held = marketplace.source_install(judged(Step.PLUGIN_LIST, readiness.PLUGIN_LIST, listing).out.data)
                 except Rejected as error:
                     raise ending(
                         Step.PLUGIN_LIST, f"`claude plugin list --json` printed what hands cannot read: {error}"

@@ -1,6 +1,7 @@
 """Seal a staged local Mac runtime. Run with the app's isolated interpreter."""
 
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -160,11 +161,25 @@ def native_inventory(app: Path, runtime: Path, site: Path, notices: Path) -> tup
     return minimum
 
 
+def marketplace(resources: Path) -> None:
+    """Seal the local marketplace in the app. The receiving home and app paths are bound at setup."""
+    sources = {
+        "marketplace": ".claude-plugin/marketplace.json",
+        "plugin": "plugin/.claude-plugin/plugin.json",
+        "attention": "plugin/skills/attention/SKILL.md",
+        "restart": "plugin/skills/restart/SKILL.md",
+    }
+    _ = (resources / "cc-hands.json").write_text(
+        json.dumps({key: Path(path).read_text() for key, path in sources.items()})
+    )
+
+
 def assemble(app: Path) -> None:
     contents = app / "Contents"
     resources = contents / "Resources"
     runtime = resources / "runtime"
     site = runtime / "lib/python3.12/site-packages"
+    marketplace(resources)
     minimum = native_inventory(app, runtime, site, resources / "Notices")
     release = version("hands")
     info = {

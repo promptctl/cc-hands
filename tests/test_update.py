@@ -753,10 +753,12 @@ def test_a_command_s_output_is_read_apart_from_its_errors(tmp_path: Path) -> Non
         json.dumps([]),
         json.dumps([{"id": "other@elsewhere", "scope": "user", "enabled": True}]),
         json.dumps([{"id": PLUGIN_ID, "scope": "project", "enabled": True}]),
+        json.dumps([{"id": PLUGIN_ID, "scope": "user", "enabled": False}]),
+        json.dumps([{"id": PLUGIN_ID, "scope": "user", "enabled": True, "readFromFolder": "/local/plugin"}]),
     ],
-    ids=["none", "another-plugin", "project-scope-only"],
+    ids=["none", "another-plugin", "project-scope-only", "disabled", "local-marketplace"],
 )
-def test_a_user_who_never_installed_the_plugin_is_not_blocked_by_it(listed: str, tmp_path: Path) -> None:
+def test_the_source_updater_leaves_other_registrations_alone(listed: str, tmp_path: Path) -> None:
     home, work = Home(tmp_path / "home"), tmp_path / "work"
     commands = Commands(tools_of_this_hands(tmp_path))
     commands.listed = listed
@@ -770,6 +772,16 @@ def test_a_user_who_never_installed_the_plugin_is_not_blocked_by_it(listed: str,
         for step in expected(home, work)
         if step[0][:3] not in (("claude", "plugin", "marketplace"), ("claude", "plugin", "update"))
     ]
+
+
+def test_the_app_never_runs_the_source_updater(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    home.application_marker.touch()
+    commands = Commands(tools_of_this_hands(tmp_path))
+    result = update.install(home, Path(sys.prefix), None, {}, tmp_path / "work", commands)
+    assert isinstance(result, update.Failed)
+    assert "Hands.pkg" in result.said
+    assert commands.ran == []
 
 
 @pytest.mark.parametrize(

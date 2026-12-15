@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hands.sessions import spool
-from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE
+from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
 from hands.sessions.payload import SESSION_ID_CHARACTERS
 from hands.sessions.transcript import CUSTOM_TITLE_FIELD, CUSTOM_TITLE_RECORD
 
@@ -112,6 +112,20 @@ def declared(event: str) -> dict[str, object]:
     """What a hook declares beyond what runs it: how long Claude Code waits on it, and whether it runs in the background."""
     timeout = _DECLARED_TIMEOUTS.get(event)
     return {**({} if timeout is None else {"timeout": timeout}), **({"async": True} if event in _IN_BACKGROUND else {})}
+
+
+def installed(home: Home) -> str:
+    """Bind the app's hook to the home chosen at installation, even when the desktop is closed.
+    The shell remains Claude's direct child so each permission and close have their original owner.
+    """
+    heading, body = script().split("\n", 1)
+    return f"""{heading}
+{HOME_VARIABLE}={shlex.quote(str(home.root))}
+if [ -L "${HOME_VARIABLE}" ] || [ ! -f {shlex.quote(str(home.application_marker))} ] || [ -L {shlex.quote(str(home.spool))} ]; then
+    printf '%s' '{{"systemMessage":"Reopen Hands in Applications to repair the connection to this session."}}'
+    exit 0
+fi
+{body}"""
 
 
 def script() -> str:

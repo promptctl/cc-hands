@@ -1,0 +1,114 @@
+"""The version of the Claude Code plugin supplied by a particular installed Hands."""
+
+import json
+import shlex
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
+from importlib.metadata import version
+from pathlib import Path
+
+from hands.sessions import hookconfig
+from hands.sessions.files import replace_whole
+from hands.sessions.home import Home
+from hands.sessions.payload import Payload, Rejected
+
+NAME = hookconfig.PLUGIN_ID.split("@")[1]
+PLUGIN = Path("plugin")
+MANIFEST = PLUGIN / ".claude-plugin/plugin.json"
+INDEX = Path(".claude-plugin/marketplace.json")
+
+
+def registrations(raw: bytes) -> list[Payload]:
+    return [
+        plugin for plugin in Payload.parse_list(raw, "each plugin") if plugin.fields.get("id") == hookconfig.PLUGIN_ID
+    ]
+
+
+def user_installs(raw: bytes) -> list[Payload]:
+    return [plugin for plugin in registrations(raw) if plugin.text("scope") == "user"]
+
+
+def source_install(raw: bytes) -> bool:
+    """A source updater does not own another installation's local marketplace."""
+    match user_installs(raw):
+        case [entry] if entry.flag("enabled"):
+            return entry.optional_text("readFromFolder") is None
+        case _:
+            return False
+
+
+@dataclass(frozen=True)
+class Catalog:
+    home: Home
+    app: Path
+    release: str
+    files: Mapping[Path, str]
+
+    @classmethod
+    def bundled(cls, home: Home, app: Path) -> "Catalog":
+        source = app.parents[1] / "Resources/cc-hands.json"
+        return cls.prepare(home, app, version("hands"), Payload.parse(source.read_bytes()))
+
+    @classmethod
+    def prepare(cls, home: Home, app: Path, release: str, source: Payload) -> "Catalog":
+        manifest = Payload.parse(source.text("plugin").encode())
+        if (
+            manifest.text("name") + "@" + Payload.parse(source.text("marketplace").encode()).text("name")
+            != hookconfig.PLUGIN_ID
+        ):
+            raise Rejected("The bundled marketplace is for a different plugin")
+        files = {
+            INDEX: source.text("marketplace"),
+            MANIFEST: json.dumps({**manifest.fields, "version": release}),
+            PLUGIN / hookconfig.HOOK_SCRIPT: hookconfig.installed(home),
+            PLUGIN / hookconfig.HOOKS_FILE: hookconfig.rendered(),
+        }
+        # A skill executes in the project shell. A bare command there may select a developer's login.
+        for name, command in (("attention", "hands-attention"), ("restart", "hands restart")):
+            text = source.text(name)
+            invocation = f"{shlex.quote(str(app))} {command}"
+            bound = text.replace(f"Bash({command}", f"Bash({invocation}").replace(f"!`{command}", f"!`{invocation}")
+            files[PLUGIN / "skills" / name / "SKILL.md"] = bound
+        return cls(home, app, release, files)
+
+    @property
+    def folder(self) -> Path:
+        return self.home.marketplace / PLUGIN
+
+    def current(self) -> bool:
+        """Verify the hook actually loaded by Claude, including its bound home."""
+        root = self.home.marketplace
+        if not self.home.application_marker.is_file() or self.home.application_marker.is_symlink():
+            raise Rejected("Unrecognized home")
+        if root.is_symlink() or self.home.root.is_symlink():
+            raise Rejected("Linked marketplace")
+        for relative in self.files:
+            path = root
+            for part in relative.parts:
+                path = path / part
+                if path.is_symlink():
+                    raise Rejected("Linked plugin component")
+            if not path.is_file():
+                return False
+            if path.read_bytes() != self.files[relative].encode():
+                return False
+        return True
+
+    def publish(self) -> None:
+        """A repair never writes through a link or into an unrecognized directory."""
+        if self.current():
+            return
+        root = self.home.marketplace
+        with tempfile.TemporaryDirectory(dir=self.home.root) as stage:
+            prepared = Path(stage) / "catalog"
+            for relative, text in self.files.items():
+                replace_whole(prepared / relative, text, 0o600)
+            marker = ".installed-by-hands"
+            replace_whole(prepared / marker, self.release, 0o600)
+            if root.exists():
+                if (root / marker).is_symlink() or not (root / marker).is_file():
+                    raise Rejected("Another marketplace occupies this path")
+                backup = Path(tempfile.mkdtemp(prefix="previous-marketplace-", dir=self.home.root))
+                _ = root.rename(backup / "catalog")
+            _ = prepared.rename(root)

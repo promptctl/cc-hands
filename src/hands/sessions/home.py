@@ -19,6 +19,11 @@ class Home:
         return self.root / ".com.promptctl.hands"
 
     @property
+    def marketplace(self) -> Path:
+        """The app's local source for Claude Code. The legacy updater removes the unrelated plugins folder."""
+        return self.root / "cc-hands-marketplace"
+
+    @property
     def trust(self) -> Path:
         """The certificates the brain trusts, hands' proxy's authority among them, written by the daemon's proxy as it
         starts (`hands.sessions.authority`)."""
