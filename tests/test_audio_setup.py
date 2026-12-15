@@ -46,12 +46,14 @@ class Ticking(VirtualClock):
 
 
 class Port:
-    def __init__(self, live: bool) -> None:
+    def __init__(self, live: bool, closing: Callable[[], None] = lambda: None) -> None:
+        self.closing = closing
         self.live = live
         self.closed = False
 
     def close(self) -> None:
         assert not self.closed
+        self.closing()
         self.closed = True
 
     def is_active(self) -> bool:
@@ -79,6 +81,7 @@ class Desk:
         self.events: list[wide.WideEvent] = []
         self.fault = fault
         self.before_take: Callable[[], None] = lambda: None
+        self.input_close: Callable[[], None] = lambda: None
         self.ports: list[Port] = []
         self.listening = False
         self.watching = False
@@ -178,7 +181,7 @@ class Desk:
             if self.fault == "slow open":
                 self.clock.advance(2)
             self.capture = cast(Capture, settings["stream_callback"])
-            port = Port(True)
+            port = Port(True, self.input_close)
         else:
             assert self.ports[-1].closed
             assert not self.listening
@@ -408,20 +411,33 @@ def test_device_lost_between_opening_and_first_playback_buffer_gets_no_samples(t
     desk.released()
 
 
+def test_output_delayed_beyond_the_clip_deadline_receives_no_samples(tmp_path: Path) -> None:
+    desk = Desk(tmp_path)
+    desk.before_take = lambda: desk.clock.advance(4)
+    page = click(desk.setup().begin(), "Start check")
+    assert page.title == "Voice check incomplete"
+    assert desk.sent == [b""]
+    desk.released()
+
+
 @pytest.mark.parametrize("interruption", ["Close", "timeout"])
-def test_late_driver_cannot_play_old_audio_when_the_window_returns(tmp_path: Path, interruption: str) -> None:
-    work: Coroutine[object, object, None] = late_driver(tmp_path, interruption)
+@pytest.mark.parametrize("stalled", ["microphone", "output"])
+def test_late_driver_cannot_play_old_audio_when_the_window_returns(
+    tmp_path: Path, interruption: str, stalled: str
+) -> None:
+    work: Coroutine[object, object, None] = late_driver(tmp_path, interruption, stalled)
     asyncio.run(work)
 
 
-async def late_driver(tmp_path: Path, interruption: str) -> None:
-    # Keep the driver in open until the window's independent supervisor has actually returned.
+async def late_driver(tmp_path: Path, interruption: str, stalled: str) -> None:
+    # Keep the driver inside close or open until the independent supervisor has actually returned.
     desk = Desk(tmp_path)
     clock = VirtualClock()
     opened = threading.Event()
     unblock = threading.Event()
     ended = threading.Event()
     visible = True
+    attempts: list[Operation] = []
 
     def delay() -> None:
         opened.set()
@@ -429,24 +445,32 @@ async def late_driver(tmp_path: Path, interruption: str) -> None:
 
     def driver(operation: Operation) -> None:
         try:
-            trial = Trial(desk.clock, desk.current, desk.devices, desk.progress, desk.tap, desk.watch, operation.active)
+            attempts.append(operation)
+            trial = Trial(desk.clock, desk.current, desk.devices, desk.progress, desk.tap, desk.watch)
             with pytest.raises(Retry):
-                trial.check(ROUTE)
+                trial.check(ROUTE, operation)
         finally:
             ended.set()
 
-    desk.before_take = delay
+    if stalled == "microphone":
+        desk.input_close = delay
+    else:
+        desk.before_take = delay
     work: Coroutine[object, object, None] = supervised(clock, lambda: visible, lambda *_: True, driver)
     active = asyncio.create_task(work)
     try:
-        assert await off_loop(opened.wait, "output reached")
+        assert await off_loop(opened.wait, "driver reached the gate")
+        assert desk.listening == (stalled == "microphone")
+        assert attempts[0].pcm[:] == PHRASE
         visible = interruption != "Close"
         clock.advance(11)
         with pytest.raises(Retry, match="responding" if visible else "paused"):
             await active
         visible = True
+        assert not desk.listening
+        assert attempts[0].pcm[:] == b""
     finally:
         unblock.set()
     assert await off_loop(ended.wait, "cleaned up")
-    assert desk.sent == [b""]
+    assert desk.sent == ([] if stalled == "microphone" else [b""])
     desk.released()

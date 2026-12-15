@@ -103,7 +103,7 @@ class Fixture:
 
         def check(expected: loopback.Route) -> None:
             def run(operation: loopback.Operation) -> None:
-                replace(trial, active=operation.active, progress=operation.report).check(expected)
+                replace(trial, progress=operation.report).check(expected, operation)
 
             work: Coroutine[object, object, None] = supervised(SYSTEM, lambda: True, trial.progress, run)
             asyncio.run(work)

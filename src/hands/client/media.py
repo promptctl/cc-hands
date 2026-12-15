@@ -8,10 +8,23 @@ from typing import Protocol, cast
 
 import pyaudio  # pyrefly: ignore[untyped-import]  # PortAudio calls are typed by Hardware and Stream.
 
-from hands.client.controller import Audio
 from hands.clock import Clock
 from hands.threads import tell
 from hands.voice.clips import RATE
+
+
+class Samples(Protocol):
+    def __len__(self) -> int: ...
+    def __getitem__(self, segment: slice, /) -> bytes: ...
+
+
+class Playable(Protocol):
+    """Client playback owns immutable bytes. Setup reads a recording that Close can clear."""
+
+    @property
+    def pcm(self) -> Samples: ...
+    @property
+    def rate(self) -> int: ...
 
 
 class Stream(Protocol):
@@ -78,7 +91,8 @@ class Devices:
         finally:
             stream.close()
 
-    async def play(self, audio: Audio) -> float:
+    async def play(self, audio: Playable) -> float:
+        size = len(audio.pcm)
         offset = 0
         failed = False
 
@@ -91,9 +105,9 @@ class Devices:
             failed |= bool(flags & pyaudio.paOutputUnderflow)
             chunk = audio.pcm[offset : offset + 2 * frames]
             offset += len(chunk)
-            return chunk, pyaudio.paComplete if offset == len(audio.pcm) else pyaudio.paContinue
+            return chunk, pyaudio.paComplete if offset == size else pyaudio.paContinue
 
-        if not audio.pcm:
+        if not size:
             return 0.0
         stream = self.audio.open(
             format=pyaudio.paInt16,
@@ -107,7 +121,7 @@ class Devices:
             # PortAudio becomes inactive after the final callback's buffer has finished playing.
             while stream.is_active():
                 await self.clock.sleep(0.01)
-            return offset / (2 * audio.rate) if offset == len(audio.pcm) and not failed else 0.0
+            return offset / (2 * audio.rate) if offset == size and not failed else 0.0
         finally:
             # Closing an active PortAudio stream discards pending output on interruption or call loss.
             stream.close()

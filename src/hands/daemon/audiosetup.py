@@ -306,9 +306,8 @@ def setup(
                 route,
                 lambda chosen, active: devices(clock, chosen, active),
                 operation.report,
-                active=operation.active,
             )
-            trial.check(expected)
+            trial.check(expected, operation)
 
         work: Coroutine[object, object, None] = supervised(clock, checking, progress, run)
         asyncio.run(work)
