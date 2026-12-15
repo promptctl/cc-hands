@@ -18,7 +18,7 @@ from faketerminals import FakePane, FakeServer, FakeTerminals, Wedged
 
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Unanswered
-from hands.sessions import waitstatus
+from hands.sessions import marketplace, waitstatus
 from hands.sessions.audit import AuditLog, segment
 from hands.sessions.home import Home
 from hands.sessions.startsession import (
@@ -157,19 +157,31 @@ def test_a_terminal_outside_any_session_has_nothing_of_one_and_keeps_the_users_o
     assert as_from_a_terminal({**inside, **users}) == {**users, "HTTPS_PROXY": "http://proxy.lan:3128"}
 
 
+@pytest.mark.parametrize("installation", ["checkout", "wheel"])
 async def test_a_session_is_started_in_a_window_of_the_tmux_session_named_for_its_folder_and_named_once_it_joins(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installation: str
 ) -> None:
-    starts = Starts(home_in(tmp_path), lambda starts, pane, _command, _environment: starts.joins(pane))
+    checkout = tmp_path / "Development source" / "plugin"
+    monkeypatch.setattr(marketplace, "CHECKOUT_PLUGIN", None if installation == "wheel" else checkout)
+    home = Home(tmp_path / "Working data")
+    starts = Starts(home, lambda starts, pane, _command, _environment: starts.joins(pane))
     folder = folder_in(tmp_path)
     inside = {"PATH": "/usr/bin", "CLAUDECODE": "1", "HF_TOKEN": "a-hub-token"}
     assert await starts.start(folder, "opus", inside) == {"session": "s0", "tmux_session": "billing", "pane": "%0"}
+    inside["CLAUDE_CODE_PLUGIN_DIRS"] = "/user/plugins"
     assert await starts.start(folder, environment=inside) == {"session": "s1", "tmux_session": "billing", "pane": "%1"}
     [(command, environment), _] = starts.ran
     # The window is handed the home its session reports to, and runs hands' own claude as from a terminal outside any
     # session, trusting its project's MCP servers, whose dialog would hold it before it joined.
     [server] = starts.fake.servers.values()
-    assert [pane.environment for pane in server.panes] == [{"HANDS_HOME": str(starts.home.root)}] * 2
+    # The first window creates the server. Each new window must select its own hooks without
+    # changing the server's environment or dropping other plugin directories.
+    for pane, suffix in zip(server.panes, ("", ":/user/plugins"), strict=True):
+        expected = {"HANDS_HOME": str(home.root)}
+        if installation != "wheel":
+            expected["CLAUDE_CODE_PLUGIN_DIRS"] = f"{checkout}{suffix}"
+            expected["CLAUDE_CODE_PLUGIN_DIR_WATCH"] = "0"
+        assert pane.environment == expected
     assert list(command[-4:]) == ["claude", "--settings", '{"enableAllProjectMcpServers": true}', "--model=opus"]
     assert environment == {"PATH": "/usr/bin"}
     # The start's event says which settings its session was launched with.

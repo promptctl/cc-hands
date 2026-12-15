@@ -329,8 +329,7 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
         send(other, "Billing", "after multiline")
         _ = until(second, b"READY")
         assert (billing / "received").read_bytes() == b"\x1b[200~ after multiline\x1b[201~\r"
-    # [LAW:verifiable-goals] Read a real receipt after both sessions exit. An
-    # app-first installation may now share a parent directory with development.
+    # [LAW:verifiable-goals] Read each history through its own command after both sessions exit.
     env = {**login.environment, "CFFIXED_USER_HOME": str(root)}
     command = [shell, "-ilc", "hands recall"]
     development_history = subprocess.check_output(

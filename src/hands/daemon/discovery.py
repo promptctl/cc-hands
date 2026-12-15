@@ -11,7 +11,7 @@ from hands.daemon import cli, terminal
 from hands.daemon.guidance import STOP_VOICE, Page
 from hands.daemon.registration import Action, Client, Listing, Restricted, check_release
 from hands.daemon.shellcommands import Pair
-from hands.sessions import wide, wrapper
+from hands.sessions import loginshell, wide, wrapper
 from hands.sessions.child import Children, Ran
 from hands.sessions.files import replace_whole
 from hands.sessions.hookconfig import PLUGIN_ID
@@ -67,12 +67,9 @@ def unregister(client: Client, catalog: Catalog, offer: Offer, machine: configdi
 
 def terminal_window(catalog: Catalog, login: terminal.Login, config: Path) -> Path:
     """A separate login window for testing. Existing windows and future ordinary logins keep their plugins."""
-    if ":" in str(catalog.folder):
-        raise Restricted("This folder can’t be used for a session-only plugin.")
     # Terminal has already run the login files. Re-sourcing them could select another account or
     # replace the plugin after the user consented. Only the throwaway test shell skips a second read.
     shell = [login.shell, "-f" if login.shell == "/bin/zsh" else "--norc", "-i"]
-    pair = Pair(catalog)
     launch = catalog.home.root / "Hands Terminal.command"
     text = f"""#!/bin/sh
 config=$(cd -P "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}" && pwd -P) || exit 1
@@ -80,9 +77,7 @@ if [ "$HOME" != {shlex.quote(str(login.account))} ] || [ "$config" != {shlex.quo
     echo "The Terminal account changed. Reopen Hands to connect the right account."
     exit 1
 fi
-export CLAUDE_CODE_PLUGIN_DIRS={shlex.quote(str(catalog.folder))}${{CLAUDE_CODE_PLUGIN_DIRS:+:$CLAUDE_CODE_PLUGIN_DIRS}}
-export CLAUDE_CODE_PLUGIN_DIR_WATCH=0
-{pair.path}
+{loginshell.project_exports(catalog.home, catalog.folder)}
 cd "$HOME" || exit 1
 exec {shlex.join(shell)}
 """
@@ -214,7 +209,7 @@ class Setup:
         observed = terminal.resolve(self.login, self.children)
         if observed.real != found.real or observed.config != found.config:
             raise terminal.Conflict("The underlying Claude Code command or account changed. Check Terminal again.")
-        if observed.fritter == home.fritter or observed.hands_path == str(home.commands / "hands"):
+        if observed.wrapper_path == home.commands / "claude" or observed.hands_path == str(home.commands / "hands"):
             raise terminal.Conflict("Terminal still selects these commands. Check your login settings.")
         wide.annotate(commands_removed=True)
         return Page(

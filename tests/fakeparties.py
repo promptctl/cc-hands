@@ -20,6 +20,7 @@ from hands.daemon import cli
 from hands.daemon.indicatorprocess import Indicators
 from hands.daemon.watchdog import WatchdogTimer
 from hands.sessions.child import Children, ChildrenOn
+from hands.sessions.home import Home
 from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import PseudoterminalsOn
 from hands.sessions.terminals import InspectPrompt, Terminals, TerminalsOn
@@ -53,6 +54,8 @@ def main_on_fakes(
     clock: Clock,
     pin: pinned.Pin = pinned.PIN,
     release: pinned.Source = pinned.RELEASE,
+    *,
+    application: Home | None = None,
     **named: Unpack[Parties],
 ) -> int:
     """[LAW:locality-or-seam] the one place a test's command meets the root's parties, so a party the root gains is added
@@ -60,7 +63,7 @@ def main_on_fakes(
     stand in for `security` alone, a keychain holding no token, pseudo-terminals that stand in for no program, tmux
     servers holding no session, a listener no hook reaches, and a watchdog timer that never runs out, where the test
     names none of its own."""
-    return cli.main(argv, clock, pin, release, parties=cli.Parties(
+    return cli.main(argv, clock, pin, release, application=application, parties=cli.Parties(
         processes=named.get("processes", processes()), indicators=named.get("indicators", FakeIndicators()), machine=named.get("machine", UNMANAGED),
         children_on=named.get("children_on", Programs({"security": NO_TOKEN})), pseudoterminals_on=named.get("pseudoterminals_on", lambda _clock, _emit: FakePseudoterminals()),
         terminals_on=named.get("terminals_on", no_terminals), listen=named.get("listen", FakeListener().listen),

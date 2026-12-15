@@ -559,7 +559,7 @@ def main(
                 # fetches a voice, so no other starts the keychain's reader; once there is a log, which tells of it.
                 from hands.voice.library import hub_token
 
-                if not home.application_marker.is_file() and sys.platform == "darwin" and (
+                if not home.application and sys.platform == "darwin" and (
                     token := hub_token(parties.children_on(clock, audit_log.record), os.environ)
                 ) is not None:
                     os.environ["HF_TOKEN"] = token
@@ -707,7 +707,7 @@ def reserve_desk(root: Path) -> None:
 
 
 def check_port(host: str, port: int) -> None:
-    """Catch older development versions before starting the brain. Only the real listener proves readiness."""
+    """Check availability before starting the brain. Only the real listener proves readiness."""
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -1700,13 +1700,12 @@ def login(
     with wide.unit("brain.login", record, wide.begun(children.clock)):
         wide.annotate(asked=method)
         try:
-            packaged = home.application_marker.is_file()
-            with during_setup(children.clock, home, record) if packaged else nullcontext() as owner:
+            with during_setup(children.clock, home, record) if home.application else nullcontext() as owner:
                 if owner:
                     raise LoginFailed("Hands is busy. Finish setup or quit voice before changing its login.")
                 # Before any run of Claude Code on this home, so that none ever syncs the account's skills or plugins.
                 wide.annotate(settings_written=starting_settings(home.brain))
-                if packaged:
+                if home.application:
                     select_billing(home.brain, method)
                 signed = brain_login(children, home.brain, pin, machine, Direct(), os.environ, method)
         except (LoginFailed, NotLoggedIn, Unstartable, OSError) as error:

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hands.daemon import terminal
-from hands.sessions import wrapper
+from hands.sessions import loginshell, wrapper
 from hands.sessions.home import Home
 from hands.sessions.marketplace import Catalog
 from hands.sessions.payload import Payload
@@ -67,10 +67,7 @@ class Pair:
 
     @property
     def path(self) -> str:
-        directory = str(self.catalog.home.commands)
-        if ":" in directory or "\n" in directory:
-            raise terminal.Conflict("Terminal can’t add this folder to its command search.")
-        return f'export PATH={shlex.quote(directory)}:"$PATH"'
+        return loginshell.command_path(self.catalog.home)
 
     @property
     def entry(self) -> bytes:
@@ -100,7 +97,7 @@ class Pair:
     def selected(self, found: terminal.Resolution) -> bool:
         home = self.catalog.home
         return (
-            found.fritter == home.fritter
+            found.wrapper_path == home.commands / "claude"
             and found.hands_path == str(home.commands / "hands")
             and not found.separate(home)
             and self.current()

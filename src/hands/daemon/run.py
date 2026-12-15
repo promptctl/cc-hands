@@ -389,7 +389,7 @@ async def outlived(brain: Brain) -> None:
 
 def echo_cache(home: Home) -> Path:
     """[LAW:effects-at-boundaries] keep the checkout's existing model even under a custom XDG cache."""
-    return home.root / "cache" / dtln.MODEL_DIRECTORY if home.application_marker.is_file() else dtln.CACHE
+    return home.root / "cache" / dtln.MODEL_DIRECTORY if home.application else dtln.CACHE
 
 
 async def run(
