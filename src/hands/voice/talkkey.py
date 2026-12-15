@@ -1,9 +1,10 @@
-"""One owner of the global talk key per GUI account across independent Hands homes."""
+"""Exclusive access to desk audio and the global talk key across independent Hands homes."""
 
 import asyncio
 import fcntl
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from hands.clock import Clock
@@ -11,6 +12,17 @@ from hands.clock import Clock
 
 def directory() -> Path:
     return Path.home() / "Library/Application Support/Hands Client"
+
+
+@dataclass(frozen=True)
+class DeskAudio:
+    """A desk can own its microphone before acquiring Right Shift or while a client has the key."""
+
+    root: Path
+
+    @property
+    def lock(self) -> Path:
+        return self.root / "desk-audio.lock"
 
 
 @contextmanager

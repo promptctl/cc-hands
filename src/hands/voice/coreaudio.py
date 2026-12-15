@@ -15,7 +15,7 @@ import CoreFoundation
 import objc
 from loguru import logger
 
-from hands.voice.devicechoice import BuiltIns, DefaultDevices, Hardware
+from hands.voice.devicechoice import BuiltIns, DefaultDevices, Endpoint, Hardware
 
 _SYSTEM = CoreAudio.kAudioObjectSystemObject
 
@@ -115,6 +115,37 @@ type _Read = Callable[[int, object], tuple[int, bytes]]
 def _read(device: int, address: object) -> tuple[int, bytes]:
     status, _size, data = CoreAudio.AudioObjectGetPropertyData(device, address, 0, b"", 4, None)
     return status, data
+
+
+def _optional(device: int, address: object, read: _Read = _read) -> bytes | None:
+    status, data = read(device, address)
+    if status == CoreAudio.kAudioHardwareUnknownPropertyError:
+        return None
+    _check(status, "read the selected audio device")
+    return data
+
+
+def endpoint(device: int, *, output: bool) -> Endpoint:
+    try:
+        name = _name(device)
+    except _Gone as error:
+        raise OSError("The selected device disconnected.") from error
+    source = _optional(device, _OUTPUT_SOURCE if output else _INPUT_SOURCE)
+    return Endpoint(device, name, None if source is None else int.from_bytes(source, "little"))
+
+
+def muted(device: int, read: _Read = _read) -> bool:
+    """Only report mute we can establish. Some receivers expose no volume control to macOS."""
+    scope = CoreAudio.kAudioDevicePropertyScopeOutput
+    mute = _optional(device, _address(int.from_bytes(b"mute"), scope), read)
+    if mute and int.from_bytes(mute, "little"):
+        return True
+    # AudioHardwareService.h's virtual main volume also covers devices with per-channel controls.
+    for selector in (int.from_bytes(b"volm"), int.from_bytes(b"vmvc")):
+        volume = _optional(device, _address(selector, scope), read)
+        if volume and struct.unpack("f", volume)[0] == 0.0:
+            return True
+    return False
 
 
 def _on_source(read: _Read, address: object, source: int, device: int) -> bool:

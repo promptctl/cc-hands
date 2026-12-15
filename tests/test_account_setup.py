@@ -115,6 +115,22 @@ def test_quitting_on_the_answer_page_resumes_local_work_without_contacting_claud
     assert len(mac.children.asked) == asked
 
 
+def test_permission_restart_goes_directly_to_the_unfinished_voice_check(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    mac.signed_in()
+    guide = mac.guide()
+    _ = click(guide.page(), "Ask Claude")
+    count = len(mac.children.asked)
+    _ = guide.checkpoint.write_text("voice")
+    voice = Page("Voice check", "Check permissions", "Continue")
+    earlier = Page("Speech files", "Prepare models", "Continue")
+    reopened = replace(mac.guide(), proceed=lambda: earlier)
+    assert reopened.resume(lambda: earlier, lambda: voice) == voice
+    assert len(mac.children.asked) == count
+    with cli.during_setup(mac.clock, mac.home, mac.events.append):
+        assert reopened.resume(lambda: earlier, lambda: voice) != voice
+
+
 def test_account_can_be_repaired_from_speech_after_sign_out_without_replaying_the_question(tmp_path: Path) -> None:
     mac = Mac(tmp_path)
     mac.signed_in()

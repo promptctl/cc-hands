@@ -270,7 +270,7 @@ def main() -> int:
 
             if gui or login:
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, discovery, speech
+                from hands.daemon import account, audiosetup, discovery, speech
                 from hands.daemon.cli import parties_on
                 from hands.sessions.marketplace import Catalog
 
@@ -281,7 +281,9 @@ def main() -> int:
                 private = parties.children_on(PROCESS_CLOCK, lambda _: None)
 
                 def sessions() -> Page:
-                    return discovery.Setup(Catalog.bundled(home, app), shell, private, record, parties.machine).page()
+                    return discovery.Setup(
+                        Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
+                    ).page()
 
                 local = speech.setup(
                     home,
@@ -304,8 +306,13 @@ def main() -> int:
                     pinned.RELEASE,
                     signed.introduction,
                 )
-                guide(lambda: signed.resume(lambda: checked(check, ordinary.page)))
+                voice = audiosetup.setup(home, signed.checkpoint, private, record, progress, local.page)
+                guide(lambda: signed.resume(lambda: checked(check, ordinary.page), voice.resume))
                 return 0
+            # Probe only the binding here. The diagnostic must never request or change access.
+            from hands.daemon.audiosetup import Permissions
+
+            _ = Permissions.installed()
             report = check()
             if isinstance(report, Failed):
                 print(report.why, file=sys.stderr)

@@ -1,5 +1,29 @@
 // The main thread owns AppKit. One worker checks the installation at a time.
 #import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
+#include <stdatomic.h>
+
+// One serialized guide. The CoreAudio thread needs to reject a buffer after Close
+// without entering AppKit, even if the window has been brought forward again.
+static atomic_bool checking;
+
+bool HandsChecking(void) {
+    return atomic_load(&checking);
+}
+
+// Calls from the embedded interpreter always address this process. Authorization
+// can outlive the setup window. The completion handler must not call into Python.
+const char *HandsBundleID(void) {
+    return NSBundle.mainBundle.bundleIdentifier.UTF8String;
+}
+
+int HandsMicStatus(void) {
+    return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+}
+
+void HandsAskMic(void) {
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {}];
+}
 
 typedef void (*HandsCheck)(void *, bool);
 
@@ -36,6 +60,7 @@ typedef void (*HandsCheck)(void *, bool);
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
+    atomic_store(&checking, false);
     self.closing = YES;
     // [LAW:no-ambient-temporal-coupling] Python can shut down only after the last callback returns.
     if (!self.busy) [self finish];
@@ -44,12 +69,13 @@ typedef void (*HandsCheck)(void *, bool);
 - (void)refresh:(id)sender {
     if (self.busy) return;
     self.busy = YES;
+    atomic_store(&checking, true);
     self.action.enabled = NO;
     bool alternative = sender == self.alternative;
     self.alternative.enabled = NO;
     self.title.stringValue = sender ? [sender title] : @"Checking this Mac…";
     self.detail.stringValue = sender
-        ? @"Setting up Hands. A download can take a few minutes. You can close this window and reopen Hands later."
+        ? @"You can close this window and reopen Hands later."
         : @"Looking for your microphone and speakers. Hands won’t record anything during this check.";
     self.progress.indeterminate = YES;
     [self.progress startAnimation:nil];
@@ -58,6 +84,7 @@ typedef void (*HandsCheck)(void *, bool);
             self.check((__bridge void *)self, alternative);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            atomic_store(&checking, false);
             self.busy = NO;
             [self.progress stopAnimation:nil];
             self.action.enabled = YES;
@@ -145,7 +172,7 @@ bool HandsProgress(const char *title, const char *detail) {
     __block bool open = false;
     dispatch_sync(dispatch_get_main_queue(), ^{
         HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
-        if (controller && !controller.closing) {
+        if (controller && HandsChecking()) {
             controller.title.stringValue = [NSString stringWithUTF8String:title];
             controller.detail.stringValue = [NSString stringWithUTF8String:detail];
             open = true;

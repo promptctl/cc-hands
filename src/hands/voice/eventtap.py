@@ -3,7 +3,7 @@
 """The event tap: Right Shift, and every other key, as macOS reports them from whichever app has focus.
 
 A listen-only event tap: it sees keys and never holds one back, so Shift keeps working as Shift in every app. macOS
-shows it keys only with the Input Monitoring grant, which belongs to the app hands runs in, the terminal; without the
+shows it keys only with the Input Monitoring grant, which belongs to the app running Hands; without the
 grant no tap is made, so the grant is checked at the door (`granted`) and a tap that still cannot be made fails loudly.
 """
 
@@ -79,19 +79,26 @@ def event_of(kind: int, keycode: int, flags: int, at: Instant) -> KeyEvent:
     return OtherInput()
 
 
-def tap(clock: Clock, heard: Callable[[KeyEvent], None]) -> Callable[[], None]:
+def tap(
+    clock: Clock, heard: Callable[[KeyEvent], None], *, interrupted: Callable[[], None] | None = None
+) -> Callable[[], None]:
     """Watch every key on a thread of its own, calling `heard` there with each; returns what stops the watch."""
 
-    def callback(_proxy, kind, event, _refcon):
-        if kind in SWITCHED_OFF:
+    def callback(_proxy: object, kind: int, event: object, _refcon: object) -> object:
+        if kind in SWITCHED_OFF and interrupted is not None:
+            # A local voice check needs a real release. Its owner will close the invalid tap.
+            interrupted()
+        elif kind in SWITCHED_OFF:
             # [LAW:no-silent-failure] a release may have gone by unseen, so it is taken as one: a turn in progress is sent,
             # not left open, and the tap is switched back on. Nothing in hands switches the tap off, so this is always macOS.
             logger.warning("macOS switched the event tap off; a turn in progress is sent, and the tap is back on")
             Quartz.CGEventTapEnable(port, True)
             heard(Released())
-        else:
+        elif kind == FLAGS_CHANGED:
             keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
             heard(event_of(kind, keycode, Quartz.CGEventGetFlags(event), clock.now()))
+        else:
+            heard(OtherInput())
         return event
 
     watched = 0

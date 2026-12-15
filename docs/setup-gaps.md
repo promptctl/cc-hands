@@ -253,8 +253,30 @@ Claude Code release with a local test account and a simulated service.
 The release still needs a live browser sign-in, model reply and recovery
 from expiry. The command-line version still needs permissions for its
 terminal and can [stop at Input Monitoring](../src/hands/daemon/cli.py).
-The app’s local speech check uses a recording. It still needs a check
-with the person’s own voice and audio devices.
+
+#### Check your voice in the development app
+
+Once Terminal is ready, choose **Continue** in Hands. Review what each
+permission does before you allow it. Choose **Hands** for Microphone and
+Input Monitoring. If you decline, choose **Open Settings** to change
+your choice. Return to Hands and choose **Check again**. If macOS asks
+you to quit, reopen Hands from Applications to resume the check.
+
+Check the microphone and output names. **Sound settings** lets you
+change your Mac’s devices and volume. Choose **Start check**, hold right
+Shift by itself and wait for **Speak now**. Say a few words, then let
+go. Hands plays the recording back on the output it showed you. Choose
+**I heard myself** only if you heard the phrase clearly. Otherwise choose
+**Try again**. This recording stays in memory until the check ends. It
+never goes to Claude or your history.
+
+The [installed rehearsal](../scripts/verify-mac-discovery.py) supplies
+permission decisions, key events and sound at the device callbacks.
+It checks the playback after both Terminal setup paths. The signed
+release still needs a real permission prompt for each grant, a check
+of the Settings panes and a round trip with the built-in microphone and
+speakers. The [speech model check](#check-speech-without-a-microphone)
+alone cannot establish that the microphone works.
 
 **Ready when** setup guides the user through sign-in without copying
 credentials, explains each permission, and resumes after a declined grant

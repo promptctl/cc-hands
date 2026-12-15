@@ -48,7 +48,7 @@ class Developer:
 
     def sign(self, app: Path) -> None:
         # [LAW:single-enforcer] Resources include Python extension modules. Sign each image before sealing its parent.
-        def sign_code(path: Path) -> None:
+        def sign_code(path: Path, *options: str | Path) -> None:
             _ = run(
                 "/usr/bin/codesign",
                 "--force",
@@ -57,13 +57,14 @@ class Developer:
                 "--timestamp",
                 "--sign",
                 self.identity("Application"),
+                *options,
                 path,
             )
 
         for image in binaries(app):
             if image != app / "Contents/MacOS/Hands":
                 sign_code(image)
-        sign_code(app)
+        sign_code(app, "--entitlements", Path(__file__).resolve().parents[1] / "mac-app/Hands.entitlements")
         _ = run("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", self.requirement, app)
 
     def verify(self, package: Path, expected: str) -> None:
@@ -183,6 +184,9 @@ def build(source: Path, stage: Path, developer: Developer | None) -> Path:
         signing = ["--sign", developer.identity("Installer"), "--timestamp"]
     else:
         requirement = rehearsal_requirement(app)
+    entitlements = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", app)
+    if plistlib.loads(entitlements) != {"com.apple.security.device.audio-input": True}:
+        raise ValueError("Expected the Hands app to have only the audio input entitlement.")
     # [LAW:one-source-of-truth] Installer also accounts for the actual payload and staging overhead.
     size_kb = int(run("/usr/bin/du", "-sk", app).split()[0])
     scripts = stage / "scripts"
