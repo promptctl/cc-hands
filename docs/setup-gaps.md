@@ -84,7 +84,9 @@ Reopen Hands.pkg to update or repair, or open an earlier compatible package
 to go back. The installer checks the staged runtime before switching apps.
 The installer waits for the setup window to appear. If the new app stalls
 before setup, the installer stops that launch and restores the previous
-app after the process exits. Other running copies still block replacement.
+app after the process exits. If macOS can’t confirm that Hands stopped,
+the installer leaves both copies in place. Quit Hands or restart the Mac
+before retrying. Other running copies still block replacement.
 
 Setup rechecks the Terminal connection. Choose **Review setup** if it
 changed. A different plugin version may need **Repair connection**.

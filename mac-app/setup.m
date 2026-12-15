@@ -14,45 +14,63 @@ static NSString *acceptance(NSString *receipt) {
     return [receipt stringByAppendingString:@".accepted"];
 }
 
-static BOOL presented(int queue, pid_t pid, NSString *receipt, int descriptor, uint64_t end, void (^stop)(void)) {
-    struct kevent watch[2], event;
-    EV_SET(&watch[0], pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
-    EV_SET(&watch[1], descriptor, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-    if (kevent(queue, watch, 2, NULL, 0, NULL) < 0) {
-        if (errno != ESRCH) stop();
-        return NO;
-    }
-    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
-    uint64_t left = end > now ? end - now : 0;
-    struct timespec remaining = {left / NSEC_PER_SEC, left % NSEC_PER_SEC};
-    int count = left ? kevent(queue, NULL, 0, &event, 1, &remaining) : 0;
-    if (count == 1 && event.filter == EVFILT_PROC) return NO;
-    if (count == 1 && event.filter == EVFILT_READ &&
-        notify_post(acceptance(receipt).UTF8String) == NOTIFY_STATUS_OK) return YES;
+// install-policy.sh may restore after an exited launch. A still-live or unobserved
+// instance needs a distinct result, even if the request to terminate succeeded.
+typedef NS_ENUM(int, LaunchResult) { SetupAccepted, SetupExited, SetupBusy = 75 };
 
-    stop();
-    // An acknowledgement queued after the deadline cannot win.
-    do {
-        count = kevent(queue, NULL, 0, &event, 1, NULL);
-    } while ((count < 0 && errno == EINTR) || (count == 1 && event.filter != EVFILT_PROC));
-    return NO;
+static int nextEvent(int queue, uint64_t deadline) {
+    struct kevent event;
+    for (;;) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (now >= deadline) return 0;
+        uint64_t left = deadline - now;
+        struct timespec remaining = {left / NSEC_PER_SEC, left % NSEC_PER_SEC};
+        int count = kevent(queue, NULL, 0, &event, 1, &remaining);
+        if (count < 0 && errno == EINTR) continue;
+        return count == 1 ? event.filter : 0;
+    }
 }
 
-static int waitForSetup(pid_t (^launch)(NSString *), void (^stop)(void), int timeoutMS) {
+static LaunchResult presented(int queue, pid_t pid, NSString *receipt, int descriptor,
+                              uint64_t end, BOOL (^stop)(void)) {
+    struct kevent watch;
+    EV_SET(&watch, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kevent(queue, &watch, 1, NULL, 0, NULL) < 0) {
+        if (errno == ESRCH) return SetupExited;
+        stop();
+        return SetupBusy;
+    }
+    EV_SET(&watch, descriptor, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    if (kevent(queue, &watch, 1, NULL, 0, NULL) == 0) {
+        int event = nextEvent(queue, end);
+        if (event == EVFILT_PROC) return SetupExited;
+        if (event == EVFILT_READ && notify_post(acceptance(receipt).UTF8String) == NOTIFY_STATUS_OK)
+            return SetupAccepted;
+    }
+
+    if (!stop()) return SetupBusy;
+    // An acknowledgement queued after the deadline cannot win.
+    uint64_t cleanup = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 10 * NSEC_PER_SEC;
+    int event;
+    do { event = nextEvent(queue, cleanup); } while (event == EVFILT_READ);
+    return event == EVFILT_PROC ? SetupExited : SetupBusy;
+}
+
+static int waitForSetup(pid_t (^launch)(NSString *), BOOL (^stop)(void), int timeoutMS) {
     NSString *receipt = [@"com.promptctl.hands.setup." stringByAppendingString:NSUUID.UUID.UUIDString];
     int descriptor, token;
     if (notify_register_file_descriptor(receipt.UTF8String, &descriptor, 0, &token) != NOTIFY_STATUS_OK)
-        return 1;
+        return SetupExited;
     int queue = kqueue();
-    BOOL accepted = NO;
+    LaunchResult result = SetupExited;
     if (queue >= 0) {
         uint64_t end = clock_gettime_nsec_np(CLOCK_MONOTONIC) + timeoutMS * NSEC_PER_MSEC;
         pid_t pid = launch(receipt);
-        if (pid > 0) accepted = presented(queue, pid, receipt, descriptor, end, stop);
+        if (pid > 0) result = presented(queue, pid, receipt, descriptor, end, stop);
         close(queue);
     }
     notify_cancel(token);
-    return accepted ? 0 : 1;
+    return result;
 }
 
 int HandsOpenInstalled(void) {
@@ -70,7 +88,7 @@ int HandsOpenInstalled(void) {
         // Even a late completion must yield ownership before the installer restores.
         dispatch_semaphore_wait(launched, DISPATCH_TIME_FOREVER);
         return instance.processIdentifier;
-    }, ^{ [instance forceTerminate]; }, setupTimeoutMS);
+    }, ^BOOL{ return [instance forceTerminate]; }, setupTimeoutMS);
 }
 
 static BOOL acknowledgeSetup(NSString *receipt) {

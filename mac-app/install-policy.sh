@@ -28,7 +28,14 @@ install_release() {
     fi
     if [ -d "$app" ]; then replacing=yes; fi
     replace_app install || return 1
-    if ! open_setup "$uid" "$app"; then
+    if open_setup "$uid" "$app"; then
+        # Only a presented setup window retires the prior version.
+        if [ "$replacing" = yes ]; then /bin/rm -rf "$incoming"; fi
+    else
+        if [ "$?" = 75 ]; then
+            echo 'Could not confirm Hands has stopped. Quit Hands or restart the Mac, then reopen Hands.pkg.' >&2
+            return 1
+        fi
         if [ "$replacing" = yes ]; then
             replace_app restore || return 1
             echo 'The new app could not open. The previous Hands is back in Applications.' >&2
@@ -37,8 +44,6 @@ install_release() {
         fi
         return 1
     fi
-    # Only a presented setup window retires the prior version.
-    if [ "$replacing" = yes ]; then /bin/rm -rf "$incoming"; fi
 }
 
 open_setup() {

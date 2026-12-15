@@ -125,23 +125,28 @@ static void handoff(char action) {
         assert([task launchAndReturnError:NULL]);
         assert(receive(readStatus) == 'L');
         assert(flock(version, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK);
-        if (action != 'T') assert(write(send, &action, 1) == 1);
+        if (action == 'P' || action == 'X') assert(write(send, &action, 1) == 1);
         return task.processIdentifier;
-    }, ^{
+    }, ^BOOL{
+        if (action == 'R') return NO;
         assert(action == 'T');
         assert(write(send, "T", 1) == 1);
         assert(receive(readStatus) == 'T');
         stopped = YES;
         [task terminate];
-    }, action == 'T' ? 0 : 5000);
+        return YES;
+    }, action == 'T' || action == 'R' ? 0 : 5000);
     assert(stopped == (action == 'T'));
-    if (action == 'P') {
-        assert(result == 0 && receive(readStatus) == 'A');
+    if (action == 'R') {
+        assert(result == SetupBusy && flock(version, LOCK_EX | LOCK_NB) < 0);
+        assert(write(send, "X", 1) == 1);
+    } else if (action == 'P') {
+        assert(result == SetupAccepted && receive(readStatus) == 'A');
         assert(flock(version, LOCK_EX | LOCK_NB) < 0);
         assert(write(send, "X", 1) == 1);
     } else {
         // Before waiting on NSTask, the installer must be able to take the restoration lock.
-        assert(result != 0 && flock(version, LOCK_EX | LOCK_NB) == 0);
+        assert(result == SetupExited && flock(version, LOCK_EX | LOCK_NB) == 0);
     }
     [task waitUntilExit];
     assert(flock(version, LOCK_EX | LOCK_NB) == 0);
@@ -153,9 +158,10 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         alarm(15);
         if (argc == 3) return holder(argv[1], @(argv[2]));
-        assert(waitForSetup(^pid_t(NSString *receipt) { return 0; }, ^{ abort(); }, 0) == 1);
+        assert(waitForSetup(^pid_t(NSString *receipt) { return 0; }, ^BOOL{ abort(); }, 0) == SetupExited);
         handoff('X');
         handoff('T');
+        handoff('R');
         handoff('P');
         puts("Early exit and stalled setup released the version lock. Only accepted setup continued.");
         for (Scenario scenario = Unchanged; scenario <= Quitting; scenario++) {
