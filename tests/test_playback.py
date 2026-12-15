@@ -542,11 +542,11 @@ class Stubbed(SaidInTTS):
     """hands' TTS on Pipecat's own text path, with the synthesis taken out: no model is loaded, and each line is said as
     a single sample unless the client handles it."""
 
-    def __init__(self, client: ClientVoice | None = None) -> None:
+    def __init__(self, client: ClientVoice | None = None, *, voice: str = "alba") -> None:
         self._client = client
         TTSService.__init__(
             self,
-            settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN),
+            settings=PocketTTSSettings(model=None, voice=voice, language=Language.EN),
             text_filters=[SpokenForm()],
         )
 

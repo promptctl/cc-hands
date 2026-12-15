@@ -1,26 +1,34 @@
 """Recover the installed guide's local speech step in disposable application homes."""
 
+import asyncio
 import errno
 import hashlib
-from collections.abc import Awaitable
+import threading
+from asyncio import to_thread
+from collections.abc import Awaitable, Coroutine
 from dataclasses import replace
 from pathlib import Path
 
 import nltk
 import pytest
 from fakechildren import FakeChildren, Programs, exited
+from fakefetch import Downloads
 from fakeparties import main_on_fakes
 from nltk.tokenize.punkt import PunktTokenizer
 
 from hands.brain.pinned import Write
 from hands.daemon import cli, speech
 from hands.daemon.desktop import Page, application_home, environment
+from hands.daemon.speech import fetch_voice
 from hands.daemon.starting import CannotStart
 from hands.sessions.home import Home
+from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
+from hands.voice import speechfiles, voicechoice
 from hands.voice.pinnedfile import Pin
-from hands.voice.speechfiles import Asset, local_sentences
+from hands.voice.speechfiles import Asset, embeddings, local_sentences
+from hands.voice.voicechoice import DEFAULT, VOICES, LibraryVoice, Voice
 
 
 def click(page: Page, label: str) -> Page:
@@ -250,3 +258,66 @@ def test_only_a_successful_offline_probe_in_the_app_cache_can_advance(tmp_path: 
     assert Path(request.env["NLTK_DATA"]).is_relative_to(home.root)
     children.programs[str(python)] = exited(0)
     assert speech.probe(children, python, settings, home) is None
+
+def test_only_the_default_voice_is_required_and_every_offered_name_has_public_data(tmp_path: Path) -> None:
+    home = application_home(tmp_path)
+    choices = embeddings(home)
+    assert set(choices) == set(VOICES)
+    assert set(speech.inventory(home)).intersection(choices.values()) == {choices[DEFAULT]}
+
+
+async def test_an_optional_voice_survives_offline_repair_and_a_fresh_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mac = Mac(tmp_path)
+    alba = Voice("alba")
+    body = b"spoken by alba"
+    source = speechfiles.EMBEDDINGS
+    file = next(name for name, _, _ in source.files if Path(name).stem == alba)
+    files = ((file, len(body), hashlib.sha256(body).hexdigest()),)
+    monkeypatch.setattr(speechfiles, "EMBEDDINGS", replace(source, files=files))
+    asset = embeddings(mac.home)[alba]
+    transfers: list[str] = []
+
+    def download(pin: Pin, _stop: threading.Event) -> bytes:
+        transfers.append(pin.url)
+        return b"broken" if len(transfers) == 1 else body
+
+    def offline(pin: Pin, _stop: threading.Event) -> bytes:
+        raise AssertionError(f"Unexpected download of {pin.name}")
+
+    with pytest.raises(Rejected):
+        await fetch_voice(mac.home, mac.clock, LibraryVoice("example/other"), offline)
+    with pytest.raises(OSError, match="download Alba"):
+        await fetch_voice(mac.home, mac.clock, alba, download)
+    assert speech.local_voice(mac.home, alba) == DEFAULT
+    await fetch_voice(mac.home, mac.clock, alba, download)
+    assert transfers == [asset.pin.url, asset.pin.url]
+    voicechoice.keep(mac.home, alba)
+    assert (await to_thread(click, mac.guide().page(), "Download speech")).title == "Local speech is ready"
+    assert mac.downloads == ["English", "Speaker"]
+    fresh = application_home(tmp_path)
+    await fetch_voice(fresh, mac.clock, alba, offline)
+    assert speech.local_voice(fresh, voicechoice.chosen(fresh)) == alba
+    _ = asset.path.write_bytes(bytes(len(body)))
+    assert mac.guide().page().title == "Local speech is ready"
+    assert speech.local_voice(fresh, voicechoice.chosen(fresh)) == DEFAULT
+    assert mac.downloads == ["English", "Speaker"]
+    await fetch_voice(fresh, mac.clock, alba, download)
+    assert speech.local_voice(fresh, voicechoice.chosen(fresh)) == alba
+
+async def test_a_stalled_voice_transfer_releases_the_chooser_on_its_own_deadline(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    slow = Downloads()
+    slow.release.clear()
+    try:
+        request: Coroutine[object, object, None] = fetch_voice(mac.home, mac.clock, Voice("alba"), slow)
+        choice = asyncio.create_task(request)
+        _ = await to_thread(slow.begun.wait)
+        mac.clock.advance(speech.VOICE_DEADLINE)
+        with pytest.raises(OSError, match="download Alba"):
+            await choice
+        assert slow.stops[0].is_set()
+        assert speech.local_voice(mac.home, Voice("alba")) == DEFAULT
+    finally:
+        slow.release.set()

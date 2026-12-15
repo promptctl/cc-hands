@@ -64,7 +64,7 @@ from hands.core.wire import (
     ThroughProxy,
     Unkept,
 )
-from hands.daemon import preflight
+from hands.daemon import preflight, speech
 from hands.daemon.backend import backend
 from hands.daemon.config import OwnModel, SampleLines, Settings
 from hands.daemon.notify import post_notification
@@ -192,7 +192,7 @@ def configured_from(children: Children, home: Home, settings: Settings, checked:
     return Configured(
         VoiceConfig(
             llm=llm,
-            voice=_fetched(kept),
+            voice=speech.local_voice(home, kept) if home.application else _fetched(kept),
             personality=settings.config.personality,
             wake=settings.config.wake,
             devices=settings.config.devices,
@@ -562,7 +562,8 @@ async def run(
             # [LAW:single-enforcer] one chooser of the voice: the voice tools and the phone's page share its lock, so a
             # hearing or a choice on one never interleaves with the other's in the speaker.
             voice_choices = voices.Voices(
-                home, player.lines, voices.fetched, Library(clock), config.voice, SampleLines(home, read.settings)
+                home, player, partial(speech.fetch_voice, home, clock) if home.application else voices.prepare,
+                None if home.application else Library(clock), config.voice, SampleLines(home, read.settings)
             )
             tools = acts(
                 sessions,

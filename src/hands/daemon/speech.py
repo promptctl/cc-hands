@@ -23,8 +23,12 @@ from hands.sessions import wide
 from hands.sessions.child import Children, Ran
 from hands.sessions.files import replace_whole
 from hands.sessions.home import Home
+from hands.sessions.payload import Rejected
 from hands.sessions.waitstatus import Exited
-from hands.voice.speechfiles import SENTENCES, Asset, inventory, local_sentences
+from hands.voice import pinnedfile
+from hands.voice.pinnedfile import bounded
+from hands.voice.speechfiles import SENTENCES, Asset, embeddings, inventory, local_sentences
+from hands.voice.voicechoice import DEFAULT, Chosen, LibraryVoice, Voice, spoken
 
 type Fetch = Callable[[str, pinned.Write], Awaitable[None]]
 type Progress = Callable[[str, str], bool]
@@ -118,6 +122,31 @@ def complete(asset: Asset) -> bool:
         return False
 
 
+def local_voice(home: Home, kept: Chosen) -> Voice:
+    """Startup is offline. If an optional file was lost, retain the preference for a later retry."""
+    if not isinstance(kept, LibraryVoice) and (asset := embeddings(home).get(kept)) is not None and complete(asset):
+        return kept
+    return DEFAULT
+
+
+# A short spoken request cannot wait out the setup download budget on each of several host addresses.
+VOICE_DEADLINE = 12.0
+
+
+async def fetch_voice(
+    home: Home, clock: Clock, voice: Chosen, download: pinnedfile.Download = pinnedfile.downloaded
+) -> None:
+    """An explicit choice or preview can add one public voice while the Hub stays offline."""
+    if isinstance(voice, LibraryVoice) or (asset := embeddings(home).get(voice)) is None:
+        raise Rejected("Choose a built-in voice. Ask to hear the available voices.")
+    private(home, asset.path)
+    pin = replace(asset.pin, name=asset.path.name)
+    try:
+        _ = await bounded(asset.path.parent, pin, clock, download, VOICE_DEADLINE)
+    except pinnedfile.Unserved as error:
+        raise OSError(f"I couldn't download {spoken(voice)}. Try again or ask for another voice.") from error
+
+
 def isolate(home: Home, assets: tuple[Asset, ...]) -> int:
     """[LAW:single-enforcer] MLX opens every weights file and Pocket may prefer an unrelated cached model.
     Keep only the verified inventory visible to loaders. Move unexpected entries intact, never follow links.
@@ -125,7 +154,8 @@ def isolate(home: Home, assets: tuple[Asset, ...]) -> int:
     hub = home.root / "cache/huggingface/hub"
     private(home, hub)
     files = {asset.path for asset in assets if asset.path.is_relative_to(hub)}
-    folders = {p for file in files for p in file.parents if p.is_relative_to(hub)}
+    optional = {asset.path: asset for name, asset in embeddings(home).items() if name != DEFAULT}
+    folders = {p for file in files | optional.keys() for p in file.parents if p.is_relative_to(hub)}
     saved: Path | None = None
     moved = 0
     pending = [hub] if hub.is_dir() else []
@@ -135,7 +165,7 @@ def isolate(home: Home, assets: tuple[Asset, ...]) -> int:
                 if path in folders and path.is_dir():
                     pending.append(path)
                     continue
-                if path in files and path.is_file():
+                if path.is_file() and (path in files or (path in optional and complete(optional[path]))):
                     continue
             if saved is None:
                 saved = Path(tempfile.mkdtemp(prefix="unused-speech-", dir=home.root))
@@ -166,7 +196,7 @@ def tokenizer(home: Home, assets: tuple[Asset, ...]) -> None:
 
 
 def for_voice(home: Home, clock: Clock, record: Callable[[wide.WideEvent], None]) -> None:
-    """Recheck after setup, before any loader sees the cache. Only setup has permission to download."""
+    """Recheck after setup, before any loader sees the cache. Only setup downloads required files."""
     with wide.unit("speech.verify", record, wide.begun(clock)):
         assets = inventory(home)
         try:

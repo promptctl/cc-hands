@@ -186,6 +186,22 @@ def fetched(directory: Path, pin: Pin, stop: threading.Event, download: Download
     return kept
 
 
+async def bounded(directory: Path, pin: Pin, clock: Clock, download: Download, deadline: float) -> Kept:
+    """One transfer bounded across addresses and redirects. Give up on a blocked worker without holding up quit."""
+    stop = threading.Event()
+    try:
+        async with clock.timeout(deadline):
+            return await off_loop(
+                partial(fetched, directory, pin, stop, download), f"fetching {pin.name}"
+            )
+    except TimeoutError as error:
+        # `fetched` raises none of its own, so this is the deadline's: one that took too long may come the next time.
+        raise _unserved(pin, f"it took more than {deadline} s", transient=True) from error
+    finally:
+        # However it ended, a download still running is told to give up, so none outlives its ask.
+        stop.set()
+
+
 class PinnedCache:
     """Pinned files in `directory`, each handed out as its pin's bytes, and downloaded when the file there is not.
 
@@ -206,21 +222,10 @@ class PinnedCache:
         """`pin`'s file, downloaded if it is not there with its digest, and how this ask came by it; raises Unserved naming
         why it cannot be had.
 
-        [LAW:no-silent-failure] the whole of it is given FETCH_DEADLINE, however steadily the server sends: the lock is held
+        [LAW:no-silent-failure] the whole of it is given one deadline, however steadily the server sends: the lock is held
         across it, so one that never ended would hold every ask behind it, with nothing said."""
         async with self._lock:
-            stop = threading.Event()
-            try:
-                async with self._clock.timeout(FETCH_DEADLINE):
-                    return await off_loop(
-                        partial(fetched, self._directory, pin, stop, self._download), f"fetching {pin.name}"
-                    )
-            except TimeoutError as error:
-                # `fetched` raises none of its own, so this is the deadline's: one that took too long may come the next time.
-                raise _unserved(pin, f"it took more than {FETCH_DEADLINE} s", transient=True) from error
-            finally:
-                # However it ended, a download still running is told to give up, so none outlives its ask.
-                stop.set()
+            return await bounded(self._directory, pin, self._clock, self._download, FETCH_DEADLINE)
 
     async def ensured(self, pins: Iterable[Pin]) -> None:
         """Every one of `pins`, fetched and held to its digest."""

@@ -250,6 +250,10 @@ class _Call:
     span: Span
     answered: Seconds | None = None
     is_error: bool = False
+    speaking: bool = False
+
+    def on_speech(self) -> None:
+        self.speaking = True
 
 
 @dataclass(frozen=True)
@@ -430,6 +434,7 @@ class _Turn:
         return (
             isinstance(self.asker, UserAsked)
             and self.first_word is None
+            and not any(call.speaking for call in self.tools.values())
             and not self.asked
             and not self.interrupted
             and not self.barge_ins
@@ -1524,7 +1529,7 @@ class BrainStage(FrameProcessor):
                 )
                 response = turn.dialog if isinstance(turn.dialog, SpokenAnswer) else None
                 self._spans.opened(
-                    opened.call, ran.span, ReplyAddress(turn.reply_to, turn.span.traceparent, turn.clip, response)
+                    opened.call, ran.span, ReplyAddress(turn.reply_to, turn.span.traceparent, turn.clip, response, ran.on_speech)
                 )
                 turn.working.set()
             case Heard(exchange=exchange, event=BlockStopped(index=index)) if turn.voicing == (exchange, index):

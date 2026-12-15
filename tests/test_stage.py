@@ -2588,6 +2588,22 @@ async def test_a_users_turn_whose_call_runs_on_with_nothing_said_is_acknowledged
     )
 
 
+async def test_an_audition_in_progress_needs_no_acknowledgement_between_samples(rig: Rig) -> None:
+    await rig.say("let me hear the available voices")
+    first, _ = rig.request()
+    rig.calls(first, ("t1", "mcp__hands__hear_voices"))
+    with rig.call_spans.running("t1"):
+        sample = rig.call_spans.reply_address().on_speech
+        assert sample is not None
+        sample()
+    await rig.elapse()
+    second, _ = rig.request(answering("mcp__hands__hear_voices", {"heard": ["mary"]}))
+    rig.stream(second, "Which one?")
+    rig.brain.end()
+    await rig.turned()
+    assert rig.out.said() == ["Which one?"]
+
+
 async def test_a_turn_whose_answer_was_said_before_its_time_is_not_acknowledged(rig: Rig) -> None:
     await rig.say("what is api doing?")
     first, _ = rig.request()
