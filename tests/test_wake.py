@@ -5,19 +5,20 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import override
+from typing import Protocol, override
 
 import pytest
-from conftest import hearing_with, model_facts, patiently
+from conftest import consuming, hearing_with, model_facts, patiently
 from pipecat.audio.vad.vad_analyzer import VADState
+from pipecat.frames.frames import Frame
 from speech import silence, spoken
+from test_clipowner import Scripted, rigged
 
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
 from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, begun, unit
 from hands.voice.atdesk import apply_move
-from hands.voice.clips import Recording, Sound
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
 from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, STOP_SECS, drive
 from hands.voice.deskdriver import loaded as models_loaded
@@ -29,6 +30,18 @@ from hands.voice.turnlife import TurnMetrics, Verdict
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import Files, WakeModels
 from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
+
+
+class InputQueue(Protocol):
+    def queue_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+
+class Resolutions(Protocol):
+    def resolved(self, clip: int) -> Awaitable[None]: ...
+
+
+def enqueue(worker: InputQueue) -> Callable[[Frame], Awaitable[None]]:
+    return worker.queue_frame
 
 
 class ScriptedEars:
@@ -280,18 +293,13 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
     sends the turn, not the silence after it, and not the pause after the wake word."""
     audio = said(asked) + silence(4.0)
     floor = FloorControl(SYSTEM, lambda _: None)
-    recording = Recording()
-    clips: list[bytes] = []
+    transcriber = Scripted(["request"])
     drained: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     remaining = len(audio)
     modes = await wake_word_mode()
 
     def commit(made: Made) -> tuple[Move, ...]:
-        moves = apply_move(floor, made)
-        if "stop" in moves:
-            clips.append(recording.sound.cancelled)
-            recording.clear()
-        return moves
+        return apply_move(floor, made)
 
     served = Serving()
     events: list[WideEvent] = []
@@ -307,6 +315,8 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
         yield buffers()
 
     async with (
+        rigged(transcriber) as rig,
+        consuming(floor, enqueue(rig.run.worker)),
         models_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as turn_detector,
         loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append) as word,
     ):
@@ -317,7 +327,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
             remaining -= len(samples)
             if not remaining:
                 drained.set_result(None)
-            recording.add(Sound(samples, samples, None), floor.gate.turn_open)
+            _ = floor.captured("desk", samples, samples, None, SAMPLE_RATE, 1)
             return detect(samples, begun)
 
         driving = asyncio.create_task(
@@ -335,17 +345,22 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
         )
         try:
             await drained
+            if asked != "Hey Hands.":
+                assert floor.gate.ended == ("sent",)
+                resolved: Resolutions = rig.seen
+                await resolved.resolved(1)
+                assert rig.seen.ends == [("sent", 1)]
         finally:
             _ = driving.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await driving
     if asked == "Hey Hands.":
         assert served.made == ["listen", "arm", "start"]
-        assert not clips
+        assert not transcriber.given
         assert not any(event.event == "desk.judged" for event in events)
         return
-    [clip] = clips
-    assert spoken(asked) in clip
+    [clip] = transcriber.given
+    assert spoken(asked) in clip.cancelled
     assert served.made == ["listen", "arm", "start", "stop"]
     # The verdict before the silence it spared: a turn that ended on silence was judged incomplete, by the probability
     # its facts carry.

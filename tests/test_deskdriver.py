@@ -189,6 +189,12 @@ class Rig:
         await self.loading.wait()
         return driving
 
+    def tap_command(self, start: float) -> None:
+        for index in range(3):
+            at = start + index / 10
+            self.keys[0](CommandPressed(at))
+            self.keys[0](CommandReleased(at + 0.05))
+
     async def tap(self) -> None:
         await self.key_tapped.wait()
         for event in TAP:
@@ -697,12 +703,8 @@ async def test_a_late_detection_cannot_open_a_turn_even_after_returning_to_the_s
         await rig.choose("conversation")
         await rig.hear(b"S", b"S")
         await ears.entered.wait()
-        key = rig.keys[0]
-        for start in (1.0, 2.0):
-            for index in range(3):
-                at = start + index / 10
-                key(CommandPressed(at))
-                key(CommandReleased(at + 0.05))
+        rig.tap_command(1)
+        rig.tap_command(2)
         assert rig.owner.mode == "off"
         await rig.tap()
         assert rig.owner.mode == "conversation"
@@ -873,7 +875,8 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     } == {"hands_stopped_speaking": 1, "windows": 1, "closed_answered": 1, "by_follow_up_window": 5, "heard": 3}
 
 
-async def test_under_the_wake_word_a_follow_up_begun_over_hands_last_words_opens_the_turn_as_the_window_opens() -> None:
+@pytest.mark.parametrize("exit_wake", [False, True])
+async def test_a_follow_up_over_the_last_words_keeps_its_onset_across_a_mode_change(exit_wake: bool) -> None:
     rig = Rig(verdicts=[True], mode="wake word")
     floor = FloorControl(rig.clock, lambda _: None)
     onsets: list[float | None] = []
@@ -886,13 +889,18 @@ async def test_under_the_wake_word_a_follow_up_begun_over_hands_last_words_opens
     rig.clock.advance(0.2)
     await rig.say(STOPPED_SPEAKING)
     await rig.until(lambda: bool(rig.windows))
+    if exit_wake:
+        rig.tap_command(1)
+        assert rig.owner.mode == "off"
     await rig.hear(b"S", b"q")
-    await rig.settle(4)
+    await rig.drained()
+    await rig.choose(rig.owner.mode)
     await stopped(driving)
     assert onsets == [onset]
     assert rig.made_by == [
         Made("listen", "wake word"),
         *(Made(move, "follow-up window") for move in ("arm", "start", "stop")),
+        *([Made("deafen", "follow-up window")] if exit_wake else []),
     ]
 
 
@@ -1110,3 +1118,33 @@ async def test_a_silence_counted_past_the_audio_pipecat_keeps_fails_the_verdict(
     turn._silence_ms = 1000.0
     with pytest.raises(ValueError, match="cutting the last 12800 samples of a buffer that holds 480"):
         _ = await turn.judge()
+
+
+@pytest.mark.parametrize("release", [True, False])
+async def test_a_hold_reached_mid_question_ends_one_clip_with_its_original_trigger(release: bool) -> None:
+    rig = Rig([])
+    floor = FloorControl(rig.clock, lambda _: None)
+
+    async def woken(audio: bytes, begun: bool) -> Woken | None:
+        return Woken(rig.clock.now(), over_hands=False, built_in=False) if audio == b"q" else None
+
+    driving = rig.start(floor=floor, woken=woken)
+    try:
+        await rig.choose("wake word")
+        await rig.hear(b"q")
+        await rig.until(lambda: floor.gate.turn_open)
+        key = rig.keys[0]
+        key(Pressed(1))
+        await rig.hear(b"S")
+        await rig.drained()
+        await rig.choose("wake word")
+        key(LongPressed(1))
+        assert not floor.gate.ended
+        assert floor.gate.opened == "wake word"
+        if not release:
+            key(TapInterrupted())
+        key(Released())
+        assert floor.gate.ended == (("sent",) if release else ("dropped",))
+        assert not floor.gate.turn_open
+    finally:
+        await stopped(driving)

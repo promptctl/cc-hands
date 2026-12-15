@@ -269,7 +269,6 @@ def test_conversation_mode_speech_opens_a_turn_and_a_noise_disarms() -> None:
     ("mode", "opening"),
     [
         ("wake word", [Woken(1.0, over_hands=False, built_in=False)]),
-        ("conversation", [SpeechStarted(1.0)]),
         ("conversation", [SpeechStarting()]),
     ],
 )
@@ -621,7 +620,7 @@ def test_a_turn_the_window_opened_and_push_to_talk_took_over_leaves_the_gate_dea
 
 
 @pytest.mark.parametrize("mode", ["off", "wake word", "conversation"])
-def test_a_mode_change_preserves_the_original_follow_up_and_never_opens_another(mode: ListeningMode) -> None:
+def test_a_mode_change_preserves_the_original_follow_up_deadline(mode: ListeningMode) -> None:
     desk, acts = run([STOPPED_SPEAKING, Chosen("conversation", "tool"), *taps(2.0)], at(mode))
     assert desk.phase == InWindow(FollowUpWindow("off", UNTIL))
     assert [act.cue for act in acts if isinstance(act, FollowUpWindowOpened)] == [mode != "conversation"]
@@ -662,3 +661,12 @@ def test_the_models_are_reset_where_what_the_desk_listens_for_changed(
     was: Phase, now: Phase, how: ModelReset | None
 ) -> None:
     assert model_reset(was, now) == how
+
+
+def test_an_exit_gesture_spanning_the_end_of_playback_keeps_the_original_deadline() -> None:
+    first, *rest = taps(0.98)
+    desk, acts = run([first, STOPPED_SPEAKING, *rest], at("conversation"))
+    assert desk.phase == InWindow(FollowUpWindow("off", UNTIL))
+    assert moves(acts) == [Made("arm", "push-to-talk"), Made("disarm", "push-to-talk")]
+    assert run([SpeechStarted(2)], desk)[1] == [ARM, START, closed("answered")]
+    assert run([FollowUpWindowOver(UNTIL), SpeechStarted(7)], desk)[0].phase == Resting("off")

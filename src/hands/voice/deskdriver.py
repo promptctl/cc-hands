@@ -62,6 +62,7 @@ from hands.voice.desk import (
     Served,
     Unopened,
     Woken,
+    changes_source,
     model_reset,
     step,
     turn_of,
@@ -503,7 +504,7 @@ async def drive(
         # A detector started under a hold cannot open another turn once that key comes up. A tap
         # over a voice turn leaves its owner alone, so speech can continue uninterrupted there.
         held = ByHand | HeldAnswer
-        changed = was.mode != desk.mode and not isinstance(event, ModelsLoaded)
+        changed = changes_source(was.phase, desk.phase) and not isinstance(event, ModelsLoaded)
         if changed or isinstance(event, InputChanged) or isinstance(was.phase, held) != isinstance(desk.phase, held):
             source = object()
             quiet.clear()
@@ -565,6 +566,7 @@ async def drive(
     life: Life | None = None
     # How the models are reset before the next buffer, where the desk has moved since the last in a way that resets them.
     pending_reset: ModelReset | None = None
+    restart_word = False
     # [LAW:no-ambient-temporal-coupling] hands' speech is subscribed to as the drive starts, before anything it says can be missed.
     async with tapped(physical), spoken() as edges, asyncio.TaskGroup() as group:
         group.create_task(overhearing(), name="the desk's microphone, overheard")
@@ -627,7 +629,8 @@ async def drive(
                                         life.reset_speech_state()
                                     case None:
                                         pass
-                                begun, pending_reset = pending_reset == "full", None
+                                begun = restart_word or pending_reset == "full"
+                                restart_word, pending_reset = False, None
                                 if isinstance(desk.phase, Resting) and desk.phase.quiet:
                                     # The sender can pause between sentences. Keep listening for an explicit
                                     # wake immediately. Replay only to the turn detector if the reply ended.
@@ -671,6 +674,9 @@ async def drive(
                         pending_reset = "full"
                     elif pending_reset != "full":
                         pending_reset = model_reset(was.phase, change.now.phase) or pending_reset
+                    if was.mode != change.now.mode:
+                        # A follow-up can outlive a mode change. Wake-word features cannot.
+                        restart_word = True
                     if isinstance(each, HandsStoppedSpeaking):
                         count(hands_stopped_speaking=1)
                     for act in acts:

@@ -227,7 +227,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     await until(lambda: modes.mode == "wake word")
     assert speaker.cues == [WAKE_WORD]
     assert floor_control.gate.state == "listening"
-    assert str((await said.body())["readback"]).startswith("The wake word: say Hey Hands")
+    assert str((await said.body())["readback"]).startswith("Say Hey Hands")
     await settled()
     del taken[:]
 
