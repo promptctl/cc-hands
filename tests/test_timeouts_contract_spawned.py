@@ -7,9 +7,10 @@ it fires in."""
 
 import ast
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard, cast
 from xml.etree import ElementTree
 
 import drain
@@ -21,10 +22,9 @@ from conftest import beside_the_suite
 BOUND = ["--timeout=2"]
 # How long a spawned run may take before it fails the test that ran it.
 RUN_LIMIT = 60
-# A bound past any setup, for a run whose firing the test drives itself: as long as the run's limit and armed after the run
-# starts, so its clock never fires inside a run, and a drive that never fires fails the test at the limit rather than
-# passing on a clock that fired in its place.
-UNFIRED = [f"--timeout={RUN_LIMIT}"]
+# A bound past any setup, for a run whose firing the test drives itself, and inside the run's limit: a drive that never
+# fires is ended by it, and says so (breakoff's `fired_in_select`), before the limit ends the run saying nothing.
+UNFIRED = [f"--timeout={RUN_LIMIT // 2}"]
 # A suite with no bound: nothing is re-armed once a firing spends a test's own.
 UNBOUNDED = ["--timeout=0"]
 
@@ -185,12 +185,14 @@ def test_that_skips(skips):
 # reported depends on no clock.
 AWAITS = """
 import asyncio
+import threading
 
 import pytest
 from breakoff import fired_in_select
 
 async def deepest():
-    with fired_in_select():
+    with fired_in_select() as fire:
+        threading.Thread(target=fire, daemon=True).start()
         await asyncio.Event().wait()
 
 async def outermost():
@@ -206,10 +208,10 @@ async def test_that_awaits():
 # loop closed with each test would end what its test left as it closed.
 IN_A_PIPELINE = """
 import asyncio
-import signal
+import threading
 
 import pytest
-from breakoff import fired_in_select, in_select, signalled_inside
+from breakoff import fired_in_select
 from conftest import running
 from pipecat.frames.frames import StartFrame
 from pipecat.processors.frame_processor import FrameProcessor
@@ -228,12 +230,13 @@ class FiredAsItStarts(FrameProcessor):
 @pytest.mark.asyncio(loop_scope="module")
 async def test_stopped_inside_a_running_pipeline():
     async with running([]):
-        with fired_in_select():
+        with fired_in_select() as fire:
+            threading.Thread(target=fire, daemon=True).start()
             await asyncio.Event().wait()
 
 @pytest.mark.asyncio(loop_scope="module")
 async def test_stopped_as_its_pipeline_starts():
-    with signalled_inside(in_select, signal.SIGALRM) as fire:
+    with fired_in_select() as fire:
         async with running([FiredAsItStarts(fire)]):
             pass
 
@@ -936,11 +939,16 @@ class Rescoping:
     left: float
 
 
-def rescoping(value: str) -> Rescoping:
-    """[LAW:parse-dont-validate] a rescoping as junitxml carries it, the dict the plugin recorded, written out."""
+def recorded(value: str) -> dict[str, object] | None:
+    """The dict a plugin recorded on a test's report, as junitxml carries it, written out; None for anything else."""
     read: object = ast.literal_eval(value)
     # A mapping pattern reads only a mapping: `object` has none of its methods.
-    match cast(dict[str, object], read) if isinstance(read, dict) else None:
+    return cast(dict[str, object], read) if isinstance(read, dict) else None
+
+
+def rescoping(value: str) -> Rescoping:
+    """[LAW:parse-dont-validate] a rescoping as junitxml carries it, the dict the plugin recorded, written out."""
+    match recorded(value):
         case {
             "fixture": str(fixture),
             "phase": str(phase),
@@ -950,7 +958,7 @@ def rescoping(value: str) -> Rescoping:
         }:
             return Rescoping(fixture, phase, bound, seconds, left)
         case _:
-            raise AssertionError(f"a rescoping recorded as {read!r}")
+            raise AssertionError(f"a rescoping recorded as {value}")
 
 
 @pytest.mark.outside
@@ -1025,13 +1033,16 @@ def drained(report: Path) -> dict[str, list[list[str]]]:
 
 def lines(value: str) -> list[str]:
     """[LAW:parse-dont-validate] the lines a drain waited on, by name, from the dict it recorded, written out."""
-    read: object = ast.literal_eval(value)
-    # A mapping pattern reads only a mapping: `object` has none of its methods. A list's items are read by the guard.
-    match cast(dict[str, object], read) if isinstance(read, dict) else None:
-        case {"lines": [*waited], "seconds": float(), "ended": True} if all(isinstance(line, str) for line in waited):
-            return cast(list[str], waited)
+    match recorded(value):
+        case {"lines": [*waited], "seconds": float(), "ended": True} if names(waited):
+            return waited
         case _:
-            raise AssertionError(f"a drain recorded as {read!r}")
+            raise AssertionError(f"a drain recorded as {value}")
+
+
+def names(items: Sequence[object]) -> TypeGuard[list[str]]:
+    """Whether every item is a name."""
+    return all(isinstance(item, str) for item in items)
 
 
 @pytest.mark.outside

@@ -13,9 +13,15 @@ from contextlib import contextmanager
 from types import CodeType, FrameType
 from typing import NoReturn
 
+import pytest
+
 
 class BrokenOff(Exception):
     """What a signal's handler raised into a wait, as pytest-timeout's raises its failure."""
+
+
+class NeverSent(Exception):
+    """A signal a block was to send at a step, never sent: the thread did not enter the step before the block ended."""
 
 
 class Entered:
@@ -26,6 +32,7 @@ class Entered:
         self._where = where
         # [LAW:types-are-the-program] a depth, not a flag: an inner frame's return leaves the thread inside an outer one.
         self._depth = 0
+        self._acted = False
         self._ended = False
         self._changed = threading.Condition()
 
@@ -45,20 +52,24 @@ class Entered:
             _ = self._changed.wait_for(lambda: self._depth > 0 or self._ended)
             if not self._ended:
                 act()
+                self._acted = True
 
-    def end(self) -> None:
-        """The watch over: whatever waits to act at the step returns, having done nothing."""
+    def end(self) -> bool:
+        """The watch over, and whether anything was done at the step: whatever waits to act there returns, having done
+        nothing."""
         with self._changed:
             self._ended = True
             self._changed.notify_all()
+            return self._acted
 
 
 @contextmanager
 def signalled_inside(where: Callable[[CodeType], bool], signum: signal.Signals) -> Generator[Callable[[], None]]:
     """[LAW:one-source-of-truth] the one way a test signals at a step: what sends this thread `signum` once it is inside
     `where` in the block, holding it there, so the signal lands inside `where`. Called from another thread, it waits until
-    then, and sends nothing once the block has ended. This thread is the main thread, the only one a signal's handler runs
-    on, and the one watched: `sys.setprofile` watches only the thread that sets it."""
+    then, and sends nothing once the block has ended: a block that ends with the signal unsent fails, by NeverSent, with
+    whatever it ended in chained. This thread is the main thread, the only one a signal's handler runs on, and the one
+    watched: `sys.setprofile` watches only the thread that sets it."""
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError(f"a signal's handler runs only on the main thread, not on {threading.current_thread()!r}")
     target, entered, previous = threading.get_ident(), Entered(where), sys.getprofile()
@@ -67,7 +78,8 @@ def signalled_inside(where: Callable[[CodeType], bool], signum: signal.Signals) 
         yield lambda: entered.at_entry(lambda: signal.pthread_kill(target, signum))
     finally:
         sys.setprofile(previous)
-        entered.end()
+        if not entered.end():
+            raise NeverSent(f"{signum.name} was never sent: the thread never entered {where!r} in the block")
 
 
 # The waits for a future's outcome, by name where they are defined, `concurrent.futures.wait` and a future's own `result`:
@@ -107,10 +119,13 @@ def in_select(code: CodeType) -> bool:
 
 
 @contextmanager
-def fired_in_select() -> Generator[None]:
-    """pytest-timeout's bound fired by its own signal once this thread waits in its loop's select in the block, where a
-    stuck async test sits: it lands there, at no clock's say. Sent from a thread of the block's own, released as the block
-    ends."""
-    with signalled_inside(in_select, signal.SIGALRM) as fire:
-        threading.Thread(target=fire, name="fires in select", daemon=True).start()
-        yield
+def fired_in_select() -> Generator[Callable[[], None]]:
+    """What fires pytest-timeout's bound by its own signal once this thread waits in its loop's select in the block, where a
+    stuck async test sits: called from another thread, at once or at a step a test holds, it lands there, at no clock's
+    say. A block that ends with the bound unfired ends the run (`pytest.exit`), the one outcome a phase whose bound fired
+    reports in place of that firing: the clock's firing standing in for this one would otherwise pass for it."""
+    try:
+        with signalled_inside(in_select, signal.SIGALRM) as fire:
+            yield fire
+    except NeverSent as never:
+        pytest.exit(f"pytest-timeout's bound was to be fired by hand in select: {never}")
