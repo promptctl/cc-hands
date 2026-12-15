@@ -293,8 +293,15 @@ read the draft again. The [local confirmation](../src/hands/voice/directed.py)
 applies to the version you heard. You can change projects on screen
 without redirecting the send.
 
-If you missed the reply, run `hands recall` in a fresh project terminal.
-Read the last exchange for that session. **You** marks what Hands heard.
+To hear the result, ask **“What did Shop say?”** Hands uses Shop’s
+[last finished turn](../src/hands/voice/answers.py), even if another
+turn is underway. If the details are still loading, ask again in a
+moment. **“Which tests failed in Shop?”** uses recorded results. A
+suggested command alone gives Hands no results to report.
+
+If you missed the confirmation and want to know whether your prompt
+went through, run `hands recall` in a fresh project terminal. Read the
+last exchange for that session. **You** marks what Hands heard.
 **Hands** includes drafts and corrections. A readback alone leaves the
 draft unsent.
 
@@ -311,8 +318,10 @@ terminal before sending again.
 
 The [command rehearsal](../scripts/verify-mac-commands.py) checks the
 corrected prompt in two controlled terminals and reads it back after
-both close. Live verification still needs two real projects, a spoken
-interruption, a correction, a discard and a missed receipt.
+both close. The live check still needs two real projects. Have Billing
+ask for a decision after Shop’s first readback. Answer Billing, correct
+Shop’s question and check that only Shop gets the corrected prompt.
+Listen for the result. Also try a discard and a missed confirmation.
 
 ### 5. Check setup, quit and reopen from the menu bar
 
