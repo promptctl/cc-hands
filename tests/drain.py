@@ -45,10 +45,11 @@ def draining(lines: Lines = serial_threads) -> Iterator[str]:
             line.drain()
 
 
-def waited_out(own: bool, waited: list[str], lines: Lines = serial_threads) -> Failed | None:
-    """Every line made idle, the name of each put in `waited` as its wait begins, and the firing of the test's own bound
-    that ended a wait, where the drain began under it (`own`): the wait goes on under the suite's bound that firing armed.
-    A firing of the suite's is raised, as the work has outlived both. Only a firing fails a test inside a drain."""
+def waited_out(own: bool, fired: Callable[[], Failed | None], waited: list[str], lines: Lines = serial_threads) -> None:
+    """Every line made idle, the name of each put in `waited` as its wait begins: a firing of the test's own bound, where
+    the drain began under it (`own`), ends a wait that goes on under the suite's bound the firing armed, and the teardown
+    ends in that firing all the same (tests/timeouts.py's `phase`), the latest firing recorded for it (`fired`). A firing
+    of the suite's is raised, as the work has outlived both, and so is any other failure."""
 
     def drained() -> None:
         for name in draining(lines):
@@ -56,12 +57,11 @@ def waited_out(own: bool, waited: list[str], lines: Lines = serial_threads) -> F
 
     try:
         drained()
-    except Failed as fired:
-        if not own:
+    except Failed as caught:
+        # [LAW:no-silent-failure] only the recorded firing is waited past, as the phase raises that one.
+        if not own or caught is not fired():
             raise
         drained()
-        return fired
-    return None
 
 
 # The name a drain is recorded under on the test's report: the lines it waited on, for how long, and whether it ended.
@@ -70,11 +70,11 @@ DRAINED = "drain.drained"
 
 def drain(item: pytest.Item, lines: Lines = serial_threads) -> None:
     """[LAW:single-enforcer] the one drain of the work `item` left, wherever its teardown waits that work out: its own
-    bound's firing in the wait fails the test once every line is idle, and work the suite's bound cannot wait out stops
-    the run."""
+    bound's firing in the wait fails the test once every line is idle, as the teardown ends in it, and work the suite's
+    bound cannot wait out stops the run."""
     started, waited, ended = time.monotonic(), list[str](), False
     try:
-        fired = waited_out(not timeouts.own_spent(item), waited, lines)
+        waited_out(not timeouts.own_spent(item), lambda: timeouts.firing(item), waited, lines)
         ended = True
     except BaseException:
         # [LAW:no-silent-failure] a drain that did not end leaves work on a line that every later test would wait on:
@@ -95,8 +95,6 @@ def drain(item: pytest.Item, lines: Lines = serial_threads) -> None:
                 },
             )
         )
-    if fired is not None:
-        raise fired
 
 
 @pytest.hookimpl(wrapper=True)

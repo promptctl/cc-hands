@@ -2,9 +2,9 @@
 first asks for it and torn down inside the last, yet it is the work of every test that shares it, so its setup and its
 teardown run under the suite's bound and the test's own bound resumes with what it had left; and the test's bound runs
 only inside its phases, never while pytest reports one, and through what is left of them after one fails; and a bound
-that fires says where everything was and is spent: the rest of its test runs under the suite's bound (`spend`). A
-plugin of its own, so a run in another process can load it by name with `-p timeouts`; conftest registers it for the
-suite."""
+that fires says where everything was, ends the test's work wherever it landed (`end`), and is spent: the rest of its test
+runs under the suite's bound (`spend`), and the phase it fired in ends in it (`phase`). A plugin of its own, so a run in
+another process can load it by name with `-p timeouts`; conftest registers it for the suite."""
 
 import asyncio
 import gc
@@ -17,12 +17,15 @@ from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mappi
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 import pytest
 from _pytest.capture import CaptureManager
+from _pytest.outcomes import Failed
+from _pytest.runner import get_reraise_exceptions
 from fixturephases import Phase, bracketed
-from pytest_timeout import Settings, get_env_settings  # (untyped in pytest-timeout)
+from landing import InMainTask, Landing, NoLoop, NoMainTask, OffMainTask, landing
+from pytest_timeout import Settings, get_env_settings, timeout_sigalrm  # (untyped in pytest-timeout)
 
 from hands import footprint
 from hands.threads import SerialThread, Serving, Sighting, serial_threads, sighted
@@ -49,14 +52,16 @@ class Timer:
 
     @staticmethod
     def suite(settings: Settings) -> "Timer | None":
-        """The suite's own timer, from the settings pytest-timeout resolves for it: none where the suite has no bound, as
-        `--timeout=0` gives it none."""
+        """The suite's own timer, from the settings pytest-timeout resolves for it: none where pytest-timeout arms none, a
+        timeout unset or not above 0, as `--timeout=0` gives it none."""
         fields: tuple[object, ...] = tuple(settings)
         match fields:
-            case (float(seconds), *_) if seconds > 0:
-                return Timer.read(settings)
-            case _:
+            case (None, *_):
                 return None
+            case (float(seconds), *_) if seconds <= 0:
+                return None
+            case _:
+                return Timer.read(settings)
 
     @property
     def settings(self) -> Settings:
@@ -102,54 +107,199 @@ BOUND = pytest.StashKey[Armed | Paused | None]()
 def pytest_configure(config: pytest.Config) -> None:
     config.stash[SUITE] = Timer.suite(get_env_settings(config))
     config.stash[BOUND] = None
+    _ = config.pluginmanager.register(SignalMethod(), "timeouts.signal")
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_timeout_set_timer(item: pytest.Item, settings: Settings) -> Generator[None, object, object]:
     """[LAW:single-enforcer] pytest-timeout arms every timer, the ones this plugin asks for among them; this reads off what
     it armed, once it has: the deadline never comes before the timer's own, so a bound with nothing left by it has
-    expired. Armed by pytest-timeout itself, it is the test's own bound; `arm` says which it armed. The handler the signal
-    method installs then says where everything was; the thread method installs none."""
+    expired. Armed by pytest-timeout itself, it is the test's own bound; `arm` says which it armed."""
     timer = Timer.read(settings)
     armed = yield
     item.config.stash[BOUND] = Armed(item, timer, time.monotonic() + timer.seconds, spent=False)
-    match timer.method, signal.getsignal(signal.SIGALRM):
-        case "signal", fires if callable(fires):
-            _ = signal.signal(signal.SIGALRM, saying_where(item, fires))
-        case _:
-            pass
     return armed
 
 
-def saying_where(
-    item: pytest.Item, fires: Callable[[int, FrameType | None], Any]
-) -> Callable[[int, FrameType | None], None]:
-    """`fires`, pytest-timeout's handler, saying where everything was if it ends the test, and spending the test's bound
-    (`spend`): under a debugger it returns, and nothing timed out. Its failure's traceback ends where the signal landed:
-    in an async test the loop's select, which names no await."""
+class SignalMethod:
+    """[LAW:single-enforcer] pytest-timeout's signal method, armed this plugin's way through the hooks pytest-timeout gives
+    a plugin to arm its timers with: its timer, and its failure (`timeout_sigalrm`) raised from a handler installed before
+    the timer starts, so every firing is said, ends the test's work and is spent (`saying_where`), the one at once
+    included. Off the main thread, as under the thread method, pytest-timeout arms its own.
 
-    def saying(signum: int, frame: FrameType | None) -> None:
+    [LAW:no-shared-mutable-globals] SIGALRM and the timer that sends it are the whole process's: whether this method's
+    timer is armed is this one object's, set as it arms one and cleared as it stops it."""
+
+    def __init__(self) -> None:
+        self.armed = False
+
+    @pytest.hookimpl
+    def pytest_timeout_set_timer(self, item: pytest.Item, settings: Settings) -> Literal[True] | None:
+        timer = Timer.read(settings)
+        match timer.method:
+            case "signal" if threading.current_thread() is threading.main_thread():
+                _ = signal.signal(signal.SIGALRM, saying_where(item, timer))
+                _ = signal.setitimer(signal.ITIMER_REAL, timer.seconds)
+                self.armed = True
+                return True
+            case "signal" | "thread":
+                return None
+
+    @pytest.hookimpl
+    def pytest_timeout_cancel_timer(self) -> Literal[True] | None:
+        """The timer this method armed stopped, and its handler gone, as pytest-timeout stops its own; any other timer
+        pytest-timeout stops itself."""
+        match self.armed:
+            case True:
+                _ = signal.setitimer(signal.ITIMER_REAL, 0)
+                _ = signal.signal(signal.SIGALRM, signal.SIG_DFL)
+                self.armed = False
+                return True
+            case False:
+                return None
+
+
+def saying_where(item: pytest.Item, timer: Timer) -> Callable[[int, FrameType | None], None]:
+    """The handler of `item`'s `timer`: pytest-timeout's failure, saying where everything was if it ends the test, ending
+    the test's work wherever it landed (`end`), and spending the test's bound (`spend`): under a debugger it returns, and
+    nothing timed out. The firing is raised where it landed only where its ending has it so (`Ending.raised`); elsewhere
+    the handler returns, and the phase ends in the firing all the same (`phase`)."""
+
+    def saying(_signum: int, frame: FrameType | None) -> None:
         __tracebackhide__ = True
         try:
-            fires(signum, frame)
-        except pytest.fail.Exception as timeout:
-            # [LAW:nothing-unseen] a report that fails is chained onto the timeout, never in its place.
+            timeout_sigalrm(item, timer.settings)
+        except Failed as firing:
             try:
-                say_where(item, frame)
-            except Exception as report:
-                raise timeout from report
+                ending = end(item, firing, frame)
+                try:
+                    say_where(item, frame, ending)
+                # [LAW:nothing-unseen] a report that fails is chained onto the firing, never in its place, and the ending
+                # stands.
+                except Exception as failed:
+                    firing.__cause__ = failed
             finally:
                 spend(item)
-            raise
+            if ending.raised:
+                raise
 
     return saying
 
 
-def say_where(item: pytest.Item, frame: FrameType | None) -> None:
-    """Where everything was as `item`'s bound ended it, said before the failure leaves the signal's handler: on the failure,
-    and past the capture, flushed, because CI keeps only its log, a job cancelled at its limit never prints the session's
-    failures, and a task's step can swallow the failure itself."""
-    where = f"{item.nodeid} timed out:\n{''.join(traceback.format_stack(frame))}\n{stalled()}"
+@dataclass(frozen=True)
+class Ending:
+    """How a firing ends the work its bound bounds: where it `landed`, and whether that is off a main task an earlier
+    firing in the same phase set out to end, which `outlived` it."""
+
+    landed: Landing
+    outlived: bool
+
+    @property
+    def raised(self) -> bool:
+        """Whether the firing is raised where it landed. Off the main task, only once the main task outlived an earlier
+        firing's end of it, as asyncio.Runner raises a second Ctrl-C once its first cancelled the main task: a step that
+        never yields to its loop never lets a cancel run, and ends only in what is raised into it. In the main task, or
+        with no loop, at once: raised in the main task's own step it unwinds that task whole, where a cancel would wait
+        for the step to yield, and with no loop there is no task to cancel."""
+        match self.landed:
+            case OffMainTask() | NoMainTask():
+                return self.outlived
+            case NoLoop() | InMainTask():
+                return True
+
+    @property
+    def said(self) -> str:
+        """What the firing did with the loop running on the main thread, for its report."""
+        raised = "it is raised where it landed too" if self.raised else "nothing is raised where it landed"
+        match self.landed:
+            case NoLoop():
+                return "No loop runs on the main thread: the firing is raised where it landed."
+            case InMainTask(main=main):
+                return f"It landed in {main!r}, its loop's main task, which ends in it."
+            case NoMainTask(stepping=stepping):
+                return f"It landed with its loop stepping {stepping!r} in a run whose main task cannot be read, not run by run_until_complete: the loop stops, and {raised}."
+            case OffMainTask(main=main, stepping=stepping):
+                return f"It landed with its loop stepping {stepping!r} (None: a callback or the loop's own code), not its main task {main!r}: the main task is cancelled, and {raised}."
+
+
+@dataclass(frozen=True)
+class Fired:
+    """A firing of a test's bound, and how it ended the test's work."""
+
+    firing: Failed
+    ending: Ending
+
+
+# [LAW:no-shared-mutable-globals] the latest firing of the test's bound in the phase now running, and how it ended the
+# test's work, None before one, and unset with no phase running: set to None by `phase` as the phase begins and taken as
+# it ends, so a firing's traceback, and the test's frames with it, ends with its phase rather than the session; written
+# only by the firing itself (`end`), which reads it for the firing before it, and read by the drain the phase waits on
+# (`firing`).
+FIRED = pytest.StashKey[Fired | None]()
+
+
+def end(item: pytest.Item, firing: Failed, frame: FrameType | None) -> Ending:
+    """[LAW:single-enforcer] `firing`, landed at `frame`, ends the test's work: off the run's main task, the main task is
+    cancelled and unwinds whole, as asyncio.Runner ends its main task at a Ctrl-C, or a run whose main task cannot be
+    read is stopped, the loop woken for either, as a loop in its select with nothing due would sleep through it; anywhere
+    else it is raised where it landed (`Ending.raised`). Recorded before either, so the phase ends in it (`phase`)."""
+    # (asyncio exports it: the loop running on this thread, the main one, or None where none runs, which get_running_loop
+    # raises for)
+    landed = landing(asyncio._get_running_loop(), frame)
+    ending = Ending(landed, outlived(item.stash[FIRED], landed))
+    item.stash[FIRED] = Fired(firing, ending)
+    match landed:
+        case OffMainTask(loop=loop, main=main):
+            _ = loop.call_soon_threadsafe(main.cancel, str(firing))
+        case NoMainTask(loop=loop):
+            _ = loop.call_soon_threadsafe(loop.stop)
+        case NoLoop() | InMainTask():
+            pass
+    return ending
+
+
+def outlived(before: "Fired | None", landed: Landing) -> bool:
+    """Whether `landed` is off a main task, or on a run with none to read, that the firing `before` it in the phase also
+    landed off or on, and so set out to end, and which outlived it."""
+    ended = None if before is None else before.ending.landed
+    match landed:
+        case OffMainTask(main=main):
+            return isinstance(ended, OffMainTask) and ended.main is main
+        case NoMainTask(loop=loop):
+            return isinstance(ended, NoMainTask) and ended.loop is loop
+        case NoLoop() | InMainTask():
+            return False
+
+
+def firing(item: pytest.Item) -> Failed | None:
+    """The latest firing of `item`'s bound in the phase now running, None before one."""
+    match item.stash[FIRED]:
+        case Fired(firing=fired):
+            return fired
+        case None:
+            return None
+
+
+def superseding(
+    fired: Fired | None, raised: BaseException | None, ending_the_run: tuple[type[BaseException], ...]
+) -> Failed | None:
+    """The firing a phase ends in instead of its outcome, `raised` (None where it passed): the latest firing of its bound
+    (`fired`), where the phase came to any other outcome after it, as a firing that ended the work off its main task, or
+    one the test caught, leaves the phase to end some other way; none where its bound did not fire, where the phase raised
+    that firing, or where it raised what ends the run (`ending_the_run`, as pytest's runner has it), which no firing
+    stands in for."""
+    match fired:
+        case Fired(firing=firing) if raised is not firing and not isinstance(raised, ending_the_run):
+            return firing
+        case _:
+            return None
+
+
+def say_where(item: pytest.Item, frame: FrameType | None, ending: Ending) -> None:
+    """Where everything was as `item`'s bound fired, and how the firing ends the test's work (`ending`), said before the
+    handler returns: on the failure, and past the capture, flushed, because CI keeps only its log and a job cancelled at
+    its limit never prints the session's failures."""
+    where = f"{item.nodeid} timed out:\n{''.join(traceback.format_stack(frame))}\n{ending.said}\n{stalled()}"
     # A section, so the failure says it and the summary's one line stays one. Named for the firing, which is no one phase:
     # the timer does not know which it landed in.
     item.add_report_section("fired", "timeout", where)
@@ -202,7 +352,8 @@ def spend(item: pytest.Item) -> None:
 
     [LAW:no-ambient-temporal-coupling] pytest-timeout's timer fires once, and what the test runs after it, a `finally`
     that waits or a teardown that drains the serial threads, would otherwise wait unbounded on the very work that ran
-    over; a test that catches the firing runs on under the suite's bound too."""
+    over; a test that catches the firing runs on under the suite's bound too, and fails on the firing all the same
+    (`phase`)."""
     arm(item, item.config.stash[SUITE], spent=True)
 
 
@@ -309,21 +460,59 @@ def phase(item: pytest.Item, when: When) -> Generator[None, None, None]:
     runtest protocol, so pytest's reporting of each phase runs under it, and a timer that fires there ends the run in
     INTERNALERROR. So the bound pauses as each phase ends, still inside pytest's call of it, where a timer that fires is
     that phase's error, and resumes with what it had left as the next phase starts: the reporting between counts against
-    no bound."""
+    no bound.
+
+    [LAW:single-enforcer] a phase whose bound fired ends in that firing (`superseding`), with its outcome otherwise beside
+    it on its report. The firing is raised outside the `except`: it came first, and no chain onto the outcome after it
+    says so."""
+    __tracebackhide__ = True
     config = item.config
-    match config.stash[BOUND]:
-        case Paused() as paused:
-            resume(paused)
-        case Armed() | None:
-            pass
-    WATCH.phase_began(when, looked())
+    # Set before the bound resumes, which can fire at once.
+    item.stash[FIRED] = None
+    raised: BaseException | None = None
     try:
-        return (yield)
+        match config.stash[BOUND]:
+            case Paused() as paused:
+                resume(paused)
+            case Armed() | None:
+                pass
+        WATCH.phase_began(when, looked())
+        yield
+    except BaseException as ended:
+        raised = ended
     finally:
-        armed = config.stash[BOUND]
-        # Under `timeout_func_only` pytest-timeout's own call hook has already ended the bound.
-        if isinstance(armed, Armed):
-            _ = pause(config, armed)
+        match config.stash[BOUND]:
+            case Armed() as armed:
+                _ = pause(config, armed)
+            # None under `timeout_func_only`, whose own call hook has already ended the bound, or with no timer at all.
+            case Paused() | None:
+                pass
+    latest = item.stash[FIRED]
+    del item.stash[FIRED]
+    match superseding(latest, raised, get_reraise_exceptions(config)), raised:
+        case Failed() as fired, _:
+            # [LAW:nothing-unseen] the outcome its firing stands in for: the cancellation of the main task the firing
+            # ended, or what the test came to once it caught the firing. A rendering that fails is chained onto the
+            # firing, never in its place.
+            try:
+                item.add_report_section("superseded", "timeout", outcome(item, when, raised))
+            except Exception as failed:
+                fired.__cause__ = failed
+            raise fired
+        case None, BaseException() as stands:
+            raise stands
+        case None, None:
+            pass
+
+
+def outcome(item: pytest.Item, when: When, raised: BaseException | None) -> str:
+    """The outcome of `item`'s phase after its bound fired, the failure rendered as pytest renders the item's own."""
+    match raised:
+        case BaseException():
+            failure = item.repr_failure(pytest.ExceptionInfo.from_exception(raised))
+            return f"{item.nodeid}'s {when} came to this after its bound fired:\n{failure}"
+        case None:
+            return f"{item.nodeid}'s {when} passed after its bound fired"
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)

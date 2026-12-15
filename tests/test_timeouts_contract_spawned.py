@@ -1,8 +1,9 @@
 """tests/timeouts.py and tests/drain.py, in runs of their own: a fixture shared by many tests is set up under the suite's
 bound and counts against none of them, each test's own work stays bounded by its own, and the work a test gives the
 serial threads ends inside that test, so a test that times out while its MLX work runs fails alone, saying what ran and
-since when. In another process, as pytest-timeout's timer and its signal are the whole process's, and its thread method
-ends the process it fires in."""
+since when; and a firing ends its own test's work alone, failing it by its timeout, wherever on a loop it lands. In
+another process, as pytest-timeout's timer and its signal are the whole process's, and its thread method ends the process
+it fires in."""
 
 import ast
 import re
@@ -20,6 +21,8 @@ from conftest import beside_the_suite
 BOUND = ["--timeout=2"]
 # A bound past any setup, for a run whose firing the test drives itself.
 UNFIRED = ["--timeout=30"]
+# A suite with no bound: nothing is re-armed once a firing spends a test's own.
+UNBOUNDED = ["--timeout=0"]
 
 SHARED = """
 import time
@@ -267,6 +270,202 @@ async def test_with_a_coroutine_running_as_it_fires():
         await anext(stepping)
 """
 
+# Firings driven by each test's own signal: where the loop would catch them (a callback, another task's step, a task
+# group's child, a task a shared fixture runs, a step that never yields, and one after a firing the test caught), and in
+# the test's own coroutine inside a cleanup that awaits. Each test's own work keeps working until its timeout ends it, and
+# cleans up as it ends. Each test's bound is past the run's limit and the suite has none to re-arm (`UNBOUNDED`), so only
+# the signal fires it, and a firing that ends nothing leaves its test running until the run's limit ends the run: the
+# step that never yields fires again itself, as the suite's bound would fire into it. The async tests share the module's
+# loop, which the last of them runs on after every firing.
+CAUGHT = """
+import asyncio
+import signal
+
+import pytest
+import pytest_asyncio
+
+pytestmark = pytest.mark.timeout(300)
+
+WORKED = []
+CLEANED = []
+WENT_ON = []
+
+def fire():
+    signal.raise_signal(signal.SIGALRM)
+
+async def fires_in_its_step():
+    fire()
+
+async def never_yields():
+    while True:
+        fire()
+
+async def fires_and_goes_on():
+    fire()
+    WENT_ON.append("after its firing")
+
+async def working(name):
+    try:
+        while True:
+            WORKED.append(name)
+            await asyncio.sleep(0)
+    finally:
+        CLEANED.append(name)
+
+class Cleaning:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await asyncio.sleep(0)
+        CLEANED.append("own coroutine")
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def service():
+    asked = asyncio.Queue()
+
+    async def serve():
+        while True:
+            if await asked.get():
+                fire()
+
+    served = asyncio.create_task(serve())
+    yield asked, served
+    served.cancel()
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_whose_bound_fires_in_a_loop_callback():
+    asyncio.get_running_loop().call_soon(fire)
+    await working("callback")
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_whose_bound_fires_in_another_tasks_step():
+    side = asyncio.create_task(fires_in_its_step())
+    await working("side task")
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_whose_bound_fires_in_a_task_group_child():
+    async with asyncio.TaskGroup() as group:
+        group.create_task(fires_in_its_step())
+        await working("task group")
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_whose_bound_fires_in_a_shared_fixtures_task(service):
+    asked, _ = service
+    await asked.put(True)
+    await working("shared fixture")
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_whose_bound_fires_again_in_a_step_that_never_yields():
+    side = asyncio.create_task(never_yields())
+    await working("never yields")
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_whose_bound_fires_in_its_own_coroutine_inside_a_cleanup_that_awaits():
+    async with Cleaning():
+        fire()
+
+def test_that_catches_its_firing_and_passes():
+    try:
+        fire()
+    except BaseException:
+        pass
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_that_catches_its_firing_and_then_fires_in_another_tasks_step():
+    try:
+        fire()
+    except BaseException:
+        pass
+    side = asyncio.create_task(fires_and_goes_on())
+    await working("caught, then side task")
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_after_them_on_their_loop(service):
+    _, served = service
+    worked = len(WORKED)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert (len(WORKED) - worked, sorted(CLEANED), served.done(), WENT_ON) == (
+        0,
+        sorted(
+            [
+                "callback",
+                "side task",
+                "task group",
+                "shared fixture",
+                "never yields",
+                "own coroutine",
+                "caught, then side task",
+            ]
+        ),
+        False,
+        ["after its firing"],
+    )
+"""
+
+# The bound fires as it resumes, the instant its timer starts, the way a bound paused with next to nothing left fires, and
+# on another thread, as the kernel may send the timer's signal to any thread that does not block it: the signal's own
+# write to the wakeup fd says it has arrived, so the main thread runs its handler before the timer's start returns.
+WINDOW = """
+import os
+import signal
+import threading
+
+import pytest
+
+@pytest.fixture
+def fires_as_its_bound_resumes(monkeypatch):
+    parked = threading.Thread(target=threading.Event().wait, daemon=True)
+    parked.start()
+    starts = signal.setitimer
+
+    def starting(which, seconds, *interval):
+        left = starts(which, seconds, *interval)
+        if seconds:
+            monkeypatch.setattr(signal, "setitimer", starts)
+            arrived, writes = os.pipe()
+            os.set_blocking(writes, False)
+            signal.set_wakeup_fd(writes)
+            signal.pthread_kill(parked.ident, signal.SIGALRM)
+            os.read(arrived, 1)
+        return left
+
+    monkeypatch.setattr(signal, "setitimer", starting)
+
+def test_whose_bound_fires_as_it_resumes(fires_as_its_bound_resumes):
+    pass
+"""
+
+# A bound that fires in a teardown, holding there what only its frame reaches: what the firing's traceback holds is the
+# test's to free as the test ends, not the session's.
+RELEASED = """
+import gc
+import signal
+import weakref
+
+import pytest
+
+class Held:
+    pass
+
+HELD = []
+
+@pytest.fixture
+def fires_in_its_teardown():
+    yield
+    held = Held()
+    HELD.append(weakref.ref(held))
+    signal.raise_signal(signal.SIGALRM)
+
+def test_whose_bound_fires_in_its_teardown(fires_in_its_teardown):
+    pass
+
+def test_after_it():
+    gc.collect()
+    assert [ref() for ref in HELD] == [None]
+"""
+
 DEBUGGED = """
 import signal
 
@@ -461,6 +660,9 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
         test_elsewhere=ELSEWHERE,
         test_stopped=STOPPED,
         test_running=RUNNING,
+        test_caught=CAUGHT,
+        test_window=WINDOW,
+        test_released=RELEASED,
         test_debugged=DEBUGGED,
         test_hangs_after=HANGS_AFTER,
         test_hangs_after_its_own=HANGS_AFTER_ITS_OWN,
@@ -541,6 +743,13 @@ def test_under_a_signal_a_timeouts_failure_says_where_everything_was_and_its_sum
     assert "  awaiting <" in failures
     assert ("in test_that_blocks" in failures, "no task is pending" in failures) == (True, True)
     assert "timed out" not in summary
+    # Each, fired on an idle loop and with no loop running, fails by its timeout.
+    ran.stdout.fnmatch_lines_random(
+        [
+            f"FAILED {test} - Failed: Timeout*"
+            for test in ("test_awaits.py::test_that_awaits", "test_blocks.py::test_that_blocks")
+        ]
+    )
 
 
 @pytest.mark.outside
@@ -581,7 +790,52 @@ def test_under_a_signal_a_timeout_says_where_a_task_on_a_stopped_loop_waited(sui
 def test_under_a_signal_a_timeout_fires_with_a_coroutine_running_and_the_run_survives_its_report(
     suite: pytest.Pytester,
 ) -> None:
-    run(suite, "signal", *UNFIRED, "test_running.py").assert_outcomes(failed=1)
+    ran = run(suite, "signal", *UNFIRED, "test_running.py")
+    ran.assert_outcomes(failed=1)
+    ran.stdout.fnmatch_lines(["E*Failed: Timeout (>*s) from pytest-timeout."])
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_firing_ends_its_own_tests_work_alone_by_its_timeout_wherever_on_a_loop_it_lands(
+    suite: pytest.Pytester,
+) -> None:
+    # -vv: the summary's lines whole, not cut to the terminal's width. Its last test asserts that every cleanup ran, that
+    # no test's work runs on, and that the shared fixture's task still runs.
+    ran = run(suite, "signal", *UNBOUNDED, "-vv", "test_caught.py")
+    ran.assert_outcomes(failed=8, passed=1)
+    ran.stdout.fnmatch_lines_random(
+        [
+            f"FAILED test_caught.py::{test} - Failed: Timeout (>*s) from pytest-timeout."
+            for test in (
+                "test_whose_bound_fires_in_a_loop_callback",
+                "test_whose_bound_fires_in_another_tasks_step",
+                "test_whose_bound_fires_in_a_task_group_child",
+                "test_whose_bound_fires_in_a_shared_fixtures_task",
+                "test_whose_bound_fires_again_in_a_step_that_never_yields",
+                "test_whose_bound_fires_in_its_own_coroutine_inside_a_cleanup_that_awaits",
+                "test_that_catches_its_firing_and_passes",
+                "test_that_catches_its_firing_and_then_fires_in_another_tasks_step",
+            )
+        ]
+        # The outcome each firing stands in for, on its report: the cancelled main task, and the pass.
+        + [
+            "test_caught.py::test_whose_bound_fires_in_a_loop_callback's call came to this after its bound fired:",
+            "E*CancelledError: Timeout (>*s) from pytest-timeout.",
+            "test_caught.py::test_that_catches_its_firing_and_passes's call passed after its bound fired",
+        ]
+    )
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_bound_that_fires_as_it_resumes_says_where_everything_was(suite: pytest.Pytester) -> None:
+    ran = run(suite, "signal", *UNFIRED, "test_window.py")
+    ran.assert_outcomes(failed=1)
+    ran.stdout.fnmatch_lines(["test_window.py::test_whose_bound_fires_as_it_resumes timed out:"])
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_firing_in_a_teardown_holds_nothing_of_it_once_its_test_ends(suite: pytest.Pytester) -> None:
+    run(suite, "signal", *UNFIRED, "test_released.py").assert_outcomes(passed=2, errors=1)
 
 
 @pytest.mark.outside

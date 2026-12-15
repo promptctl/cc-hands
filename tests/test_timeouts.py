@@ -1,10 +1,15 @@
 """tests/timeouts.py's own reckoning, in this process: what a firing's report says each serial thread has run and for how
-long, from the threads as each test and phase began, and the chains it walks. Its runs under pytest-timeout are in
-tests/test_timeouts_contract_spawned.py."""
+long, from the threads as each test and phase began, the chains it walks, whether a firing is raised where it lands, and
+what a phase whose bound fired ends in. Its runs under pytest-timeout are in tests/test_timeouts_contract_spawned.py."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 
+import pytest
 import timeouts
+from _pytest.outcomes import Failed
+from _pytest.runner import get_reraise_exceptions
+from landing import InMainTask, Landing, NoLoop, NoMainTask, OffMainTask
 from pytest_timeout import Settings  # (untyped in pytest-timeout)
 from timeouts import Looked, Timer, Watch
 
@@ -62,6 +67,11 @@ def test_a_suite_bound_of_nothing_is_no_timer_and_any_other_is_one_armed_as_it_w
     assert Timer.read(bounded).settings == bounded
 
 
+def test_a_suite_bound_this_plugin_cannot_read_is_refused_and_never_taken_for_none() -> None:
+    with pytest.raises(pytest.UsageError):
+        _ = Timer.suite(Settings(120, "signal", False, False))
+
+
 def test_a_step_whose_async_generator_is_no_longer_running_ends_its_chain() -> None:
     async def generator() -> AsyncGenerator[None]:
         yield
@@ -69,3 +79,61 @@ def test_a_step_whose_async_generator_is_no_longer_running_ends_its_chain() -> N
     assert [line.strip().split()[:2] for line in timeouts.awaits(generator().asend(None))] == [
         ["awaiting", "<async_generator_asend"]
     ]
+
+
+async def test_a_firing_off_the_main_task_is_raised_where_it_landed_once_that_task_outlived_one_and_anywhere_else_always() -> (
+    None
+):
+    loop = asyncio.get_running_loop()
+    landed = (
+        NoLoop(),
+        InMainTask(loop.create_future()),
+        OffMainTask(loop, loop.create_future(), None),
+        NoMainTask(loop, None),
+    )
+    assert [[timeouts.Ending(at, outlived).raised for at in landed] for outlived in (False, True)] == [
+        [True, True, False, False],
+        [True, True, True, True],
+    ]
+
+
+def fired(landed: Landing) -> timeouts.Fired:
+    """A firing that landed at `landed`, the first in its phase."""
+    return timeouts.Fired(Failed("Timeout"), timeouts.Ending(landed, outlived=False))
+
+
+async def test_a_firing_off_a_main_task_outlives_one_before_it_only_off_that_same_task() -> None:
+    loop = asyncio.get_running_loop()
+    main, other = loop.create_future(), loop.create_future()
+    off = OffMainTask(loop, main, None)
+    assert [
+        timeouts.outlived(None, off),
+        timeouts.outlived(fired(off), off),
+        timeouts.outlived(fired(OffMainTask(loop, other, None)), off),
+        timeouts.outlived(fired(InMainTask(main)), off),
+        timeouts.outlived(fired(NoMainTask(loop, None)), NoMainTask(loop, None)),
+    ] == [False, True, False, False, True]
+
+
+def test_a_phase_whose_bound_fired_ends_in_the_firing_after_a_pass_or_an_error_it_came_to_after_it(
+    pytestconfig: pytest.Config,
+) -> None:
+    firing = fired(NoLoop())
+    cancelled = asyncio.CancelledError("Timeout")
+    ending_the_run = get_reraise_exceptions(pytestconfig)
+    assert [timeouts.superseding(firing, raised, ending_the_run) for raised in (None, cancelled)] == [
+        firing.firing,
+        firing.firing,
+    ]
+
+
+def test_a_phase_ends_as_it_did_without_a_firing_or_in_its_own_firing_or_in_what_ends_the_run(
+    pytestconfig: pytest.Config,
+) -> None:
+    firing, raised = fired(NoLoop()), RuntimeError("failed")
+    ending_the_run = get_reraise_exceptions(pytestconfig)
+    assert [
+        timeouts.superseding(None, raised, ending_the_run),
+        timeouts.superseding(firing, firing.firing, ending_the_run),
+        *(timeouts.superseding(firing, ending(), ending_the_run) for ending in ending_the_run),
+    ] == [None] * (2 + len(ending_the_run))
