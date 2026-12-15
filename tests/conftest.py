@@ -202,9 +202,10 @@ def quarantine(item: pytest.Item, marker: pytest.Mark, today: date) -> Quarantin
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """[LAW:single-enforcer] the one owner of a quarantined test's rule in a run: pytest's own expected failure, so the test
-    runs and reports, a failure in setup, call or teardown leaves the run green, and the summary below prints it. Each
-    marker is read from pytest's own lookup, nearest first, so a marker on a module, a class, or a parametrized test is
-    read as one on a function is, and one nearer does not hide the others. [LAW:nothing-unseen] Any refusal stops the run
+    runs and reports, a failure in setup, call or teardown leaves the run green, and the summary prints what it said as it
+    failed (`--xfail-tb`, pyproject.toml's addopts). Each marker is read from pytest's own lookup, nearest first, so a
+    marker on a module, a class, or a parametrized test is read as one on a function is, and one nearer does not hide the
+    others. [LAW:nothing-unseen] Any refusal stops the run
     before any test, and the one stop names every refusal, so a day when several quarantines end shows them all at once.
     It is the repository's state and not a test's: a quarantine cannot be left to rot or written for longer than its week.
     Today is the machine's date, in UTC."""

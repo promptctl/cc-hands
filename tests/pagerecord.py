@@ -51,11 +51,11 @@ class Said:
 
     @classmethod
     def parsed(cls, said: Payload) -> Self:
-        ended = said.fields.get("ended")
+        ended = said.optional_number("ended")
         return cls(
             said.text("what"),
             _time(said.number("began")),
-            None if ended is None else _time(said.number("ended")),
+            None if ended is None else _time(ended),
             said.number("aloud"),
             Fed.parsed(Payload.of(said.mapping("fed"), "what the detector was fed")),
         )
@@ -137,7 +137,7 @@ def _sent(sent: Payload) -> Sent:
     match sent.text("how"):
         case "audio":
             return Audio(at, at, 1, entry.integer("audio"), entry.integer("peak"))
-        case "message" if entry.fields.get("kind") == "silence":
+        case "message" if entry.text("kind") == "silence":
             return Silence(at, at, 1, entry.integer("samples"))
         case "message":
             return Message(at, entry.fields)

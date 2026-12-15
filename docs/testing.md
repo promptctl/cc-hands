@@ -114,10 +114,12 @@ tests/test_pages.py runs each phone page's own code in the installed Google Chro
 on GitHub's macos-15 runner image, which outside.yml's `rest` job runs on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
 its pages made, whether the test passed or not.
 
-A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. The page's `getUserMedia` is replaced by an
-init script that hands it a Web Audio destination, and the test plays a recording of speech into it (`tests/speech.py`'s
+A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. An init script makes the microphone the
+page hears a node of the page's own AudioContext, and the test plays a recording of speech into it (`tests/speech.py`'s
 `spoken(text)`, 16 kHz, the same synthesis the wake word's other tests use) when it means the page to hear it, and silence
-otherwise. What the page sends is written down where it leaves, on the call's data channel. The Mac's half is the real clip owner
+otherwise. It is played on the page's own audio clock, so a stall of the page's audio holds up what is being said with it. A
+microphone played in a context of its own and carried to the page's by a MediaStream loses what plays while the page's audio
+is stalled, as a loaded machine's can be, and the page misses the word (promptctl-testing-px1f.1nl). What the page sends is written down where it leaves, on the call's data channel. The Mac's half is the real clip owner
 and `LatencyObserver` fed from the phone's audio, so what the page is told of a turn is what hands says of it. A page test that
 holds a fetch, or fails one, does it with Playwright's `route`, not a fake in the page.
 

@@ -16,8 +16,13 @@ def sent(after: int, how: str, entry: dict[str, object]) -> dict[str, object]:
 
 
 def said(began: int, ended: int | None, aloud: float, fed: float, loud: float) -> dict[str, object]:
-    what = "said 1.41 s of speech"
-    return {"what": what, "began": OPENED + began, "ended": ended and OPENED + ended, "aloud": aloud, "fed": {"seconds": fed, "loud": loud}}  # fmt: skip
+    return {
+        "what": "said 1.41 s of speech",
+        "began": OPENED + began,
+        "ended": None if ended is None else OPENED + ended,
+        "aloud": aloud,
+        "fed": {"seconds": fed, "loud": loud},
+    }
 
 
 def record(*, said: list[dict[str, object]], sent: list[dict[str, object]]) -> PageRecord:
@@ -47,7 +52,7 @@ def test_a_record_is_told_in_the_order_it_happened_with_each_run_of_audio_and_of
         "2026-12-15T10:00:03.100+00:00 sent press",
         "2026-12-15T10:00:04.000+00:00 sent silence x1, to 2026-12-15T10:00:04.000+00:00: 960 samples",
         "2026-12-15T10:00:05.000+00:00 said 1.41 s of speech, to not yet, 0.90 s of it aloud: from then to the next, the detector was fed 0.10 s, 0.00 s of it loud",
-    ]  # fmt: skip
+    ]
 
 
 def test_a_record_of_something_sent_some_other_way_than_the_page_sends_is_refused() -> None:

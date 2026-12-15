@@ -7,6 +7,7 @@ import asyncio
 import base64
 import re
 from collections.abc import AsyncGenerator
+from datetime import timedelta
 from functools import partial
 from typing import Any
 
@@ -18,7 +19,7 @@ from pagerecord import PageRecord, told
 from phonehearing import hearing
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, expect
-from speech import spoken
+from speech import RATE, spoken
 from test_clipowner import Heeding, Scripted
 from test_pages import IN_PASSING, PHRASE, not_pinned
 
@@ -176,13 +177,16 @@ async def said_and_sent(browser: Opened, request: pytest.FixtureRequest) -> Asyn
     such: the read is for the report, not the verdict."""
     yield
     said = list[str]()
-    for page in browser.context.pages:
-        try:
-            async with SYSTEM.timeout(SHOWN_SECONDS):
-                said.append(f"{page.url}\n{told(await record_of(page))}")
-        except (PlaywrightError, TimeoutError) as error:
-            said.append(f"{page.url}\ncould not be read: {error!r}")
-    request.node.add_report_section("teardown", "said and sent", "\n\n".join(said))
+    try:
+        for page in browser.context.pages:
+            try:
+                async with SYSTEM.timeout(SHOWN_SECONDS):
+                    said.append(f"{page.url}\n{told(await record_of(page))}")
+            except (PlaywrightError, TimeoutError) as error:
+                said.append(f"{page.url}\ncould not be read: {error!r}")
+    finally:
+        # The pages read before a record that cannot be parsed, which fails the test, are still on its report.
+        request.node.add_report_section("teardown", "said and sent", "\n\n".join(said))
 
 
 async def held_open(held: asyncio.Event, route: Route) -> None:
@@ -304,9 +308,15 @@ async def test_the_microphone_holds_up_a_word_said_as_the_pages_audio_stalls_so_
     # The page's audio stops for a second as the word begins, as a loaded machine's audio thread can stop. The test's
     # microphone, played on the page's own audio clock, stops with it; one carried to the page from a clock of its own
     # dropped what it played meanwhile, and the page heard no word (promptctl-testing-px1f.1nl).
-    await speak(page, spoken(PHRASE), stall=1.0)
+    phrase, stall = spoken(PHRASE), 1.0
+    await speak(page, phrase, stall=stall)
     await until_sent(page, "wake")
     (word,) = (await record_of(page)).said
+    # The stall held the word up: it took its own length and most of the stall to play, where a microphone the stall did
+    # not reach plays it in its own length. Not all of the stall, as the page's audio is rendered ahead of the clock it
+    # plays on by as much as a device buffer, so a word can end a little before it has been heard.
+    assert word.ended is not None
+    assert word.ended - word.began > timedelta(seconds=len(phrase) / 2 / RATE + stall / 2)
     assert word.fed.loud > 0.9 * word.aloud
 
 

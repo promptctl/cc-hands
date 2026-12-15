@@ -21,7 +21,7 @@ from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 from yarl import URL
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import AuditLog, Entry, segment, segments
+from hands.sessions.audit import AuditLog, Entry, forwards
 from hands.sessions.connect import host_port
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
@@ -239,9 +239,10 @@ async def hands(
                 # Everything hands recorded, its calls' ends among it, on the test's report beside what the pages showed,
                 # however the server stopped: a wait the suite's timeout ends says where the test waited, and not what hands
                 # did meanwhile, such as a wake it refused or a call that ended.
-                request.node.add_report_section(
-                    "teardown", "hands", "".join(segment(audited, base).read_text() for base in segments(audited))
+                lost = (
+                    ["the log lost lines it could not encode or write: its errors say which"] if log.incomplete else []
                 )
+                request.node.add_report_section("teardown", "hands", "\n".join([*forwards(audited), *lost]))
 
 
 @dataclass

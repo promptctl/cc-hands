@@ -89,6 +89,9 @@ class Payload:
     def optional_integer(self, key: str) -> int | None:
         return None if self.fields.get(key) is None else self.integer(key)
 
+    def optional_number(self, key: str) -> float | None:
+        return None if self.fields.get(key) is None else self.number(key)
+
     def number(self, key: str) -> float:
         match self._field(key):
             case bool() as other:
