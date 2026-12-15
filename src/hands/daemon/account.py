@@ -300,6 +300,7 @@ class Setup:
     def write_launcher(self, sign_in: SignIn) -> str:
         token = dashed(self.clock)
         wide.annotate(renew=sign_in.renew)
+        self.checkpoint.unlink(missing_ok=True)
         replace_whole(self.launcher, self.script(token), 0o700)
         return token
 

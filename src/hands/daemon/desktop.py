@@ -218,23 +218,29 @@ def progress(title: str, detail: str) -> bool:
 def guide(begin: Callable[[], Page]) -> None:
     """AppKit owns the main thread and calls us off it, once per check."""
     native = ctypes.CDLL(None)
-    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool)
     native.HandsGuide.argtypes = [callback]
     native.HandsGuide.restype = None
-    native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+    native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
     native.HandsPage.restype = None
 
-    step: Callable[[], Page] = begin
+    current: Page | None = None
 
-    def refresh(context: int) -> None:
-        nonlocal step
+    def refresh(context: int, alternative: bool) -> None:
+        nonlocal current
         try:
-            page = step()
+            if alternative:
+                assert current
+                assert current.alternative
+                page = current.alternative[1]()
+            else:
+                page = current.advance() if current and current.advance else begin()
         except Exception as error:
             # An exception cannot unwind through a C callback. Show it here so Retry stays available.
             page = Page("Setup couldn’t finish the check", str(error), "Try again")
-        step = page.advance or begin
-        native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode())
+        current = page
+        other = page.alternative[0].encode() if page.alternative else None
+        native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode(), other)
 
     native.HandsGuide(callback(refresh))
 
@@ -275,6 +281,7 @@ def main() -> int:
                     Path(sys.executable),
                     record,
                     progress,
+                    lambda: signed.page(),
                 )
                 signed = account.setup(home, configured, app, parties, PROCESS_CLOCK, record, local.page)
                 if login:

@@ -4,9 +4,10 @@ import asyncio
 import errno
 import hashlib
 import shutil
+import tempfile
 import zipfile
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from functools import partial
 from pathlib import Path
@@ -17,12 +18,13 @@ from hands.brain.pinned import download as web_download
 from hands.clock import Clock
 from hands.daemon import cli
 from hands.daemon.guidance import Page
+from hands.daemon.starting import CannotStart
 from hands.sessions import wide
 from hands.sessions.child import Children, Ran
 from hands.sessions.files import replace_whole
 from hands.sessions.home import Home
 from hands.sessions.waitstatus import Exited
-from hands.voice.speechfiles import SENTENCES, Asset, inventory
+from hands.voice.speechfiles import SENTENCES, Asset, inventory, local_sentences
 
 type Fetch = Callable[[str, pinned.Write], Awaitable[None]]
 type Progress = Callable[[str, str], bool]
@@ -116,6 +118,67 @@ def complete(asset: Asset) -> bool:
         return False
 
 
+def isolate(home: Home, assets: tuple[Asset, ...]) -> int:
+    """[LAW:single-enforcer] MLX opens every weights file and Pocket may prefer an unrelated cached model.
+    Keep only the verified inventory visible to loaders. Move unexpected entries intact, never follow links.
+    """
+    hub = home.root / "cache/huggingface/hub"
+    private(home, hub)
+    files = {asset.path for asset in assets if asset.path.is_relative_to(hub)}
+    folders = {p for file in files for p in file.parents if p.is_relative_to(hub)}
+    saved: Path | None = None
+    moved = 0
+    pending = [hub] if hub.is_dir() else []
+    while pending:
+        for path in pending.pop().iterdir():
+            if not path.is_symlink():
+                if path in folders and path.is_dir():
+                    pending.append(path)
+                    continue
+                if path in files and path.is_file():
+                    continue
+            if saved is None:
+                saved = Path(tempfile.mkdtemp(prefix="unused-speech-", dir=home.root))
+            destination = saved / path.relative_to(hub)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _ = path.rename(destination)
+            moved += 1
+    return moved
+
+
+def missing_files(home: Home, assets: tuple[Asset, ...], checking: Callable[[Asset], None]) -> list[Asset]:
+    """Held under the same home lock by the setup worker and the voice process."""
+    missing: list[Asset] = []
+    for asset in assets:
+        checking(asset)
+        private(home, asset.path)
+        staged(asset).unlink(missing_ok=True)
+        if not complete(asset):
+            missing.append(asset)
+    wide.annotate(set_aside=isolate(home, assets))
+    return missing
+
+
+def tokenizer(home: Home, assets: tuple[Asset, ...]) -> None:
+    for asset in assets:
+        if asset.pin == SENTENCES:
+            unpack(home, asset.path)
+
+
+def for_voice(home: Home, clock: Clock, record: Callable[[wide.WideEvent], None]) -> None:
+    """Recheck after setup, before any loader sees the cache. Only setup has permission to download."""
+    with wide.unit("speech.verify", record, wide.begun(clock)):
+        assets = inventory(home)
+        try:
+            if missing := missing_files(home, assets, lambda _: None):
+                raise CannotStart(f"{missing[0].component} needs repair. Reopen Hands to finish speech setup.")
+            tokenizer(home, assets)
+            local_sentences(home)
+        except (OSError, LookupError, ValueError) as error:
+            wide.annotate(reason=type(error).__name__)
+            raise CannotStart("Can’t load local speech. Reopen Hands to repair the speech files.") from error
+
+
 def staged(asset: Asset) -> Path:
     return asset.path.with_name(f".{asset.path.name}.download")
 
@@ -156,12 +219,19 @@ class Setup:
     prove: Callable[[], str | None]
     progress: Progress
     proceed: Callable[[], Page] | None = None
+    sign_in: Callable[[], Page] | None = None
 
     def show(self, title: str, detail: str) -> None:
         if not self.progress(title, detail):
             raise Paused
 
     def page(self, consent: int = 0) -> Page:
+        result = self.check(consent)
+        if self.sign_in:
+            return replace(result, alternative=("Check sign-in", self.sign_in))
+        return result
+
+    def check(self, consent: int) -> Page:
         with wide.unit("setup.speech", self.record, wide.begun(self.clock)):
             try:
                 with cli.during_setup(self.clock, self.home, self.record) as owner:
@@ -187,14 +257,9 @@ class Setup:
         return Page(title, f"{detail}\n\nHands will reuse verified files.", "Try again", self.page)
 
     def prepare(self, consent: int) -> Page:
-        missing: list[Asset] = []
-        for asset in self.assets:
-            self.show("Checking local speech files", asset.component)
-            private(self.home, asset.path)
-            # The same lock covers the writer and recovery of its interrupted download.
-            staged(asset).unlink(missing_ok=True)
-            if not complete(asset):
-                missing.append(asset)
+        missing = missing_files(
+            self.home, self.assets, lambda asset: self.show("Checking local speech files", asset.component)
+        )
         required = sum(asset.size for asset in missing)
         wide.annotate(missing=len(missing), download_bytes=required, kept=len(self.assets) - len(missing))
         if required:
@@ -232,9 +297,7 @@ class Setup:
                     f"{asset.component} download interrupted", f"{reason} Your Claude sign-in is separate."
                 )
             remaining -= asset.size
-        for asset in self.assets:
-            if asset.pin == SENTENCES:
-                unpack(self.home, asset.path)
+        tokenizer(self.home, self.assets)
         self.show(
             "Trying local speech",
             "Listening to a sample recording and making a spoken reply. Your microphone stays off.",
@@ -283,6 +346,7 @@ def setup(
     python: Path,
     record: Callable[[wide.WideEvent], None],
     progress: Progress,
+    sign_in: Callable[[], Page] | None = None,
 ) -> Setup:
     return Setup(
         home,
@@ -293,4 +357,5 @@ def setup(
         lambda: shutil.disk_usage(home.root).free,
         partial(probe, children, python, environment, home),
         progress,
+        sign_in=sign_in,
     )

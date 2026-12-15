@@ -6,6 +6,7 @@ from collections.abc import Awaitable
 from dataclasses import replace
 from pathlib import Path
 
+import nltk
 import pytest
 from fakechildren import FakeChildren, Programs, exited
 from fakeparties import main_on_fakes
@@ -14,10 +15,12 @@ from nltk.tokenize.punkt import PunktTokenizer
 from hands.brain.pinned import Write
 from hands.daemon import cli, speech
 from hands.daemon.desktop import Page, application_home, environment
+from hands.daemon.starting import CannotStart
+from hands.sessions.home import Home
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.pinnedfile import Pin
-from hands.voice.speechfiles import Asset
+from hands.voice.speechfiles import Asset, local_sentences
 
 
 def click(page: Page, label: str) -> Page:
@@ -156,6 +159,56 @@ def test_linked_development_models_cannot_be_used_or_replaced(tmp_path: Path) ->
     assert (development / "English").read_bytes() == b"alphabet"
 
 
+def test_unknown_weights_are_kept_out_of_the_loader_even_after_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    development = tmp_path / ".hands"
+    development.mkdir()
+    sentinel = development / "weights.safetensors"
+    _ = sentinel.write_bytes(b"developer")
+    mac = Mac(tmp_path)
+    hub = mac.home.root / "cache/huggingface/hub"
+    snapshot = hub / "models--turn/snapshots/revision"
+    snapshot.mkdir(parents=True)
+    first, second = mac.assets
+    mac.assets = (replace(first, path=snapshot / "model.safetensors"), second)
+    extra = snapshot / "extra.safetensors"
+    extra.symlink_to(sentinel)
+    gated = hub / "models--kyutai--pocket-tts"
+    gated.mkdir()
+    _ = (gated / "weights").write_bytes(b"unexpected")
+
+    def load() -> str | None:
+        assert [file.read_bytes() for file in snapshot.glob("*.safetensors")] == [b"alphabet"]
+        assert not gated.exists()
+        return None
+
+    guide = replace(mac.guide(), prove=load)
+    assert click(guide.page(), "Download speech").title == "Local speech is ready"
+    [removed] = mac.home.root.glob("unused-speech-*")
+    assert (removed / gated.name / "weights").read_bytes() == b"unexpected"
+    assert (removed / extra.relative_to(hub)).readlink() == sentinel
+
+    extra.symlink_to(sentinel)
+    checked: list[str | None] = []
+
+    def files(_home: Home) -> tuple[Asset, ...]:
+        return mac.assets
+
+    def sentences(_home: Home) -> None:
+        checked.append(load())
+
+    monkeypatch.setattr(speech, "inventory", files)
+    monkeypatch.setattr(speech, "local_sentences", sentences)
+    speech.for_voice(mac.home, mac.clock, mac.events.append)
+    assert checked == [None]
+    _ = mac.assets[0].path.write_bytes(b"tampered")
+    with pytest.raises(CannotStart, match="English needs repair"):
+        speech.for_voice(mac.home, mac.clock, mac.events.append)
+    assert checked == [None]
+    assert sentinel.read_bytes() == b"developer"
+
+
 def test_running_the_installed_voice_ignores_the_developers_tokenizer_and_keychain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,14 +217,21 @@ def test_running_the_installed_voice_ignores_the_developers_tokenizer_and_keycha
     _ = PunktTokenizer("english")
     programs = Programs()
 
+    def download(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Pipecat tried to download into the user's home")
+
     def run(*_args: object) -> int:
         with pytest.raises(LookupError):
-            _ = PunktTokenizer("english")
+            local_sentences(home)
         return 0
+
+    monkeypatch.setattr(nltk, "download", download)
+    monkeypatch.setattr(nltk.data, "path", [str(home.root / "cache/nltk_data"), *nltk.data.path])
 
     monkeypatch.setattr(cli, "run_daemon", run)
     assert main_on_fakes(["--home", str(home.root), "run"], clock=VirtualClock(), children_on=programs) == 0
     assert programs.asked == []
+    _ = PunktTokenizer("english")
 
 
 def test_only_a_successful_offline_probe_in_the_app_cache_can_advance(tmp_path: Path) -> None:

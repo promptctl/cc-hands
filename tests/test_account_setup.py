@@ -26,7 +26,7 @@ from hands.brain.check import CHECK_SECONDS, QUESTION, Question, Result, ask
 from hands.core import wire
 from hands.core.session import PromptId, Runnable, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
-from hands.daemon import account, cli, config
+from hands.daemon import account, cli, config, speech
 from hands.daemon.backend import backend
 from hands.daemon.desktop import Page, application_home, environment
 from hands.sessions import heartbeat, wide
@@ -113,6 +113,35 @@ def test_quitting_on_the_answer_page_resumes_local_work_without_contacting_claud
     assert reopened.resume(lambda: first) == speech
     assert len(mac.requests) == 1
     assert len(mac.children.asked) == asked
+
+
+def test_account_can_be_repaired_from_speech_after_sign_out_without_replaying_the_question(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    mac.signed_in()
+    local = speech.setup(
+        mac.home,
+        mac.children,
+        mac.environment,
+        tmp_path / "python",
+        mac.events.append,
+        lambda *_: True,
+        lambda: guide.page(),
+    )
+    guide = replace(mac.guide(), proceed=local.page)
+    welcome = Page("Welcome", "Connect Claude", "Start")
+    assert click(guide.page(), "Ask Claude").title == "Claude answered"
+    mac.signed_out()
+    asked = len(mac.children.asked)
+    resumed = guide.resume(lambda: welcome)
+    assert len(mac.children.asked) == asked
+    assert resumed.alternative
+    label, action = resumed.alternative
+    assert label == "Check sign-in"
+    renewal = action()
+    assert renewal.action == "Open sign-in"
+    _ = click(renewal, "Open sign-in")
+    assert guide.resume(lambda: welcome) == welcome
+    assert len(mac.requests) == 1
 
 
 def test_cancel_then_late_login_rechecks_first_run_and_the_actual_account(tmp_path: Path) -> None:

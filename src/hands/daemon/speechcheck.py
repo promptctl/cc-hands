@@ -65,13 +65,9 @@ async def check(home: Home, clock: Clock) -> int:
             raise ValueError("Invalid wake score")
 
         component = Component.SENTENCES
-        from pipecat.utils.string import match_endofsentence
-
         from hands.voice.speechfiles import local_sentences
 
         local_sentences(home)
-        if not match_endofsentence("Hands here. I can hear you."):
-            raise ValueError("No English sentence boundary")
 
         component = Component.SPEAKER
         from hands.voice.render import Saying, render

@@ -10,3 +10,4 @@ class Page:
     detail: str
     action: str
     advance: Callable[[], "Page"] | None = None
+    alternative: tuple[str, Callable[[], "Page"]] | None = None

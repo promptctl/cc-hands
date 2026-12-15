@@ -54,6 +54,15 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
         page = page.advance()
     print(page.title, page.detail, flush=True)
     assert page.title == "Local speech is ready"
+    if not cold:
+        model = next(
+            asset for asset in guide.assets if asset.component == "End of turn" and asset.path.suffix == ".safetensors"
+        )
+        foreign = model.path.with_name("extra.safetensors")
+        foreign.symlink_to(root / ".hands/keep")
+        speech.for_voice(home, PROCESS_CLOCK, lambda _: None)
+        assert list(model.path.parent.glob("*.safetensors")) == [model.path]
+        print("Voice startup isolated extra weights and loaded English sentences offline", flush=True)
     assert (root / ".hands" / "keep").read_text() == "development"
     assert (root / "nltk_data/tokenizers/punkt_tab/english/abbrev_types.txt").read_text() == "development"
     assert home.root != root / ".hands"

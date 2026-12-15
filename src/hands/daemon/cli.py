@@ -471,11 +471,7 @@ def main(
                 # fetches a voice, so no other starts the keychain's reader; once there is a log, which tells of it.
                 from hands.voice.library import hub_token
 
-                if home.application_marker.is_file():
-                    from hands.voice.speechfiles import local_sentences
-
-                    local_sentences(home)
-                elif sys.platform == "darwin" and (
+                if not home.application_marker.is_file() and sys.platform == "darwin" and (
                     token := hub_token(parties.children_on(clock, audit_log.record), os.environ)
                 ) is not None:
                     os.environ["HF_TOKEN"] = token
@@ -1182,6 +1178,11 @@ def loaded(
     driving: Driving,
 ) -> Run:
     """hands' run, once the seconds it takes to import Pipecat have passed."""
+    if home.application_marker.is_file():
+        # The home is locked and the heartbeat is running while we check the local models.
+        from hands.daemon.speech import for_voice
+
+        for_voice(home, clock, record)
     # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.daemon.run import Configured, configured_from, run
     from hands.sessions.typing import FritterSockets

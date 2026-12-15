@@ -131,11 +131,17 @@ SENTENCES = Pin(
 
 
 def local_sentences(home: Home) -> None:
-    """NLTK_DATA alone also searches a developer's home and system directories.
-    Limit NLTK in the packaged voice process before Pipecat first asks for a sentence."""
+    """Prime Pipecat's cached tokenizer only after the app's own data is in place.
+    Its lazy initializer otherwise downloads to the user's home when the directory is missing.
+    """
     from nltk import data
+    from pipecat.utils.string import match_endofsentence
 
-    data.path[:] = [str(home.root / "cache/nltk_data")]
+    directory = home.root / "cache/nltk_data"
+    if data.path[:1] != [str(directory)] or not (directory / "tokenizers/punkt_tab/english").is_dir():
+        raise LookupError("Cannot find the app’s English sentence data")
+    if not match_endofsentence("Hands here. I can hear you."):
+        raise ValueError("No English sentence boundary")
 
 
 def inventory(home: Home) -> tuple[Asset, ...]:
