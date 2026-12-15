@@ -163,9 +163,11 @@ def jobs_of(run: int, outside: bool) -> list[Job]:
     listed = [cast(dict[str, object], json.loads(line)) for line in pages.splitlines()]
     jobs: list[Job] = []
     for job in listed:
-        if job["conclusion"] not in ("success", "failure", "cancelled") or job["started_at"] is None:
-            continue
         steps = cast(list[dict[str, object]], job["steps"])
+        # What a job ran is its steps: one cancelled before a runner took it, as fail-fast cancels a matrix's queued jobs,
+        # has a start from GitHub but no step and no log, so it measured nothing.
+        if job["conclusion"] not in ("success", "failure", "cancelled") or not steps:
+            continue
         restores = {
             str(step["name"]).removeprefix(RESTORE): epoch(str(step["completed_at"])) - epoch(str(step["started_at"]))
             for step in steps
