@@ -21,6 +21,7 @@ from hands.voice.desk import (
     FollowUpWindowClosed,
     FollowUpWindowOpened,
     FollowUpWindowOver,
+    InputChanged,
     InWindow,
     Loaded,
     Made,
@@ -39,7 +40,16 @@ from hands.voice.desk import (
 )
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.listening import ListeningMode
-from hands.voice.pushtotalk import CommandPressed, CommandReleased, LongPressed, OtherInput, Pressed, Released, Typing
+from hands.voice.pushtotalk import (
+    CommandPressed,
+    CommandReleased,
+    LongPressed,
+    OtherInput,
+    Pressed,
+    Released,
+    TapInterrupted,
+    Typing,
+)
 from hands.voice.voiceturn import (
     NO_INPUT_SECONDS,
     Judging,
@@ -570,6 +580,23 @@ def test_the_wake_word_said_in_the_window_opens_its_own_turn_unless_hands_may_ha
     assert desk.phase == InWindow(FollowUpWindow("wake word", UNTIL))
 
 
+def test_an_interrupted_hold_forgets_its_taps_and_audio_in_conversation_mode() -> None:
+    desk, made = run([Pressed(1), Released(), Pressed(1.1), TapInterrupted(), Released()], at("conversation"))
+    assert made[-3:] == [
+        Made("disarm", "push-to-talk"), Made("deafen", "conversation mode"), Made("listen", "conversation mode")
+    ]
+    assert run([Pressed(1.2), Released()], desk)[0].mode == "conversation"
+
+
+def test_losing_the_stream_drops_the_answer_first_and_ignores_a_press_during_reopen() -> None:
+    desk, made = run([
+        STOPPED_SPEAKING, SpeechStarted(2), Pressed(3), LongPressed(3),
+        InputChanged(False), Released(), Pressed(4), InputChanged(True), LongPressed(4), Released(),
+    ])
+    assert made == [LISTEN, OPENED, ARM, START, closed("answered"), Made("drop", "follow-up window"), DEAFEN]
+    assert run(held(5), desk)[1] == KEY_TURN
+
+
 def test_push_to_talk_held_in_the_window_takes_the_desk_and_the_gate_stops_hearing_it_off() -> None:
     desk, made = run([STOPPED_SPEAKING, SpeechStarting(), Pressed(2.0), LongPressed(2.0)], at("off"))
     assert made == [
@@ -592,10 +619,8 @@ def test_a_turn_the_window_opened_and_push_to_talk_took_over_leaves_the_gate_dea
         ARM,
         START,
         closed("answered"),
-        Made("arm", "push-to-talk"),
-        Made("start", "push-to-talk"),
+        Made("stop", "follow-up window"),
         DEAFEN,
-        Made("stop", "push-to-talk"),
     ]
     assert desk.phase == Resting("off")
 

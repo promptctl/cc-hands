@@ -9,7 +9,7 @@ tap: a capital or a shortcut puts another key between the presses, and any other
 from dataclasses import dataclass
 from typing import Literal
 
-from hands.voice.pushtotalk import CommandPressed, Instant, KeyEvent, OtherInput, Pressed, Released
+from hands.voice.pushtotalk import CommandPressed, Instant, KeyEvent, OtherInput, Pressed, Released, TapInterrupted
 
 # From the first press to the third: three deliberate taps take about half of it.
 TAP_SECONDS = 1.0
@@ -39,7 +39,7 @@ def counted(taps: Taps, event: KeyEvent) -> tuple[Taps, TapKey | None]:
         case CommandPressed(at=at):
             pressed = _pressed(taps, "right command", at)
             return (Taps(), "right command") if pressed.count == TAPS else (pressed, None)
-        case OtherInput():
+        case OtherInput() | TapInterrupted():
             return Taps(), None
         case _:
             return taps, None

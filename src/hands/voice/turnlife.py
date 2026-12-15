@@ -49,6 +49,7 @@ class TurnDetector(Protocol):
     """What a turn's life asks of the models that listen: Silero's detector and Smart Turn, in one."""
 
     async def detect(self, audio: bytes) -> VADState: ...
+    async def finish_detection(self) -> VADState | None: ...
     def heard(self, audio: bytes, speech: bool) -> bool: ...
     async def judge(self) -> Verdict: ...
     def clear(self) -> None: ...
@@ -147,6 +148,16 @@ class Life:
         changes = _changed(self._detected, state, self._clock)
         self._detected = state
         return Detected(changes, TurnEnded("silence", turn.id) if silent_too_long and turn is not None else None)
+
+    async def finish_detection(self) -> Detected:
+        """Decide the last partial detector frame before closing the window to new speech."""
+        with self._using("finish detection"):
+            state = await self._turn_detector.finish_detection()
+        if state is None:
+            return Detected((), None)
+        changes = _changed(self._detected, state, self._clock)
+        self._detected = state
+        return Detected(changes, None)
 
     async def judge(self, turn: Speaking) -> bool:
         """Ask Smart Turn whether the speech that just stopped ends `turn`: its own unit of work, with its verdict. Whether

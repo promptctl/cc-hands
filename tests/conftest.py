@@ -1471,6 +1471,9 @@ class ScriptedEars:
     async def detect(self, audio: bytes) -> VADState:
         return {b"q": VADState.QUIET, b"s": VADState.STARTING, b"S": VADState.SPEAKING, b"x": VADState.QUIET}[audio]
 
+    async def finish_detection(self) -> VADState | None:
+        return None
+
     def heard(self, audio: bytes, speech: bool) -> bool:
         # b"x" is quiet run past Smart Turn's stop_secs.
         return audio == b"x"

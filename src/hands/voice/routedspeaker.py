@@ -27,7 +27,7 @@ from hands.voice.clips import Synthesis
 from hands.voice.cues import Cue, sound
 from hands.voice.echo import seconds
 from hands.voice.floorcontrol import FloorControl
-from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
 from hands.voice.phone import Phone, ReadbackPlayer
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses
 from hands.voice.turnstop import TurnOpened
@@ -66,6 +66,8 @@ class RoutedSpeaker(BaseOutputTransport):
         self._readback_failed = False
         self._readback_played = 0.0
         self._delivered_to: Spoken = "undelivered"
+        self._tail: object | None = None
+        self._quiet_at: float | None = None
         self.syntheses = Syntheses(record)
 
     @override
@@ -180,16 +182,52 @@ class RoutedSpeaker(BaseOutputTransport):
         # pushes each edge both ways. Follow-up listening belongs where the speech was delivered.
         match was, self.hands_speaking:
             case False, True:
+                self._tail = self._quiet_at = None
                 self._spoken.publish(HandsStartedSpeaking())
             case True, False:
-                destination = self._delivered_to
-                self._delivered_to = "undelivered"
-                if destination == "desk" and self.desk_deaf():
-                    destination = "deaf desk"
-                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), destination))
+                if self._delivered_to != "desk":
+                    self._stopped(self._clock.now())
+                elif self._quiet_at is not None:
+                    self._stopped(self._quiet_at)
             case _:
                 pass
         await super().push_frame(frame, direction)
+
+    def desk_chunk(self) -> object:
+        """A later chunk supersedes a queued stop, including a pause between sentences."""
+        if self._quiet_at is not None:
+            self._spoken.publish(HandsStartedSpeaking())
+        self._delivered_to = "desk"
+        self._tail = object()
+        self._quiet_at = None
+        return self._tail
+
+    def played_through(self, tail: object, at: float) -> None:
+        """On the loop, when the callback has supplied the DAC position of this chunk's last sample."""
+        if tail is not self._tail:
+            return
+        if at > self._clock.now():
+            _ = self._clock.call_at(at, lambda: self.played_through(tail, at))
+        elif self.hands_speaking:
+            self._quiet_at = at
+            if not self.desk_deaf():
+                self._spoken.publish(DeskQuiet())
+        else:
+            self._stopped(at)
+
+    def desk_detached(self) -> None:
+        """An unplayed tail on the old device cannot open the next microphone."""
+        self._tail = self._quiet_at = None
+        if self._delivered_to == "desk":
+            self._delivered_to = "undelivered"
+
+    def _stopped(self, at: float) -> None:
+        destination = self._delivered_to
+        if destination == "desk" and self.desk_deaf():
+            destination = "deaf desk"
+        self._delivered_to = "undelivered"
+        self._tail = self._quiet_at = None
+        self._spoken.publish(HandsStoppedSpeaking(at, destination))
 
     @override
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:

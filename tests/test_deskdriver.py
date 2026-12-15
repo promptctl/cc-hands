@@ -14,6 +14,7 @@ import pytest
 from conftest import ScriptedEars, clock_smart_turn, hearing_with
 from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
+from pipecat.audio.vad.vad_analyzer import VADState
 from speech import RATE
 
 from hands.clock import Clock
@@ -21,11 +22,13 @@ from hands.fanout import Fanout
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import deskdriver, voiceturn
+from hands.voice.atdesk import apply_move
 from hands.voice.clips import Trigger
 from hands.voice.desk import (
     FOLLOW_UP_WINDOW_SECONDS,
     FollowUpWindowOpened,
     FollowUpWindowOver,
+    InputChanged,
     Made,
     ModeChanged,
     Served,
@@ -34,16 +37,17 @@ from hands.voice.desk import (
 from hands.voice.deskdriver import (
     MAX_JUDGED_SILENCE_SECS,
     STOP_SECS,
+    DetectorFrames,
     Models,
     TrimmingSmartTurn,
     WakeWordDetector,
     drive,
 )
-from hands.voice.floorcontrol import Move
-from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
+from hands.voice.floorcontrol import FloorControl, Move
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.listening import ListeningMode, ListeningModes
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import KeyEvent, LongPressed, Pressed, Released
+from hands.voice.pushtotalk import KeyEvent, LongPressed, Pressed, Released, TapInterrupted
 from hands.voice.turnlife import TurnDetector
 
 # Right Shift's triple tap: what turns conversation mode on, and what turns it off.
@@ -57,10 +61,10 @@ class Rig:
 
     def __init__(self, verdicts: Sequence[bool], mode: ListeningMode = "off") -> None:
         self.turn_detector = ScriptedEars(verdicts)
-        self.keys: list[Callable[[KeyEvent], None]] = []
+        self.keys: list[Callable[[KeyEvent | InputChanged], None]] = []
         # Set once the event tap is tapped, so a test waits on the tap rather than on time passing.
         self.key_tapped = asyncio.Event()
-        self.audio: asyncio.Queue[bytes] = asyncio.Queue()
+        self.audio: asyncio.Queue[RoomAudio] = asyncio.Queue()
         self.made: list[Move] = []
         self.made_by: list[Made] = []
         self.modes: list[ModeChanged] = []
@@ -86,14 +90,14 @@ class Rig:
             await self.changed.wait_for(done)
 
     @asynccontextmanager
-    async def tapped(self, into: Callable[[KeyEvent], None]) -> AsyncGenerator[None]:
+    async def tapped(self, into: Callable[[KeyEvent | InputChanged], None]) -> AsyncGenerator[None]:
         self.keys.append(into)
         self.key_tapped.set()
         yield
 
     @asynccontextmanager
-    async def overheard(self) -> AsyncGenerator[AsyncIterator[bytes]]:
-        async def buffers() -> AsyncIterator[bytes]:
+    async def overheard(self) -> AsyncGenerator[AsyncIterator[RoomAudio]]:
+        async def buffers() -> AsyncIterator[RoomAudio]:
             while True:
                 each = await self.audio.get()
                 await self._told()
@@ -130,17 +134,24 @@ class Rig:
         await self.loaded.wait()
         yield self.turn_detector, unwoken
 
-    def start(self, turn_detector: TurnDetector | None = None) -> asyncio.Task[None]:
+    def start(
+        self, turn_detector: TurnDetector | None = None, *, floor: FloorControl | None = None,
+        woken: WakeWordDetector | None = None,
+    ) -> asyncio.Task[None]:
+        def commit(act: Made) -> tuple[Move, ...]:
+            return (act.move,) if floor is None else apply_move(floor, act)
+
         return asyncio.create_task(
             drive(
                 self.clock,
                 self.tapped,
                 self.overheard,
-                hearing_with(turn_detector or self.turn_detector, unwoken),
+                hearing_with(turn_detector or self.turn_detector, woken or unwoken),
                 self.spoken,
                 self.owner,
                 self.served,
                 self.events.append,
+                commit=commit,
             )
         )
 
@@ -173,7 +184,7 @@ class Rig:
 
     async def hear(self, *audio: bytes) -> None:
         for each in audio:
-            self.audio.put_nowait(each)
+            self.audio.put_nowait(RoomAudio(each, self.clock.now()))
 
     async def settle(self, made: int) -> None:
         await self.until(lambda: len(self.made) >= made)
@@ -461,6 +472,74 @@ async def test_speech_begun_under_a_tap_of_shift_opens_a_turn_once_shift_is_up()
     assert rig.made == ["listen", "arm", "disarm", "arm", "start", "stop"]
 
 
+async def test_detach_during_judgment_retires_the_turn_before_a_phone_press_or_late_verdict() -> None:
+    rig = Rig([True])
+    floor = FloorControl(rig.clock, lambda _: None)
+    release = rig.turn_detector.thinking = asyncio.Event()
+    driving = rig.start(floor=floor)
+    try:
+        await rig.choose("conversation")
+        await rig.hear(b"s", b"S", b"q")
+        await rig.turn_detector.judging.wait()
+        assert floor.gate.turn_open
+        edge = rig.keys[0]
+        edge(InputChanged(False))
+        assert floor.gate.ended == ("dropped",)
+        assert floor.gate.state == "up"
+        edge(Pressed(1))
+        _ = floor.move("start", "phone push-to-talk")
+        edge(InputChanged(True))
+        edge(LongPressed(1))
+        edge(Released())
+        release.set()
+        await rig.choose("off")
+        assert floor.gate.ended == ("dropped",)
+        assert floor.gate.opened == "phone push-to-talk"
+    finally:
+        await stopped(driving)
+
+
+@pytest.mark.parametrize("release_first", [True, False])
+async def test_release_or_lost_monitoring_commits_before_the_pending_detector_returns(release_first: bool) -> None:
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    class Waiting(ScriptedEars):
+        @override
+        async def detect(self, audio: bytes) -> VADState:
+            entered.set()
+            await finish.wait()
+            return await super().detect(audio)
+
+    rig = Rig([])
+    floor = FloorControl(rig.clock, lambda _: None)
+    driving = rig.start(Waiting([]), floor=floor)
+    try:
+        await rig.choose("conversation")
+        edge = rig.keys[0]
+        edge(Pressed(1))
+        edge(LongPressed(1))
+        await rig.hear(b"S")
+        await entered.wait()
+        if release_first:
+            edge(Released())
+        edge(TapInterrupted())
+        edge(Released())
+        assert floor.gate.ended == (("sent",) if release_first else ("dropped",))
+        assert not floor.gate.turn_open
+        finish.set()
+        await rig.choose("conversation")
+        assert floor.gate.state == "listening"
+        edge(Pressed(2))
+        edge(LongPressed(2))
+        await rig.choose("off")
+        assert floor.gate.turn_open
+        edge(Released())
+        assert floor.gate.ended[-1] == "sent"
+        assert len(floor.gate.ended) == 2
+    finally:
+        await stopped(driving)
+
+
 async def test_a_verdict_ends_the_turn_it_judged_however_long_smart_turn_thinks() -> None:
     rig = Rig(verdicts=[True, True])
     rig.turn_detector.thinking = asyncio.Event()
@@ -539,6 +618,125 @@ async def test_a_conversation_mode_turn_open_to_the_limit_is_sent_as_it_stands(m
 
 WINDOWED = [Made(move, "follow-up window") for move in ("listen", "arm", "start", "stop", "deafen")]
 STOPPED_SPEAKING = HandsStoppedSpeaking(0.0, "desk")
+
+
+async def test_quiet_before_the_sender_stops_keeps_the_immediate_answer_without_a_mid_sentence_turn() -> None:
+    rig = Rig([True])
+    driving = rig.start()
+    try:
+        await rig.say(DeskQuiet())
+        await rig.until(lambda: rig.made == ["listen"])
+        await rig.hear(b"s", b"S")
+        await rig.drained()
+        await rig.say(HandsStartedSpeaking())
+        await rig.until(lambda: rig.made == ["listen", "deafen"])
+        assert not rig.windows
+        await rig.say(DeskQuiet())
+        await rig.until(lambda: len(rig.made) == 3)
+        await rig.hear(b"s", b"S", b"q")
+        await rig.drained()
+        await rig.say(STOPPED_SPEAKING)
+        await rig.until(lambda: len(rig.made) == 7)
+        assert rig.made_by[2:] == WINDOWED
+    finally:
+        await stopped(driving)
+
+
+async def test_a_wake_in_a_pause_is_heard_before_the_next_sentence() -> None:
+    rig = Rig([], mode="wake word")
+    heard: list[bytes] = []
+
+    async def wake(audio: bytes, _begun: bool) -> Woken | None:
+        heard.append(audio)
+        return Woken(rig.clock.now(), over_hands=False, built_in=False) if audio == b"wake" else None
+
+    driving = rig.start(woken=wake)
+    try:
+        await rig.until(lambda: rig.made == ["listen"])
+        await rig.say(DeskQuiet())
+        _ = await rig.choose("wake word")
+        await rig.hear(b"wake")
+        await rig.drained()
+        _ = await rig.choose("wake word")
+        await rig.say(HandsStartedSpeaking())
+        _ = await rig.choose("wake word")
+        assert heard == [b"wake"]
+        assert rig.made_by == [Made(move, "wake word") for move in ("listen", "arm", "start")]
+    finally:
+        await stopped(driving)
+
+
+class FramedEars(ScriptedEars):
+    """A controlled verdict on a whole Silero frame, with the real callback framing."""
+
+    def __init__(self) -> None:
+        super().__init__([True])
+        self.frames = DetectorFrames(512)
+        self.last = b""
+        self.state = VADState.QUIET
+
+    @override
+    async def detect(self, audio: bytes) -> VADState:
+        if frame := self.frames.take(audio):
+            self.state = VADState.SPEAKING if any(frame) else VADState.QUIET
+        return self.state
+
+    @override
+    async def finish_detection(self) -> VADState | None:
+        self.last = self.frames.finish()
+        self.state = VADState.STARTING if any(self.last) else VADState.QUIET
+        return self.state
+
+
+@pytest.mark.parametrize(("at", "before", "inside"), [(4.99, 160, False), (4.99, 160, True), (4.99999, 1, False)])
+async def test_the_deadline_splits_a_callback_and_resolves_the_last_partial_frame(
+    at: float, before: int, inside: bool
+) -> None:
+    rig, ears = Rig([]), FramedEars()
+    driving = rig.start(ears)
+    word = b"\x01\x00" * 320
+    first = word[:before * 2] if inside else bytes(before * 2)
+    try:
+        await rig.say(STOPPED_SPEAKING)
+        await rig.until(lambda: bool(rig.windows))
+        rig.clock.advance_to(at)
+        rig.audio.put_nowait(RoomAudio(bytes(640), at - 0.02))
+        await rig.drained()
+        _ = await rig.choose("off")
+        rig.clock.advance_to(5.2)
+        # Complete the last detector frame with silence even when speech starts
+        # immediately after the deadline in this same device callback.
+        rig.audio.put_nowait(RoomAudio(first + word[len(first):], at))
+        for index, audio in enumerate((word, word, bytes(640), bytes(640), bytes(640)), start=1):
+            rig.audio.put_nowait(RoomAudio(audio, at + index * 0.02))
+        await rig.drained()
+        _ = await rig.choose("off")
+        assert ears.last == bytes(640) + first + bytes((512 - 320 - before) * 2)
+        assert rig.made_by == (WINDOWED if inside else [WINDOWED[0], WINDOWED[-1]])
+    finally:
+        await stopped(driving)
+
+
+@pytest.mark.parametrize("at", [4.999, 5.001])
+async def test_capture_time_decides_a_late_buffer_and_a_long_answer_can_finish(at: float) -> None:
+    rig = Rig([True])
+    driving = rig.start()
+    try:
+        await rig.say(STOPPED_SPEAKING)
+        await rig.until(lambda: bool(rig.windows))
+        rig.clock.advance_to(4.99)
+        rig.audio.put_nowait(RoomAudio(b"q", 4.91))
+        await rig.drained()
+        rig.clock.advance_to(5.08)
+        rig.audio.put_nowait(RoomAudio(b"s", at))
+        rig.audio.put_nowait(RoomAudio(b"S", at + 0.2))
+        rig.clock.advance_to(9)
+        await rig.hear(b"q")
+        await rig.drained()
+        await rig.choose("off")
+        assert rig.made_by == (WINDOWED if at < 5 else [WINDOWED[0], WINDOWED[-1]])
+    finally:
+        await stopped(driving)
 
 
 async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_its_start_and_speech_there_is_a_turn() -> (

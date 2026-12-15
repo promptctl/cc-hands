@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import threading
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Protocol, cast, override
@@ -36,6 +36,8 @@ from pipecat.utils.asyncio.task_manager import TaskManager
 from pipecat.utils.base_object import BaseObject
 from test_atphone import Page
 from test_clipowner import Scripted, Seen
+from test_deskdriver import Rig as DeskRig
+from test_deskdriver import stopped as stop_desk
 
 from hands.clock import SYSTEM
 from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
@@ -45,6 +47,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames, Synthesis
 from hands.voice.cues import OPENED, sound
+from hands.voice.desk import InputChanged
 from hands.voice.devicechoice import (
     Auto,
     BuiltIns,
@@ -60,9 +63,10 @@ from hands.voice.devicechoice import (
     OnNamed,
     Placement,
 )
+from hands.voice.devices import Transport
 from hands.voice.echo import Cancelled, Echo
 from hands.voice.floorcontrol import FloorControl, Framed, GatedAudio, GateWritten
-from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.microphone import (
     WRITE_AHEAD_SECS,
     Attached,
@@ -77,7 +81,8 @@ from hands.voice.microphone import (
     Pull,
 )
 from hands.voice.phone import Pcm, Phone
-from hands.voice.synthesis import Ended, Made, SpeakingIn, Syntheses, Taken
+from hands.voice.pushtotalk import LongPressed, Pressed, Released
+from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses, Taken
 from hands.voice.system import AudioMoved, system_text
 from hands.voice.turnstop import TurnOpened
 
@@ -186,7 +191,7 @@ class Rig:
 
     async def capture(self, at: float) -> None:
         self.clock.at = at
-        self.microphone._captured(self.room, LOUD, 320, {}, 0)
+        self.microphone._captured(self.room, LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0)
         await asyncio.sleep(0.01)
 
 
@@ -225,17 +230,23 @@ async def devices(rigs: Rigs) -> Rig:
 
 class SimpleStream:
     def __init__(self) -> None:
-        self.blocking = False
+        self.allowed = threading.Event()
+        self.allowed.set()
+        self.writing = asyncio.Event()
+        self.loop = asyncio.get_running_loop()
         self.written: list[bytes] = []
         # Whose each write was, and each synthesis's end, in the order given.
         self.labels: list[Synthesis | Ended | None] = []
 
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
         # A blocking write returns when the device has taken the chunk, about when it has played.
-        while self.blocking:
-            time.sleep(0.001)
+        _ = self.loop.call_soon_threadsafe(self.writing.set)
+        _ = self.allowed.wait()
         self.written.append(audio)
         self.labels.append(synthesis)
+
+    def when_played(self, played: Callable[[float], None]) -> None:
+        played(0.0)
 
     def end(self, end: Ended) -> None:
         self.labels.append(end)
@@ -277,9 +288,24 @@ async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_gate_says_and_o
         await devices.capture(at=1.0)  # gate up: the pipeline hears silence, the trigger hears the room
         devices.floor_control.go("phone")
         await devices.capture(at=1.02)  # hands at the phone: the room at the desk is silence to the trigger
-        assert [await anext(heard), await anext(heard)] == [CLEANED, bytes(len(CLEANED))]
+        first, second = await anext(heard), await anext(heard)
+        assert [first.audio, second.audio] == [CLEANED, bytes(len(CLEANED))]
+        assert first.at == pytest.approx(1 - 0.04 - 0.032)
     await devices.capture(at=1.04)
     assert devices.pushed == [SILENCE]
+
+
+async def test_a_buffer_captured_during_a_hold_is_not_a_new_request_when_the_trigger_reads_it_after_release(
+    devices: Rig,
+) -> None:
+    floor = devices.floor_control
+    async with devices.microphone.overheard() as heard:
+        _ = floor.move("start", "push-to-talk")
+        await devices.capture(1)
+        _ = floor.end(floor.gate.turn, "stop", "push-to-talk")
+        await devices.capture(1.02)
+        assert (await anext(heard)).audio == SILENCE
+        assert (await anext(heard)).audio == CLEANED
 
 
 async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writes_it_with_no_frame_after_it(
@@ -346,6 +372,13 @@ async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_
     rigs: Rigs, floor_control: type[FloorControl], room: type[Room], why: str
 ) -> None:
     devices = await rigs(floor_control(SYSTEM, lambda _: None))
+    echo = room()
+    audio = FreshPortAudio([])
+    devices.microphone.attach(audio, devices.microphone.open_stream(audio, echo))
+    captured = cast(Callable[[bytes, int, object, int], tuple[None, int]], audio.opened[0]["stream_callback"])
+    desk = DeskRig([])
+    driving = desk.start(floor=devices.floor_control)
+    reporting, finish = asyncio.Event(), asyncio.Event()
     errors: list[str] = []
     pushed: list[tuple[Frame, FrameDirection]] = []
     bell = Doorbell()
@@ -357,15 +390,31 @@ async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_
         category: object = None,
         force_treat_as_permanent: bool = False,
     ) -> None:
+        reporting.set()
+        await finish.wait()
         errors.append(f"{error_msg}: {exception}")
 
     async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
-        pushed.append((frame, direction))
-        bell.ring()
+        if direction == FrameDirection.UPSTREAM:
+            pushed.append((frame, direction))
+            bell.ring()
 
     devices.microphone.push_error = push_error
     devices.microphone.push_frame = push_frame
-    assert devices.microphone._captured(room(), LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
+    try:
+        await desk.key_tapped.wait()
+        key = desk.keys[0]
+        with devices.microphone.watching(lambda ready: key(InputChanged(ready))):
+            key(Pressed(1))
+            key(LongPressed(1))
+            assert captured(LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0) == (None, pyaudio.paAbort)
+            await reporting.wait()
+            key(Released())
+            _ = await desk.choose("off")
+            assert desk.made == ["arm", "start", "drop"]
+    finally:
+        finish.set()
+        await stop_desk(driving)
     # The hop onto the loop, and the task it starts there, end the pipeline with its end the last thing pushed.
     await bell.until(lambda: bool(pushed))
     assert errors == [f"the microphone stopped: its capture failed: {why}"]
@@ -446,16 +495,29 @@ async def test_silence_given_to_the_speaker_is_no_sound_for_the_heartbeat(device
 
 
 async def test_a_chunk_whose_write_an_interruption_cancels_is_still_played(devices: Rig) -> None:
-    devices.stream.blocking = True
-    devices.clock.at = 1.0
-    writing = asyncio.create_task(
-        devices.speaker.write_audio_frame(OutputAudioRawFrame(audio=LOUD, sample_rate=16000, num_channels=1))
-    )
-    await asyncio.sleep(0.01)
-    writing.cancel()  # the barge-in; PortAudio's thread plays the chunk out regardless
-    devices.stream.blocking = False
-    await devices.written()
-    assert devices.stream.written == [LOUD]
+    speaker = devices.speaker
+    async with speaker.spoken() as edges:
+        await speaker.push_frame(BotStartedSpeakingFrame())
+        assert isinstance(await anext(edges), HandsStartedSpeaking)
+        await speaker.write_transport_frame(SpeakingIn(_synthesis("alba")))
+        devices.stream.allowed.clear()
+        async def play() -> None:
+            await devices.tts(LOUD, at=1)
+
+        pending: Coroutine[object, object, None] = play()
+        writing = asyncio.create_task(pending)
+        try:
+            started = devices.stream.writing
+            await started.wait()
+            _ = writing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await writing
+            await speaker.push_frame(BotStoppedSpeakingFrame())
+        finally:
+            devices.stream.allowed.set()
+        await devices.written()
+        assert devices.stream.written == [LOUD]
+        assert await anext(edges) == HandsStoppedSpeaking(0.0, "desk")
 
 
 class LostStream:
@@ -472,6 +534,9 @@ class LostStream:
         self.stopped.wait()
         self.log.append(f"write returned from {self.name}")
         raise OSError(-9986, "Internal PortAudio error")
+
+    def when_played(self, _played: Callable[[float], None]) -> None:
+        raise AssertionError("the lost stream cannot play sound")
 
     def end(self, end: Ended) -> None: ...
 
@@ -611,8 +676,11 @@ async def test_reopening_lets_go_of_the_lost_devices_and_opens_on_the_defaults_a
     await asyncio.sleep(0.01)
     await speaker.set_usable(False)  # as Pipecat's write timeout leaves it
 
-    devices = await transport.reopen()
-
+    changes: list[tuple[bool, bool, list[str]]] = []
+    with transport.input().watching(lambda ready: changes.append((ready, transport.deaf, log.copy()))):
+        adapter: Transport = transport
+        devices = await adapter.reopen()
+    assert changes == [(False, True, []), (True, False, log)]
     assert devices == Devices(input="MacBook Pro Microphone", output="MacBook Pro Speakers")
     assert log == [
         "stop old speaker", "write returned from old speaker", "close old speaker",  # closed only once no write is inside it
@@ -901,11 +969,11 @@ async def test_a_turns_cue_is_played_at_once_and_a_word_over_it_is_heard(devices
 
 async def test_a_cue_never_holds_push_to_talk_on_the_speaker(devices: Rig) -> None:
     devices.speaker._sample_rate = 16000
-    devices.stream.blocking = True  # a write stuck on a device that is going
+    devices.stream.allowed.clear()  # a write stuck on a device that is going
     assert devices.speaker.cue(OPENED) == "desk"
     detached = devices.speaker.detach()  # a reopen under way
     assert devices.speaker.cue(OPENED) == "unattached"  # said, so a cue for silence is never recorded as heard
-    devices.stream.blocking = False
+    devices.stream.allowed.set()
     await devices.speaker.let_go(detached)
     assert devices.stream.written == [sound(OPENED, 16000, 1)]
 
@@ -934,6 +1002,7 @@ async def test_a_desk_reply_finishing_after_a_phone_connects_opens_follow_up_at_
         await devices.tts(LOUD, at=1.0)
         await devices.speaker.push_frame(BotStoppedSpeakingFrame())
         assert isinstance(await anext(events), HandsStartedSpeaking)
+        assert isinstance(await anext(events), DeskQuiet)
         stopped = await anext(events)
         assert isinstance(stopped, HandsStoppedSpeaking)
         assert stopped.to == "desk"
@@ -1097,7 +1166,7 @@ async def test_a_synthesis_s_end_goes_where_its_bytes_went_through_a_reopen_unti
 
 def test_the_canceller_is_given_the_syntheses_in_each_buffer_the_device_takes_and_where_in_each_it_began() -> None:
     room, device = Room(), Device()
-    playout = Playout(device.open, room, 16000, 1, unfailing, unreported)
+    playout = Playout(device.open, room, 16000, 1, unfailing, unreported, VirtualClock())
     alba, mary = _synthesis("alba"), _synthesis("mary")
     playout.write(LOUD[:400], alba)
     playout.write(LOUD[:400], mary)
@@ -1113,13 +1182,13 @@ def test_the_canceller_is_given_the_syntheses_in_each_buffer_the_device_takes_an
 
 async def test_a_chunk_queued_behind_a_cue_is_played_after_the_cue(devices: Rig) -> None:
     devices.speaker._sample_rate = 16000
-    devices.stream.blocking = True
+    devices.stream.allowed.clear()
     devices.speaker.cue(OPENED)  # the barge-in's tone, still going to the device
     writing = asyncio.create_task(
         devices.speaker.write_audio_frame(OutputAudioRawFrame(audio=LOUD, sample_rate=16000, num_channels=1))
     )
-    await asyncio.sleep(0.01)
-    devices.stream.blocking = False
+    await devices.stream.writing.wait()
+    devices.stream.allowed.set()
     await writing
     assert devices.stream.written == [
         sound(OPENED, 16000, 1),
@@ -1170,9 +1239,9 @@ class Device:
         self.pull = pull
         return self
 
-    def take(self, frames: int = 320) -> tuple[bytes, int]:
+    def take(self, frames: int = 320, *, latency: float = 0.0) -> tuple[bytes, int]:
         assert self.pull is not None, "the playout opens its stream as it is made"
-        return self.pull(None, frames, {}, 0)
+        return self.pull(None, frames, {"current_time": 10.0, "output_buffer_dac_time": 10.0 + latency}, 0)
 
     def start_stream(self) -> None: ...
 
@@ -1194,11 +1263,63 @@ def _synthesis(voice: str) -> Synthesis:
     return Synthesis(voice, "Hands here.", begun(SYSTEM))
 
 
+@pytest.mark.parametrize("writer_first", [True, False])
+def test_padded_audio_ends_at_the_last_audible_sample_in_either_order(writer_first: bool) -> None:
+    clock, device, synthesis = VirtualClock(), Device(), _synthesis("alba")
+    chunker, size = Chunker(), Chunking(size=1280, rate=16000)
+    _ = chunker.speaking_in(SpeakingIn(synthesis), size)
+    assert not chunker.heard(TTSAudioRawFrame(CLEANED[:320], 16000, 1), size)
+    padded, end = chunker.made(Made(synthesis, 0.01, 0.1, None), size)
+    assert isinstance(padded, TTSAudioRawFrame)
+    assert isinstance(end, Ended)
+    stream = Playout(device.open, Room(), 16000, 1, unfailing, unreported, clock)
+    stream.write(padded.audio, synthesis)
+    stream.end(end)
+    played: list[float] = []
+    if writer_first:
+        stream.when_played(played.append)
+    assert device.take(latency=0.125)[0] == CLEANED[:320] + bytes(320)
+    clock.advance(0.02)
+    assert device.take(latency=0.125)[0] == SILENCE
+    if not writer_first:
+        stream.when_played(played.append)
+    assert played == [0.125 + 0.010]
+
+
+@pytest.mark.parametrize("sender_first", [True, False])
+async def test_only_the_last_spoken_sample_starts_the_window_in_either_order(devices: Rig, sender_first: bool) -> None:
+    speaker, clock, device = devices.speaker, devices.clock, Device()
+    await speaker.let_go(speaker.detach())
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+    async with speaker.spoken() as edges:
+        await speaker.push_frame(BotStartedSpeakingFrame())
+        assert isinstance(await anext(edges), HandsStartedSpeaking)
+        await speaker.write_transport_frame(SpeakingIn(_synthesis("alba")))
+        await devices.tts(LOUD, at=1)
+        await devices.tts(LOUD[:320], at=1)
+        stream.write(LOUD, None)  # a cue follows speech in the same device buffer
+        if sender_first:
+            await speaker.push_frame(BotStoppedSpeakingFrame())
+        assert device.take(latency=0.125)[0] == LOUD
+        clock.at = 1.02
+        assert device.take(latency=0.125)[0] == LOUD[:320] * 2
+        # 20 ms in the first callback, then 10 ms in the second, then just the cue.
+        last_word = 1.02 + 0.125 + 0.010
+        await clock.scheduled(last_word)
+        clock.advance_to(last_word)
+        if not sender_first:
+            assert isinstance(await anext(edges), DeskQuiet)
+            clock.advance(0.2)
+            await speaker.push_frame(BotStoppedSpeakingFrame())
+        assert await anext(edges) == HandsStoppedSpeaking(last_word, "desk")
+
+
 def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_included() -> None:
     """The reference keeps the device's time through a silence, so a reading's opening meets its echo where the last
     reading's did: written ahead instead, it moved against its echo by where the first write fell."""
     room, device = Room(), Device()
-    playout = Playout(device.open, room, 16000, 1, unfailing, unreported)
+    playout = Playout(device.open, room, 16000, 1, unfailing, unreported, VirtualClock())
     taken = [device.take()]  # nothing written yet: the device plays silence, and the canceller is given it
     playout.write(LOUD[:400], None)  # a reading's first chunk, ending partway through the device's next buffer
     taken += [device.take(), device.take()]
@@ -1210,7 +1331,7 @@ def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_inc
 
 def test_a_callback_portaudio_flags_underflowed_is_counted() -> None:
     device = Device()
-    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported)
+    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported, VirtualClock())
     assert device.pull is not None
     device.pull(None, 320, {}, pyaudio.paOutputUnderflow)
     device.pull(None, 320, {}, 0)
@@ -1219,7 +1340,7 @@ def test_a_callback_portaudio_flags_underflowed_is_counted() -> None:
 
 def test_a_write_waits_until_the_write_ahead_has_room_for_all_of_it_and_goes_on_as_the_device_takes_sound() -> None:
     device = Device()
-    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported)
+    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported, VirtualClock())
     playout.write(bytes(round(16000 * WRITE_AHEAD_SECS) * 2 - 2), None)  # a write-ahead full but for one sample
     writing = threading.Thread(target=playout.write, args=(LOUD, ()))
     writing.start()
@@ -1233,7 +1354,7 @@ def test_a_write_waits_until_the_write_ahead_has_room_for_all_of_it_and_goes_on_
 def test_stopping_the_stream_releases_a_waiting_write_and_refuses_it() -> None:
     """What lets a reopen go on when the device is gone and takes nothing more."""
     device = Device()
-    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported)
+    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported, VirtualClock())
     playout.write(bytes(round(16000 * WRITE_AHEAD_SECS) * 2), None)
     refused: list[OSError] = []
 

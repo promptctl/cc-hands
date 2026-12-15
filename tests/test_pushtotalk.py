@@ -18,6 +18,7 @@ from hands.clock import SYSTEM, Clock
 from hands.daemon import cli
 from hands.sessions import audit
 from hands.sessions.home import Home
+from hands.virtualclock import VirtualClock
 from hands.voice import eventtap, keys
 from hands.voice.floorcontrol import Move
 from hands.voice.pushtotalk import (
@@ -30,6 +31,7 @@ from hands.voice.pushtotalk import (
     Pressed,
     PushToTalk,
     Released,
+    TapInterrupted,
     TimedOut,
     step,
 )
@@ -93,6 +95,23 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
 )
 def test_push_to_talk_moves_the_turn(events: list[KeyEvent], made: list[Move]) -> None:
     assert moves(events) == made
+
+
+@pytest.mark.parametrize("reason", eventtap.SWITCHED_OFF)
+def test_monitoring_breaks_before_or_after_the_real_release(reason: int) -> None:
+    clock, seen, actions = VirtualClock(), list[KeyEvent](), list[str]()
+    clock.advance_to(2)
+    assert eventtap.resume_after_interruption(reason, clock, seen.append, None)
+    assert not eventtap.resume_after_interruption(reason, clock, seen.append, lambda: actions.append("setup lost"))
+    assert actions == ["setup lost"]
+    [lost] = seen
+    assert lost == TapInterrupted()
+    hold = [Pressed(1), LongPressed(1)]
+    assert moves([Pressed(1), lost, LongPressed(1), Released()]) == ["arm", "disarm"]
+    assert moves([*hold, Released(), lost]) == ["arm", "start", "stop"]
+    assert moves([*hold, lost, TimedOut(1), Released(), Pressed(3), LongPressed(3), Released()]) == [
+        "arm", "start", "drop", "arm", "start", "stop"
+    ]
 
 
 KEY_DOWN = eventtap.WATCHED_KINDS[0]

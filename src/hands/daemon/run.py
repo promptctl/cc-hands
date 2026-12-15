@@ -936,7 +936,6 @@ async def converse(
         beat()
 
     async def taken_at_desk(taken: Move) -> None:
-        after_move(taken)
         assert desk is not None
         for fact in told(taken, desk.devices):
             await channel.say(fact)
@@ -961,6 +960,7 @@ async def converse(
             models=wake_models,
             word=wake_word,
             taken=taken_at_desk,
+            moved=after_move,
             beat=beat,
             record=record,
             clock=clock,

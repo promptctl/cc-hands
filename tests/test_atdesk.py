@@ -6,7 +6,7 @@ import asyncio
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -17,11 +17,12 @@ from speech import silence, spoken
 from hands.clock import SYSTEM, Clock
 from hands.fanout import Fanout
 from hands.sessions.audit import Entry, Played
+from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent
 from hands.voice.atdesk import serve_desk
 from hands.voice.cues import CONVERSATION, FOLLOW_UP_WINDOW, OFF, WAKE_WORD, Cue
 from hands.voice.floorcontrol import FloorControl, Move
-from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
+from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.keys import tapped
 from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import (
@@ -70,11 +71,16 @@ class Microphone:
     def __init__(self) -> None:
         self.audio: asyncio.Queue[bytes] = asyncio.Queue()
 
+    def watching(self, _changed: Callable[[bool], None]) -> nullcontext[None]:
+        return nullcontext()
+
     @asynccontextmanager
-    async def overheard(self) -> AsyncGenerator[AsyncIterator[bytes]]:
-        async def buffers() -> AsyncIterator[bytes]:
+    async def overheard(self) -> AsyncGenerator[AsyncIterator[RoomAudio]]:
+        async def buffers() -> AsyncIterator[RoomAudio]:
+            microphone: Incoming[bytes] = self.audio
             while True:
-                yield await self.audio.get()
+                samples = await microphone.get()
+                yield RoomAudio(samples, SYSTEM.now())
 
         yield buffers()
 
