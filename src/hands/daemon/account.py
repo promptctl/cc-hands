@@ -87,11 +87,13 @@ class Setup:
             self.page,
         )
 
-    def resume(self, first: Callable[[], Page]) -> Page:
+    def resume(self, first: Callable[[], Page], voice_check: Callable[[], Page] | None = None) -> Page:
         """The checkpoint only routes to local work. It grants no access and proves no current readiness."""
         if busy := self.active():
             return busy
         if self.proceed and self.checkpoint.is_file() and not self.checkpoint.is_symlink():
+            if voice_check and self.checkpoint.read_bytes() == b"voice":
+                return voice_check()
             return self.proceed()
         return first()
 

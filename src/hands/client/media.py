@@ -25,7 +25,16 @@ class Hardware(Protocol):
 
 
 class Devices:
-    def __init__(self, clock: Clock, hardware: Hardware | None = None) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        hardware: Hardware | None = None,
+        *,
+        microphone: int | None = None,
+        speaker: int | None = None,
+    ) -> None:
+        self.input_index = microphone
+        self.output_index = speaker
         self.clock = clock
         self.audio = hardware if hardware is not None else cast(Hardware, pyaudio.PyAudio())
 
@@ -49,6 +58,7 @@ class Devices:
             channels=1,
             rate=RATE,
             input=True,
+            input_device_index=self.input_index,
             frames_per_buffer=RATE // 50,
             stream_callback=hear,
         )
@@ -75,7 +85,14 @@ class Devices:
 
         if not audio.pcm:
             return 0.0
-        stream = self.audio.open(format=pyaudio.paInt16, channels=1, rate=audio.rate, output=True, stream_callback=take)
+        stream = self.audio.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=audio.rate,
+            output=True,
+            output_device_index=self.output_index,
+            stream_callback=take,
+        )
         try:
             # PortAudio becomes inactive after the final callback's buffer has finished playing.
             while stream.is_active():

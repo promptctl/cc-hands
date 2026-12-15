@@ -1,0 +1,337 @@
+"""Drive the same guide, gesture, PCM callbacks and drained playback as the app, without personal access."""
+
+import asyncio
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from typing import cast, override
+
+import pytest
+from fakechildren import FakeChildren, exited
+
+from hands.client.media import Devices, Stream
+from hands.clock import Clock
+from hands.daemon import cli, desktop
+from hands.daemon.audiosetup import Authorization, Permissions, Setup
+from hands.daemon.guidance import Page
+from hands.daemon.loopback import Retry, Route, Trial
+from hands.sessions import wide
+from hands.virtualclock import VirtualClock
+from hands.voice import talkkey
+from hands.voice.devicechoice import Endpoint
+from hands.voice.pushtotalk import KeyEvent, OtherInput, Pressed, Released
+
+OPEN = "/usr/bin/open"
+ROUTE = Route(Endpoint(4, "Fixture microphone", None), Endpoint(8, "Private output", 123))
+PHRASE = b"\x10\x22\x33\x44" * 160
+
+
+def click(page: Page, button: str) -> Page:
+    if page.alternative and button == page.alternative[0]:
+        return page.alternative[1]()
+    assert page.action == button, page
+    assert page.advance
+    return page.advance()
+
+
+class Ticking(VirtualClock):
+    @override
+    def sleep(self, seconds: float) -> asyncio.Future[None]:
+        wait = super().sleep(seconds)
+        _ = asyncio.get_running_loop().call_soon(self.advance, seconds)
+        return wait
+
+
+class Port:
+    def __init__(self, live: bool) -> None:
+        self.live = live
+        self.closed = False
+
+    def close(self) -> None:
+        assert not self.closed
+        self.closed = True
+
+    def is_active(self) -> bool:
+        return self.live
+
+
+type Capture = Callable[[bytes, int, object, int], tuple[None, int]]
+type Play = Callable[[None, int, object, int], tuple[bytes, int]]
+
+
+class Desk:
+    def __init__(self, account: Path, fault: str = "") -> None:
+        self.clock = Ticking()
+        self.children = FakeChildren(self.clock, {OPEN: exited(0)})
+        self.home = desktop.application_home(account)
+        self.locks = account / "desk"
+        self.permissions: list[str] = []
+        self.microphone = Authorization.AUTHORIZED
+        self.keyboard = True
+        self.route = ROUTE
+        self.attempts = 0
+        self.sent: list[bytes] = []
+        self.phrase = PHRASE
+        self.complete = 0
+        self.events: list[wide.WideEvent] = []
+        self.fault = fault
+        self.ports: list[Port] = []
+        self.listening = False
+        self.watching = False
+        self.terminated = False
+        self.key: Callable[[KeyEvent], None] | None = None
+        self.changed: Callable[[], None] | None = None
+        self.lost: Callable[[], None] | None = None
+        self.capture: Capture | None = None
+
+    def grant(self, name: str) -> None:
+        self.permissions.append(name)
+        if name == "mic":
+            self.microphone = Authorization.DENIED if self.fault == "refuse" else Authorization.AUTHORIZED
+        else:
+            self.keyboard = self.fault != "refuse"
+
+    def proceed(self) -> Page:
+        with cli.during_setup(self.clock, self.home, self.events.append) as owner:
+            assert not owner
+        self.complete += 1
+        return Page("Finished", "Confirmed", "Done")
+
+    def current(self) -> Route:
+        if self.fault == "missing":
+            raise Retry("Choose a connected microphone in Sound settings.")
+        if self.fault == "mute":
+            raise Retry("Unmute the output and turn up its volume in Sound settings.")
+        return self.route
+
+    def setup(self) -> Setup:
+        trial = Trial(self.clock, self.current, self.devices, self.progress, self.tap, self.watch)
+        access = Permissions(
+            lambda: self.microphone, lambda: self.grant("mic"), lambda: self.keyboard, lambda: self.grant("key")
+        )
+        return Setup(
+            self.home,
+            self.home.root / "resume",
+            self.locks,
+            self.children,
+            self.events.append,
+            access,
+            self.current,
+            trial.check,
+            lambda: Page("Review", "", "Continue"),
+            self.proceed,
+        )
+
+    def devices(self, route: Route) -> Devices:
+        self.attempts += 1
+        self.terminated = False
+        return Devices(self.clock, self, microphone=route.microphone.device, speaker=route.speaker.device)
+
+    def tap(self, clock: Clock, heard: Callable[[KeyEvent], None], lost: Callable[[], None]) -> Callable[[], None]:
+        assert not self.listening
+        self.listening = True
+        self.key, self.lost = heard, lost
+        heard(Pressed(clock.now()))
+        heard(OtherInput())
+        heard(Released())
+        if self.fault != "no key":
+            heard(Pressed(clock.now()))
+
+        def stop() -> None:
+            self.listening = False
+
+        return stop
+
+    @contextmanager
+    def watch(self, changed: Callable[[], None]) -> Generator[None]:
+        self.changed = changed
+        self.watching = True
+        try:
+            yield
+        finally:
+            self.watching = False
+
+    def open(self, **settings: object) -> Stream:
+        assert self.watching
+        assert not self.terminated
+        if settings.get("input"):
+            assert settings["input_device_index"] == self.route.microphone.device
+            self.capture = cast(Capture, settings["stream_callback"])
+            port = Port(True)
+        else:
+            assert self.ports[-1].closed
+            assert not self.listening
+            assert settings["output_device_index"] == self.route.speaker.device
+            take = cast(Play, settings["stream_callback"])
+            samples, _ = take(None, 160, None, 0)
+            if self.fault != "partial":
+                samples += take(None, 160, None, 4 if self.fault == "underflow" else 0)[0]
+            self.sent.append(samples)
+            port = Port(self.fault in {"no drain", "close playback"})
+        self.ports.append(port)
+        return port
+
+    def terminate(self) -> None:
+        assert all(port.closed for port in self.ports)
+        self.terminated = True
+
+    def progress(self, title: str, _detail: str) -> bool:
+        if title.startswith("Playing") and self.fault == "close playback" and self.sent:
+            return False
+        if "Speak now" not in title or not title.startswith("🎙"):
+            return True
+        assert self.key
+        assert self.lost
+        assert self.changed
+        assert self.capture
+        assert self.listening
+        if self.fault == "close":
+            return False
+        if self.fault == "stall":
+            return True
+        phrase = bytes(640) if self.fault == "silence" else self.phrase
+        _ = self.capture(phrase, 320, None, 2 if self.fault == "overflow" else 0)
+        if self.fault == "lost":
+            self.lost()
+        if self.fault == "unplug":
+            self.changed()
+        if self.fault == "stuck":
+            return True
+        if self.fault == "second press":
+            self.key(Pressed(self.clock.now()))
+        self.key(Released())
+        _ = self.capture(b"\x01\x77" * 320, 320, None, 0)
+        return True
+
+    def released(self) -> None:
+        assert self.terminated
+        assert not self.listening
+        assert not self.watching
+        with talkkey.ownership(self.locks) as key, talkkey.audio(self.locks) as audio:
+            assert key
+            assert audio
+
+
+def test_decline_each_permission_retry_from_settings_and_record_only_after_both(tmp_path: Path) -> None:
+    desk = Desk(tmp_path, "refuse")
+    desk.microphone = Authorization.UNDETERMINED
+    desk.keyboard = False
+    first = desk.setup().begin()
+    assert "memory" in first.detail
+    assert not desk.permissions
+    denied = click(first, "Request Microphone")
+    assert desk.permissions == ["mic"]
+    assert desk.attempts == 0
+    settings = click(denied, "Open Settings")
+    assert desk.children.asked[-1].argv == (
+        OPEN,
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+    )
+    desk.microphone = Authorization.AUTHORIZED
+    key = click(settings, "Check again")
+    assert "keystrokes" in key.detail
+    denied = click(key, "Request Input Monitoring")
+    assert desk.permissions == ["mic", "key"]
+    assert desk.attempts == 0
+    _ = click(denied, "Open Settings")
+    assert desk.children.asked[-1].argv == (
+        OPEN,
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+    )
+    desk.keyboard = True
+    reopened = click(desk.setup().resume(), "Continue")
+    assert "Fixture microphone" in reopened.detail
+    assert "Private output" in reopened.detail
+    assert desk.attempts == desk.complete == 0
+    _ = click(reopened, "Sound settings")
+    assert desk.children.asked[-1].argv == (OPEN, "x-apple.systempreferences:com.apple.Sound-Settings.extension")
+
+
+def test_every_recording_is_fresh_and_needs_its_own_positive_confirmation(tmp_path: Path) -> None:
+    desk = Desk(tmp_path)
+    desk.microphone = Authorization.UNDETERMINED
+    desk.keyboard = False
+    key = click(desk.setup().begin(), "Request Microphone")
+    ready = click(key, "Request Input Monitoring")
+    assert desk.permissions == ["mic", "key"]
+    heard = click(ready, "Start check")
+    desk.released()
+    assert heard.title == "Did you hear yourself?"
+    assert heard.action == "Try again"
+    assert desk.sent == [PHRASE]
+    assert not desk.complete
+    desk.phrase = b"\x22\x33" * 320
+    heard = click(click(heard, "Try again"), "Start check")
+    assert desk.sent == [PHRASE, desk.phrase]
+    assert not desk.complete
+    assert click(heard, "I heard myself").title == "Finished"
+    assert desk.complete == 1
+    assert not desk.children.asked
+    assert "Private output" not in repr(desk.events)
+    assert repr(PHRASE[:10]) not in repr(desk.events)
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("silence", "sound"),
+        ("overflow", "microphone"),
+        ("stall", "microphone"),
+        ("lost", "key"),
+        ("second press", "release"),
+        ("unplug", "changed"),
+        ("close", "paused"),
+        ("stuck", "eight"),
+        ("no key", "hold"),
+        ("underflow", "Playback"),
+        ("partial", "Playback"),
+        ("no drain", "Playback"),
+        ("close playback", "paused"),
+    ],
+)
+def test_interruptions_never_offer_a_confirmation_and_release_the_devices(
+    tmp_path: Path, fault: str, reason: str
+) -> None:
+    desk = Desk(tmp_path, fault)
+    result = click(desk.setup().begin(), "Start check")
+    assert result.title == "Voice check incomplete", result
+    assert reason in result.detail, result
+    assert not desk.complete
+    if fault not in {"underflow", "partial", "no drain", "close playback"}:
+        assert not desk.sent
+    desk.released()
+    desk.fault = ""
+    assert click(result, "Try again").action == "Start check"
+
+
+@pytest.mark.parametrize("resource", ["audio", "right Shift"])
+def test_another_hands_owner_keeps_its_claim_and_blocks_recording(tmp_path: Path, resource: str) -> None:
+    desk = Desk(tmp_path)
+    owner = talkkey.ownership if resource == "right Shift" else talkkey.audio
+    with owner(desk.locks) as owns:
+        assert owns
+        refused = click(desk.setup().begin(), "Start check")
+        assert resource in refused.detail
+        assert not desk.attempts
+        with owner(desk.locks) as taken:
+            assert not taken
+    assert click(click(refused, "Try again"), "Start check").title == "Did you hear yourself?"
+
+
+@pytest.mark.parametrize("fault", ["missing", "mute"])
+def test_check_the_selected_devices_at_start_and_confirmation(tmp_path: Path, fault: str) -> None:
+    desk = Desk(tmp_path, fault)
+    retry = desk.setup().begin()
+    assert retry.action == "Try again"
+    assert ("microphone" if fault == "missing" else "Unmute") in retry.detail
+    desk.fault = ""
+    old = click(retry, "Try again")
+    desk.route = replace(ROUTE, speaker=replace(ROUTE.speaker, source=456))
+    changed = click(old, "Start check")
+    assert "changed" in changed.detail
+    assert desk.attempts == 0
+    confirm = click(click(changed, "Try again"), "Start check")
+    desk.route = ROUTE
+    assert "changed" in click(confirm, "I heard myself").detail
+    assert not desk.complete

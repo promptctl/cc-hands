@@ -72,6 +72,18 @@ def test_a_data_source_coreaudio_will_not_say_is_an_error() -> None:
         coreaudio._built_ins(_read).microphone(6)
 
 
+def test_output_can_be_muted_or_at_zero_volume_or_have_no_level_control() -> None:
+    for replies, muted in (
+        ([_source(b"\0\0\0\1")], True),
+        ([_NONE, (0, struct.pack("f", 0.0))], True),
+        ([_NONE, _NONE, (0, struct.pack("f", 0.0))], True),
+        ([_NONE, _NONE, _NONE], False),
+        ([(0, bytes(4)), (0, struct.pack("f", 0.25)), _NONE], False),
+    ):
+        readings = iter(replies)
+        assert coreaudio.muted(3, lambda _device, _address, values=readings: next(values)) is muted
+
+
 class _Bound(NamedTuple):
     """Whether a device could be the Mac's own microphone, and its own speakers."""
 

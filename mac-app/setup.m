@@ -1,5 +1,20 @@
 // The main thread owns AppKit. One worker checks the installation at a time.
 #import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
+
+// Calls from the embedded interpreter always address this process. Authorization
+// can outlive the setup window. The completion handler must not call into Python.
+const char *HandsBundleID(void) {
+    return NSBundle.mainBundle.bundleIdentifier.UTF8String;
+}
+
+int HandsMicStatus(void) {
+    return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+}
+
+void HandsAskMic(void) {
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {}];
+}
 
 typedef void (*HandsCheck)(void *, bool);
 
@@ -49,7 +64,7 @@ typedef void (*HandsCheck)(void *, bool);
     self.alternative.enabled = NO;
     self.title.stringValue = sender ? [sender title] : @"Checking this Mac…";
     self.detail.stringValue = sender
-        ? @"Setting up Hands. A download can take a few minutes. You can close this window and reopen Hands later."
+        ? @"You can close this window and reopen Hands later."
         : @"Looking for your microphone and speakers. Hands won’t record anything during this check.";
     self.progress.indeterminate = YES;
     [self.progress startAnimation:nil];

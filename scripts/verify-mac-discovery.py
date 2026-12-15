@@ -10,15 +10,18 @@ import sys
 import tempfile
 import termios
 from collections import Counter
-from collections.abc import Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping
+from contextlib import nullcontext
 from pathlib import Path
-from typing import override
+from typing import cast, override
 
 from hands.brain.configdir import this_machine
-from hands.clock import SYSTEM
+from hands.client.media import Devices, Stream
+from hands.clock import SYSTEM, Clock
 from hands.core.effects import Fritter, Text, Type
 from hands.core.session import PromptText
-from hands.daemon import desktop, discovery, terminal
+from hands.daemon import audiosetup, desktop, discovery, loopback, terminal
+from hands.daemon.guidance import Page
 from hands.daemon.starting import invocation
 from hands.sessions import hookconfig, spool
 from hands.sessions.child import Captured, Outcome, Ran, SpawnedChildren
@@ -29,6 +32,91 @@ from hands.sessions.terminals import Untyped, type_into
 from hands.sessions.tmux import found_in
 from hands.sessions.typing import FritterSockets, Typist
 from hands.sessions.waitstatus import Exited
+from hands.voice.devicechoice import Endpoint
+from hands.voice.pushtotalk import KeyEvent, Pressed, Released
+
+
+class Fixture:
+    """Supply frames at the PortAudio edge. Only this check's own input can satisfy its playback."""
+
+    def __init__(self, phrase: bytes) -> None:
+        self.phrase = phrase
+        self.played = b""
+        self.held: Callable[[KeyEvent], None] | None = None
+        self.input = False
+        self.closed = False
+        self.requests: list[str] = []
+
+    def tap(self, clock: Clock, heard: Callable[[KeyEvent], None], _lost: Callable[[], None]) -> Callable[[], None]:
+        self.held = heard
+        heard(Pressed(clock.now()))
+
+        def stop() -> None:
+            self.held = None
+
+        return stop
+
+    def open(self, **settings: object) -> Stream:
+        assert not self.input
+        self.input = bool(settings.get("input"))
+        if self.input:
+            assert self.held
+            deliver = cast(Callable[[bytes, int, object, int], tuple[None, int]], settings["stream_callback"])
+            _ = deliver(self.phrase, len(self.phrase) // 2, None, 0)
+            self.held(Released())
+        else:
+            assert not self.held
+            take = cast(Callable[[None, int, object, int], tuple[bytes, int]], settings["stream_callback"])
+            self.played, _ = take(None, len(self.phrase) // 2, None, 0)
+        return self
+
+    def is_active(self) -> bool:
+        return self.input
+
+    def close(self) -> None:
+        self.input = False
+
+    def terminate(self) -> None:
+        self.closed = True
+
+    def guide(self, home: Home, account: Path, windows: SpawnedChildren) -> audiosetup.Setup:
+        access = audiosetup.Permissions(
+            lambda: (
+                audiosetup.Authorization.AUTHORIZED if "mic" in self.requests else audiosetup.Authorization.UNDETERMINED
+            ),
+            lambda: self.requests.append("mic"),
+            lambda: "key" in self.requests,
+            lambda: self.requests.append("key"),
+        )
+        route = loopback.Route(Endpoint(1, "Mic", None), Endpoint(2, "Speakers", None))
+        trial = loopback.Trial(
+            SYSTEM, lambda: route, lambda _: Devices(SYSTEM, self), lambda *_: True, self.tap, lambda _: nullcontext()
+        )
+        return audiosetup.Setup(
+            home,
+            home.root / "setup-speech",
+            account / "desk",
+            windows,
+            lambda _: None,
+            access,
+            trial.route,
+            trial.check,
+            lambda: Page("Review", "", "Continue"),
+        )
+
+    def verify(self, page: Page) -> None:
+        for label in ("Continue", "Request Microphone", "Request Input Monitoring", "Start check"):
+            assert page.action == label, page.title
+            assert page.advance
+            page = page.advance()
+        assert self.requests == ["mic", "key"]
+        assert self.closed
+        assert self.played == self.phrase
+        assert page.title == "Did you hear yourself?"
+        assert page.alternative
+        assert page.alternative[0] == "I heard myself"
+        assert page.alternative[1]().title == "Voice check complete"
+        print("After Terminal, both simulated grants led to fresh PCM playback and explicit confirmation.", flush=True)
 
 
 class Windows(SpawnedChildren):
@@ -150,7 +238,9 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     app = Path(sys.prefix).parents[1] / "MacOS/Hands"
     catalog = Catalog.bundled(home, app)
     windows = Windows(SYSTEM, lambda _: None)
-    guide = discovery.Setup(catalog, login, windows, lambda _: None, this_machine())
+    fixture = Fixture((b"\x40\x19" if existing else b"\x13\x28") * 320)
+    audio = fixture.guide(home, root, windows)
+    guide = discovery.Setup(catalog, login, windows, lambda _: None, this_machine(), audio.begin)
     if existing:
         # The developer registered a plugin but has never created ~/.hands by using it.
         assert home.root == development.root
@@ -187,6 +277,7 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     if existing:
         assert result.title == "Start Claude Code in the test terminal", (result.title, result.detail)
         assert windows.launch
+        fixture.verify(result)
         assert shell("exec " + shlex.quote(str(windows.launch)), turn + "\nexit $?\n") == 1
         assert settings.read_bytes() == before
     else:
@@ -197,6 +288,7 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         connected = result.advance()
         assert connected.title == "Terminal is ready", (connected.title, connected.detail)
         assert guide.page().title == connected.title
+        fixture.verify(connected)
         assert shell(turn) == 1
     # The mock requests a harmless permission. One turn is the limit and no permission is given.
     expected = Counter(["SessionStart", "UserPromptSubmit", "PermissionRequest", "SessionEnd"])

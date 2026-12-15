@@ -1,4 +1,4 @@
-"""One owner of the global talk key per GUI account across independent Hands homes."""
+"""Exclusive access to desk audio and the global talk key across independent Hands homes."""
 
 import asyncio
 import fcntl
@@ -13,10 +13,19 @@ def directory() -> Path:
     return Path.home() / "Library/Application Support/Hands Client"
 
 
+def ownership(root: Path) -> AbstractContextManager[bool]:
+    return _claim(root / "talk-key.lock")
+
+
+def audio(root: Path) -> AbstractContextManager[bool]:
+    """A desk can own its microphone before acquiring Right Shift or while a client has the key."""
+    return _claim(root / "desk-audio.lock")
+
+
 @contextmanager
-def ownership(root: Path) -> Generator[bool]:
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (root / "talk-key.lock").open("ab") as holder:
+def _claim(path: Path) -> Generator[bool]:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("ab") as holder:
         try:
             fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
