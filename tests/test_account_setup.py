@@ -234,6 +234,67 @@ def test_the_plan_choice_survives_a_wrong_first_login_and_a_switch_before_sendin
         )
 
 
+def change(page: Page, label: str) -> Page:
+    assert page.alternative
+    name, action = page.alternative
+    assert name == label
+    return action()
+
+
+def test_explicit_console_selection_survives_first_sign_in_and_can_be_reversed(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    plan = mac.guide().page()
+    console = change(plan, "Use API billing")
+    assert "API billing" in console.detail
+    assert "API billing" in mac.guide().page().detail
+    _ = click(console, "Open sign-in")
+    mac.signed_in("api_key")
+    ask = mac.guide().page()
+    assert "API billing" in ask.detail
+    assert mac.requests == []
+    assert click(ask, "Ask Claude").title == "Claude answered"
+    assert mac.requests[0][1].method == "api_key"
+    back = change(mac.guide().page(), "Use Claude plan")
+    assert back.action == "Open sign-in"
+    assert process.selected_billing(mac.home.brain) == "claudeai"
+    assert len(mac.requests) == 1
+
+
+def test_late_console_login_needs_an_explicit_billing_change_and_a_new_offer(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    guide = mac.guide()
+    plan = guide.page()
+    _ = click(plan, "Open sign-in")
+    token = guide.launcher.read_text().split()[-1]
+    mac.signed_in("api_key")
+    mismatch = change(plan, "Use API billing")
+    assert "billing method changed" in mismatch.title
+    assert process.selected_billing(mac.home.brain) == "claudeai"
+    new = change(mismatch, "Use API billing")
+    assert new.action == "Ask Claude"
+    assert guide.login(token) == 1
+    assert mac.requests == []
+    assert click(new, "Ask Claude").title == "Claude answered"
+    assert mac.requests[0][1].method == "api_key"
+
+
+@pytest.mark.parametrize("method", ["claude.ai", "api_key"])
+def test_same_method_new_account_cannot_inherit_permission_to_ask(tmp_path: Path, method: str) -> None:
+    mac = Mac(tmp_path)
+    mac.signed_in(method)
+    offered = mac.guide().page()
+    assert "brain@example.com" in offered.detail
+    status = auth_status(True, method).replace("brain@example.com", "second@example.com")
+    mac.children.programs[str(mac.path)] = exited(0, status.encode())
+    changed = click(offered, "Ask Claude")
+    assert "account changed" in changed.title
+    assert "second@example.com" in changed.detail
+    assert mac.requests == []
+    assert click(changed, "Ask Claude").title == "Claude answered"
+    assert mac.requests == [(mac.path, Account(method, "second@example.com"), config.Claude().model)]
+    assert "@example.com" not in repr(mac.events)
+
+
 def test_existing_console_login_is_explicit_and_losing_it_does_not_default_to_plan(tmp_path: Path) -> None:
     mac = Mac(tmp_path)
     mac.signed_in("api_key")

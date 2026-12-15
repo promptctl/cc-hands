@@ -35,8 +35,14 @@ class SignIn:
 
 @dataclass(frozen=True)
 class Verify:
-    method: process.Method
+    account: Account
     model: str
+
+
+@dataclass(frozen=True)
+class ChangeBilling:
+    previous: process.Method
+    account: Account | None
 
 
 @dataclass(frozen=True)
@@ -50,7 +56,7 @@ class ResumeLogin:
     """The expired voice session is shutting down."""
 
 
-type Action = SignIn | Verify | StopVoice | ResumeLogin | None
+type Action = SignIn | Verify | ChangeBilling | StopVoice | ResumeLogin | None
 type Prove = Callable[[Path, Account, str], Result]
 
 
@@ -218,6 +224,15 @@ class Setup:
         if choice is None:
             choice = "console" if held and held.method == process.AUTH_METHODS["console"] else "claudeai"
             process.select_billing(brain, choice)
+        # [LAW:no-ambient-temporal-coupling] A late login can change the account while the choice is on screen.
+        # A mismatch by itself never authorizes a switch, even after relaunch.
+        if action == ChangeBilling(choice, held):
+            self.checkpoint.unlink(missing_ok=True)
+            self.launcher.unlink(missing_ok=True)
+            choice = "console" if choice == "claudeai" else "claudeai"
+            process.select_billing(brain, choice)
+        change = ChangeBilling(choice, held)
+        alternative = ("Use API billing" if choice == "claudeai" else "Use Claude plan", lambda: self.page(change))
         screens = bool(configdir.unanswered(state))
         wide.annotate(billing=choice, signed_in=held is not None, first_run=screens)
         if isinstance(action, (ResumeLogin, StopVoice)):
@@ -226,6 +241,7 @@ class Setup:
                 f"Use your {BILLING[choice]}. Your previous request won’t be repeated.",
                 "Open sign-in",
                 lambda: self.page(SignIn(choice, True)),
+                alternative,
             )
         if isinstance(action, SignIn) and action.method == choice and action.renew:
             return action
@@ -234,7 +250,7 @@ class Setup:
                 return action
             if held and held.method != process.AUTH_METHODS[choice]:
                 title = "The billing method changed"
-                detail = "Hands hasn’t sent a request. Sign in again with your selected billing method."
+                detail = "Hands hasn’t sent a request. Sign in again or choose the other billing method below."
             elif held:
                 title = "Finish Claude Code’s first steps"
                 detail = "You’re signed in. Complete the remaining prompts in the temporary Terminal window."
@@ -249,16 +265,20 @@ class Setup:
                 "Once you see the prompt, close that window and come back here.",
                 "Open sign-in",
                 lambda: self.page(SignIn(choice)),
+                alternative,
             )
         model = config.load(self.home).config.llm.model
-        verify = Verify(choice, model)
+        verify = Verify(held, model)
         if action != verify:
+            changed = isinstance(action, Verify) and action.account != held
+            account = f" for {held.holder}" if held.holder else ""
             return Page(
-                "Check your connection to Claude",
-                f"Hands will ask {model} to reply “ready” using your {BILLING[choice]}. "
+                "Your Hands account changed" if changed else "Check your connection to Claude",
+                f"Hands will ask {model} to reply “ready” using your {BILLING[choice]}{account}. "
                 "This uses one short prompt. No project or previous conversation is included.",
                 "Ask Claude",
                 lambda: self.page(verify),
+                alternative,
             )
         result = self.prove(runnable.claude.path, held, model)
         wide.annotate(result=result.name, model=model)
@@ -280,6 +300,7 @@ class Setup:
                 f"Sign in again with {BILLING[choice]} and access to {model}. Hands won’t replay any previous request.",
                 "Sign in again",
                 lambda: self.page(SignIn(choice, True)),
+                alternative,
             )
         message = {
             Result.OFFLINE: "Hands couldn’t reach Claude. Check your internet connection.",

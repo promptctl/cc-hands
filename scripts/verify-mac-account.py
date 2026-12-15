@@ -108,6 +108,17 @@ def run_check(
                 return
             new = guide.page()
             assert new.action == "Open sign-in", new.title
+            assert new.alternative
+            assert new.alternative[0] == "Use API billing"
+            console = new.alternative[1]()
+            assert "API billing" in console.detail
+            assert process.selected_billing(home.brain) == "console"
+            assert console.alternative
+            assert console.alternative[0] == "Use Claude plan"
+            plan = console.alternative[1]()
+            assert "Claude plan" in plan.detail
+            assert process.selected_billing(home.brain) == "claudeai"
+            print("The guide saved and reversed an explicit billing choice before sign-in.", flush=True)
             # Only the mock's disposable account trusts the mock's own empty working directory.
             _ = subprocess.run(
                 [mock, "login", home.brain, "--trust", process.workdir(home.brain).resolve()],
