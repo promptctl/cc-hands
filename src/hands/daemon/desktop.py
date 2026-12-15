@@ -85,6 +85,10 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
         }
     }
     cache = home.root / "cache"
+    # Only the release builder supplies the managed phone domain.
+    zone = runtime.parent / "phone-zone"
+    if zone.is_file():
+        kept["HANDS_PHONE_ZONE"] = zone.read_text().strip()
     return {
         **kept,
         HOME_VARIABLE: str(home.root),

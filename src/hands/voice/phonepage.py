@@ -48,6 +48,10 @@ from hands.voice.pinnedfile import PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
+from hands.voice.wifi import Wifi
+from hands.voice.wifi import routes as wifi_routes
+
+WIFI = web.AppKey("wifi", Wifi)
 
 
 @dataclass(frozen=True)
@@ -231,6 +235,7 @@ def phone_pages(
     runtime: PinnedCache,
     *,
     read_detail: ReadDetail,
+    wifi: Wifi | None = None,
 ) -> web.Application:
     """Every page the phone opens, under the phone's `token`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
@@ -242,6 +247,9 @@ def phone_pages(
     route and of the pages in a browser.
     """
     app = web.Application()
+    if wifi is not None:
+        app[WIFI] = wifi
+        _ = app.add_routes(wifi_routes(wifi, token, record))
     app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))
@@ -274,15 +282,14 @@ async def serve_phone(
     """Serve `pages` on every address this machine has, until cancelled; under the tailnet's name, with the certificate
     Tailscale gives `asked`, asked for again when `_Served` says.
 
-    [LAW:nothing-unseen] serving it is one unit of work, `phone.served`, and each renewal after it one of its own,
-    `phone.renewed`, the root of a trace of its own: each says the port or what Tailscale answered, as `_Served` says it.
+    [LAW:nothing-unseen] Binding the listener and obtaining a tailnet name are separate outcomes.
+    Neither remote certificate service is required for voice to start.
     """
     runner = phone_runner(pages)
     await runner.setup()
     try:
         with unit("phone.served", record, begun(clock)):
-            served = _Served(own_certificate(clock, home))
-            wait = served.answered(await asked())
+            served = _Served(own_certificate(clock, home), pages.get(WIFI))
             # Every request the site takes is work for no unit open here: the server's tasks copy the context it is
             # started in, and `phone.served` ends as the page comes up.
             with continuing(None):
@@ -295,9 +302,13 @@ async def serve_phone(
         # No renewal is part of whatever unit is open where the page is served.
         with continuing(None):
             while True:
+                with unit("phone.tailnet", record, begun(clock)):
+                    try:
+                        answer = await asked()
+                    except OSError as error:
+                        answer = Untailed(str(error))
+                    wait = served.answered(answer)
                 await clock.sleep(wait)
-                with unit("phone.renewed", record, begun(clock)):
-                    wait = served.answered(await asked())
     finally:
         await runner.cleanup()
 
@@ -311,7 +322,8 @@ class _Served:
     never part.
     """
 
-    def __init__(self, own: tuple[Path, Path]) -> None:
+    def __init__(self, own: tuple[Path, Path], wifi: Wifi | None) -> None:
+        self._wifi = wifi
         self.context = server_context(*own)
         self._tailnet: Tailnet | None = None
         # The wait after the next refusal with nothing served: exponential backoff, up to a day.
@@ -341,6 +353,9 @@ class _Served:
 
     def _chosen(self, connection: ssl.SSLObject, server_name: str | None, _context: ssl.SSLContext) -> None:
         # [LAW:single-enforcer] the one place a name picks its certificate: the name the phone asked for.
+        if self._wifi is not None and (trusted := self._wifi.context(server_name)) is not None:
+            connection.context = trusted
+            return
         match self._tailnet:
             case Tailnet(name=name, context=context) if server_name == name:
                 connection.context = context

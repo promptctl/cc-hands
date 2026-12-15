@@ -1,9 +1,8 @@
 """Where a phone reaches hands' page, and what it is reached with: this machine's tailnet name and LAN addresses, the
 certificate shown under each, and the phone's token.
 
-A browser lets a page use the microphone only over HTTPS, so hands serves nothing else. Under its tailnet name it shows
-the certificate Tailscale issues for that name, which the phone trusts as it is; under any other address, a LAN one,
-it shows a self-signed certificate, which the phone is asked once to accept.
+The trusted Wi-Fi name belongs to hands.voice.wifi. Existing clients may still use their tailnet name or their
+pinned local certificate.
 
 The phone's token is a secret kept in the home and carried in the fragment of the page's address, which a browser never
 sends with the page's request.

@@ -226,7 +226,21 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     import segno
 
     from hands.voice.phoneaddress import Untailed, lan_addresses, page_urls, phone_token, tailnet_name
+    from hands.voice.wifi import SAME_WIFI, ZONE, Unavailable, current
 
+    if os.environ.get(ZONE):
+        from hands.voice.phoneaddress import address_with_token
+
+        try:
+            token = phone_token(children.clock, home)
+            address = asyncio.run(current(home, token))
+        except (Rejected, Unavailable) as error:
+            return refused("hands", 1, str(error))
+        url = address_with_token(address + "/", token)
+        segno.make(url).terminal(compact=True)
+        print(url)
+        print(f"Keep the code and link private. Anyone with the link can talk to your sessions. {SAME_WIFI}")
+        return 0
     # The name alone: the certificate is the daemon's to ask Tailscale for, as it serves the page.
     name = asyncio.run(tailnet_name(children))
     match name:
@@ -484,7 +498,7 @@ def main(
     )
     commands.add_parser(
         "phone",
-        help="print the addresses a phone opens hands' talk page at, the tailnet's first as a QR code, each carrying the phone's token",
+        help="show a private QR code and link for the phone’s talk page",
     )
     filing_tickets = commands.add_parser(
         "file-tickets",
