@@ -61,21 +61,39 @@ Resolve missing terms or unexplained inputs before promotion.
 
 ## Verify a browser download independently
 
-Use a separate verification Mac with the tagged checkout and Apple tools.
-Download the draft assets into a new directory with a browser and retain
-quarantine. Save the checksum table from the successful run as
-`expected.sha256` outside that directory. Compare the downloaded
-`SHA256SUMS` with it. Set `DOWNLOAD` to the absolute directory, `TAG`
-to the tested tag, `REVISION` to the run's full commit, `CANDIDATE_SHA256`
-to its package hash and use the operator and signing values above.
+Use a separate verification Mac with the tagged checkout, Apple tools,
+Python 3.12 and GitHub CLI. In the successful `release` run on master, save
+the run ID (`RUN`), tested tag (`TAG`), full **tested commit** (`REVISION`),
+and installer and source hashes (`CANDIDATE_SHA256`, `SOURCES_SHA256`).
+The dispatch itself can be newer than the tested commit. Use the operator
+and signing values above. Keep this evidence outside the download folder.
+
+Open the unpublished draft with authorized release access. Record its ID
+and URL. Use a browser to download all eight attached files to an empty
+directory (`DOWNLOAD`, absolute path). Keep quarantine. Ignore GitHub’s
+two automatic source snapshots. The matching sources for Hands.pkg are in
+**Hands-sources.tar**. Run the following in Bash from the tagged checkout.
 
 ```bash
 set -euo pipefail
+export GH_REPO=promptctl/cc-hands
+test "$(gh run view "$RUN" --json workflowName,headBranch,conclusion \
+  --jq '[.workflowName,.headBranch,.conclusion] | join(" ")')" = "release master success"
+work=$(mktemp -d)
+gh run download "$RUN" --name release-checksums --dir "$work/run"
+expected="$work/run/SHA256SUMS"
+draft=$(gh release view "$TAG" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')
+test -n "$draft"
+echo "Draft $draft"
 test "$(git rev-parse HEAD)" = "$REVISION"
 test "$(git rev-parse "$TAG^{commit}")" = "$REVISION"
-cmp expected.sha256 "$DOWNLOAD/SHA256SUMS"
-(cd "$DOWNLOAD" && shasum -a 256 -c SHA256SUMS)
-work=$(mktemp -d)
+check_download() {
+  cmp "$expected" "$1/SHA256SUMS"
+  (cd "$1" && shasum -a 256 -c "$expected")
+  grep -Fx "$CANDIDATE_SHA256  Hands.pkg" "$expected"
+  grep -Fx "$SOURCES_SHA256  Hands-sources.tar" "$expected"
+}
+check_download "$DOWNLOAD"
 python3.12 scripts/macpkg.py verify "$DOWNLOAD/Hands.pkg" \
   --publisher "$APPLE_PUBLISHER" --team "$APPLE_TEAM" --sha256 "$CANDIDATE_SHA256" \
   --version "${TAG#v}" --revision "$REVISION" --number "$(git rev-list --count HEAD)" \
@@ -103,13 +121,93 @@ the console session. The voice smoke check re-signs a copy to inject
 sample sound. Neither establishes Finder launch, permission ownership,
 a real account, physical audio or an ordinary phone connection.
 
-## Keep recovery possible
+## Promote the verified draft
 
-Use a distinct tag and asset address for each release. Replacing bytes at
-one URL can serve an older installer from the browser cache. Retain the
-last working package, its checksums, matching source bundle and service
-configuration. Promote the verified draft only after ticket 27 passes.
-If a download or service fails, stop directing new visitors to it, verify
-the last compatible installer again and follow the
-[rollback instructions](setup-gaps.md#update-repair-or-remove-hands).
-Keep the preview in place when there is no earlier working installer.
+Keep the preview while checking availability. Stop here unless **ticket 27
+passed** for this exact run, tag, commit, draft ID, installer and source
+digests. Confirm the recorded earlier installer is available for recovery.
+Check the [phone service](phone-service.md) twice, once with a new
+installation and once with a still-valid address. An existing phone can
+keep working during an enrollment outage.
+
+Read the draft as a visitor. The first link should offer **Hands.pkg** for
+the right macOS version. Check the commit, checksum and source links.
+Each download must contain `/releases/download/$TAG/` with the actual tag.
+Retain the run artifact and the downloaded files beyond Actions retention.
+
+Immediately before publication, use the same shell and the values from
+the accepted record. If resuming on another machine, repeat the independent
+download checks above and compare the draft ID with the one on 27.
+
+```bash
+test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$REVISION"
+test "$(gh release view "$TAG" --json databaseId,isDraft \
+  --jq 'select(.isDraft) | .databaseId')" = "$draft"
+gh release download "$TAG" --dir "$work/current"
+check_download "$work/current"
+```
+
+Only after every check passes, [publish that draft](https://cli.github.com/manual/gh_release_edit)
+with `gh release edit "$TAG" --draft=false --latest`. Keep its tag and
+assets. A repair needs a new version and fresh verification. A browser
+can serve an older download if bytes are replaced at the same address.
+
+## Start at the public repository
+
+1. Signed out, open [Hands](https://github.com/promptctl/cc-hands), follow
+   **Releases**, check **Latest** and follow **Download Hands.pkg**.
+   Check the versioned URL and save the public assets in a fresh directory.
+   Run `check_download "$PUBLIC_DOWNLOAD"` and repeat the package and
+   report verification above with the new directory and a fresh expansion.
+2. Open that browser download on a clean Mac. Complete setup, sign in,
+   fetch speech data, hear the session name, correct the Shop draft, send
+   once and hear the answer. Check the terminal and `hands recall`.
+   Use the same download to upgrade the earlier installation. Confirm
+   settings, sign-in, live sessions and return to development. Check fresh
+   phone pairing and a previously configured Mac on ordinary Wi-Fi.
+3. If those steps pass, remove the README preview, link the versioned
+   package and state the verified macOS floor. Keep the walkthrough and
+   **Check setup** help. Describe **Project Terminal…** alongside development,
+   the data folder shown in the voice check and the phone privacy details
+   from the release. Retire resolved [setup gaps](setup-gaps.md). Keep
+   source setup clearly separate for contributors. Visit the landing page
+   again to check the final links.
+4. Record the public release URL, draft ID, run, full revision, digests,
+   machines and redacted observations for install, update and both phone
+   paths in the epic. Close only after the public route works.
+
+## Withdraw a broken release
+
+Before publication, leave a failed candidate in draft. After publication,
+restore the preview or the last working download link immediately. Put
+**Withdrawn — do not install** in the failed release title. Replace its
+download invitation with the affected version, symptoms and verified
+recovery instructions. Save that notice as `notice.txt` and run
+
+```bash
+gh release edit "$TAG" --title "Withdrawn — do not install Hands ${TAG#v}" \
+  --notes-file notice.txt --prerelease --latest=false
+```
+
+This changes the recommendation. Old direct links can still work.
+[GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+allow title, notes and status changes while preserving the tag and files.
+
+- **First installer.** Keep or restore the preview and
+  [manual setup](setup-gaps.md#using-the-current-code-on-a-mac). v0.2.0
+  has a wheel and constraints only. For people already running Hands,
+  provide access to the separately verified, compatible same-publisher
+  installer from 27 with its digest, matching sources and
+  [rollback steps](setup-gaps.md#update-repair-or-remove-hands).
+- **Later installers.** Recheck the earlier public version against its
+  saved run, verify compatibility with current data and repeat the visitor
+  check. Only then run `gh release edit "$GOOD_TAG" --latest` and restore
+  its versioned link. If none works, use the preview route.
+- **Phone service.** Keep the endpoint, DNS records and certificate
+  renewal state for installed builds. Recover the operator service separately
+  and verify new enrollment as well as a still-valid route.
+
+Check the landing page, Releases and the failed release link in the same
+browser and a signed-out session. Verify where each sends a new visitor
+and what an existing user can do. Record the result and hold the next
+promotion until the affected journeys pass.
