@@ -406,3 +406,23 @@ async def test_a_new_replay_immediately_retires_the_first_selection(tmp_path: Pa
         response=response(desk, f"Deny that. {reason}"),
     )
     assert shop.result() == Deny(reason)
+
+
+async def test_a_new_question_cannot_inherit_a_reference_to_a_closed_group(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "sample.db"})
+    first, _ = present(desk, SHOP, "one", edit, "Shop wants to edit the database. Allow it?")
+    second, _ = present(desk, BILL, "two", edit, "Billing wants to edit its database. Allow it?")
+    for who in (SHOP, BILL):
+        await desk.sessions.apply(ToolFinished(who, 2, edit, None))
+    assert first.result() == second.result() == Withdraw()
+    new, _ = present(desk, SHOP, "three", Permission("Bash", {"command": "ls"}), "Shop wants to list files. Allow it?")
+    for phrase in ("Allow request two", "Allow request one", "Allow Billing", "Deny Billing", "Allow request nine"):
+        _ = await call(
+            desk, "answer_permission", request="three", decision="deny" if phrase.startswith("Deny") else "allow",
+            response=response(desk, phrase),
+        )
+        assert not new.done()
+    _ = await call(desk, "answer_permission", request="three", decision="allow", response=response(desk, "Allow it."))
+    assert new.result() == Allow()
