@@ -17,7 +17,7 @@ from phonehearing import hearing
 from playwright.async_api import Page, Route, expect
 from speech import spoken
 from test_clipowner import Heeding, Scripted
-from test_pages import IN_PASSING, PHRASE, not_pinned
+from test_pages import IN_PASSING, PHRASE, not_pinned, paired_button
 
 from hands.clock import SYSTEM
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip, Sound
@@ -28,8 +28,8 @@ from hands.voice.trigger import PHONE_WAKE
 # rejects among them.
 pytestmark = [pytest.mark.outside, pytest.mark.usefixtures("errors")]
 
-LISTENING = 'Connected. Say "Hey Hands", or hold the button.'
-LOADING = "Connected. Hold the button and speak."
+LISTENING = 'Connected. Replies play here. Say "Hey Hands" or hold the button.'
+LOADING = "Connected. Replies play here. Hold the button and speak."
 
 # The page's microphone is a recording the test plays when it means the page to hear it, and silence otherwise; and everything the
 # page sends on its call's data channel is written down as it goes, audio by its length and its loudest sample. `beep` is a tone
@@ -581,3 +581,33 @@ async def test_a_browser_with_no_screen_wake_lock_says_the_screen_may_sleep_and_
     assert unkept.outcome == "failed"
     assert unkept.facts["state"] == "unkept"
     assert unkept.error == "this browser has no screen wake lock"
+
+
+async def test_paired_call_resumes_with_wake_off_without_replaying_the_first_clip(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(SPEECH)
+    page = await paired_button(browser, hands)
+    await page.locator("#talk").click()
+    await expect(page.locator("#talk")).to_have_text("Hold to talk")
+    first = hands.gate.gate.phone_call
+    assert first is not None
+    await button_down(page)
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    await speak(page, spoken(IN_PASSING))
+    await hands.phone.hang_up("failed")
+    await page.mouse.up()
+    await expect(page.locator("#state")).to_contain_text("Calling again")
+    await expect(page.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
+    assert hands.gate.gate.phone_call not in (None, first)
+    assert hands.gate.gate.at_phone == "off"
+    await speak(page, spoken(PHRASE))
+    assert hands.gate.gate.ended == ("sent",)
+    assert not hands.gate.gate.turn_open
+    assert detector_states(hands) == []
+    await button_down(page)
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    await speak(page, spoken(IN_PASSING))
+    await page.mouse.up()
+    await hands.until(lambda: hands.gate.gate.ended == ("sent", "sent"))
+    assert [each["button"] for each in await sent(page) if "button" in each] == [
+        "arm", "press", "arm", "press", "release",
+    ]

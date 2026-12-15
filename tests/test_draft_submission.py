@@ -220,11 +220,11 @@ def present(
     desk: Conversation, session: SessionId, request: str, on: Blocker, words: str, *, played: bool = True
 ) -> tuple[asyncio.Future[HookReply], ReadbackReceipt]:
     identity = RequestId(request)
-    waiting = desk.sessions.hold(PermissionRequested(session, 1, identity, on, None))
+    waiting = desk.sessions.hold(PermissionRequested(session, desk.clock.now(), identity, on, None))
     offered = desk.actions.question(Asking(session, identity, on), words)
     assert offered is not None
     destination, line = offered
-    assert destination == "desk"
+    assert destination == desk.floor.gate.listener
     assert line.text == words
     assert line.receipt is not None
     if played:
@@ -585,3 +585,100 @@ async def test_a_late_press_cannot_choose_a_replacement_dialog(tmp_path: Path) -
     assert not second.done()
     _ = await call(desk, "answer_plan", request="next", decision="approve", response=response(desk, "Approve it."))
     assert second.result() == Approve("resume")
+
+
+async def test_the_phone_must_hear_the_current_shop_draft_after_answering_billing(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    _ = await call(desk, "session_overview", include_quiet=True)
+    first = await call(desk, "stage_draft", session="Shop", text=QUESTION, resolutions=[])
+    old = desk.actions.offered("desk")
+    assert old is not None
+    await desk.focus(BILL)
+    phone = ClientCall("phone", "first")
+    desk.floor.go("phone", phone)
+    desk.destination = phone
+    assert desk.actions.offered(phone) is None
+    assert (await call(desk, "read_draft", played=False))["says"] == first["says"]
+    late = desk.spans.readback_receipt(str(desk.calls))
+    assert late is not None
+    waiting, _ = present(
+        desk, BILL, "db", Permission("Edit", {"file_path": "sample.db"}), "Billing wants to edit sample.db. Allow it?",
+        played=False,
+    )
+    late.confirm()
+    assert desk.actions.offered(phone) is None
+    _ = await call(desk, "repeat_decision", request="db", response=response(desk, "Repeat that."), played=False)
+    _ = await call(desk, "answer_permission", request="db", decision="allow", response=response(desk, "Allow it"))
+    assert not waiting.done()
+    _ = await call(desk, "repeat_decision", request="db", response=response(desk, "Repeat the question."))
+    reason = "Ask me before changing the database."
+    _ = await call(
+        desk, "answer_permission", request="db", decision="deny", message=reason, response=response(desk, f"Deny that. {reason}"),
+    )
+    assert waiting.result() == Deny(reason)
+    assert desk.sessions.pending_drafts[SHOP].words.text == QUESTION
+    obsolete = desk.actions.answer(old, "desk", "Send it")
+    assert obsolete is not None
+    assert (await apply(desk, obsolete)).status == "unwritten"
+    assert not desk.terminal.read
+    changed = await call(desk, "amend_draft", original="the tests", text="just the unit tests", resolutions=[])
+    assert changed["says"] == f"New draft for Shop: {CORRECTED}"
+    previous = desk.actions.offered(phone)
+    assert previous is not None
+    desk.floor.go("desk")
+    second = ClientCall("phone", "second")
+    desk.floor.go("phone", second)
+    desk.destination = second
+    assert desk.actions.answer(previous, second, "Send it") is None
+    assert (await call(desk, "read_draft"))["says"] == f"Draft for Shop: {CORRECTED}"
+    authorized = desk.actions.answer(desk.actions.offered(second), second, "Send it")
+    assert authorized is not None
+    assert (await apply(desk, authorized)).status == "written"
+    assert desk.terminal.read == {desk.shop.fritter: f"{PASTE_START} {CORRECTED}{PASTE_END}\r"}
+    assert desk.terminal.recipients == [SHOP]
+
+
+async def test_a_handoff_retires_queued_and_preparing_sends_but_keeps_a_real_receipt(tmp_path: Path) -> None:
+    for phase in ("queued", "preparing", "written"):
+        desk = await corrected(tmp_path / phase)
+        receipt = confirm(desk)
+        if phase == "preparing":
+            desk.ready = asyncio.Future()
+        if phase == "written":
+            desk.answered = asyncio.Future()
+        pending = None if phase == "queued" else dispatch(desk, receipt)
+        if phase == "preparing":
+            await desk.reading
+        elif phase == "written":
+            await desk.written
+        desk.floor.go("phone", ClientCall("phone", phase))
+        desk.floor.go("desk")
+        if desk.ready is not None:
+            desk.ready.set_result(None)
+        if desk.answered is not None:
+            desk.answered.set_result(None)
+        result = await pending if pending is not None else await apply(desk, receipt)
+        assert await apply(desk, receipt) == result
+        if phase == "written":
+            assert result.status == "written"
+            assert desk.terminal.recipients == [SHOP]
+        else:
+            assert result.status == "unwritten"
+            assert not desk.terminal.read
+            assert desk.sessions.pending_drafts[SHOP].words.text == CORRECTED
+
+
+async def test_a_desk_answer_captured_before_the_round_trip_cannot_answer_the_same_request(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    waiting, _ = present(desk, BILL, "edit", Permission("Edit", {}), "Billing. May I edit?")
+    answer = response(desk, "Allow it")
+    desk.floor.go("phone", ClientCall("phone", "first"))
+    desk.floor.go("desk")
+    repeated = await call(desk, "repeat_decision", request="edit", response=response(desk, "Repeat that."))
+    assert "Billing" in str(repeated["says"])
+    _ = await call(desk, "answer_permission", request="edit", decision="allow", response=answer)
+    assert not waiting.done()
+    _ = await call(desk, "answer_permission", request="edit", decision="allow", response=response(desk, "Allow it"))
+    assert waiting.result() == Allow()

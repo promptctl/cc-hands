@@ -681,3 +681,38 @@ def test_a_call_connecting_during_a_desk_turn_does_not_take_the_next_question() 
     desk = connected.after("stop", "push-to-talk")
     assert desk.listener == "desk"
     assert desk.after("start", "phone push-to-talk").listener == call
+
+
+async def test_a_desk_press_survives_arrival_and_each_call_releases_its_own_turn_once() -> None:
+    floor = FloorControl(VirtualClock(), lambda _: None)
+    departed: list[object] = []
+    told: list[GateOpened | GateEnded] = []
+    floor.on_departure(departed.append)
+    floor.watch(told.append)
+    first, second = ClientCall("phone", "first"), ClientCall("phone", "second")
+    floor.move("start", "push-to-talk")
+    floor.go("phone", first)
+    ended = floor.when_gone(first)
+    assert floor.gate.at_phone is None
+    floor.end(floor.gate.turn, "stop", "push-to-talk")
+    assert departed == []
+    floor.move("start", "phone push-to-talk")
+    old = floor.gate.turn
+    assert departed == ["desk"]
+    assert floor.gate.listener == first
+    assert not ended.done()
+    floor.go("desk")
+    assert ended.done()
+    floor.go("phone", second)
+    floor.move("start", "phone push-to-talk")
+    assert not floor.end(old, "stop", "phone push-to-talk")
+    assert floor.gate.listener == second
+    floor.go("desk")
+    assert departed == ["desk", first, "desk", second]
+    assert [event for event in told if isinstance(event, GateEnded)] == [
+        GateEnded(TurnId(0), "stop", "push-to-talk"),
+        GateEnded(TurnId(1), "stop", "call"),
+        GateEnded(TurnId(2), "stop", "call"),
+    ]
+    floor.move("start", "push-to-talk")
+    assert floor.gate.listener == "desk"

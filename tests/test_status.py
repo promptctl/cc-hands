@@ -27,7 +27,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.processes import PID_MAX
 from hands.threads import off_loop
 from hands.virtualclock import VirtualClock
-from hands.voice.listening import ListeningModes
+from hands.voice.listening import ListeningModes, PhoneListeningMode
 
 NOW = datetime(2026, 9, 14, 12, 0, 0, tzinfo=UTC)
 BEAT = timedelta(seconds=2)
@@ -68,8 +68,9 @@ def run_of(status: heartbeat.Status | None) -> heartbeat.Run:
     return status.writer
 
 
-def test_a_heartbeat_reads_back_as_it_was_written(tmp_path: Path) -> None:
-    written = replace(beat(last_audio_out=None), writer=heartbeat.Run(None, False, (), "conversation"))
+@pytest.mark.parametrize("phone", [None, "off", "wake word"])
+def test_a_heartbeat_reads_back_as_it_was_written(tmp_path: Path, phone: PhoneListeningMode | None) -> None:
+    written = replace(beat(last_audio_out=None), writer=heartbeat.Run(None, False, (), "conversation", at_phone=phone))
     heartbeat.write(tmp_path / "status.json", written)
     assert heartbeat.read(tmp_path / "status.json") == written
     assert [path.name for path in tmp_path.iterdir()] == ["status.json"]  # nothing left of the replacement

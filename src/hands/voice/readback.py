@@ -29,7 +29,7 @@ def readback(outcome: DraftOutcome, name: str) -> str:
     """One spoken reply for the outcome; `name` is how the user knows the session."""
     match outcome:
         case DifferentDraft():
-            return f"The draft for {name} changed. Nothing was sent. Ask me to read the current draft."
+            return f"Nothing was sent. Ask me to read the current draft for {name} again."
         case DraftStaged(draft=draft, replaced=None):
             return draft_reading(draft, name)
         case DraftStaged(draft=draft):

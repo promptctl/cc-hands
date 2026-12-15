@@ -501,7 +501,7 @@ class Sessions:
         """The current reviewable versions. Each edit replaces an entry."""
         return MappingProxyType(self._registry.drafts)
 
-    async def draft(self, request: DraftRequest) -> DraftOutcome:
+    async def draft(self, request: DraftRequest, *, reviewed: Callable[[], bool] = lambda: True) -> DraftOutcome:
         """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""
         match request:
             case drafts.SendDraft(session=session, authorization=authorized):
@@ -528,6 +528,8 @@ class Sessions:
                 return current
             if current != decided or self.membership(current.session) != member:
                 return SessionEnded(current.session)
+            if not reviewed():
+                return drafts.DifferentDraft(current.session)
         _ = self._became(after)
         match decided:
             case Type() as effect:

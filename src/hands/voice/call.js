@@ -59,6 +59,7 @@ registerProcessor("tap", class extends AudioWorkletProcessor {
 let media = null;  // {stream, audio, tap}
 let call = null;  // {pc, channel, ended, presses, tell, turn, listening (the detector's phase), listen, retire, unlisten, press, release, close}
 let held = false;
+let opening = null;
 // Whether the page means to be on a call: from its first call's opening after Connect is pressed until hands gives the
 // phone to another page, the page cannot call at all, or it goes. While it does, a call that drops is made again; a
 // press whose call never opens is said, for the user there to press again.
@@ -281,7 +282,7 @@ const BROWSER = navigator.userAgent;
 // The line that says how the call stands between turns: said again as that changes, and no other line is.
 function sayIdle() {
   const listening = call?.listening;
-  say(listening?.phase === "ready" ? `Connected. Say "${listening.phrase}", or hold the button.` : "Connected. Hold the button and speak.");
+  say(listening?.phase === "ready" ? `Connected. Replies play here. Say "${listening.phrase}" or hold the button.` : "Connected. Replies play here. Hold the button and speak.");
   idle = true;
 }
 
@@ -366,18 +367,32 @@ function setWake(on) {
   syncLock();
 }
 
-async function open() {
+function releaseMicrophone({stream, audio}) {
+  for (const track of stream.getTracks()) track.stop();
+  audio?.close();
+}
+
+async function open(signal) {
   const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
-  const audio = new AudioContext();
-  await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], {type: "text/javascript"})));
-  const tap = new AudioWorkletNode(audio, "tap");
-  const mute = audio.createGain();
-  mute.gain.value = 0;
-  // Connected through to the output, silent, so the browser keeps pulling the microphone through the tap.
-  audio.createMediaStreamSource(stream).connect(tap).connect(mute).connect(audio.destination);
-  // A microphone taken away (unplugged, or by another app) sends nothing again: no call made over it would be heard.
-  stream.getAudioTracks().forEach((track) => { track.onended = () => end("The microphone was taken away. Press Connect to open it again."); });
-  return {stream, audio, tap};
+  // Permission and worklet loading can finish after pagehide. The attempt owns the stream
+  // until the call can take it, including when audio setup fails.
+  let audio;
+  try {
+    signal.throwIfAborted();
+    audio = new AudioContext();
+    await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], {type: "text/javascript"})));
+    signal.throwIfAborted();
+    const tap = new AudioWorkletNode(audio, "tap");
+    const mute = audio.createGain();
+    mute.gain.value = 0;
+    // A silent output keeps the browser pulling microphone samples through the tap.
+    audio.createMediaStreamSource(stream).connect(tap).connect(mute).connect(audio.destination);
+    stream.getAudioTracks().forEach((track) => { track.onended = () => end("The microphone was taken away. Press Connect to open it again."); });
+    return {stream, audio, tap};
+  } catch (error) {
+    releaseMicrophone({stream, audio});
+    throw error;
+  }
 }
 
 // The ordered channel carries sentences whose playback controls resume or a spoken choice.
@@ -446,20 +461,20 @@ function readbacks(audio, tell) {
   return {receive, close() { for (const id of pending.keys()) retire(id); }};
 }
 
-async function connect(claim) {
+async function connect(claim, signal) {
   talk.disabled = true;
   if (paired && !media) {
     // A code can be withdrawn while this tab sits at Connect, even after a reload.
-    const permission = await asked(PAGE_OPEN, "GET", "/phone/paired", undefined, OFFER_MS);
+    const permission = await asked(signal, "GET", "/phone/paired", undefined, OFFER_MS);
+    signal.throwIfAborted();
     if (!carriesToken) return;
     if (permission.kind !== "answered") { end("Check your Wi-Fi and try Connect again."); return; }
   }
-  if (!media) media = await open();
-  if (!carriesToken) { end(pairingProblem); return; }
+  if (!media) media = await open(signal);
   const {audio, tap} = media;
   // A page brought back from the background may find its microphone asleep: a call over it would send nothing.
   await audio.resume();
-  if (!carriesToken) return;
+  signal.throwIfAborted();
   const pc = new RTCPeerConnection();
   pc.addTransceiver("audio", {direction: "recvonly"});
   pc.ontrack = (event) => { out.srcObject = new MediaStream([event.track]); out.play(); };
@@ -610,7 +625,9 @@ async function connect(claim) {
     close() { const turn = this.turn; edge(() => { if (made.turn === turn) waiting(); }); },
   };
   channel.onopen = () => {
-    if (call === made) dispatchEvent(new Event("hands-call-changed"));
+    if (call !== made) return;
+    for (const track of media.stream.getAudioTracks()) track.enabled = true;
+    dispatchEvent(new Event("hands-call-changed"));
     wanted = true; tries = 0;
     talk.disabled = false; talk.textContent = "Hold to talk"; sayIdle();
     watch(made);
@@ -672,6 +689,8 @@ async function watch(made) {
 
 // What a call that ended leaves behind: the microphone, kept for the next, and nothing else.
 function hangUp() {
+  opening?.abort();
+  opening = null;
   clearTimeout(retry); retry = null;
   if (call) { call.ended = true; call.retire(); call.channel.close(); call.pc.close(); call = null; dispatchEvent(new Event("hands-call-changed")); }
   held = false;
@@ -689,6 +708,7 @@ function dropped(made, why) {
   const help = "Wake your Mac and use the same Wi-Fi. If you changed networks, scan a new code. Guest Wi-Fi may block calls.";
   if (!wanted) { end(`Could not connect: ${why} ${help}`); return; }
   hangUp();
+  for (const track of media.stream.getAudioTracks()) track.enabled = false;
   const wait = Math.min(FIRST_RETRY_MS * 2 ** tries, LAST_RETRY_MS);
   tries += 1;
   talk.disabled = true; talk.textContent = "Reconnecting";
@@ -700,7 +720,7 @@ function dropped(made, why) {
 function end(why) {
   wanted = false; tries = 0;
   hangUp();
-  if (media) { media.stream.getTracks().forEach((t) => t.stop()); media.audio.close(); media = null; }
+  if (media) { releaseMicrophone(media); media = null; }
   talk.disabled = Boolean(pairingProblem); talk.textContent = "Connect";
   say(pairingProblem || why, true);
 }
@@ -710,7 +730,15 @@ addEventListener("hands-disconnected", () => end(pairingProblem));
 function place(claim) {
   say(claim === "take" ? "Connecting…" : "Calling hands again…");
   // What fails here failed before there was a call to make again: the microphone could not be opened or woken.
-  connect(claim).catch((error) => end(`Could not connect: ${error.message}`));
+  const {signal} = opening = new AbortController();
+  connect(claim, signal).catch((error) => {
+    if (signal.aborted) return;
+    if (error.name === "NotAllowedError") {
+      end("Allow Microphone in this site’s browser settings, then tap Connect again.");
+    } else {
+      end(`Could not connect: ${error.message}`);
+    }
+  });
 }
 
 function down(event) {
@@ -718,7 +746,7 @@ function down(event) {
   // A page whose address carries no token never takes the microphone for a call hands would refuse; whether a token it
   // carries is the phone's is hands' to say.
   if (!carriesToken) { say(pairingProblem || "Choose Connect phone on your Mac and scan the code.", true); return; }
-  if (!call && !retry) { place("take"); return; }
+  if (!call && !retry && !opening) { place("take"); return; }
   if (!call || call.channel.readyState !== "open" || held) return;
   talk.setPointerCapture(event.pointerId);
   held = true;
@@ -738,6 +766,7 @@ function up() {
 talk.addEventListener("pointerdown", down);
 talk.addEventListener("pointerup", up);
 talk.addEventListener("pointercancel", up);
+talk.addEventListener("lostpointercapture", up);
 talk.addEventListener("contextmenu", (event) => event.preventDefault());
 // A page put away mid-press lets go of the button; brought back, a call that dropped while it was away is made again at
 // once rather than after the wait.

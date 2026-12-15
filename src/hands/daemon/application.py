@@ -391,7 +391,15 @@ class Application:
                 label, tip = "Wake word", "Say your wake word before each request. Triple-tap right Command to turn it off."
             case "conversation":
                 label, tip = "Conversation", "Speak without a wake word. Triple-tap right Shift to turn conversation off."
+        phone = writer.at_phone if isinstance(writer, heartbeat.Run) else None
         title = shown.title if mode == "off" else f"{shown.title} {label}"
+        if phone is not None:
+            title = f"{shown.title} Phone"
+            label = "Phone · Wake word" if phone == "wake word" else "Phone · Hold to talk"
+            tip = (
+                "Say your wake word or hold the button." if phone == "wake word"
+                else "Hold the button while you speak."
+            )
         if shown.degraded or state.history_gap:
             if state.history_gap and not any(item.kind == heartbeat.HISTORY_GAP.kind for item in shown.degraded):
                 title += f" · {heartbeat.HISTORY_GAP.brief}"
@@ -402,6 +410,13 @@ class Application:
             return Page("Check Hands", detail, "Check again", self.status)
         listening = isinstance(writer, heartbeat.Run) and writer.listening
         self.show(Menu(title, f"Listening · {label}" if listening else label, True))
+        if phone is not None:
+            return Page(
+                "Listening on your phone" if listening else "Talk on your phone",
+                f"{tip} Replies to your phone play there.\n\nClose the tab to return to the Mac. "
+                "Your Mac keeps its listening setting. Choose Connect phone to disconnect and revoke access.",
+                "Check again", self.status,
+            )
         return Page(
             "Hands is listening" if listening else "Hands is ready",
             f"{label} · {tip} You can also follow up for five seconds after each reply.\n\n"

@@ -28,7 +28,7 @@ from hands.sessions.delivery import (
 from hands.sessions.files import replace_whole
 from hands.sessions.payload import Payload, Rejected, one_of
 from hands.sessions.processes import Processes, parse_pid, still_running
-from hands.voice.listening import ListeningMode, parse_listening_mode
+from hands.voice.listening import PHONE_MODES, ListeningMode, PhoneListeningMode, parse_listening_mode
 
 # Where a hands is in its life: starting until it runs, a run until Pipecat reports its pipeline started; stopped only
 # in the last heartbeat of one told to stop.
@@ -108,6 +108,7 @@ class Run:
     degraded: tuple[Degradation, ...]  # each way it is running degraded, in the order the daemon found them
     mode: ListeningMode = "off"
     desk_turn: DeskTurn | None = None
+    at_phone: PhoneListeningMode | None = None  # The desk mode is retained across a call.
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,8 @@ def encode(status: Status) -> str:
                 "mode": mode,
                 "degraded": [{"kind": each.kind, "brief": each.brief, "said": each.said} for each in degraded],
             }
+            if status.writer.at_phone is not None:
+                own["at_phone"] = status.writer.at_phone
             if turn is not None:
                 own["desk_turn"] = {"number": turn.number, "opened": turn.opened, "outcome": turn.outcome}
         case HostAgent(hub=hub, delivery=delivery):
@@ -205,6 +208,7 @@ def _written(fields: Payload) -> tuple[Lifecycle | Refusal, Writer]:
     match fields.optional_text("writer"):
         case None | "run":
             last_audio_out = fields.optional_text("last_audio_out")
+            phone = fields.optional_text("at_phone")
             lived = _lifecycle("pipeline", fields.text("pipeline"), fields.optional_text("refusal"))
             return lived, Run(
                 None if last_audio_out is None else _instant(last_audio_out),
@@ -212,6 +216,7 @@ def _written(fields: Payload) -> tuple[Lifecycle | Refusal, Writer]:
                 _degradations(fields),
                 parse_listening_mode(fields.optional_text("mode") or "off"),
                 DeskTurn.read(fields),
+                None if phone is None else one_of(phone, PHONE_MODES, "phone listening mode"),
             )
         case "host":
             lived = _lifecycle("lifecycle", fields.text("lifecycle"), fields.optional_text("refusal"))
@@ -250,9 +255,10 @@ class Heart:
         degraded: tuple[Degradation, ...],
         mode: ListeningMode = "off",
         desk_turn: DeskTurn | None = None,
+        at_phone: PhoneListeningMode | None = None,
     ) -> None:
         """A beat of the run."""
-        self._beat(pipeline, live_sessions, Run(last_audio_out, listening, degraded, mode, desk_turn))
+        self._beat(pipeline, live_sessions, Run(last_audio_out, listening, degraded, mode, desk_turn, at_phone))
 
     def host_beat(
         self, lifecycle: Lifecycle | Refusal, live_sessions: int, hub: str | None, delivery: Delivery

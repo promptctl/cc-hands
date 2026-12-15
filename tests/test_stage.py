@@ -3865,12 +3865,13 @@ async def test_only_the_current_right_shift_clip_reports_a_claude_response(rig: 
         assert "Shop" not in repr(result)
 
 
-async def test_repeat_a_live_permission_interrupted_before_its_first_reading(tmp_path: Path) -> None:
+@pytest.mark.parametrize("at_phone", [False, True])
+async def test_repeat_a_live_permission_interrupted_before_its_first_reading(tmp_path: Path, at_phone: bool) -> None:
     desks: list[Conversation] = []
     tools: list[ServedTool] = []
 
     def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
-        desk = Conversation(tmp_path, spans)
+        desk = Conversation(tmp_path, spans, floor=floor)
         for name in ("repeat_decision", "answer_permission"):
             tools.append(ServedTool(desk.tools[name], "reply"))
         floor.on_desk_capture(desk.actions.desk_capture)
@@ -3894,14 +3895,21 @@ async def test_repeat_a_live_permission_interrupted_before_its_first_reading(tmp
         await control.until(lambda: len(rig.brain.asked) == 1)
         exchange, _ = rig.request()
         rig.stream(exchange, "Billing wants")
-        clip = Clip(1, "push-to-talk")
-        desk.actions.desk_capture(1, desk.clock.now())
+        phone = ClientCall("phone", "first") if at_phone else None
+        if phone is not None:
+            rig.out.delivers_private_lines = True
+            rig.floor.go("phone", phone)
+            clip = Clip(1, "phone push-to-talk", phone)
+            desk.actions.capture_press(phone)(1)
+        else:
+            clip = Clip(1, "push-to-talk")
+            desk.actions.desk_capture(1, desk.clock.now())
         await user.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(1)))
         await control.interrupt()
         rig.close(exchange)
         rig.brain.end()
         await control.stop()
-        await user.queue_frame(UserWords("Repeat that.", "desk", clip))
+        await user.queue_frame(UserWords("Repeat that.", phone or "desk", clip))
         await control.until(lambda: len(rig.brain.asked) == 2)
         assert "Billing (id edit)" in rig.brain.asked[-1]
         exchange, _ = rig.request()
@@ -3918,7 +3926,8 @@ async def test_repeat_a_live_permission_interrupted_before_its_first_reading(tmp
         assert desk.actions.offered("desk") is None
 
         reason = "Ask me before changing the database."
-        await control.say(f"Deny that. {reason}")
+        await user.queue_frame(UserWords(f"Deny that. {reason}", phone or "desk"))
+        await control.until(lambda: len(rig.brain.asked) == 3)
         exchange, _ = rig.request()
         name = "mcp__hands__answer_permission"
         rig.calls(exchange, ("deny", name))
