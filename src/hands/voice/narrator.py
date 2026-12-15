@@ -41,7 +41,7 @@ from hands.core.turn import Said
 from hands.sessions.delta import Changes, NoChanges
 from hands.sessions.focus import focused
 from hands.sessions.home import Home
-from hands.sessions.overlays import Overlays
+from hands.sessions.overlays import Overlays, Watches
 from hands.sessions.payload import Rejected
 from hands.sessions.registry import Sessions
 from hands.sessions.subagents import read_subagent
@@ -140,9 +140,13 @@ async def narrate(
     while True:
         story = await sessions.story()
         utterance = utterances.heard(story.session, story)
+        current: Callable[[Attention], bool] | None = None
         match story:
             case Summarise(session=session, turn=turn, closing=closing):
-                delivered = delivery(await set_to(aloud), await _overlay(overlays, session))
+                overlay = await _overlay(overlays, session, sessions.watches)
+                attention = await set_to(aloud)
+                delivered = delivery(attention, overlay)
+                current = _announcement(sessions, story, overlay)
                 delta = await read.taken(session)
                 told = await summarise_turn(
                     tails,
@@ -160,6 +164,10 @@ async def narrate(
                     held_summaries.gone(session)
                     utterance.annotate(replaced=True)
                     told = None
+                elif told is not None and not current(attention):
+                    # Keep the answer available even if the user changed the watch while reading it.
+                    utterance.annotate(watch_changed=True)
+                    told = None
             case SessionGone(session=session):
                 held_summaries.gone(session)
                 attention = await set_to(aloud)
@@ -171,7 +179,20 @@ async def narrate(
             case None:
                 utterance.settle("noted")
             case _:
-                await queue_frame(Unprompted(told, (utterance,)))
+                await queue_frame(Unprompted(told, (utterance,), current))
+
+
+def _announcement(sessions: Sessions, story: Summarise, overlay: Overlay) -> Callable[[Attention], bool]:
+    # [LAW:no-ambient-temporal-coupling] Turning a watch back on starts a new interval.
+    # Neither a finished summary nor a failed read can cross that boundary.
+    def current(attention: Attention) -> bool:
+        return (
+            sessions.owns(story)
+            and story.watch == sessions.watches.revision(story.session)
+            and isinstance(delivery(attention, overlay), Spoken)
+        )
+
+    return current
 
 
 async def summarise_turn(
@@ -299,12 +320,14 @@ async def set_to(aloud: Callable[[], Attention]) -> Attention:
         return Attention()
 
 
-async def _overlay(overlays: Overlays, session: SessionId) -> Overlay:
+async def _overlay(overlays: Overlays, session: SessionId, watches: Watches | None = None) -> Overlay:
     """The session's overlay, read off the loop the speaker runs on; the default where it cannot be read.
 
     [LAW:no-silent-failure] logged as the error it is, which is an audit line, and the turn is handled as the default's.
     """
     try:
+        if watches is not None:
+            return await watches.read(overlays, session)
         return await asyncio.to_thread(overlays.of, session)
     except (Rejected, OSError) as error:
         logger.error(

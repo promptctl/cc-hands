@@ -80,12 +80,14 @@ class Narrated(DataFrame, UninterruptibleFrame):
 
 @dataclass
 class Unprompted(DataFrame, UninterruptibleFrame):
-    """Something hands has to tell of the sessions, on its way to the floor, which makes the frames that tell it as it
-    lets it go. Kept through a barge-in: none of it has started to play. `utterances` is what hands heard that it tells,
+    """Something hands has to tell of the sessions, held through the user's turn until the brain can take it.
+    Kept through a barge-in: none of it has started to play. `utterances` is what hands heard that it tells,
     none for what hands has to tell of its own."""
 
     pending: Pending
     utterances: tuple[Utterance, ...]
+    # Checked separately on every original notice, before folding finished turns.
+    current: Callable[[Attention], bool] | None = None
 
 
 @dataclass
@@ -118,7 +120,7 @@ class InOwnWords:
 Saying = AsWritten | InOwnWords
 
 
-def sent(saying: Saying, utterances: tuple[Utterance, ...]) -> Sequence[Frame]:
+def sent(saying: Saying, utterances: tuple[Utterance, ...]) -> tuple[Aloud | Narrated]:
     """The frames that say `saying`, sent with what tells which of `utterances` was heard."""
     match saying:
         case AsWritten(spoken=spoken):

@@ -34,7 +34,7 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.errors import ErrorCategory
 from spoken import Received, Spoken
-from test_completed_answers import HOW, finish_how_to, finish_suite, listening
+from test_completed_answers import HOW, announced, finish_how_to, finish_suite, listening, shop_reply
 from test_draft_review import BILL, QUESTION, SHOP, Conversation
 from test_draft_review import call as draft_call
 from test_draft_review import start as start_conversation
@@ -76,7 +76,8 @@ from hands.brain.stage import (
 from hands.core import place
 from hands.core.attention import Attention
 from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stopping, Working
-from hands.core.effects import Allow, Deny, Input, Type
+from hands.core.effects import Allow, Deny, Input, Narrate, Type
+from hands.core.effects import Heard as SessionEvent
 from hands.core.events import Ending, Joined, PermissionRequested
 from hands.core.front import ClientSessionOpened, FrontUnread, InFront, NoSessionInFront, SessionInFront, told
 from hands.core.place import ClientCall, Modality
@@ -134,10 +135,11 @@ from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
 from hands.voice.directed import DirectedActions, directed_tools
+from hands.voice.floor import AnnouncementsReady
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.player import LineFrame, line_frame
 from hands.voice.selection import ConversationSelections, session_detail_tool
-from hands.voice.speech import Aloud, Narrated
+from hands.voice.speech import Aloud, Narrated, Unprompted
 from hands.voice.tool import Result, read_back, result_of, tool
 from hands.voice.trigger import Trigger
 from hands.voice.turnstop import ClipDiscarded, GateTurnOpened, TurnOpened
@@ -3505,6 +3507,7 @@ class InputQueue(Protocol):
 
 
 class StageControl(Protocol):
+    def say(self, words: str) -> Awaitable[None]: ...
     def until(self, what: Callable[[], bool]) -> Awaitable[None]: ...
     def interrupt(self) -> Awaitable[None]: ...
     def stop(self) -> Awaitable[None]: ...
@@ -3649,3 +3652,72 @@ async def test_two_questions_reach_one_brain_and_play_in_order(tmp_path: Path) -
             assert len(rig.brain.asked) == 2
             assert not desk.children.asked
             assert not desk.writes
+
+
+class SessionSpeech(Protocol):
+    def heard(self) -> Awaitable[SessionEvent]: ...
+
+
+@pytest.mark.parametrize("quiet", ["never", "before", "during"])
+async def test_waiting_announcements_follow_the_watch_and_decisions_come_first(
+    rig: Rig, tmp_path: Path, quiet: str
+) -> None:
+    desk = Conversation(tmp_path)
+    await start_conversation(desk)
+    queue: InputQueue = rig.worker
+    control: StageControl = rig
+    names = {SHOP: "Shop", BILL: "Billing"}
+
+    def released(*notices: Unprompted) -> AnnouncementsReady:
+        return AnnouncementsReady(notices, names.__getitem__, desk.sessions.live_sessions)
+
+    await control.say("What is running?")
+    async with listening(desk) as notices:
+        _ = await draft_call(desk, "set_overlay", session=SHOP, overlay="watched")
+        await shop_reply(desk, "first", "Earlier result.")
+        old = await announced(notices)
+        await queue.queue_frame(released(old))
+        await queue.queue_frame(TTSSpeakFrame("queued"))
+        await control.until(lambda: "queued" in rig.out.said())
+        _ = await draft_call(desk, "set_overlay", session=SHOP, overlay="muted")
+        _ = await draft_call(desk, "set_overlay", session=SHOP, overlay="watched")
+        await shop_reply(desk, "second", "New result.")
+        new = await announced(notices)
+        await queue.queue_frame(released(new))
+
+        waiting = desk.sessions.hold(PermissionRequested(BILL, 3, RequestId("list"), Permission("Bash", {"command": "ls"}), None))
+        sessions: SessionSpeech = desk.sessions
+        request = await sessions.heard()
+        assert isinstance(request, Narrate)
+        await queue.queue_frame(released(Unprompted(request, (unasked(),))))
+        await queue.queue_frame(TTSSpeakFrame("decision ready"))
+        await control.until(lambda: "decision ready" in rig.out.said())
+        if quiet == "before":
+            rig.attention.append(Attention(do_not_disturb="on"))
+        rig.brain.end()
+        await control.until(lambda: len(rig.brain.asked) == 2)
+        assert "Billing is waiting for permission" in rig.brain.asked[-1]
+        assert not waiting.done()
+        assert old.utterances[0].settled.result() == "dropped"
+        assert rig.refocused == [(BILL, 1)]
+        question = "Billing wants to list the files. Allow that?"
+        exchange, _ = rig.request()
+        rig.stream(exchange, question)
+        await control.until(lambda: question in rig.out.said())
+        assert not waiting.done()
+        if quiet == "during":
+            rig.attention.append(Attention(do_not_disturb="on"))
+        rig.brain.end()
+        if quiet != "never":
+            assert await new.utterances[0].settled == "dropped"
+            assert rig.refocused == [(BILL, 1)]
+        else:
+            await control.until(lambda: len(rig.brain.asked) == 3)
+            assert "New result." in rig.brain.asked[-1]
+            assert "Earlier result." not in rig.brain.asked[-1]
+            assert rig.refocused == [(BILL, 1), (SHOP, 2)]
+            exchange, _ = rig.request()
+            rig.stream(exchange, "Shop has a new result.")
+            rig.brain.end()
+            await control.until(lambda: "Shop has a new result." in rig.out.said())
+        desk.sessions.release_waiting()

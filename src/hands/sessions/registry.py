@@ -92,6 +92,7 @@ from hands.sessions.hostaction import Action
 from hands.sessions.hostaction import Outcome as ActionOutcome
 from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
+from hands.sessions.overlays import Watches
 from hands.sessions.terminals import PreparePrompt, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
@@ -203,6 +204,7 @@ class Sessions:
         self._let_go: set[RequestId] = set()
         self._heard: asyncio.Queue[Heard] = asyncio.Queue()
         # Apart from what is heard: a summary takes seconds of model time, which must not hold up a permission request.
+        self.watches = Watches()
         self._completed: dict[SessionId, Summarise] = {}
         self._story: asyncio.Queue[Story] = asyncio.Queue()
         # [LAW:effects-at-boundaries] where each is handed as it is performed, in the order its session's effects were
@@ -277,7 +279,7 @@ class Sessions:
         for index, effect in enumerate(effects):
             if isinstance(effect, Summarise):
                 owner = after.sessions[effect.session]
-                story = replace(effect, answer_id=self._clock.uuid())
+                story = replace(effect, answer_id=self._clock.uuid(), watch=self.watches.revision(effect.session))
                 effects[index] = story
                 if isinstance(owner, Session) and owner.generation == story.generation:
                     self._completed[effect.session] = story

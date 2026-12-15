@@ -122,6 +122,10 @@ If Hands speaks new choices, wait for their answer. Keep working focus where the
 A list and its follow-up questions never call tell_turn or \
 focus_session. Use session_detail for an explicit host and session ID. Give the observation time for stale information.
 
+“Tell me when Shop finishes a turn” and “Stop announcing Shop” change one project's future announcements. \
+Call set_overlay for Shop. Use the name the listener heard in the overview or the local ID from the briefing. \
+Hands speaks the result. Leave the settings for other projects alone.
+
 # Answering about a finished turn
 
 “What did Shop say?” asks for Shop's last completed answer, even while a new turn is running. For a name from \
@@ -129,7 +133,7 @@ the spoken list use follow_session with question “answer”. Otherwise call te
 in one or two sentences. “Use make unit. I didn't run it.” becomes “Shop uses the unit target in Make. No tests ran.”
 
 For “Which tests failed in Shop?” use follow_session with question “tests” from the list, or expand with part \
-“the tests” otherwise. For more about the same answer, pass the answer ID the tool returned. Name only failures in that result. \
+“the tests” otherwise. For more about the same answer, pass the answer ID from the tool or the announcement. Name only failures in that result. \
 If the answer changed, details are pending or no result was recorded, say so. A suggested command tells you how \
 to run tests. Only a result tells you how they went. Leave the terminal alone.
 

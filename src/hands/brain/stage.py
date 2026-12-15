@@ -102,6 +102,7 @@ from hands.voice.braindoor import ServedTool, silent, whole
 from hands.voice.clips import Clip, ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
 from hands.voice.directed import DraftProposal, Proposal, Receipt, SpokenActions, StartProposal
+from hands.voice.floor import Announcements, AnnouncementsReady
 from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
 from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
@@ -531,7 +532,7 @@ class BrainStage(FrameProcessor):
         self._words: deque[_Authorized | tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked]]] = (
             deque()
         )
-        self._hands: deque[tuple[Narrated | Aloud, Seconds]] = deque()
+        self._hands: deque[Announcements | tuple[Narrated | Aloud, Seconds]] = deque()
         # When the user last let go of the key on words not yet handed to the brain: what their wait is timed from. One, not
         # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (ClipsResolvedTurnStop), and
         # the turn's words follow the last release of the clips it took in. Kept with the trigger that opened that
@@ -649,6 +650,12 @@ class BrainStage(FrameProcessor):
                 # The key let go on words to be transcribed: the end of the user's words, and the start of their wait.
                 self._released = (self._clock.now(), self._opened())
                 await self.push_frame(frame, direction)
+            case AnnouncementsReady():
+                if self._hands and isinstance(tail := self._hands[-1], Announcements):
+                    tail.add(frame, self._clock.now())
+                else:
+                    self._hands.append(Announcements(frame, self._clock.now()))
+                self._waiting.set()
             case Narrated() | Aloud():
                 self._hands.append((frame, self._clock.now()))
                 self._waiting.set()
@@ -766,17 +773,35 @@ class BrainStage(FrameProcessor):
         ready.set_result(asked(front, began))
         return ready
 
+    def _next_arrival(self) -> Awaitable[bool]:
+        self._waiting.clear()
+        return self._waiting.wait()
+
     async def _upcoming(
         self,
     ) -> tuple[tuple[str, asyncio.Future[UserAsked]] | _Authorized | Narrated | Aloud, Seconds, Seconds | None]:
         """What is next: the user's words while any wait, since what they said goes ahead of what hands has to tell, all
         that waits of them asked as one turn, with when the last of them arrived and when the user let go of the key on it,
         since the user waits from the last words they said."""
-        while not (self._words or self._hands):
-            self._waiting.clear()
-            await self._waiting.wait()
-        if not self._words:
-            told, arrived = self._hands.popleft()
+        while not self._words:
+            if not self._hands:
+                await self._next_arrival()
+                continue
+            batch = self._hands[0]
+            if isinstance(batch, Announcements):
+                attention = await set_to(self._aloud) if batch.needs_attention() else Attention()
+                # The listener may have spoken while settings were being read.
+                if self._words:
+                    break
+                selected = batch.take(attention)
+                if not batch:
+                    _ = self._hands.popleft()
+                if selected is None:
+                    continue
+                told, arrived = selected
+            else:
+                told, arrived = batch
+                _ = self._hands.popleft()
             return told, arrived, None
         first = self._words.popleft()
         if isinstance(first, _Authorized):

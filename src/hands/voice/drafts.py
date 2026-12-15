@@ -25,7 +25,7 @@ from hands.sessions.overview import ReadHosts, SessionRef
 from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.registry import Listing, Sessions
 from hands.voice.readback import draft_reading, identifier, readback, spoken_name
-from hands.voice.selection import Choice, Selection, as_heard
+from hands.voice.selection import Choice, Selection, as_heard, local_choice
 from hands.voice.tool import Body, Result, Tool, read_back, tool
 
 
@@ -129,27 +129,13 @@ def draft_tools(
         return Destination(id, DraftName(label, frozenset(aliases)))
 
     def destination(session: str) -> Destination | Result:
-        id = SessionId(session)
-        listing = sessions.listing(id)
-        selection = current()
-        if selection is None:
-            return local(id, listing)
-        snapshot = hosts()
-        if listing is not None:
-            choice = selection.offered(local_host, id)
-            if choice is None:
-                return local(id, listing)
-        else:
-            choice = selection.destination(session, snapshot)
-            if not isinstance(choice, Choice):
-                return choice
-            if choice.row["ref"]["host"] != local_host:
-                return {"error": "That session is on another host. Use its host action for the prompt."}
-            id = choice.row["ref"]["session_id"]
-            listing = sessions.listing(id)
-        if not choice.current(snapshot) or not choice.matches_local(listing):
-            return {"error": "That session changed or closed. Ask for the current list before drafting."}
-        return Destination(id, DraftName(choice.label, frozenset(choice.names())))
+        choice = local_choice(session, sessions, local_host, hosts, current())
+        if choice is None:
+            id = SessionId(session)
+            return local(id, sessions.listing(id))
+        if not isinstance(choice, Choice):
+            return choice
+        return Destination(choice.row["ref"]["session_id"], DraftName(choice.label, frozenset(choice.names())))
 
     def review(draft: str) -> Review | Result:
         pending = sessions.pending_drafts
