@@ -46,18 +46,26 @@ def test_a_drain_with_every_line_idle_waits_on_none() -> None:
     assert list(drain.draining(lambda: [Line("idle", busy=False)])) == []
 
 
-def test_a_drain_whose_wait_the_tests_own_bound_ends_waits_on_and_hands_back_that_firing() -> None:
+def test_a_drain_whose_wait_the_tests_own_bound_ends_waits_on_past_that_firing() -> None:
     fired = pytest.fail.Exception("Timeout")
     mlx, waited = Line("MLX", busy=True, breaks=[fired]), list[str]()
-    assert drain.waited_out(True, waited, lambda: [mlx]) is fired
+    drain.waited_out(True, lambda: fired, waited, lambda: [mlx])
     assert (waited, mlx.busy, mlx.drains) == (["MLX", "MLX"], False, 2)
+
+
+def test_a_drain_under_the_tests_own_bound_raises_a_failure_that_is_not_its_firing() -> None:
+    failed = pytest.fail.Exception("failed")
+    mlx, waited = Line("MLX", busy=True, breaks=[failed]), list[str]()
+    with pytest.raises(Failed) as raised:
+        drain.waited_out(True, lambda: None, waited, lambda: [mlx])
+    assert (raised.value, waited, mlx.busy) == (failed, ["MLX"], True)
 
 
 def test_a_drain_whose_wait_the_suites_bound_ends_raises_that_firing_and_names_the_line_it_left_busy() -> None:
     fired = pytest.fail.Exception("Timeout")
     mlx, waited = Line("MLX", busy=True, breaks=[fired]), list[str]()
     with pytest.raises(Failed) as raised:
-        _ = drain.waited_out(False, waited, lambda: [mlx])
+        drain.waited_out(False, lambda: fired, waited, lambda: [mlx])
     assert (raised.value, waited, mlx.busy) == (fired, ["MLX"], True)
 
 
@@ -66,5 +74,5 @@ def test_a_drain_the_tests_own_bound_ends_and_then_the_suites_raises_the_suites_
     first, second = pytest.fail.Exception("Timeout"), pytest.fail.Exception("Timeout again")
     mlx, waited = Line("MLX", busy=True, breaks=[first, second]), list[str]()
     with pytest.raises(Failed) as raised:
-        _ = drain.waited_out(True, waited, lambda: [mlx])
+        drain.waited_out(True, lambda: first, waited, lambda: [mlx])
     assert (raised.value, waited, mlx.busy) == (second, ["MLX", "MLX"], True)
