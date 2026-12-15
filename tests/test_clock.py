@@ -250,6 +250,54 @@ async def test_a_blocking_sleep_while_a_thread_waits_on_the_clock_is_refused_and
     assert await getting == "arrived"
 
 
+async def test_a_watch_sees_a_sleep_that_begins_and_is_woken_before_the_loop_runs_again() -> None:
+    clock = VirtualClock()
+    watching = clock.sleeping(3.0)
+    asleep = clock.sleep(3.0)
+    clock.advance(3.0)
+    await watching
+    await asleep
+
+
+async def test_a_watch_sees_a_threads_wait_that_begins_and_ends_before_the_loop_runs_again() -> None:
+    clock = VirtualClock()
+    ended = clock.down_to(5.0, count=0, of=1)
+    condition = threading.Condition()
+    arrived = False
+    looks = 0
+    waiting = threading.Event()
+
+    def holds() -> bool:
+        nonlocal looks
+        looks += 1
+        # The second look is the wait's own, once it is one of `waking`.
+        if looks == 2:
+            waiting.set()
+        return arrived
+
+    def wait() -> None:
+        with condition:
+            _ = clock.wait_on(condition, holds, 5.0)
+
+    thread = threading.Thread(target=wait)
+    thread.start()
+    # The loop takes no step from here until the wait has begun and ended.
+    waiting.wait()
+    with condition:
+        arrived = True
+        condition.notify_all()
+    thread.join()
+    assert (clock.begun, clock.waking) == ((5.0,), ())
+    await ended
+
+
+async def test_a_sleep_its_waiter_cancelled_is_no_longer_waking() -> None:
+    clock = VirtualClock()
+    asleep = clock.sleep(3.0)
+    asleep.cancel()
+    assert clock.waking == ()
+
+
 async def test_a_virtual_clock_moved_from_another_thread_wakes_each_sleep_and_call_it_reaches_on_their_own_loop() -> (
     None
 ):

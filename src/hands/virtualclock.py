@@ -26,6 +26,11 @@ class _Asleep:
     until: float
     woken: asyncio.Future[None]
 
+    @property
+    def waiting(self) -> bool:
+        # Not once its waiter has cancelled it, though the cancel's callback has yet to take it out.
+        return not self.woken.done()
+
     def wake(self) -> None:
         # Settled on its own loop, whichever thread moved the time.
         _ = tell(self.woken.get_loop(), _settled, self.woken)
@@ -38,13 +43,18 @@ class _Blocked:
     condition: threading.Condition
     until: float | None
 
+    @property
+    def waiting(self) -> bool:
+        # Taken out as its thread stops waiting.
+        return True
+
     def wake(self) -> None:
         with self.condition:
             self.condition.notify_all()
 
 
 def _settled(woken: asyncio.Future[None]) -> None:
-    # A sleep its waiter cancelled before the hop stays cancelled.
+    # A sleep or watch its waiter cancelled before the hop stays cancelled.
     if not woken.done():
         woken.set_result(None)
 
@@ -140,7 +150,7 @@ class VirtualClock:
                 return held
             self._waits[blocked] = None
         try:
-            self._told()
+            self._look()
             condition.wait_for(lambda: predicate() or _due(blocked.until, self._at))
         finally:
             self._left(blocked)
@@ -172,13 +182,13 @@ class VirtualClock:
             self._calls = [call for call in self._calls if not _due(call.until, self._at)]
         for each in (*waits, *calls):
             each.wake()
-        self._told()
+        self._look()
 
     def _left(self, wait: _Asleep | _Blocked) -> None:
         """`wait` is over: out of what waits, where the move that reached it has not already taken it."""
         with self._lock:
             _ = self._waits.pop(wait, None)
-        self._told()
+        self._look()
 
     # Each watch is a future, settled once what it watches for holds, and watching from the moment it is asked for.
     # [LAW:types-are-the-program] not a coroutine, whose type carries unknown types for what it yields and is sent.
@@ -212,7 +222,7 @@ class VirtualClock:
         seen = asyncio.get_running_loop().create_future()
         with self._lock:
             self._watched.append((ready, seen))
-        self._told()
+        self._look()
         return seen
 
     @property
@@ -226,22 +236,18 @@ class VirtualClock:
     def waking(self) -> tuple[float, ...]:
         """When each sleep still waiting wakes, on this clock, a thread's among them, in the order each began."""
         with self._lock:
-            return tuple(wait.until for wait in self._waits if wait.until is not None)
+            return tuple(wait.until for wait in self._waits if wait.until is not None and wait.waiting)
 
-    def _told(self) -> None:
-        """Each watch looks again, on its own loop, at what waits: what waits changes on whichever thread waits or moves."""
+    def _look(self) -> None:
+        """[LAW:no-ambient-temporal-coupling] each watch looks at what waits there and then, at every change to it, on the
+        thread that made the change, so no wait that begins and ends between two of a loop's steps goes unseen. One that
+        holds is settled on its own loop."""
         with self._lock:
-            loops = {seen.get_loop() for _, seen in self._watched}
-        for loop in loops:
-            # A watch whose loop has closed ended with its test, and nothing is left to tell.
-            _ = tell(loop, self._seen, loop)
-
-    def _seen(self, loop: asyncio.AbstractEventLoop) -> None:
-        with self._lock:
-            for ready, seen in self._watched:
-                if seen.get_loop() is loop and not seen.done() and ready():
-                    seen.set_result(None)
-            self._watched = [watch for watch in self._watched if not watch[1].done()]
+            held = [seen for ready, seen in self._watched if not seen.done() and ready()]
+            self._watched = [(ready, seen) for ready, seen in self._watched if not seen.done() and seen not in held]
+        for seen in held:
+            # A watch whose loop has closed ended with its test, and nothing is left to settle.
+            _ = tell(seen.get_loop(), _settled, seen)
 
 
 class _Call:
