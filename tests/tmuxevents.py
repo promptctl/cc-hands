@@ -12,6 +12,8 @@ from subprocess import PIPE
 
 from doorbell import Doorbell
 
+from hands.sessions.tmux import says_no_session
+
 # The notifications that move what a test asks tmux for: sessions made or ended, and clients attached to a session or detached
 # from one. Pane output and layout, which a control client is sent as well, move none of it.
 _RINGING = (b"%sessions-changed", b"%client-session-changed", b"%client-detached")
@@ -21,6 +23,15 @@ def tmux_at(*arguments: str) -> subprocess.CompletedProcess[str]:
     """What the test's tmux server answers `arguments` with: the default server of the environment conftest gives the test,
     the one `tmux attach` reaches."""
     return subprocess.run(["tmux", *arguments], capture_output=True, text=True)
+
+
+def session_gone(session: str) -> bool:
+    """Whether the test's tmux server holds no session named `session`, by tmux's own word for it. Any other answer fails
+    the test, saying it, so a session is never taken for gone when tmux could not be asked."""
+    asked = tmux_at("has-session", "-t", f"={session}")
+    if asked.returncode != 0 and not says_no_session(asked.stderr.encode()):
+        raise AssertionError(f"tmux could not say whether {session} is gone: {asked.stderr!r}")
+    return asked.returncode != 0
 
 
 @asynccontextmanager

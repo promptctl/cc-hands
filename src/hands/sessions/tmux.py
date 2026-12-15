@@ -96,6 +96,12 @@ def _making(command: str, *arguments: str) -> tuple[str, ...]:
     return (command, "-d", "-P", "-F", PRINTED, *arguments)
 
 
+def says_no_session(err: bytes) -> bool:
+    """[LAW:one-source-of-truth] Whether tmux says, on its stderr, that it holds no session by the name it was given: none by
+    that name, or no server for one to be on."""
+    return _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None
+
+
 def _ending(session: str) -> tuple[str, ...]:
     """[LAW:one-source-of-truth] the tmux command that ends the session named `session`, and no other whose name it
     begins: what `end` runs, and what `ending` hands a process that runs it at hands' end."""
@@ -261,8 +267,7 @@ class TmuxTerminals:
         ):
             case TmuxExit(code=0):
                 return "ended"
-            # [LAW:parse-dont-validate] tmux says, on its stderr, that it holds no session by the name it was given.
-            case TmuxExit(err=err) if _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None:
+            case TmuxExit(err=err) if says_no_session(err):
                 return "none"
             case TmuxExit() as refused:
                 return Unended(_said(refused))

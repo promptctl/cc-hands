@@ -19,7 +19,7 @@ import tempfile
 import termios
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import cast, override
 
@@ -45,7 +45,7 @@ from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
 from loguru import logger
 from posts import client_without_timeouts
-from tmuxevents import tmux_at, tmux_events
+from tmuxevents import session_gone, tmux_at, tmux_events
 from turns import RECORDINGS, prompts, stops
 
 from hands.brain import configdir, lifeline, mcp, pane, pinned, process
@@ -1963,7 +1963,7 @@ async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server
     finally:
         await brain.stop()
     # Stopped with nobody attached, it leaves no session behind.
-    assert tmux_at("has-session", "-t", f"={brain_session(tmp_path / 'brain')}").returncode != 0
+    assert session_gone(brain_session(tmp_path / "brain"))
 
 
 class OwnTmux:
@@ -2246,7 +2246,7 @@ async def test_the_brains_end_is_seen_with_a_window_open_beside_it_and_its_stop_
     finally:
         await running.stop()
         shutil.rmtree(workspace)
-    assert tmux_at("has-session", "-t", f"={session}").returncode != 0
+    assert session_gone(session)
 
 
 @pytest.mark.outside
@@ -2273,7 +2273,7 @@ async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_sta
             await running.stop()
             # Stopped by hands, with the status what it ran ended with as the hangup reached it.
             assert running.exit.result() == StoppedByHands(FritterEnded(Exited(7)))
-            assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
+            assert session_gone(brain_session(station.config_dir))
     finally:
         shutil.rmtree(workspace)
 
@@ -2305,7 +2305,7 @@ async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out
         stopping = asyncio.ensure_future(running.stop())
         await clock.scheduled(STOP_SECONDS)
         assert (
-            tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0,
+            session_gone(brain_session(station.config_dir)),
             stopping.done(),
             _gone(group),
         ) == (True, False, False)
@@ -2342,7 +2342,7 @@ async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_a
         await running.stop()
         assert (
             started.exists(),
-            tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0,
+            session_gone(brain_session(station.config_dir)),
         ) == (False, True)
     finally:
         shutil.rmtree(workspace)
@@ -2541,7 +2541,7 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
             hands.stdin.close()
             assert await hands.wait() == 0
             _ = await asyncio.gather(*(watch.exited(pid) for pid in pids))
-            await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+            await tmux.bell.until(lambda: session_gone(session))
             # Its lifeline, at hands' end, found the claim the pane's, which went on to start fritter, and left it so.
             claimed = await asyncio.to_thread(
                 lambda: [os.readlink(workspace / pane.Told.CLAIMED) for workspace in temp.glob("hands-brain-*")]
@@ -3478,28 +3478,25 @@ class Held(SystemClock):
         return self._held + (now - self._went)
 
 
-class OnlyTheStartRunsOut(SystemClock):
-    """The machine's clock, held at its first read, on which no bound runs out but the brain's start's, at once as its
-    launch waits on it: every other wait, the launch's and its stop's, ends on what it waits for, however long the
-    machine takes to come to it. A pace, a sleep under a second, runs its real time, so a poll goes on polling."""
+class OnlyTheStartRunsOut(Held):
+    """[LAW:no-ambient-temporal-coupling] The machine's clock held at its first read, on which no wait the launch or its
+    stop makes on the loop runs out but the brain's start's, at once as its launch waits on it: each other ends on what it
+    waits for, however long the machine takes. No Clock says what a wait is for, so this one tells them by length: held,
+    the start's wait is a sleep of its whole bound (`Brain.started`); a pace is a sleep under a second, run in real time
+    so a poll goes on polling; every other sleep and every timeout is a bound. A wait told wrong hangs where it waits,
+    until the suite's timeout. Waits off the loop (`take`, `sleep_blocking`) and `call_at` keep the machine's time, and
+    nothing this test asserts waits on them."""
 
     def __init__(self) -> None:
-        self._held: float | None = None
-
-    @override
-    def now(self) -> float:
-        if self._held is None:
-            self._held = super().now()
-        return self._held
+        super().__init__(lambda: False)
 
     @override
     def sleep(self, seconds: float) -> asyncio.Future[None]:
-        # Held, the start's wait is a sleep of its whole bound (`Brain.started`).
         if math.isclose(seconds, process.START_SECONDS):
             return super().sleep(0)
         if seconds < 1.0:
             return super().sleep(seconds)
-        # Any other bound is never out: its wait ends on what it waits for, which cancels this.
+        # Never out: its wait ends on what it waits for, which cancels this.
         return asyncio.get_running_loop().create_future()
 
     @override
@@ -3561,12 +3558,8 @@ async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resume
     assert restarted.facts == {"left": entered, "entered": entered, "source": "resume"}
 
 
-# The name of each thing a stop of the brain can leave undone, as its event says it (`Unfinished.facts`).
-UNFINISHED = frozenset(process.Unfinished("", "", "", "").facts())
-
-
 @pytest.mark.outside
-@pytest.mark.parametrize("starts_after", ["0", "2"], ids=["at once", "past its bound"])
+@pytest.mark.parametrize("starts_after", ["0", "2"], ids=["at once", "2s late in real time"])
 async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
     tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch, starts_after: str
 ) -> None:
@@ -3587,9 +3580,11 @@ async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
     # Apart from the refusal, what its launch left: nothing its stop could not do, by its own account; no session on the
     # server tmux picks from a terminal's environment; and no Claude Code still running.
     [shutdown] = events(recorded, "brain.shutdown")
-    assert {name: why for name, why in shutdown.facts.items() if name in UNFINISHED} == {}
+    # Each fact a stop's event can say it left something undone by, every one given a reason (`Unfinished.facts`).
+    undone = process.Unfinished(**{field.name: field.name for field in fields(process.Unfinished)}).facts()
+    assert {name: why for name, why in shutdown.facts.items() if name in undone} == {}
     session = brain_session(tmp_path / "brain")
-    assert tmux_at("has-session", "-t", f"={session}").returncode != 0, f"{session} was left on the terminal's server"
+    assert session_gone(session), f"{session} was left on the terminal's server"
     await none_running(watch, tmp_path)
 
 
