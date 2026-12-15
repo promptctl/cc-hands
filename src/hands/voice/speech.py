@@ -306,6 +306,17 @@ def narration(moment: Asking, names: Names) -> str:
     return f"[hands] The Claude Code session {names(moment.session)} {asks(moment.on)} Request id: {moment.request}. Name the session aloud. {_ask_user(moment.on)} Wait for the user before calling a tool."
 
 
+def missed_question(name: str, on: Blocker) -> str:
+    """A complete reading when the original narration never reached this listener."""
+    match on:
+        case Permission():
+            return f"{name} wants to use {_use(on, lambda command: command)}. Allow it?"
+        case Question():
+            return f"{name} {asks(on)}"
+        case Plan():
+            return f"{name} {asks(on)}Approve this plan?"
+
+
 def brain_asks(on: Permission) -> str:
     """What hands says for a permission the brain's own setup asks about, and that a yes allows it."""
     # The command said whole, however long: a yes allows exactly this, so the user hears all of it.

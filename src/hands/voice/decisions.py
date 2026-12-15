@@ -13,6 +13,7 @@ from hands.core.playback import Labelled
 from hands.core.session import RequestId, Session, SessionId, holds
 from hands.core.spoken import spoken_count
 from hands.voice.selection import as_heard
+from hands.voice.speech import Names, missed_question
 from hands.voice.tool import Result, read_back
 
 
@@ -33,10 +34,26 @@ class Questions:
     def present(self, question: Asking, label: str, words: str, clock: Clock) -> Labelled:
         if not _mentions(words, label):
             words = f"{label}. {words}"
-        choice = f"request {spoken_count(next(self._numbers))}"
-        offer = PresentedQuestion(question.request, label, words, choice)
+        offer = self._offer(question.request, label, words)
         played = self._begin(question, offer, clock, replay=False)
         return Labelled(words, f"the question from {label}", ReadbackReceipt(when_played=played))
+
+    def _offer(self, request: RequestId, label: str, words: str) -> PresentedQuestion:
+        return PresentedQuestion(request, label, words, f"request {spoken_count(next(self._numbers))}")
+
+    def recover(self, live: Mapping[SessionId, Session], began: float, names: Names) -> None:
+        # [LAW:no-ambient-temporal-coupling] The hook may still be waiting after an interrupted
+        # narration or a change of listener. Its arrival permits a repeat, never an answer.
+        self.pending(live)
+        for session, state in live.items():
+            for held in state.dialogs:
+                if held.asked > began or held.request in self._readings:
+                    continue
+                label = names(session)
+                question = Asking(session, held.request, held.on)
+                offer = self._offer(held.request, label, missed_question(label, held.on))
+                self._readings[held.request] = Reading(question, offer, held.asked)
+                self._selected = None
 
     def _begin(self, question: Asking, offer: PresentedQuestion, clock: Clock, *, replay: bool) -> Callable[[], None]:
         # The new reading owns the next answer immediately. An old receipt can only finish its old reading.
@@ -128,6 +145,8 @@ def _target(window: QuestionsAtStart, words: str, decision: Decision | None) -> 
         # The reason can name a project or ask the session to repeat an operation.
         words = words.removesuffix(" " + as_heard(decision.message))
     if isinstance(decision, Answers):
+        if words.removeprefix("please ").removesuffix(" please") in {"repeat", "repeat that", "repeat the question"}:
+            return None
         # An option can itself be a project name. A follow-up may supply just the last answer.
         for value in decision.chosen:
             if value and _mentions(words, value):
@@ -181,7 +200,7 @@ def _complete(words: str, decision: Decision) -> bool:
 
 def decision_note(answer: SpokenAnswer) -> str:
     offers = answer.questions.presented
-    if len(offers) < 2:
+    if not offers or (len(offers) == 1 and answer.questions.heard):
         return ""
     choices = ", ".join(f"{item.choice} for {item.label} (id {item.request})" for item in offers)
-    return f"[hands] Pending decisions as the user started speaking: {choices}. Use repeat_decision for a selection."
+    return f"[hands] Pending decisions as the user started speaking: {choices}. Use repeat_decision for a missed question or a selection."

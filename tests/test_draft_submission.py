@@ -541,3 +541,40 @@ async def stale_question(tmp_path: Path, previous: SessionId, label: str, answer
     _ = await call(desk, "repeat_decision", request="new", response=response(desk, "Repeat Shop."))
     _ = await call(desk, "answer_permission", request="new", decision="allow", response=response(desk, "Allow it."))
     assert shop.result() == Allow()
+
+
+async def test_a_new_listener_can_request_a_fresh_reading_but_cannot_inherit_an_answer(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    asked = Question((AskedQuestion("Which color?", (), False),), {})
+    waiting, _ = present(desk, SHOP, "color", asked, "Shop asks which color.")
+    desk.clock.advance(2)
+    desk.destination = "conversation"
+    _ = await call(desk, "answer_question", request="color", answers=["Blue"], response=response(desk, "Blue"))
+    assert not waiting.done()
+    reading = await call(desk, "repeat_decision", request="color", response=response(desk, "Repeat Shop."))
+    assert "Which color?" in str(reading["says"])
+    _ = await call(desk, "answer_question", request="color", answers=["Repeat that"], response=response(desk, "Repeat that"))
+    assert not waiting.done()
+    _ = await call(desk, "answer_question", request="color", answers=["Blue"], response=response(desk, "Blue"))
+    assert waiting.result() == AllowWith({"answers": {"Which color?": "Blue"}})
+
+
+async def test_a_late_press_cannot_choose_a_replacement_dialog(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    first = desk.sessions.hold(PermissionRequested(SHOP, 0, RequestId("first"), Plan("Add a chart."), None))
+    original = response(desk, "Repeat Shop.")
+    assert first.cancel()
+    await desk.sessions.apply(Abandoned(SHOP, RequestId("first"), 1))
+    second = desk.sessions.hold(PermissionRequested(SHOP, 3, RequestId("next"), Plan("Remove a chart."), None))
+    desk.clock.advance(4)
+    desk.actions.desk_capture(1, 2)
+    assert not desk.actions.questions_at_start("desk", 1).presented
+    stale = await call(desk, "repeat_decision", request="first", response=original)
+    assert "no longer available" in str(stale["says"])
+    repeated = await call(desk, "repeat_decision", request="next", response=response(desk, "Repeat Shop."))
+    assert "Remove a chart." in str(repeated["says"])
+    assert not second.done()
+    _ = await call(desk, "answer_plan", request="next", decision="approve", response=response(desk, "Approve it."))
+    assert second.result() == Approve("resume")
