@@ -10,10 +10,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
+import reportlogs
 import timeouts
-from agreement import recorded
+from agreement import ran_as_planned
 from caches import PAIR, WHISPER, Model
-from outsideplan import LIMIT_MINUTES, RELEASE, Job, chosen, plan
+from outsideplan import LIMIT_MINUTES, RELEASE, UNPLANNED, Job, chosen, plan
 from planfile import Plan, Planned, Restore, outputs, read
 from prices import Phases, PriceList, Prices
 
@@ -49,7 +50,7 @@ def test_every_test_is_in_exactly_one_job_and_the_plan_holds_the_whole_collectio
     planned = plan(tests, prices, "/hub")
 
     assert Counter(test for job in planned.jobs for test in job.tests) == Counter(list(tests))
-    assert planned.collection == tuple(sorted(tests))
+    assert planned.collection == set(tests)
 
 
 def test_each_job_is_packed_to_at_most_half_the_test_window_its_models_leave() -> None:
@@ -211,7 +212,7 @@ def test_the_plan_job_writes_what_the_workflow_reads_of_the_plan_from_the_keys_r
 
 def written(tmp_path: Path, *jobs: Planned) -> Path:
     path = tmp_path / "plan.json"
-    _ = path.write_text(Plan(5, 260.0, tuple(test for job in jobs for test in job.tests), jobs, ()).written())
+    _ = path.write_text(Plan(5, 260.0, jobs, ()).written())
     return path
 
 
@@ -239,9 +240,12 @@ def test_1():
 
 def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytest.Pytester) -> None:
     _ = pytester.makepyfile(test_mine=SUITE, test_theirs="raise SystemExit('a module of another job is collected')")
-    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0), 1, 260.0, 0.0)
+    mine = Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0)
+    theirs = Planned("no model 2 of 2", (), ("test_mine.py::test_0", "test_theirs.py::test_0"), 1.0, 100.0)
 
-    result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[job])
+    result = pytester.runpytest_inprocess(
+        "-p", "no:randomly", plugins=[Job(Plan(5, 260.0, (mine, theirs), ()), 1, 0.0)]
+    )
 
     result.assert_outcomes(passed=1, deselected=1)
     result.stdout.fnmatch_lines(
@@ -249,16 +253,25 @@ def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytes
     )
 
 
-def test_a_job_records_every_test_of_its_modules_it_collected_where_the_run_s_verdict_reads_it(
+def test_a_job_reports_first_each_test_it_collected_in_no_job_s_plan_so_the_run_s_verdict_names_it(
     pytester: pytest.Pytester,
 ) -> None:
-    _ = pytester.makepyfile(test_mine=SUITE, test_theirs=SUITE)
-    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0), 1, 260.0, 0.0)
+    _ = pytester.makepyfile(test_mine=SUITE + "\ndef test_2():\n    pass\n")
+    mine = Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0)
+    planned = Plan(5, 260.0, (mine, Planned("no model 2 of 2", (), ("test_mine.py::test_0",), 1.0, 100.0)), ())
 
-    _ = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[job])
+    result = pytester.runpytest_inprocess(
+        "-p", "no:randomly", "-rs", "--report-log=log.jsonl", plugins=[Job(planned, 1, 0.0)]
+    )
 
-    log = pytester.path / ".pytest_cache" / "outside-job-log.jsonl"
-    assert recorded({"no model 1 of 2": log}) == {"no model 1 of 2": {"test_mine.py::test_0", "test_mine.py::test_1"}}
+    result.assert_outcomes(passed=1, skipped=1, deselected=1)
+    result.stdout.fnmatch_lines([f"SKIPPED [[]1[]] test_mine.py: {UNPLANNED}"])
+    log = (pytester.path / "log.jsonl").read_text()
+    assert list(reportlogs.read(log).tests) == ["test_mine.py::test_2", "test_mine.py::test_1"]
+    theirs = reportlogs.STARTED + reportlogs.spent("test_mine.py::test_0", 0, 0, 0) + reportlogs.FINISHED
+    assert ran_as_planned(planned, {mine.name: log, "no model 2 of 2": theirs}) == [
+        "test_mine.py::test_2: in no job's plan, reported by no model 1 of 2"
+    ]
 
 
 def test_a_job_s_tests_end_at_the_plan_s_deadline_after_the_job_started(

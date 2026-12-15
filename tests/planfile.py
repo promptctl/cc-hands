@@ -55,14 +55,18 @@ class Planned:
 @dataclass(frozen=True)
 class Plan:
     """The outside layer as CI's jobs run it: the limit each job is held to, when on its own clock each job's tests end
-    (`deadline`, seconds from its start), every test collected (`collection`), the jobs, each test in exactly one, and the
-    models a job restores whose restore no run has priced yet, counted as nothing (`unpriced`)."""
+    (`deadline`, seconds from its start), the jobs, each test collected in exactly one, and the models a job restores whose
+    restore no run has priced yet, counted as nothing (`unpriced`)."""
 
     limit_minutes: int
     deadline: float
-    collection: tuple[str, ...]
     jobs: tuple[Planned, ...]
     unpriced: tuple[str, ...]
+
+    @property
+    def collection(self) -> frozenset[str]:
+        """[LAW:one-source-of-truth] every test the plan was made from: each is in exactly one job's share."""
+        return frozenset(test for job in self.jobs for test in job.tests)
 
     def written(self) -> str:
         return json.dumps(asdict(self), indent=1)
@@ -99,23 +103,20 @@ def restore(written: Mapping[str, object]) -> Restore:
 
 def read(text: str) -> Plan:
     """[LAW:parse-dont-validate] the plan `text` holds, or an error naming what of it is not as `Plan.written` writes it.
-    A plan of no tests is refused: a run of it would call nothing run green."""
+    A plan of no jobs is refused: a run of it would call nothing run green."""
     # Each a mapping as the plan's writer writes it, which the patterns below hold it to.
     written: dict[str, object] = json.loads(text)
     match written:
         case {
             "limit_minutes": int(limit),
             "deadline": float(deadline),
-            "collection": [_, *_] as collection,
-            "jobs": [*jobs],
+            "jobs": [_, *_] as jobs,
             "unpriced": [*unpriced],
         }:
             each = cast(list[Mapping[str, object]], jobs)
-            return Plan(limit, deadline, strings(collection), tuple(planned(job) for job in each), strings(unpriced))
+            return Plan(limit, deadline, tuple(planned(job) for job in each), strings(unpriced))
         case _:
-            raise ValueError(
-                "a plan is its limit, deadline, collection of at least one test, jobs, and unpriced models"
-            )
+            raise ValueError("a plan is its limit, deadline, at least one job, and unpriced models")
 
 
 def outputs(plan: Plan, kept: frozenset[str]) -> str:

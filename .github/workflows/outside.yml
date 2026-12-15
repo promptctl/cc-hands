@@ -187,17 +187,13 @@ jobs:
         if: always() && steps.check.outcome != 'skipped'
         continue-on-error: true
         run: uv run --no-sync python tests/costs.py .pytest_cache/outside-job-log.jsonl
-      # The job's report log, and beside it the ids the job collected from its modules (tests/outsideplan.py), for the
-      # verdict to hold the plan's tests to one outcome each and the job's collection to the plan's (tests/agreement.py),
-      # which names them by the job whose number the artifact's name ends in. Their common directory, .pytest_cache, is the
-      # artifact's root.
+      # The job's report log, for the verdict to hold the plan's tests to one outcome each (tests/agreement.py), which names
+      # the log by the job whose number its artifact's name ends in.
       - uses: actions/upload-artifact@v4
         if: always() && steps.check.outcome != 'skipped'
         with:
           name: report-${{ matrix.job }}
-          path: |
-            .pytest_cache/outside-job-log.jsonl
-            .pytest_cache/v/outside/collected
+          path: .pytest_cache/outside-job-log.jsonl
           include-hidden-files: true
           if-no-files-found: error
 
@@ -307,8 +303,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      # [LAW:single-enforcer] each test of the plan is in exactly one job's report, and passed there (tests/agreement.py):
-      # first, so a red run names its tests whatever else went wrong. A job skipped by design, as `fill` is with nothing to
+      # [LAW:single-enforcer] each test of the plan is in exactly one job's report, and passed there, and no job reported a
+      # test it collected that is in no job's share (tests/agreement.py): first, so a red run names its tests whatever else
+      # went wrong. A job skipped by design, as `fill` is with nothing to
       # fill, ran no test, so the plan's tests are the check that what was to run ran.
       # A run whose test jobs kept no report, as one whose fill a runner never took, gives the script no report log: the
       # pattern expands to nothing, so the script names each planned test with none.
