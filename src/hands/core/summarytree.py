@@ -179,6 +179,9 @@ def summary_tree(turn: Turn, delta: Delta, subagents: tuple[Subagent, ...]) -> S
     """
     waiting = open_questions(turn)
     sectioned = [step for step in turn.steps if not isinstance(step, Questioned | Interruption)]
+    # A reported agent's runner output answers the same test question as a local run.
+    # Keep its other work in the agent's own part.
+    sectioned.extend(step for agent in subagents for step in agent.steps if isinstance(step, Tested))
     changes = tuple(change for step in turn.steps if isinstance(step, Ran) for change in step.git)
     return SummaryTree(
         # Said by the types, for the reason the repository is: whether the turn was stopped is a fact its record holds,

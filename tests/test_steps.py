@@ -415,7 +415,7 @@ def test_a_repository_change_this_version_cannot_name_still_keeps_the_command_it
 
 def test_a_call_no_result_has_come_back_for_is_told_as_having_none() -> None:
     step = recognise(Call(None, "Bash", {"command": "sleep 60"}, None))
-    assert step == Ran(None, "sleep 60", None, failed=False, output="(no result)", git=())
+    assert step == Ran(None, "sleep 60", None, failed=None, output="(no result)", git=())
 
 
 def test_a_command_that_printed_nothing_says_so_rather_than_saying_nothing() -> None:

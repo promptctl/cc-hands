@@ -8,12 +8,13 @@ from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
-from hands.core.session import DraftName, SessionId
+from hands.core.session import DraftName, Known, Session, SessionId
 from hands.core.spoken import spoken, spoken_count
 from hands.sessions.hostregistry import HostView
-from hands.sessions.hostreport import HostName, HostSession
+from hands.sessions.hostreport import HostName, HostSession, host_session
 from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
 from hands.sessions.payload import Rejected
+from hands.sessions.registry import Listing
 from hands.voice.tool import Body, Result, Tool, read_back, tool
 
 Which = Literal["selected", "listed", "waiting", "last_seen_waiting"]
@@ -62,6 +63,14 @@ class Choice:
             for host in hosts
             if host.host == ref["host"]
             for item in host.sessions
+        )
+
+    def matches_local(self, listing: Listing[Known] | None) -> bool:
+        """A local restart or rename may not have reached the host report yet."""
+        return (
+            listing is not None
+            and isinstance(listing.session, Session)
+            and self.session.same_choice(host_session(listing.session, listing.name))
         )
 
     def matches(self, which: Which, name: str, host: str) -> bool:
@@ -385,8 +394,21 @@ def session_overview_tool(hosts: ReadHosts, current: Callable[[], Selection | No
     return tool(body)
 
 
-def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None], hosts: ReadHosts) -> Tool[Result]:
-    async def follow_session(which: Which, name: str = "", host: str = "", position: int = 0) -> Result:
+CompletedQuestion = Literal["answer", "tests"]
+ReadCompleted = Callable[[Choice, CompletedQuestion, str], Result | None]
+
+
+def follow_session_tool(
+    read: ReadDetail, current: Callable[[], Selection | None], hosts: ReadHosts, completed: ReadCompleted | None = None
+) -> Tool[Result]:
+    async def follow_session(
+        which: Which,
+        name: str = "",
+        host: str = "",
+        position: int = 0,
+        question: Literal["current", "answer", "tests"] = "current",
+        answer_id: str = "",
+    ) -> Result:
         """Read a session from the spoken list without moving working focus. Give only the speaker's qualifiers.
         For a clarification use the user's answer. When the session changed, Hands speaks the current choices.
         Wait for the user to choose again. A list or question read aloud by Hands needs no additional words.
@@ -396,6 +418,8 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
             name: Project, work name or spoken label, including “choice two” when given.
             host: Host named by the user.
             position: Spoken ordinal such as “the second one” in the last list or question.
+            question: current for standing or a pending decision, answer for the last completed local turn, tests for its test results.
+            answer_id: For more detail about an answer, copy the answer_id it returned.
         """
         selection = current()
         if selection is None:
@@ -405,6 +429,13 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
         if not isinstance(picked, Picked):
             return picked
         offered = picked.choice
+        if question != "current":
+            if not completed or not offered:
+                return {"error": "Completed answers are available for local sessions in the spoken list."}
+            result = completed(offered, question, answer_id)
+            if result is None:
+                return selection.changed(snapshot)
+            return {**result, "ref": picked.ref, "project": offered.project, "label": offered.label}
         detail = await read(picked.ref)
         now = hosts()
         if not picked.accepts(detail, now):

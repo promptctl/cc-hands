@@ -8,8 +8,9 @@ from hands.core.delta import Delta
 from hands.core.drilldown import LADDER, drill
 from hands.core.pending import News
 from hands.core.session import PromptId, SessionId
+from hands.core.subagents import Subagent
 from hands.core.summarytree import summary_tree
-from hands.core.turn import CUT, Asked, Edited, Said, Step, Tested, Turn
+from hands.core.turn import CUT, AgentId, Asked, Edited, Interruption, Ran, Said, Step, Tested, Turn
 from hands.virtualclock import VirtualClock
 from hands.voice.narrator import HeldSummaries
 from hands.voice.tool import Body, Result
@@ -24,7 +25,7 @@ STEPS: tuple[Step, ...] = (
 )
 
 
-def held(steps: tuple[Step, ...] = STEPS, turn: str = "p1") -> HeldSummaries:
+def held(steps: tuple[Step, ...] = STEPS, turn: str = "p1", agents: tuple[Subagent, ...] = ()) -> HeldSummaries:
     held_summaries = HeldSummaries()
     held_summaries.put(
         SID,
@@ -34,7 +35,7 @@ def held(steps: tuple[Step, ...] = STEPS, turn: str = "p1") -> HeldSummaries:
             "news",
             "",
             "",
-            summary_tree(Turn(Asked(None, "fix the parser"), steps), Delta(), ()).parts,
+            summary_tree(Turn(Asked(None, "fix the parser"), steps), Delta(), agents).parts,
             frozenset(),
         ),
     )
@@ -147,3 +148,15 @@ async def test_a_part_with_more_in_it_than_a_rung_shows_says_so_and_opens_furthe
     first, second = await call(session=SID, part="what it said"), await call(session=SID, part="what it said")
     assert first["deeper"]
     assert len(parts(second)[0][1]) > len(parts(first)[0][1])
+
+
+async def test_reported_suite_results_survive_an_interrupted_second_request() -> None:
+    reviewer = Subagent(AgentId("suite"), "check the parser", STEPS)
+    later = Ran(None, "make unit", None, None, "(no result)", ())
+    answer = await expand(held((later, Interruption(None)), agents=(reviewer,)))(session=SID, part="the tests")
+    [(_, text)] = parts(answer)
+    assert "test_splits_on_commas" in text
+    assert "1 failed" in text
+    assert "interrupted" in str(answer["limitation"])
+    assert "result is missing" in str(answer["limitation"])
+    assert "make unit" not in text

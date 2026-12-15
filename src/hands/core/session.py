@@ -278,6 +278,8 @@ class Opened:
     gathering: Gathering | None = None
     # The call the turn made last, for anyone asking what the session is doing; None before it has made one.
     latest: Doing | None = None
+    # The process that opened it. An idle turn waiting for Stop can outlive that process.
+    generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,7 @@ class Untold:
     by: Stamp
     # As on Opened.
     waiting: tuple[str, ...] = ()
+    generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -304,6 +307,7 @@ class Told:
     others: frozenset[PromptId] = frozenset()
     # As on Opened, past the turn's end: what Claude Code runs after it, each as a turn no hook opens, oldest first.
     waiting: tuple[str, ...] = ()
+    generation: int = 0
 
 
 Turn = Opened | Untold | Told

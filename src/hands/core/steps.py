@@ -66,7 +66,7 @@ def _ran(call: Call) -> Step | None:
     if command is None:
         return None
     printed = _printed(call.result)
-    failed = call.result is not None and call.result.failed
+    failed = None if call.result is None else call.result.failed
     structured = _structured(call)
     # [LAW:one-source-of-truth] whether a command touched the repository is what the record says, never what this
     # version can name of what it says: an operation written in a shape nobody here reads yet is still a change.

@@ -575,7 +575,7 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # [LAW:one-source-of-truth] Claude Code says the turn is over, however it was stopped, so it is. A prompt
             # cancelled by an Escape during its hooks ends here too, and is told as itself if it ran. It is told once the
             # transcript says how it ended: see Untold.
-            return Untold(opened.turn, opened.others, Stamp(stamp + UNTOLD), opened.waiting), []
+            return Untold(opened.turn, opened.others, Stamp(stamp + UNTOLD), opened.waiting, opened.generation), []
         case (StatusReported(report=Report(status=going)), Untold(turn=prompt, others=others, waiting=waiting)) if (
             isinstance(going, Going)
         ):
@@ -584,7 +584,7 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # gathered and its deadline gone. Whether this turn goes on or one after it runs, only what ends it says, its
             # Stop, its interrupt record, or a record written after that idle (see Taken), never how long hands has read
             # the transcript for [LAW:no-ambient-temporal-coupling].
-            return Opened(prompt, others, waiting, resumed=True), [Audit(Resumed(id, prompt))]
+            return Opened(prompt, others, waiting, resumed=True, generation=turn.generation), [Audit(Resumed(id, prompt))]
         case (Prompted(prompt=prompt, text=text), _) if _filed(turn, prompt):
             # Claude Code files what is submitted while a turn runs, the user's words or a task's notification as it is
             # delivered, under the running turn's id, and leaves its status as it was: filed, until a queue record says
@@ -605,17 +605,17 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # busy again 93 ms apart, inside one status read. Told as it stands, and compared now, as this prompt's hook
             # is heard; then that turn is baselined. Only the brain's prompt hook holds Claude Code meanwhile: a working
             # session's returns as it spools, so its next turn can be under way first (promptctl-sessions-iwpa.jzl).
-            return Opened(prompt), [*_over(id, opened)[1], *_unbaselined(id, turn), Snapshot(id, was.membership.cwd)]
+            return Opened(prompt, generation=was.generation), [*_over(id, opened)[1], *_unbaselined(id, turn), Snapshot(id, was.membership.cwd)]
         case (Prompted(prompt=prompt), Untold() | Told()):
             # A turn opens at the prompt, and is baselined, so what it changes is read against a repository it has not
             # touched yet: after the one before is told, so that one is compared against its own baseline.
-            return Opened(prompt), [*_told(id, turn)[1], *_unbaselined(id, turn), Snapshot(id, was.membership.cwd)]
+            return Opened(prompt, generation=was.generation), [*_told(id, turn)[1], *_unbaselined(id, turn), Snapshot(id, was.membership.cwd)]
         case (Taken(prompt=prompt), Opened() as opened) if _names(opened, prompt):
             return turn, []
         case (Taken(prompt=prompt, written=written), Opened(resumed=True) as opened) if _opens(was, prompt, written):
             # Gone on past an idle, so read as a turn waiting to be told is: a record written since that idle is of a turn
             # after it, which opens, and this one is over.
-            return Opened(prompt, waiting=opened.waiting), _over(id, opened)[1]
+            return Opened(prompt, waiting=opened.waiting, generation=was.generation), _over(id, opened)[1]
         case (Taken(), Opened(resumed=True)):
             # Written before that idle: of this turn going on under the words' id or of the turn after it, which only
             # their ends tell apart (see Continued). Nothing moves.
@@ -636,7 +636,7 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # queued message was baselined while the Stop hook before it held Claude Code (see _behind), and one nothing
             # was queued for, as a `!` command's answer, is told by its steps. What still waits behind the turn before
             # runs after this one.
-            return Opened(prompt, waiting=turn.waiting), _told(id, turn)[1]
+            return Opened(prompt, waiting=turn.waiting, generation=was.generation), _told(id, turn)[1]
         case (Continued(was=going, now=now), Opened() | Untold() as going_on) if _names(going_on, going):
             # Still working, now on the queued message: the turn goes by its id, so the Stop that ends it names it, and
             # still by the one it went on from, which a hook sent before Claude Code moved on carries. Read after the idle
@@ -685,7 +685,8 @@ def _alone(
     """The ending told as a turn that goes by its id alone. The words waiting behind the session's last turn still wait,
     behind this one: no queue record has taken them out."""
     return _summarised(
-        was.membership.id, Told(prompt, frozenset(), was.turn.waiting), prompt, ToldByStop(closing, failure), again
+        was.membership.id, Told(prompt, frozenset(), was.turn.waiting, was.turn.generation if again else was.generation),
+        prompt, ToldByStop(closing, failure), again
     )
 
 
@@ -694,7 +695,7 @@ def _summarised(
 ) -> tuple[Turn, list[Effect]]:
     """The turn told: compared before it is handed over to be summarised, never after (see Compare), and said with how
     its end was heard and what still waits behind it as it is told. [LAW:single-enforcer] every Summarise is made here."""
-    return told, [Compare(session, again), Summarise(session, prompt, ending, told.waiting, ids(told))]
+    return told, [Compare(session, again), Summarise(session, prompt, ending, told.waiting, ids(told), told.generation)]
 
 
 def _stopping(was: Session, stop: Unnamed) -> tuple[Turn, list[Effect]] | None:
@@ -730,7 +731,7 @@ def _ends(was: Session, stop: Unnamed) -> tuple[Turn, list[Effect]] | None:
             # a first Stop hands never heard told nothing, so no reading left off anywhere for this turn.
             return _summarised(
                 id,
-                Told(opened.turn, opened.others, opened.waiting),
+                Told(opened.turn, opened.others, opened.waiting, opened.generation),
                 prompt,
                 ToldByStop(stop.closing, stop.failure),
                 again=False,
@@ -739,7 +740,7 @@ def _ends(was: Session, stop: Unnamed) -> tuple[Turn, list[Effect]] | None:
             # Its Stop fired after Claude Code set idle, as an Escape's can: told with the reply it carries, under the id
             # it names.
             return _summarised(
-                id, Told(turn, others, waiting), prompt, ToldByStop(stop.closing, stop.failure), again=False
+                id, Told(turn, others, waiting, untold.generation), prompt, ToldByStop(stop.closing, stop.failure), again=False
             )
         case Told() as told if stop.again and _names(told, prompt):
             # The last turn stopping again after another Stop hook blocked its Stop: its telling holds only what was not
@@ -795,7 +796,7 @@ def _told(session: SessionId, turn: Turn) -> tuple[Turn, list[Effect]]:
     """The turn once one Claude Code ended and hands has not told yet is told, as the record that says it is over tells it."""
     match turn:
         case Untold(turn=prompt, others=others, waiting=waiting):
-            return _summarised(session, Told(prompt, others, waiting), prompt, ToldByRecord(), again=False)
+            return _summarised(session, Told(prompt, others, waiting, turn.generation), prompt, ToldByRecord(), again=False)
         case Opened() | Told():
             return turn, []
 
@@ -803,7 +804,7 @@ def _told(session: SessionId, turn: Turn) -> tuple[Turn, list[Effect]]:
 def _over(session: SessionId, opened: Opened) -> tuple[Turn, list[Effect]]:
     """The open turn over before Claude Code's idle was read, told now as it stands."""
     return _summarised(
-        session, Told(opened.turn, opened.others, opened.waiting), opened.turn, ToldByRecord(), again=False
+        session, Told(opened.turn, opened.others, opened.waiting, opened.generation), opened.turn, ToldByRecord(), again=False
     )
 
 

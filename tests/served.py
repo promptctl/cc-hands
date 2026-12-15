@@ -47,6 +47,8 @@ def every_act(
     read_detail: ReadDetail = no_session_detail,
     current_selection: Callable[[], Selection | None] = lambda: None,
     *,
+    held_summaries: HeldSummaries | None = None,
+    children: FakeChildren | None = None,
     local_sessions: bool = True,
     local_host: HostName = DESK,
     directed: ActionTools | None = None,
@@ -54,7 +56,7 @@ def every_act(
     """Every act a voice turn is served, as the daemon builds them, on `home` and with no Spotify credentials."""
     settings = Settings(None, Config())
     given = acts(
-        sessions, hosts, read_detail, current_selection, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off") if local_sessions else None, lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
+        sessions, hosts, read_detail, current_selection, FakeTerminals(), processes(), children or FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, held_summaries or HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off") if local_sessions else None, lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
         Voices(home, Player(lambda _entry: None).lines, lambda _voice: None, Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
         lambda _entry: None, directed, local_host=local_host, local_sessions=local_sessions,
     )  # fmt: skip

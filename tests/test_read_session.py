@@ -237,7 +237,7 @@ async def test_what_a_session_is_still_running_is_told_and_its_result_is_told_wh
 
     working = await read(sessions)
     assert [happening["record"] for happening in working["happened"]] == ["u1", "u2"]
-    assert working["happened"][1]["what"] == "Claude ran pytest\nOutput: (no result)"
+    assert working["happened"][1]["what"] == "Claude requested pytest. No result was recorded."
     # Shown, so the user hears what the session is doing — but not marked as read.
     assert working["more_since"] == "u1"
 

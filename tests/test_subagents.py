@@ -366,6 +366,9 @@ async def test_a_subagent_whose_work_cannot_be_read_is_said_and_its_turn_is_stil
     assert REVIEWER in errors[0]
     assert "FileNotFoundError" in errors[0]
     assert (facts["subagents"], facts["unread_subagents"]) == ((), (REVIEWER,))
+    ask = expand_tool(new_sessions(clock=VirtualClock()), held_summaries).body
+    result = await ask(session=SID, part="the tests")
+    assert "could not read all of the subagents" in str(result["error"])
 
 
 def test_a_subagent_is_read_with_the_sessions_own_fold(tmp_path: Path) -> None:

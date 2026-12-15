@@ -241,7 +241,10 @@ def _doer(name: str, of: frozenset[PromptId] | AgentTask) -> str:
             return name
 
 
-def told(session: SessionId, name: str, news: Sequence[News], amount: Amount) -> str:
+MISSING_REPORTS = "Hands could not read all of the subagents’ work."
+
+
+def told(session: SessionId, name: str, news: Sequence[News], amount: Amount, *, answer_id: str = "") -> str:
     """Finished turns as the model is handed them: the last thing the session said in each, what hands read of each
     that those words may not say, what it is waiting on, which the model ends by asking, and how much of it to say.
 
@@ -253,6 +256,15 @@ def told(session: SessionId, name: str, news: Sequence[News], amount: Amount) ->
     accounts = _account(news[0], shown) + "".join(
         f"{_then(before, each)}{_account(each, shown)}" for before, each in pairwise(news)
     )
+    # [LAW:one-source-of-truth] A follow-up to a watched turn uses the same reference
+    # as a direct answer, even when another turn finishes before the listener speaks.
+    # A repeat with no new steps has a new reference but keeps the previous account.
+    if not answer_id and (source := news[-1].source):
+        answer_id = source.answer_id
+    if answer_id:
+        accounts += f"Latest answer ID for follow-up tools: {answer_id}. "
+    if any(each.missing_reports for each in news):
+        accounts += MISSING_REPORTS + " "
     asked = news[-1].asked
     ending = (
         f"It is waiting on the user's answer to this, so end by asking it, with what it refers to, so they can answer without looking at the screen: {asked}"

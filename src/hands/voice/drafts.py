@@ -18,9 +18,9 @@ from hands.core.drafts import (
 )
 from hands.core.effects import MaybeTyped, Typed
 from hands.core.reach import SessionEnded
-from hands.core.session import DraftName, Known, PendingDraft, Resolution, Session, SessionId, Staged
+from hands.core.session import DraftName, Known, PendingDraft, Resolution, SessionId, Staged
 from hands.sessions.hostaction import Outcome
-from hands.sessions.hostreport import HostName, host_session
+from hands.sessions.hostreport import HostName
 from hands.sessions.overview import ReadHosts, SessionRef
 from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.registry import Listing, Sessions
@@ -147,13 +147,7 @@ def draft_tools(
                 return {"error": "That session is on another host. Use its host action for the prompt."}
             id = choice.row["ref"]["session_id"]
             listing = sessions.listing(id)
-        # A rename or restart can be visible here before the next report to the hub.
-        if (
-            not choice.current(snapshot)
-            or listing is None
-            or not isinstance(listing.session, Session)
-            or not choice.session.same_choice(host_session(listing.session, listing.name))
-        ):
+        if not choice.current(snapshot) or not choice.matches_local(listing):
             return {"error": "That session changed or closed. Ask for the current list before drafting."}
         return Destination(id, DraftName(choice.label, frozenset(choice.names())))
 
