@@ -1758,7 +1758,7 @@ async def test_a_cut_uses_the_device_position_even_with_the_sender_still_waiting
     # the device callback runs first and the cut runs before its waiting sender can resume.
     if elapsed > 0.020:
         # The interrupt reaches the output after the DAC deadline but before its timer runs.
-        clock.at = onset + elapsed
+        clock.advance_to(onset + elapsed)
         await speaker.push_frame(InterruptionFrame())
         interrupt()
     else:
