@@ -59,7 +59,8 @@ def rehearse(root: Path, executable: Path, mock: Path) -> None:
         run_check(root, scenarios, settings, events, app, mock, home, name == "expired")
     assert (ordinary / "settings.json").read_text() == '{"env":{"ORDINARY":"yes"}}'
     assert (development / "keep").read_text() == "original history"
-    assert all(private not in repr(events) for private in ("user@example.com", "foreign", "127.0.0.1", "https://"))
+    private = ("user@mock-anthropic.invalid", "Mock Organization", "foreign", "127.0.0.1", "https://")
+    assert all(value not in repr(events) for value in private)
 
 
 def run_check(
@@ -132,6 +133,8 @@ def run_check(
             assert consent.action == "Ask Claude", consent.title
             assert consent.advance
             assert "Claude plan" in consent.detail
+            assert "user@mock-anthropic.invalid" in consent.detail
+            assert "Mock Organization" in consent.detail
             answer = consent.advance()
             assert answer.title == "Claude answered", (answer.title, answer.detail)
             assert process.held(home.brain).read_text().strip() == "previous"

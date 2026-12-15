@@ -2943,7 +2943,10 @@ def test_hands_login_console_logs_a_brain_in_with_an_anthropic_console_key(
 @pytest.mark.outside
 @pytest.mark.parametrize(
     ("method", "account"),
-    [("api_key", Account("api_key", "brain@example.com")), ("oauth_token", Account("oauth_token", None))],
+    [
+        ("api_key", Account("api_key", "brain@example.com", "/login managed key")),
+        ("oauth_token", Account("oauth_token", None)),
+    ],
 )
 def test_a_brain_on_any_anthropic_login_starts(
     tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, method: str, account: Account

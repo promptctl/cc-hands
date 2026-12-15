@@ -271,11 +271,15 @@ class Setup:
         verify = Verify(held, model)
         if action != verify:
             changed = isinstance(action, Verify) and action.account != held
-            account = f" for {held.holder}" if held.holder else ""
+            identity = " · ".join(
+                value for value in (held.email, held.organization or held.organization_id, held.key_source) if value
+            )
+            account = f"\n{identity}" if identity else ""
             return Page(
                 "Your Hands account changed" if changed else "Check your connection to Claude",
-                f"Hands will ask {model} to reply “ready” using your {BILLING[choice]}{account}. "
-                "This uses one short prompt. No project or previous conversation is included.",
+                f"{BILLING[choice]}{account}\n\n"
+                f"Hands will ask {model} to reply “ready”. This uses one short prompt. "
+                "No project or previous conversation is included.",
                 "Ask Claude",
                 lambda: self.page(verify),
                 alternative,

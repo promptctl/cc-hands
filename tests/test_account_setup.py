@@ -291,8 +291,39 @@ def test_same_method_new_account_cannot_inherit_permission_to_ask(tmp_path: Path
     assert "second@example.com" in changed.detail
     assert mac.requests == []
     assert click(changed, "Ask Claude").title == "Claude answered"
-    assert mac.requests == [(mac.path, Account(method, "second@example.com"), config.Claude().model)]
+    source = "/login managed key" if method == "api_key" else None
+    assert mac.requests == [(mac.path, Account(method, "second@example.com", source), config.Claude().model)]
     assert "@example.com" not in repr(mac.events)
+
+
+@pytest.mark.parametrize("field", ["apiKeySource", "orgId", "orgName"])
+def test_same_email_cannot_approve_a_different_billing_source(tmp_path: Path, field: str) -> None:
+    mac = Mac(tmp_path)
+    mac.signed_in("api_key")
+
+    def status(value: str) -> None:
+        reported = {
+            **Payload.parse(auth_status(True, "api_key").encode()).fields,
+            "orgId": "org-original",
+            "orgName": "Original",
+            field: value,
+        }
+        mac.children.programs[str(mac.path)] = exited(0, json.dumps(reported).encode())
+
+    status("before")
+    offered = mac.guide().page()
+    status("after")
+    changed = click(offered, "Ask Claude")
+    assert "account changed" in changed.title
+    assert mac.requests == []
+    assert "brain@example.com" in changed.detail
+    if field != "orgId":
+        assert "after" in changed.detail
+    assert click(changed, "Ask Claude").title == "Claude answered"
+    assert len(mac.requests) == 1
+    assert "@example.com" not in repr(mac.events)
+    assert "org-original" not in repr(mac.events)
+    assert "/login managed key" not in repr(mac.events)
 
 
 def test_existing_console_login_is_explicit_and_losing_it_does_not_default_to_plan(tmp_path: Path) -> None:
