@@ -1,7 +1,7 @@
 """Choosing the voice: the voices heard in turn, the one kept, and what the speaker says each line in."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol, override
@@ -13,7 +13,7 @@ from pipecat.processors.filters.identity_filter import IdentityFilter
 from test_draft_review import QUESTION, SHOP, Conversation, call, start
 from test_playback import Stubbed
 
-from hands.core.playback import hands_says
+from hands.core.playback import Line, hands_says, resume
 from hands.daemon.config import Config, SampleLines, Settings
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
@@ -22,7 +22,7 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import voicechoice, voices
 from hands.voice.library import Library
-from hands.voice.player import Player, line_frame
+from hands.voice.player import Act, Player, line_frame
 from hands.voice.tool import audited
 from hands.voice.tools import voice_tools
 from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, LibraryVoice, Saved, Voice, chosen, parse_voice
@@ -73,6 +73,10 @@ async def playing(player: Player, speaker: Speaker) -> AsyncGenerator[Running]:
     output = IdentityFilter()
     async with running([player.lines, speaker, output], [player.watching(speaker, output)]) as run:
         yield run
+
+
+class Replay(Protocol):
+    def act(self, act: Act) -> Awaitable[tuple[Line, ...]]: ...
 
 
 class Controls(Protocol):
@@ -245,6 +249,9 @@ async def test_a_hearing_cut_short_still_ends_in_the_voice_hands_speaks_in(tmp_p
         speaker.hold.set()
         await run.worker.queue_frame(line_frame(hands_says("After the barge-in.")))
         assert await speaker.until(2) == [(VOICES[0], sample(VOICES[0])), (DEFAULT, "After the barge-in.")]
+        replay: Replay = player
+        _ = await replay.act(resume)
+        assert (await speaker.until(3))[-1] == (VOICES[0], sample(VOICES[0]))
     assert chosen(home) == DEFAULT
 
 
@@ -373,10 +380,12 @@ async def test_hear_more_repeat_and_choose_during_a_pending_draft(tmp_path: Path
     _ = await call(desk, "session_overview", include_quiet=True)
     draft = await call(desk, "stage_draft", session="Shop", text=QUESTION, resolutions=[])
     speaker = Speaker(DEFAULT)
+    _ = desk.home.config.write_text('[sample_lines]\nmary = "All clear."\n')
     async with playing(desk.player, speaker) as run:
         first = await call(desk, "hear_voices", names=[])
         assert first["heard"] == ["charles", "alba", "mary"]
         assert "repeat" in str(first["says"])
+        assert speaker.said[2] == ("mary", "This is Mary. All clear.")
         second = await call(desk, "hear_voices", names=[], group=first["next_group"])
         assert second["heard"] == ["cosette", "marius", "javert"]
         assert await call(desk, "hear_voices", names=[], group=second["group"]) == second
@@ -429,7 +438,7 @@ async def test_a_missing_receipt_and_a_failed_save_leave_the_previous_voice_usab
     async with playing(player, speaker) as run:
         unclear = await tools["use_voice"].body(name="Bill")
         assert unclear["speaking_in"] == old
-        assert "alba" in str(unclear["alternatives"])
+        assert unclear["alternatives"] == ("mary", "charles")
         speaker.fail = True
         failed = await tools["hear_voices"].body(names=["Alba", "Charles"])
         assert "couldn't play Alba" in str(failed["error"])
@@ -446,3 +455,25 @@ async def test_a_missing_receipt_and_a_failed_save_leave_the_previous_voice_usab
         assert (await tools["hear_voices"].body(names=["Alba"]))["heard"] == ["alba"]
         assert (await tools["use_voice"].body(name="Alba"))["speaking_in"] == "alba"
         assert chosen(home) == "alba"
+        speaker.fail = True
+        missed = await tools["use_voice"].body(name="Mary")
+        assert missed["speaking_in"] == chosen(home) == "mary"
+        assert "saved Mary" in str(missed["error"])
+        assert "didn't play" in str(missed["error"])
+
+async def test_a_choice_cut_while_downloading_is_kept_without_speaking_over_the_next_turn(tmp_path: Path) -> None:
+    home = Home(tmp_path, application=True)
+    player, speaker, download = Player(lambda _: None), Speaker(DEFAULT), Download()
+    owner = Voices(home, player, download, None, DEFAULT, SampleLines(home, _NO_FILE))
+    tools = {tool.name: tool for tool in voice_tools(owner)}
+    async with playing(player, speaker) as run:
+        choice = asyncio.ensure_future(tools["use_voice"].body(name="Alba"))
+        await download.started
+        cut = player.next_barge_in()
+        await run.worker.queue_frame(InterruptionFrame())
+        _ = await cut
+        download.release.set_result(None)
+        assert await choice == {"speaking_in": "alba"}
+        assert chosen(home) == "alba"
+        await run.worker.queue_frame(line_frame(hands_says("New question.")))
+        assert await speaker.until(1) == [("alba", "New question.")]

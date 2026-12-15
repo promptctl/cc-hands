@@ -95,6 +95,7 @@ class ReplyAddress:
     turn_id: str | None = None
     clip: Clip | None = None
     answer: SpokenAnswer | None = field(default=None, compare=False, repr=False)
+    on_speech: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
 
 # What the gate did with a clip of its own as it ended: sent it to be transcribed, or threw it away.

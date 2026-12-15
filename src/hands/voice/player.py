@@ -61,11 +61,14 @@ class LineFrame(TTSSpeakFrame):
     """A line for the speaker, and whose it is: the one way anything of hands' reaches it, queued as it passes `lines`."""
 
     line: Line = field(kw_only=True)
-    sample_voice: str | None = field(default=None, kw_only=True)
     reply_to: ReplyTo | None = field(default=None, kw_only=True)
     turn_id: str | None = field(default=None, kw_only=True)
     receipt: PlaybackReceipt | None = field(default=None, kw_only=True)
     clip: Clip | None = field(default=None, kw_only=True)
+
+    @property
+    def sample_voice(self) -> str | None:
+        return self.line.sample_voice if isinstance(self.line, Labelled) else None
 
 
 def line_frame(
@@ -334,7 +337,7 @@ class Player:
         )
         return lines
 
-    async def heard(self, line: Labelled, *, sample_voice: str | None = None) -> bool:
+    async def heard(self, line: Labelled) -> bool:
         """Says `line`, and returns once the speaker has played it to its end, True, or a barge-in has cut it off, False.
 
         [LAW:no-ambient-temporal-coupling] what follows a line only once the user has heard it waits on this, never on how
@@ -349,8 +352,9 @@ class Player:
             frame = line_frame(
                 line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id, clip=address.clip
             )
-            frame.sample_voice = sample_voice
-            if sample_voice is not None or isinstance(address.destination, ClientCall):
+            if address.on_speech is not None:
+                address.on_speech()
+            if frame.sample_voice is not None or isinstance(address.destination, ClientCall):
                 frame.receipt = PlaybackReceipt()
             await self.lines.push_frame(frame)
             await self.lines.push_frame(marker)

@@ -93,7 +93,7 @@ from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Body, Result, Tool, read_back, tool
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
-from hands.voice.voicechoice import DEFAULT, VOICES, Voice, parse_voice
+from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, Voice, parse_voice
 from hands.voice.voices import InterruptedPreview, Voices
 from hands.voice.wakeword import Word
 
@@ -918,7 +918,16 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
     groups = tuple(batched((*first, *(v for v in VOICES if v not in first)), 3))
 
     def refused(error: Exception) -> Result:
-        return {"error": str(error), "speaking_in": str(voices.speaking_in()), "alternatives": first}
+        current = str(voices.speaking_in())
+        return {"error": str(error), "speaking_in": current, "alternatives": tuple(dict.fromkeys((current, DEFAULT)))}
+
+    def named(name: str) -> Chosen:
+        try:
+            return parse_voice(name)
+        except Rejected as error:
+            if voices.has_library:
+                raise
+            raise Rejected("I didn't recognize that name. Ask to hear the available voices.") from error
 
     async def voices_on_offer() -> Result:
         """Look up Hands' current voice and the available names. To play samples call hear_voices."""
@@ -935,8 +944,8 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
         if not names and not 1 <= group <= len(groups):
             return refused(Rejected("That's the end of the voices. Ask for the first group again."))
         try:
-            samples = tuple(parse_voice(name) for name in names) if names else groups[group - 1]
-            current = await voices.hear(samples)
+            samples = tuple(named(name) for name in names) if names else groups[group - 1]
+            current = await voices.hear(samples, named=True)
         except InterruptedPreview:
             return {"interrupted": True, "speaking_in": str(voices.speaking_in())}
         except (Rejected, OSError) as error:
@@ -959,7 +968,7 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
             name: The exact name they picked.
         """
         try:
-            voice = parse_voice(name)
+            voice = named(name)
             await voices.use(voice, confirm=True)
         except (Rejected, OSError) as error:
             return refused(error)

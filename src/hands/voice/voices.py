@@ -8,7 +8,7 @@ to have failed. A file edited by hand changes only the first, until the next sta
 """
 
 import asyncio
-from asyncio import to_thread
+from asyncio import to_thread, wait
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from typing import Any, Protocol, cast, override
 
@@ -37,7 +37,6 @@ from hands.core.playback import InterruptedReadings, Labelled, Own, hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
-from hands.tasks import cancel_and_wait
 from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted
 from hands.voice.echo import seconds
@@ -153,7 +152,7 @@ class Audition(Protocol):
     @property
     def lines(self) -> VoiceLines: ...
 
-    def heard(self, line: Labelled, *, sample_voice: str) -> Awaitable[bool]: ...
+    def heard(self, line: Labelled) -> Awaitable[bool]: ...
 
 
 class InterruptedPreview(Rejected):
@@ -180,8 +179,7 @@ class Voices:
         self._library = library
         self._samples = samples
         # [LAW:no-ambient-temporal-coupling] the one owner of a change of voice: Pipecat runs a reply's calls side by
-        # side, and a hearing and a choice interleaved would leave a sample in another's voice, or the speaker in a
-        # voice the file does not hold. Each runs whole, one after another.
+        # side. Hold the choice through its confirmation so a second caller cannot replace it mid-sentence.
         self._changing = asyncio.Lock()
         # [LAW:one-source-of-truth] the voice hands speaks in is the one the speaker was last handed, never the file:
         # a file edited by hand is taken up at the next start, and until then hands speaks as it did.
@@ -200,15 +198,19 @@ class Voices:
             raise OSError("Choose a built-in voice. Ask to hear the available voices.")
         return await self._library.search(query, limit)
 
-    async def said_by(self, voices: tuple[Chosen, ...]) -> tuple[str, ...]:
-        """What each voice says when it is heard, as the file holds its line now."""
+    async def said_by(self, voices: tuple[Chosen, ...], *, named: bool = False) -> tuple[str, ...]:
+        """The editor shows the stored line. Spoken auditions also identify custom lines by voice."""
         written = await asyncio.to_thread(self._samples.read)
-        return tuple(said(voice, written.get(voice, "")) for voice in voices)
+        return tuple(
+            f"This is {spoken(voice)}. {line}" if named and line else said(voice, line)
+            for voice in voices
+            for line in (written.get(voice, "").strip(),)
+        )
 
-    async def hear(self, voices: tuple[Chosen, ...]) -> Chosen:
+    async def hear(self, voices: tuple[Chosen, ...], *, named: bool = False) -> Chosen:
         """Each voice says its line, in order, and then hands goes back to the voice it speaks in, which it returns.
         A voice that cannot be fetched is refused before any is heard."""
-        return await self._hear(voices)
+        return await self._hear(voices, named=named)
 
     async def preview(self, voice: Chosen, line: str) -> Chosen:
         """`voice` says `line`, a line not yet kept, as it would say it once kept; returns the voice hands speaks in."""
@@ -220,7 +222,9 @@ class Voices:
         kept = await asyncio.to_thread(self._samples.keep, voice, line)
         return Saved(kept.key, said(voice, kept.line))
 
-    async def _hear(self, voices: tuple[Chosen, ...], preview: tuple[str, ...] | None = None) -> Chosen:
+    async def _hear(
+        self, voices: tuple[Chosen, ...], preview: tuple[str, ...] | None = None, *, named: bool = False
+    ) -> Chosen:
         cut = self._player.next_barge_in()
 
         def still_listening() -> None:
@@ -228,27 +232,24 @@ class Voices:
                 raise InterruptedPreview("Voice preview stopped.")
 
         try:
-            lines = await self.said_by(voices) if preview is None else preview
+            lines = await self.said_by(voices, named=named) if preview is None else preview
             async with self._changing:
                 still_listening()
                 # [LAW:no-ambient-temporal-coupling] A stalled connection must not hold the
                 # chooser after a cut. Stop all outstanding transfers when one fails or the user speaks.
                 transfers = [asyncio.ensure_future(self._fetch(voice)) for voice in dict.fromkeys(voices)]
+                ready = asyncio.gather(*transfers)
                 try:
-                    pending = set(transfers)
-                    while pending:
-                        _ = await asyncio.wait([cut, *pending], return_when=asyncio.FIRST_COMPLETED)
-                        still_listening()
-                        for task in tuple(pending):
-                            if task.done():
-                                task.result()
-                                pending.remove(task)
+                    _ = await wait((cut, ready), return_when=asyncio.FIRST_COMPLETED)
+                    still_listening()
+                    _ = ready.result()
                 finally:
-                    if transfers:
-                        await cancel_and_wait(transfers[0], *transfers[1:])
+                    for transfer in transfers:
+                        _ = transfer.cancel()
+                    _ = await asyncio.gather(ready, *transfers, return_exceptions=True)
                 for voice, line in zip(voices, lines, strict=True):
                     still_listening()
-                    played = await self._player.heard(hands_says(line), sample_voice=source(voice))
+                    played = await self._player.heard(hands_says(line, sample_voice=source(voice)))
                     still_listening()
                     if not played:
                         raise Rejected(f"I couldn't play {spoken(voice)}. Try again or ask for another voice.")
@@ -257,18 +258,24 @@ class Voices:
             _ = cut.cancel()
 
     async def use(self, voice: Chosen, *, confirm: bool = False) -> None:
-        """Keep the choice, then enqueue any spoken confirmation before another choice can take its place."""
-        async with self._changing:
-            await self._fetch(voice)
-            try:
-                await asyncio.to_thread(keep, self._home, voice)
-            except OSError as error:
-                raise Rejected(f"I couldn't save {spoken(voice)}. Try again.") from error
-            await speak_in(self._player.lines.push_frame, voice)
-            self._speaking = voice
-            if confirm:
-                line = hands_says(f"This is {spoken(voice)}. I'll use this voice from now on.")
-                _ = await self._player.heard(line, sample_voice=source(voice))
+        """An explicit choice lasts even when the caller interrupts its spoken confirmation."""
+        cut = self._player.next_barge_in()
+        try:
+            async with self._changing:
+                await self._fetch(voice)
+                try:
+                    await to_thread(keep, self._home, voice)
+                except OSError as error:
+                    raise Rejected(f"I couldn't save {spoken(voice)}. Try again.") from error
+                await speak_in(self._player.lines.push_frame, voice)
+                self._speaking = voice
+                if confirm and not cut.done():
+                    name = spoken(voice)
+                    line = hands_says(f"This is {name}. I'll use this voice from now on.", sample_voice=source(voice))
+                    if not await self._player.heard(line) and not cut.done():
+                        raise Rejected(f"I saved {name}, but the confirmation didn't play. Ask to hear it again.")
+        finally:
+            _ = cut.cancel()
 
 
 class ClientVoice(Protocol):

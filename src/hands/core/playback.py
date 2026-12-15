@@ -38,6 +38,8 @@ class Labelled:
     text: str
     label: str
     receipt: ReadbackReceipt | None = field(default=None, compare=False, repr=False)
+    # A sample's identity is part of the words being replayed, even after the chosen voice changes.
+    sample_voice: str | None = field(default=None, kw_only=True)
 
 
 Line = Own | Labelled
@@ -51,9 +53,9 @@ def recording(line: Line) -> Line:
     return line
 
 
-def hands_says(text: str) -> Labelled:
+def hands_says(text: str, *, sample_voice: str | None = None) -> Labelled:
     """A short line in hands' own words, with nothing in it to keep from the brain: told by what it says."""
-    return Labelled(text, f'hands saying "{text}"')
+    return Labelled(text, f'hands saying "{text}"', sample_voice=sample_voice)
 
 
 def as_told(lines: Iterable[Line]) -> str:
