@@ -34,6 +34,8 @@ from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerCo
 from aiortc.mediastreams import MediaStreamError
 from av import AudioFrame, AudioResampler
 
+from hands.client.call import DataChannel
+from hands.client.controller import Audio, Controller, Play
 from hands.clock import Clock
 from hands.core.bearer import bearer
 from hands.core.session import Membership, SessionId
@@ -45,7 +47,7 @@ from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read,
 from hands.sessions.files import Unread
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.liveness import live
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import ClaudeCode, Pseudoterminals
 from hands.sessions.startsession import as_from_a_terminal, joined
@@ -233,6 +235,21 @@ class Caller:
     drained: asyncio.Event = field(default_factory=asyncio.Event)
     # Its voice and its ear, each running for as long as the call is up.
     tasks: list[asyncio.Task[None]] = field(default_factory=list[asyncio.Task[None]])
+
+    def readbacks(self) -> Controller:
+        # [LAW:one-source-of-truth] The native client assembles the samples
+        # and acknowledges them only once this call's own ear has taken them.
+        async def record(audio: Audio) -> float:
+            samples = np.frombuffer(audio.pcm, dtype=np.int16)
+            frame = AudioFrame.from_ndarray(samples[None, :], format="s16", layout="mono")
+            frame.sample_rate = audio.rate
+            resampler = AudioResampler(format="s16", layout="mono", rate=RATE)
+            for out in (*resampler.resample(frame), *resampler.resample(None)):
+                self.ear.heard(out.to_ndarray().astype(np.int16).tobytes(), self.clock.now())
+            return len(samples) / audio.rate
+
+        play: Play = record
+        return Controller(self.clock, self.channel.send, None, None, play, lambda _: None, arms=False)
 
     def up(self, stage: Stage) -> None:
         """Raises NotReached at `stage` once the call's voice or ear has stopped: the call dropped, or broke."""
@@ -425,6 +442,14 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
         member = await _joined(smoked, folder, claude, session, started_with)
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         caller = Caller(peer, peer.createDataChannel("talk", ordered=True), smoked.clock)
+        readbacks = caller.readbacks()
+
+        def message(frame: object) -> None:
+            if isinstance(frame, str):
+                readbacks.message(Payload.parse(frame.encode()).fields)
+
+        channel: DataChannel = caller.channel
+        _ = channel.on("message", message)
         try:
             await _called(home, caller)
             smoked.reached("called", f"hands answered a call at https://127.0.0.1:{PHONE_PORT}")
@@ -432,6 +457,7 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
         finally:
             for task in caller.tasks:
                 task.cancel()
+            await readbacks.close()
             await peer.close()
     except BaseException as error:
         # Held until the session is stopped, which every way the run ends does first, a cancel among them.
@@ -526,6 +552,7 @@ async def _called(home: Home, caller: Caller) -> None:
                     "type": "offer",
                     "rate": RATE,
                     "page": "the smoke test",
+                    "readback": "pcm",
                     "claim": "take",
                 },
                 headers={"Authorization": bearer(phone_token(caller.clock, home))},

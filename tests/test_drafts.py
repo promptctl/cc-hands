@@ -15,11 +15,12 @@ from hands.core.drafts import (
     DraftDiscarded,
     DraftStaged,
     NothingStaged,
+    Reviewed,
     Sending,
     StageDraft,
     decide,
 )
-from hands.core.effects import Fritter, Text, Type
+from hands.core.effects import Fritter, Submission, Text, Type
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
 from hands.core.session import (
     DraftName,
@@ -147,8 +148,23 @@ def wrapped(state: SessionState = IDLE, drafts: dict[SessionId, Staged] | None =
 def test_a_send_is_typed_into_the_fritter_that_wrapped_the_session_and_the_draft_is_gone_at_once(
     state: SessionState,
 ) -> None:
-    typed = Type(ONE.id, Fritter(Path("/tmp/fritter-1/session.sock"), pid=1), input=Text(FIX.text))
-    assert decide(wrapped(state, {ONE.id: FIX}), Sending(ONE.id, NotInTmux())) == (wrapped(state), typed)
+    before = wrapped(state, {ONE.id: FIX})
+    typed = Submission(ONE.id, Fritter(Path("/tmp/fritter-1/session.sock"), pid=1), Text(FIX.text), "send")
+    assert decide(before, sending(before)) == (wrapped(state), typed)
+
+
+UNWRAPPED = NotInTmux()
+
+
+def sending(before: Registry, pane: Pane | NotInTmux = UNWRAPPED) -> Sending:
+    return Sending(ONE.id, pane, Reviewed(before.drafts[ONE.id], "send"))
+
+
+def test_even_an_identical_edit_must_be_reviewed_again() -> None:
+    before = wrapped(IDLE, {ONE.id: FIX})
+    updated, _ = decide(before, AmendDraft(ONE.id, FIX))
+    assert decide(updated, sending(before)) == (updated, DifferentDraft(ONE.id))
+    assert isinstance(decide(updated, sending(updated))[1], Submission)
 
 
 def test_a_directed_prompt_can_only_send_the_text_authorized_for_its_session() -> None:
@@ -166,7 +182,8 @@ def test_text_is_typed_behind_a_space_so_a_leading_sigil_is_read_as_text() -> No
 
 
 def test_a_session_nobody_wrapped_is_refused_by_name_and_keeps_its_draft() -> None:
-    assert decide(staged(), Sending(ONE.id, NotInTmux())) == (staged(), Unwrapped(ONE.id, NotInTmux()))
+    before = staged()
+    assert decide(before, sending(before)) == (before, Unwrapped(ONE.id, NotInTmux()))
 
 
 @pytest.mark.parametrize("state", [IDLE, running(), Unreported()])
@@ -174,16 +191,17 @@ def test_a_send_to_a_session_nobody_wrapped_is_typed_into_its_tmux_pane_and_the_
     state: SessionState,
 ) -> None:
     pane = Pane(Path("/tmp/tmux-501/default"), "%3", "work", 1)
-    assert decide(registry(state, {ONE.id: FIX}), Sending(ONE.id, pane)) == (
+    before = registry(state, {ONE.id: FIX})
+    assert decide(before, sending(before, pane)) == (
         registry(state),
-        Type(ONE.id, pane, Text(FIX.text)),
+        Submission(ONE.id, pane, Text(FIX.text), "send"),
     )
 
 
 @pytest.mark.parametrize("state", [AT_DIALOG, running(Waiting(UnknownReason("a dialog this version does not know")))])
 def test_a_session_at_a_dialog_is_sent_nothing_and_keeps_its_draft(state: SessionState) -> None:
     before = wrapped(state, {ONE.id: FIX})
-    assert decide(before, Sending(ONE.id, NotInTmux())) == (before, AtItsDialog(ONE.id))
+    assert decide(before, sending(before)) == (before, AtItsDialog(ONE.id))
 
 
 def test_a_session_held_at_a_dialog_before_its_status_says_waiting_is_sent_nothing_and_keeps_its_draft() -> None:
@@ -192,13 +210,13 @@ def test_a_session_held_at_a_dialog_before_its_status_says_waiting_is_sent_nothi
         sessions={ONE.id: Session(WRAPPED, IDLE, mode=None, dialogs=(held,))},
         drafts={ONE.id: PendingDraft(FIX, 0, A)},
     )
-    assert decide(before, Sending(ONE.id, NotInTmux())) == (before, AtItsDialog(ONE.id))
+    assert decide(before, sending(before)) == (before, AtItsDialog(ONE.id))
 
 
 def test_an_ended_session_is_sent_nothing() -> None:
     before = gone({ONE.id: FIX}, WRAPPED)
-    assert decide(before, Sending(ONE.id, NotInTmux())) == (before, SessionEnded(ONE.id))
+    assert decide(before, sending(before)) == (before, SessionEnded(ONE.id))
 
 
 def test_with_nothing_staged_there_is_nothing_to_send() -> None:
-    assert decide(wrapped(), Sending(ONE.id, NotInTmux())) == (wrapped(), NothingStaged(ONE.id))
+    assert decide(wrapped(), sending(staged())) == (wrapped(), NothingStaged(ONE.id))

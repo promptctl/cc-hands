@@ -240,6 +240,10 @@ function turnTold(made, message) {
 // Everything hands tells the page over `made`'s channel, by its kind: a clip opened, a milestone of the clip shown, or a line
 // of the transcript.
 function told(made, message) {
+  if (message.kind === "pcm" || message.kind === "play" || message.kind === "retire") {
+    made.readback.receive(message);
+    return;
+  }
   turnTold(made, message);
   if (message.kind === "milestone") { milestone(message.milestone, message.clip); return; }
   if (message.kind === "opened") { opened(message); return; }
@@ -370,6 +374,72 @@ async function open() {
   // A microphone taken away (unplugged, or by another app) sends nothing again: no call made over it would be heard.
   stream.getAudioTracks().forEach((track) => { track.onended = () => end("The microphone was taken away. Press Connect to open it again."); });
   return {stream, audio, tap};
+}
+
+// Readbacks that can authorize an action arrive on the ordered channel. A
+// WebRTC track alone cannot say which word has reached this call's speaker.
+function readbacks(audio, tell) {
+  const pending = new Map();
+
+  function retire(id) {
+    const part = pending.get(id);
+    if (!part) return;
+    pending.delete(id);
+    clearTimeout(part.timer);
+    if (part.source) {
+      part.source.onended = null;
+      part.source.stop();
+      part.source.disconnect();
+    }
+  }
+
+  function receive(message) {
+    const {kind, utterance} = message;
+    if (kind === "retire") return retire(utterance);
+    const part = pending.get(utterance) || {samples: []};
+    pending.set(utterance, part);
+    function finish(seconds) {
+      if (pending.get(utterance) !== part) return;
+      retire(utterance);
+      tell({kind: "played", utterance, seconds});
+    }
+    try {
+      if (kind === "pcm") {
+        const bytes = atob(message.samples);
+        for (let i = 0; i < bytes.length; i += 2) {
+          const sample = bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8);
+          part.samples.push((sample << 16 >> 16) / 32768);
+        }
+        return;
+      }
+      if (message.bytes !== 2 * part.samples.length || !part.samples.length) return finish(0);
+      const buffer = audio.createBuffer(1, part.samples.length, message.rate);
+      buffer.getChannelData(0).set(part.samples);
+      const source = part.source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      const start = audio.currentTime;
+      // [LAW:one-source-of-truth] Rendering can finish ahead of playout.
+      // Use the browser's device position while there are samples in flight.
+      function drained() {
+        if (audio.state !== "running") return finish(0);
+        const position = audio.getOutputTimestamp?.().contextTime;
+        if (position === undefined) {
+          part.timer = setTimeout(() => finish(buffer.duration), 1000 * (audio.outputLatency || 0));
+        } else if (position >= start + buffer.duration) {
+          finish(buffer.duration);
+        } else {
+          part.timer = setTimeout(drained, Math.max(10, 1000 * (start + buffer.duration - position)));
+        }
+      }
+      source.onended = drained;
+      source.start(start);
+    } catch (error) {
+      finish(0);
+      say(`Could not play the readback. ${wording(error)}`, true);
+    }
+  }
+  return {receive, close() { for (const id of pending.keys()) retire(id); }};
 }
 
 async function connect(claim) {
@@ -508,16 +578,21 @@ async function connect(claim) {
     leave({phase: "failed", stop() {}, why});
   }
   // Each press is numbered in the call, as hands numbers the presses it hears over the ordered channel.
-  const made = call = {pc, channel, ended: false, presses: 0, tell,
+  const made = call = {pc, channel, ended: false, presses: 0, tell, readback: readbacks(audio, tell),
     // What the microphone is going to: `waiting` for a turn, `waking` and `wake` for the wake's, or the button's.
     turn: {kind: "waiting"},
     listening: null,
     listen,
     // The detector ended with the call, which says nothing: hands is at the desk again as the call goes.
-    retire() { this.listening?.stop(); this.listening = null; },
+    retire() { this.readback.close(); this.listening?.stop(); this.listening = null; },
     // The wake word turned off: no detector, while the call goes on.
     unlisten() { if (this.listening !== null) leave(null); },
-    press() { edge(() => { send("press"); made.turn = {kind: "button"}; }); return ++this.presses; },
+    press() {
+      // Capture what was already audible before waiting for the microphone's mark.
+      send("arm");
+      edge(() => { send("press"); made.turn = {kind: "button"}; });
+      return ++this.presses;
+    },
     release() { edge(() => { send("release"); waiting(); }); },
     // The wake's turn is over on hands' word, unless a press has taken it over in the meantime.
     close() { const turn = this.turn; edge(() => { if (made.turn === turn) waiting(); }); },
@@ -542,7 +617,7 @@ async function connect(claim) {
       if (pc.iceGatheringState === "complete") return done();
       pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && done());
     });
-    const outcome = await asked(PAGE_OPEN, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device: await deviceId()}, OFFER_MS);
+    const outcome = await asked(PAGE_OPEN, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device: await deviceId(), readback: "pcm", gesture: "arm"}, OFFER_MS);
     if (made.ended) return;
     // hands declines a call made again while another page has the phone: that page is the one in the user's hand. What may
     // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's token or its offer never passes.

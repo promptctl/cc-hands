@@ -17,6 +17,7 @@ from hands.clock import Clock
 from hands.core.effects import HookReply
 from hands.core.events import Abandoned, Prompted, Stopped
 from hands.core.session import Membership, RequestId
+from hands.sessions.appended import Position
 from hands.sessions.audit import Record
 from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook, hook_output, parse_display, parse_hook
@@ -61,6 +62,7 @@ class Hearing:
         record: Record,
         reader: Reader,
         undelivered: Callable[[], str | None],
+        submitted: Callable[[Prompted, Position], None] | None = None,
     ) -> None:
         self._processes = processes
         self._home = home
@@ -69,6 +71,7 @@ class Hearing:
         self._record = record
         self._reader = reader
         self._undelivered = undelivered
+        self._submitted = submitted
         # [LAW:no-shared-mutable-globals] each permission request held, by the FIFO its hook waits on, until its answer
         # reaches the hook or the hook is gone: added as the request is heard (`_heard`), and taken out by the task
         # answering it as it ends, only while it is still that task's (`_answered`).
@@ -187,6 +190,13 @@ class Hearing:
                         held = self._held[reply] = _Held(replying, answering)
                         answering.add_done_callback(lambda _: self._answered(reply, held))
             case said:
+                if (
+                    self._submitted is not None
+                    and isinstance(said.happened, Prompted)
+                    and (current := self._sessions.live_session(named.id)) is not None
+                    and current.membership.pid == named.pid
+                ):
+                    self._submitted(said.happened, heard.start)
                 held = await self._reader.hooked(said)
                 match said.happened:
                     case Stopped() as stopped:

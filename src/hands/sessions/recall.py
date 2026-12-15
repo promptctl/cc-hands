@@ -215,8 +215,8 @@ class Moments:
             # A turn hands ended without a word said nothing.
             case {"type": "Replied", "at": str(at), "text": str(text)} if text.strip():
                 self._add(_Said(datetime.fromisoformat(at), "said", "you", None, text))
-            # Sent until a later line says otherwise, so a TypingConfirmed adds nothing: a log written before there was
-            # one holds every send that way.
+            # A reviewed attempt starts uncertain, including when the app exits
+            # mid-write. Older logs recorded sends without an explicit confirmation.
             case {
                 "type": "Typing",
                 "at": str(at),
@@ -226,7 +226,10 @@ class Moments:
                 # Taken out first, so a send made again goes to the back, where the newest are.
                 self._sending.pop(sending, None)
                 self._sending[sending] = self._taken
-                self._add(_Said(datetime.fromisoformat(at), "sent", "sent to", session, _typed(typed)))
+                verb = "maybe sent to" if effect.get("type") == "Submission" else "sent to"
+                self._add(_Said(datetime.fromisoformat(at), "sent", verb, session, _typed(typed)))
+            case {"type": "TypingConfirmed", "effect": object() as effect}:
+                self._settled(effect, "sent to", "")
             case {"type": "TypingFailed", "effect": object() as effect, "reason": str(reason)}:
                 self._settled(effect, "not sent to", f", because: {reason}")
             case {"type": "TypingUnconfirmed", "effect": object() as effect, "reason": str(reason)}:
@@ -238,8 +241,11 @@ class Moments:
         """The send the Typing line of `effect` took, while it is kept, said again as `verb`, with `why` behind it."""
         if (taken := self._sending.pop(json.dumps(effect, sort_keys=True), None)) is not None:
             index = taken - (self._taken - len(self._said))
-            self._said[index] = replace(self._said[index], verb=verb, text=f"{self._said[index].text}{why}")
-            self.changes += 1
+            before = self._said[index]
+            after = replace(before, verb=verb, text=f"{before.text}{why}")
+            if after != before:
+                self._said[index] = after
+                self.changes += 1
 
     def moments(self) -> list[Moment]:
         """The moments kept, oldest first."""

@@ -765,15 +765,21 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
 
 async def test_under_the_wake_word_a_follow_up_begun_over_hands_last_words_opens_the_turn_as_the_window_opens() -> None:
     rig = Rig(verdicts=[True], mode="wake word")
-    driving = rig.start()
+    floor = FloorControl(rig.clock, lambda _: None)
+    onsets: list[float | None] = []
+    floor.on_desk_capture(lambda _, at: onsets.append(at))
+    driving = rig.start(floor=floor)
     # The user starts a follow-up before hands has stopped speaking: the desk, between turns, opens nothing on it.
+    onset = rig.clock.now()
     await rig.hear(b"s", b"S")
     await rig.drained()
+    rig.clock.advance(0.2)
     await rig.say(STOPPED_SPEAKING)
     await rig.until(lambda: bool(rig.windows))
     await rig.hear(b"S", b"q")
     await rig.settle(4)
     await stopped(driving)
+    assert onsets == [onset]
     assert rig.made_by == [
         Made("listen", "wake word"),
         *(Made(move, "follow-up window") for move in ("arm", "start", "stop")),

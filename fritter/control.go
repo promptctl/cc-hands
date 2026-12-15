@@ -32,6 +32,10 @@ type request struct {
 }
 
 type response struct {
+	// Only a reviewed draft waits for a hook. This channel stays inside the
+	// helper and belongs to one write, even for two prompts with equal text.
+	submitted   <-chan struct{}
+	Accepted    bool   `json:"accepted,omitempty"`
 	Unconfirmed bool   `json:"unconfirmed,omitempty"`
 	Screen      string `json:"screen,omitempty"`
 	Token       string `json:"token,omitempty"`
@@ -106,7 +110,22 @@ func (w *Wrapped) answer(connection net.Conn) {
 		reply(connection, refuse(fmt.Sprintf("cannot read the request: %v", err)))
 		return
 	}
-	reply(connection, w.inject(asked))
+	answer := w.inject(asked)
+	// Wait outside writing. The UserPromptSubmit connection needs the same
+	// lock as the write that triggered it [LAW:no-ambient-temporal-coupling].
+	if answer.submitted != nil {
+		answer = answer.afterSubmission(time.After(5 * time.Second))
+	}
+	reply(connection, answer)
+}
+
+func (r response) afterSubmission(timeout <-chan time.Time) response {
+	select {
+	case <-r.submitted:
+		return response{OK: true, Accepted: true}
+	case <-timeout:
+		return response{Unconfirmed: true, Reason: "Claude did not confirm the submitted prompt."}
+	}
 }
 
 func reply(connection net.Conn, answer response) {

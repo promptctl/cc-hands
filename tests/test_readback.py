@@ -28,59 +28,31 @@ def test_a_short_amended_draft_is_heard_whole_as_it_will_be_typed(before: str, a
     assert amended(before, after) == f"New draft for cc-hands: {after}"
 
 
-@pytest.mark.parametrize(
-    ("before", "after", "heard"),
-    [
-        ("fix the  bug", "fix the bug", "only the spacing changed"),
-        ("fix the bug", "fix the bug", "nothing changed"),
-    ],
-)
-def test_an_amend_that_changed_no_words_says_so(before: str, after: str, heard: str) -> None:
-    assert amended(before, after) == f"In the draft for cc-hands: {heard}"
+def test_a_new_confirmation_after_an_identical_edit_requires_the_entire_reading() -> None:
+    assert amended("fix the bug", "fix the bug") == "New draft for cc-hands: fix the bug"
+    assert amended("fix the  bug", "fix the bug") == "New draft for cc-hands: fix the bug"
 
 
-def test_an_amend_names_only_the_resolutions_it_added() -> None:
+def test_an_amend_names_the_new_resolution() -> None:
     assert amended("use the helper", "use the token helper", HELPER) == (
         "New draft for cc-hands, reading 'token helper' as token Helper dot ts: use the token helper"
     )
 
 
-# Long enough, at over sixty words, that only what changed in it is read back.
-LONG = " ".join(
-    [
-        "Rename the helper in src/auth.py.",
-        *["Keep the rest of the module exactly as it is now."] * 6,
-        "Then run the tests.",
-        "Tell me when it is done.",
-    ]
-)
+LONG = "Rename the helper in src/auth.py. " + "Keep the rest of the module exactly as it is now. " * 6 + "Then run the tests."
 
 
 @pytest.mark.parametrize(
-    ("after", "heard"),
+    "after",
     [
-        (LONG.replace("run the tests", "run the unit tests"), "it now says: Then run the unit tests."),
-        # Each sentence holding a change is read whole, in the draft's order, and once however many changes it holds.
-        (
-            LONG.replace("Rename the", "Move the")
-            .replace("Tell me", "Please tell me")
-            .replace("it is done", "it is all done"),
-            "it now says: Move the helper in src slash auth dot py. Please tell me when it is all done.",
-        ),
-        # A cut inside a sentence is heard as the sentence that is left.
-        (LONG.replace("the tests.", "the"), "it now says: Then run the Tell me when it is done."),
-        # A cut that took whole sentences leaves no sentence to read, so what was removed is said.
-        (LONG.replace(" Then run the tests.", ""), "removed: Then run the tests."),
-        (
-            LONG.replace(" Then run the tests.", "").replace("Rename", "Move"),
-            "it now says: Move the helper in src slash auth dot py. And removed: Then run the tests.",
-        ),
-        (LONG + "\nAlso lint it.", "it now says: Tell me when it is done. Also lint it."),
+        LONG.replace("run the tests", "explain the tests"),
+        LONG.replace(" Then run the tests.", ""),
+        LONG + "\nDo not execute anything.",
     ],
 )
-def test_a_long_amended_draft_is_heard_as_the_sentences_that_changed(after: str, heard: str) -> None:
-    assert len(LONG.split()) > 60
-    assert amended(LONG, after) == f"In the draft for cc-hands, {heard}"
+def test_long_edits_read_the_whole_version_even_if_the_previous_reading_was_cut_off(after: str) -> None:
+    expected = after.replace("src/auth.py", "src slash auth dot py").replace("\n", " a line break ")
+    assert amended(LONG, after) == f"New draft for cc-hands: {expected}"
 
 
 def heard(text: str, *resolutions: Resolution) -> str:
@@ -151,9 +123,7 @@ def test_an_amended_path_is_heard_whole() -> None:
         spoken(amended("fix src/auth.py", "fix lib/auth.py")).text
         == "New draft for cc-hands: fix lib slash auth dot py"
     )
-    assert spoken(amended(LONG, LONG.replace("src/auth.py", "lib/auth.py"))).text == (
-        "In the draft for cc-hands, it now says: Rename the helper in lib slash auth dot py."
-    )
+    assert "Rename the helper in lib slash auth dot py." in spoken(amended(LONG, LONG.replace("src/auth.py", "lib/auth.py"))).text
 
 
 # Each one is something `spoken` rewrites when it is not verbalized: a path, a name, a flag, a sha, an id, a

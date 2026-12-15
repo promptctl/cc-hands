@@ -4,12 +4,12 @@ the clients attached to it (`Terminals`), and the fritters that wrapped sessions
 every other module is handed the interface."""
 
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from hands.core.effects import Fritter, Input, Type
+from hands.core.effects import Fritter, Input, Text, Type
 from hands.core.tmux import Pane, Server, Unanswered
 from hands.sessions.child import Children
 from hands.sessions.processes import Pid
@@ -166,7 +166,17 @@ class Terminals(Protocol):
 type TerminalsOn = Callable[[Children, Mapping[str, str]], Terminals]
 
 
-class Fritters(Protocol):
+type SubmitPrompt = Callable[[], Awaitable[None]]
+type PreparePrompt = Callable[[Type[Text]], Awaitable[SubmitPrompt]]
+
+
+class PromptWriter(Protocol):
+    def prepare(self, effect: Type[Text]) -> Awaitable[SubmitPrompt]:
+        """Check the destination without writing. The returned operation waits for Claude to take the prompt."""
+        ...
+
+
+class Fritters(PromptWriter, Protocol):
     """The fritters that wrapped sessions, each at its control socket."""
 
     async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:

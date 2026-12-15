@@ -442,6 +442,13 @@ class Type[I: Input]:
 
 
 @dataclass(frozen=True)
+class Submission(Type[Text]):
+    """A reviewed prompt. Its receipt belongs to this attempt even when the same words are sent again."""
+
+    attempt: str
+
+
+@dataclass(frozen=True)
 class Typed[I: Input]:
     """The session's writer typed the input into it."""
 

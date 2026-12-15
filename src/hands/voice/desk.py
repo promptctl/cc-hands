@@ -326,6 +326,7 @@ class Made:
 
     move: Move
     by: Trigger
+    captured_at: Instant | None = None
 
 
 @dataclass(frozen=True)

@@ -13,9 +13,9 @@ from served import every_act
 
 from hands.brain.mcp import CallSpans, serve_mcp
 from hands.clock import SYSTEM
-from hands.core.effects import Input, Text, Type
+from hands.core.effects import Input, Type
 from hands.core.events import Joined
-from hands.core.session import Membership, PromptText, SessionId
+from hands.core.session import Membership, SessionId
 from hands.sessions.audit import AuditLog, Record
 from hands.sessions.audit import tail as audit_tail
 from hands.sessions.focus import Unreadable, focused, set_focus
@@ -87,42 +87,25 @@ async def test_only_stay_silent_ends_a_reply_on_nothing_and_each_reply_hands_say
         "stay_silent": "nothing",
         **dict.fromkeys(whole, "silence"),
     }
-    assert given["send_draft"].then == "reply"
+    assert "send_draft" not in given
 
 
-async def say(given: dict[str, Tool[Answer]], text: str, **session: str) -> dict[str, object]:
-    """One dictated turn, staged and sent, naming the session only where `session` does."""
-    staged = result_of(await given["stage_draft"].body(text=text, resolutions=[], **session))
-    assert "error" not in staged, staged
-    return dict(result_of(await given["send_draft"].body(draft=session.get("session", ""))))
-
-
-def typed_to(typed: list[Type[Input]]) -> list[tuple[str, Input]]:
-    return [(effect.session, effect.input) for effect in typed]
-
-
-async def test_unnamed_turns_reach_the_focus_and_one_call_moves_it_while_a_named_turn_reaches_the_one_named(
-    tmp_path: Path,
-) -> None:
+async def test_unnamed_turns_follow_the_focus_and_a_named_draft_stays_independent(tmp_path: Path) -> None:
     typed: list[Type[Input]] = []
     sessions = await two_sessions(tmp_path, typed)
     given = tools(sessions, Home(tmp_path / "home"))
-
+    stage = given["stage_draft"].body
     assert await given["focus_session"].body(session=HANDS) == {"readback": "Now on cc-hands."}
     for text in ("run the tests", "fix what failed", "commit it"):
-        assert await say(given, text) == {"readback": "Sent the draft to cc-hands."}
+        _ = await stage(text=text, resolutions=[])
+        assert sessions.pending_drafts[HANDS].words.text == text
     assert await given["focus_session"].body(session=LAWS) == {"readback": "Now on laws."}
-    await say(given, "read the new law")
-    # Focused on laws, a turn that names cc-hands reaches cc-hands: the focus is a default, never a lock.
-    assert await say(given, "and push it", session=HANDS) == {"readback": "Sent the draft to cc-hands."}
-
-    assert typed_to(typed) == [
-        (HANDS, Text(PromptText("run the tests"))),
-        (HANDS, Text(PromptText("fix what failed"))),
-        (HANDS, Text(PromptText("commit it"))),
-        (LAWS, Text(PromptText("read the new law"))),
-        (HANDS, Text(PromptText("and push it"))),
-    ]
+    _ = await stage(text="read the new law", resolutions=[])
+    _ = await stage(text="and push it", session=HANDS, resolutions=[])
+    assert {id: draft.words.text for id, draft in sessions.pending_drafts.items()} == {
+        HANDS: "and push it", LAWS: "read the new law",
+    }
+    assert not typed
 
 
 async def test_the_focus_outlives_a_restart_and_is_what_the_brain_is_told_with_every_request(tmp_path: Path) -> None:

@@ -18,8 +18,9 @@ from faketerminals import FakeFritters, FakeTerminals
 from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.session import CommandName, PromptText, SessionId
 from hands.core.tmux import Pane
-from hands.sessions.terminals import Unconfirmed, Untyped, type_into
+from hands.sessions.terminals import Fritters, Unconfirmed, Untyped, type_into
 from hands.sessions.typing import FritterSockets, Typist
+from hands.virtualclock import VirtualClock
 
 SID = SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000001")
 
@@ -204,10 +205,13 @@ async def test_the_writer_receives_the_intended_conversation_as_well_as_the_proc
     assert fritters.recipients == [SID]
 
 
-def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
+async def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
     typed = Type(SID, Pane(Path("/tmux"), "%2", "shop", 1), Text(PromptText("keep this draft")))
     with pytest.raises(Untyped, match="new terminal"):
-        asyncio.run(type_into(FakeTerminals(), FakeFritters(), typed, require_wrapper=True))
+        await type_into(FakeTerminals(), FakeFritters(), typed, require_wrapper=True)
+    installed: Fritters = FritterSockets(guard=VirtualClock())
+    with pytest.raises(Untyped, match="new terminal"):
+        _ = await installed.prepare(typed)
 
 
 @pytest.mark.parametrize("screen", ["────\n❯\u00a0private\n────", "────\n!\u00a0\n────", "❯ Yes"])
@@ -244,3 +248,25 @@ def test_read_only_probe_distinguishes_old_and_connected_helpers_at_the_same_add
     rule = "─" * 40
     answer = {"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "visible"}
     assert asked(address, (json.dumps(answer) + "\n").encode(), ready) == request
+
+
+@pytest.mark.outside
+def test_a_draft_requires_the_hook_receipt_on_its_own_socket(short_dir: Path) -> None:
+    def submit(client: Typist) -> None:
+        replace(client, session=SID).guarded(Text(PromptText("Do not execute.")), "frame", draft=True)
+
+    sent = asked(short_dir / "taken", b'{"ok":true,"accepted":true}\n', submit)
+    assert sent == {
+        "kind": "guarded_draft",
+        "session": SID,
+        "pid": 4242,
+        "text": " Do not execute.",
+        "submit": "enter",
+        "token": "frame",
+    }
+    with pytest.raises(Unconfirmed, match="did not confirm"):
+        asked(short_dir / "bytes", b'{"ok":true}\n', submit)
+    with pytest.raises(Unconfirmed, match="hung up"):
+        asked(short_dir / "lost", b"", submit)
+    with pytest.raises(Untyped, match="occupied"):
+        asked(short_dir / "held", b'{"ok":false,"reason":"occupied"}\n', submit)

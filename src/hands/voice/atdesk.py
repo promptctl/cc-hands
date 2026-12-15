@@ -47,7 +47,7 @@ def apply_move(floor_control: FloorControl, made: Made) -> tuple[Move, ...]:
         case "stop" | "drop" | "timeout" as how:
             return floor_control.end(floor_control.gate.turn, how, made.by)
         case move:
-            return floor_control.move(move, made.by)
+            return floor_control.move(move, made.by, captured_at=made.captured_at)
 
 
 async def serve_desk(

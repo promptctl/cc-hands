@@ -569,9 +569,10 @@ async def memory_call(
     synthesizes: bool = False,
     recognizes: bool = False,
     retires: bool = False,
+    arms: bool = False,
 ) -> phone_module.Call:
     began = begun(clock)
-    asked = Asked("tab", "take", device, synthesizes, recognizes, retires)
+    asked = Asked("tab", "take", device, synthesizes, recognizes, retires, arms)
     peer, channel = Mock(spec=RTCPeerConnection), Mock(spec=RTCDataChannel)
     peer.close = AsyncMock()
     channel.readyState = "open"
@@ -1935,3 +1936,29 @@ def test_hands_own_certificate_is_kept_until_near_its_end_and_made_again_then(tm
     # The certificate and its key are a pair a server loads.
     server_context(cert, key)
     assert key.stat().st_mode & 0o777 == 0o600
+
+
+async def test_two_buttons_ahead_of_their_microphone_marks_keep_their_own_offers() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    call = await memory_call(phone, clock, "browser", lambda _: None, arms=True)
+    opened: list[tuple[int, bool]] = []
+    played = False
+
+    def capture(destination: ClientCall) -> Callable[[int], None]:
+        assert destination == call.asked.on_call(call.began)
+        heard = played
+        return lambda turn: opened.append((turn, heard))
+
+    phone.on_physical_press(capture)
+    try:
+        phone.hear(call, "arm")
+        played = True
+        phone.hear(call, "arm")
+        phone.hear(call, "start")
+        phone.hear(call, "stop")
+        phone.hear(call, "start")
+        assert opened == [(0, False), (1, True)]
+    finally:
+        await phone.stop()

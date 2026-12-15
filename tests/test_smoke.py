@@ -5,6 +5,7 @@ The whole run, against a running hands and a working session, is what the comman
 hand on an installed Mac, not here."""
 
 import asyncio
+import base64
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from fakeparties import main_on_fakes
 from fakeprocesses import FakeProcesses, Running, processes
 from fakepseudoterminals import FIRST_PID, Exits, FakePseudoterminals, Hangs, Outlives
 
+from hands.client.call import Closes
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Summarise, Text, ToldByStop, Type
 from hands.core.session import PromptId, PromptText, SessionId
@@ -533,3 +535,28 @@ def test_a_session_hands_does_not_call_smoke_does_not_stop_the_run(
     # again; a live session in a folder of another name is called by that name.
     last, _ = stand_in_run(tmp_path, capsys, monkeypatch, tmp_path / folder, datetime.now(UTC).timestamp() - ago)
     assert last == stopped_by_the_stand_in(tmp_path)
+
+
+async def test_the_smoke_caller_hears_and_acknowledges_the_readback_samples() -> None:
+    received: asyncio.Future[str] = asyncio.Future()
+
+    class Channel:
+        def send(self, data: bytes | str) -> None:
+            assert isinstance(data, str)
+            received.set_result(data)
+
+    peer = RTCPeerConnection()
+    caller = Caller(peer, Channel(), VirtualClock())
+    controller = caller.readbacks()
+    try:
+        pcm = frame(3000) * 15
+        controller.message({"kind": "pcm", "utterance": "a", "samples": base64.b64encode(pcm).decode()})
+        assert not received.done()
+        controller.message({"kind": "play", "utterance": "a", "bytes": len(pcm), "rate": 24000})
+        assert json.loads(await received) == {"kind": "played", "utterance": "a", "seconds": 0.2}
+        assert caller.ear.last_voiced == 0.0
+        assert len(caller.ear.since(0.0)) == 3200 * 2
+    finally:
+        closer: Closes = controller
+        await closer.close()
+        await peer.close()

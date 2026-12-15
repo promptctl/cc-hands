@@ -44,6 +44,7 @@ from hands.brain.stage import BrainStage
 from hands.brain.usage import Usage
 from hands.clock import Clock, dashed
 from hands.core.attention import Attention
+from hands.core.effects import Input, Type
 from hands.core.front import FrontUnread, InFront
 from hands.core.place import ClientCall, Modality
 from hands.core.playback import InterruptedReadings
@@ -109,9 +110,10 @@ from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Reporter
 from hands.sessions.screen import Screen
+from hands.sessions.submissions import HookReceipts
 from hands.sessions.summaries import Summaries
 from hands.sessions.tail import Tails
-from hands.sessions.terminals import Fritters, Terminals, type_into
+from hands.sessions.terminals import Fritters, PromptWriter, Terminals, type_into
 from hands.sessions.upkeep import keeping
 from hands.spotify import Catalogue, credentials
 from hands.tasks import cancel_and_wait
@@ -433,12 +435,18 @@ async def run(
         # Set by the registry as it changes: the hub's own host reports how its sessions stand then.
         changed = asyncio.Event()
         names = SessionNames(home.spool, clock, lambda sid: sessions.live_session(sid), changed.set)
+        typist: Callable[[Type[Input]], Awaitable[None]] = partial(
+            type_into, terminals, fritters, require_wrapper=home.application
+        )
+        receipts = None if home.application else HookReceipts(clock, home.spool, lambda sid: sessions.live_session(sid), typist)
+        writer: PromptWriter = fritters if receipts is None else receipts
         sessions = Sessions(
             clock=clock,
             record=record,
             changes=deltas,
             names=names,
-            typist=partial(type_into, terminals, fritters, require_wrapper=home.application),
+            typist=typist,
+            prepare_prompt=writer.prepare,
             keyboards=partial(panes.keyboards, terminals, processes, environment=environment),
             changed=changed.set,
         )
@@ -450,7 +458,10 @@ async def run(
         # held as this began is past, and is never told.
         hearing = None
         if screen is not None:
-            hearing = hear(home, Hearing(processes, home, sessions, names, record, reader, lambda: None))
+            hearing = hear(home, Hearing(
+                processes, home, sessions, names, record, reader, lambda: None,
+                submitted=receipts.submitted if receipts is not None else None,
+            ))
             # [LAW:no-silent-failure] a daemon that hears no hooks would run deaf to every session.
             hearing.task.add_done_callback(stopping(stop))
             _ = held.push_async_callback(cancel_and_wait, hearing.task)
@@ -655,6 +666,7 @@ async def run(
                 )
                 if voice is not None:
                     voice.phone.on_physical_press(directed.capture_press)
+                    floor_control.on_desk_capture(directed.desk_capture)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     listener.name = minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS)
                     await converse(

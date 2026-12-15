@@ -19,6 +19,7 @@ from hands.sessions.registry import Sessions
 from hands.sessions.summaries import Summaries
 from hands.spotify import Catalogue, Missing
 from hands.voice.braindoor import BrainDoor, ServedTool
+from hands.voice.directed import ActionTools
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.library import Library
 from hands.voice.listening import ListeningModes
@@ -48,13 +49,14 @@ def every_act(
     *,
     local_sessions: bool = True,
     local_host: HostName = DESK,
+    directed: ActionTools | None = None,
 ) -> list[Tool[Answer]]:
     """Every act a voice turn is served, as the daemon builds them, on `home` and with no Spotify credentials."""
     settings = Settings(None, Config())
     given = acts(
         sessions, hosts, read_detail, current_selection, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off") if local_sessions else None, lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
         Voices(home, Player(lambda _entry: None).lines, lambda _voice: None, Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
-        lambda _entry: None, local_host=local_host, local_sessions=local_sessions,
+        lambda _entry: None, directed, local_host=local_host, local_sessions=local_sessions,
     )  # fmt: skip
     return [*given, usage_tool(Usage(lambda: SessionId("brain")))]
 

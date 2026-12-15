@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func submitted(message string) request {
@@ -114,5 +115,55 @@ func TestRepaintCannotAcknowledgeKeysOrReviveTheLastCapture(t *testing.T) {
 	}
 	if w.guarded(request{Kind: "screen", Session: "shop"}).OK {
 		t.Fatal("captured without paste mode")
+	}
+}
+
+func TestOnlyTheMatchingSubmissionConfirmsItsOwnDraft(t *testing.T) {
+	g := observe()
+	defer g.close()
+	g.acknowledge(request{Kind: "started", Session: "shop"})
+	timeout := make(chan time.Time, 1)
+	timeout <- time.Time{}
+	first := g.wrote(" check only", true, response{OK: true})
+	hook := submitted("check only")
+	hook.Kept = hook.Digest
+	other := hook
+	other.Session = "other"
+	g.acknowledge(other)
+	g.acknowledge(submitted("notification"))
+	if answer := first.afterSubmission(timeout); !answer.Unconfirmed || answer.OK || !g.pending {
+		t.Fatal("the wrong prompt or project confirmed a draft")
+	}
+	// A hook that arrives after timeout can release the keyboard. Its
+	// evidence stays with the old write, even when the next words are identical.
+	g.acknowledge(hook)
+	if g.pending {
+		t.Fatal("the late hook left the keyboard occupied")
+	}
+	second := g.wrote(" check only", true, response{OK: true})
+	select {
+	case <-second.submitted:
+		t.Fatal("the first receipt confirmed the second write")
+	default:
+	}
+	g.acknowledge(hook)
+	select {
+	case <-second.submitted:
+		if answer := second.afterSubmission(nil); !answer.Accepted || !answer.OK {
+			t.Fatal("the confirmed prompt was not acknowledged")
+		}
+	default:
+		t.Fatal("no receipt from the matching hook")
+	}
+}
+
+func TestARefusedOrPartialWriteIsNotAConfirmedSubmission(t *testing.T) {
+	g := observe()
+	defer g.close()
+	if got := g.wrote(" do this", true, refuse("lost terminal")); got.OK || got.Unconfirmed || g.pending {
+		t.Fatal("a refusal claimed the keyboard")
+	}
+	if got := g.wrote(" do this", true, response{Unconfirmed: true}); got.OK || !got.Unconfirmed || got.submitted != nil || !g.pending {
+		t.Fatal("a partial write could be retried or settle as a complete prompt")
 	}
 }

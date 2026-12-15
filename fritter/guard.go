@@ -31,6 +31,7 @@ type guard struct {
 	line        hash.Hash
 	expected    string
 	injected    bool
+	submitted   chan struct{}
 }
 
 func observe() *guard {
@@ -86,6 +87,7 @@ func (g *guard) keyboard(input []byte) {
 	g.pending = true
 	g.expected = ""
 	g.injected = false
+	g.submitted = nil
 	if !g.started {
 		// Sign-in and the trust menu precede the first session. Never hash a
 		// login response. A final menu selection can include navigation.
@@ -123,11 +125,13 @@ func (g *guard) acknowledge(asked request) {
 		if !g.started && g.choice {
 			g.pending = false
 		}
+		g.submitted = nil
 		g.started = true
 		g.session = asked.Session
 		g.generation++
 	case "ended":
 		if asked.Session == g.session {
+			g.submitted = nil
 			g.session = ""
 			g.generation++
 		}
@@ -139,6 +143,10 @@ func (g *guard) acknowledge(asked request) {
 		if g.session == asked.Session && g.expected != "" && digest == g.expected {
 			g.pending = false
 			g.expected = ""
+			if g.submitted != nil {
+				close(g.submitted)
+				g.submitted = nil
+			}
 		}
 	}
 }
@@ -156,10 +164,11 @@ func (w *Wrapped) guarded(asked request) response {
 	if g.session != asked.Session {
 		return refuse("The session in this terminal changed. Check the intended conversation.")
 	}
+	draft := asked.Kind == "guarded_draft"
 	switch asked.Kind {
 	case "guarded_key":
 		asked.Kind = "key"
-	case "screen", "guarded_text", "guarded_command":
+	case "screen", "guarded_text", "guarded_draft", "guarded_command":
 		if g.pending {
 			return refuse("Finish the current input in Terminal. If the prompt is already empty, start a fresh session.")
 		}
@@ -182,7 +191,7 @@ func (w *Wrapped) guarded(asked request) response {
 			g.view.Unlock()
 			return refuse("The terminal changed. Check the prompt before trying again.")
 		}
-		if asked.Kind == "guarded_text" {
+		if draft || asked.Kind == "guarded_text" {
 			asked.Kind = "text"
 		} else {
 			asked.Kind = "command"
@@ -200,10 +209,23 @@ func (w *Wrapped) guarded(asked request) response {
 		return refuse("Claude Code doesn’t have the keyboard. Return to its prompt in Terminal.")
 	}
 	g.generation++
+	result := w.typeIn(keys)
 	if asked.Kind == "text" {
-		g.pending = true
-		g.injected = true
-		g.expected = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(asked.Text))))
+		return g.wrote(asked.Text, draft, result)
 	}
-	return w.typeIn(keys)
+	return result
+}
+
+func (g *guard) wrote(text string, draft bool, result response) response {
+	if !result.OK && !result.Unconfirmed {
+		return result
+	}
+	g.pending = true
+	g.injected = true
+	g.expected = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(text))))
+	if draft && result.OK {
+		g.submitted = make(chan struct{})
+		return response{submitted: g.submitted}
+	}
+	return result
 }

@@ -16,6 +16,8 @@ from pathlib import Path
 
 from fakeprocesses import FakeProcesses, Running, processes
 
+from hands.core.events import Prompted
+from hands.sessions.appended import Position
 from hands.sessions.audit import Entry, Record
 from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
@@ -185,6 +187,7 @@ def heard_by(
     record: Record = lambda _entry: None,
     processes: Processes | None = None,
     undelivered: Callable[[], str | None] = lambda: None,
+    submitted: Callable[[Prompted, Position], None] | None = None,
 ) -> Hearing:
     """What hears the spool of `home` into `sessions`."""
     return Hearing(
@@ -195,6 +198,7 @@ def heard_by(
         record,
         Reader(sessions, Tails(sessions), sessions.apply),
         undelivered,
+        submitted,
     )
 
 

@@ -70,7 +70,7 @@ from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import KeyEvent, TapInterrupted
+from hands.voice.pushtotalk import KeyEvent, Pressed, TapInterrupted
 from hands.voice.speechfiles import TURN
 from hands.voice.turnlife import Detected, Life, TurnDetector, TurnMetrics, Verdict
 from hands.voice.voiceturn import Judging, TurnEnded
@@ -499,6 +499,11 @@ async def drive(
         effects: list[Act] = []
         for act in acts:
             if isinstance(act, Made):
+                if act.move == "arm":
+                    # [LAW:one-source-of-truth] The user can start an answer
+                    # before detection, even before the follow-up window opens.
+                    at = event.at if isinstance(event, Pressed) else life.speech_at if life is not None else None
+                    act = replace(act, captured_at=at)
                 effects.extend(Made(move, act.by) for move in commit(act))
             else:
                 effects.append(act)
@@ -615,7 +620,7 @@ async def drive(
                                 # Smart Turn hears speech only with no push-to-talk down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
-                                    audio, not isinstance(desk.phase, ByHand | HeldAnswer), turn_of(desk.phase)
+                                    audio, not isinstance(desk.phase, ByHand | HeldAnswer), turn_of(desk.phase), captured_at=sample.at
                                 )
                                 # The wake word's model is run only where it can open a turn.
                                 wake = None

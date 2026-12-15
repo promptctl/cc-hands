@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import pytest
 from conftest import patiently, running, settled
@@ -21,6 +21,7 @@ from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeSe
 from hosthub import HUB, Hub
 from pipecat.frames.frames import (
     ErrorFrame,
+    Frame,
     InterruptionFrame,
     LLMContextFrame,
     LLMTextFrame,
@@ -33,6 +34,9 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.errors import ErrorCategory
 from spoken import Received, Spoken
+from test_draft_review import BILL, QUESTION, SHOP, Conversation
+from test_draft_review import call as draft_call
+from test_draft_review import start as start_conversation
 from test_hosts import FIRST, A
 from test_hosts import peer as session_peer
 from test_hosts import running as host_connections
@@ -132,9 +136,9 @@ from hands.voice.floorcontrol import FloorControl
 from hands.voice.player import LineFrame, line_frame
 from hands.voice.selection import ConversationSelections, session_detail_tool
 from hands.voice.speech import Aloud, Narrated
-from hands.voice.tool import Result, read_back, tool
+from hands.voice.tool import Result, read_back, result_of, tool
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded, TurnOpened
+from hands.voice.turnstop import ClipDiscarded, GateTurnOpened, TurnOpened
 
 BRAIN = SessionId("brain-session")
 ANSWERED = BrainAnswered("p1", None)
@@ -1207,7 +1211,7 @@ async def test_a_stay_silent_closing_a_turn_that_acted_is_refused_and_the_brain_
 
 
 async def test_a_stay_silent_after_a_readback_handed_to_the_brain_is_refused(rig: Rig) -> None:
-    """A result the brain is to say, as send_draft's readback is, is not said by hands: closing on stay_silent drops it."""
+    """Closing on stay_silent drops a result that the brain was meant to say."""
     _, route = await acted_then_silent(rig, ("mcp__hands__stage_draft", {"readback": "Sent the draft to api."}))
     assert route == Send((Tail(OWED), Tail(TAIL)), refusal="final", span=APART)
 
@@ -3485,3 +3489,93 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
         assert line.turn_id is not None
         assert len(rig.brain.asked) == 2
         assert controls[0].offered(call) is None
+
+
+async def test_stage_takes_confirmation_at_the_first_clip_and_speaks_the_receipt_directly(tmp_path: Path) -> None:
+    await through_stage(tmp_path / "early", early=True)
+    await through_stage(tmp_path / "ready", early=False)
+    await through_stage(tmp_path / "overlap", early=True, opener="conversation mode")
+    await through_stage(tmp_path / "late", early=True, opener="follow-up window")
+
+
+class InputQueue(Protocol):
+    def queue_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+
+class StageControl(Protocol):
+    def until(self, what: Callable[[], bool]) -> Awaitable[None]: ...
+    def interrupt(self) -> Awaitable[None]: ...
+    def stop(self) -> Awaitable[None]: ...
+
+
+async def through_stage(tmp_path: Path, *, early: bool, opener: Trigger = "push-to-talk") -> None:
+    desks: list[Conversation] = []
+
+    floors: list[FloorControl] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
+        desk = Conversation(tmp_path, spans)
+        floor.on_desk_capture(desk.actions.desk_capture)
+        floors.append(floor)
+        desks.append(desk)
+        return desk.actions
+
+    async with stage_on(connected) as rig:
+        user: InputQueue = rig.worker
+        stage: StageControl = rig
+        [desk] = desks
+        await start_conversation(desk)
+        _ = await draft_call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+        await desk.focus(BILL)
+        await user.queue_frame(UserWords("Make that just the unit tests."))
+        await stage.until(lambda: len(rig.brain.asked) == 1)
+        exchange, _ = rig.request()
+        name = "mcp__hands__amend_draft"
+        rig.calls(exchange, ("t1", name))
+        with rig.call_spans.running("t1"):
+            edit = result_of(
+                await desk.tools["amend_draft"].body(original="the tests", text="just the unit tests", resolutions=[])
+            )
+        rig.out.delivers_private_lines = not early
+        _ = rig.request(answering(name, edit))
+        rig.brain.end()
+        await stage.until(lambda: str(edit["says"]) in rig.out.said())
+        [reading] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame.text == edit["says"]]
+        assert reading.receipt is not None
+        first, last = Clip(2, opener), Clip(3, "push-to-talk")
+        [floor] = floors
+        if opener != "push-to-talk":
+            _ = floor.move("listen", opener)
+        onset = desk.clock.now()
+        if opener == "follow-up window":
+            # Speech was already in the microphone buffer as the window opened.
+            desk.clock.advance(0.2)
+            reading.receipt.confirm()
+        assert floor.move("arm", opener, captured_at=onset) == ("arm",)
+        if early and opener != "follow-up window":
+            # The last word plays during Shift's hold or speech detection.
+            reading.receipt.confirm()
+        assert floor.move("start", opener) == ("start",)
+        await user.queue_frame(GateTurnOpened(clip=first, turn=floor.gate.turn))
+        await stage.interrupt()
+        _ = floor.end(floor.gate.turn, "stop", opener)
+        _ = floor.move("arm", "push-to-talk")
+        _ = floor.move("start", "push-to-talk")
+        await user.queue_frame(GateTurnOpened(clip=last, turn=floor.gate.turn))
+        await stage.stop()
+        await user.queue_frame(UserWords("Send it.", "desk", last, first_clip=first))
+        await stage.until(
+            lambda: (
+                len(rig.brain.asked) > 1
+                or any("Nothing was sent." in line or "Sent the draft" in line for line in rig.out.said())
+            )
+        )
+        assert len(rig.brain.asked) == 1
+        [answer] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame is not reading]
+        assert answer.reply_to == "desk"
+        if early:
+            assert "read the draft for Shop again" in answer.text
+            assert not desk.terminal.read
+        else:
+            assert answer.text == "Sent the draft to Shop."
+            assert desk.terminal.recipients == [SHOP]

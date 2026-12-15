@@ -18,12 +18,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from hands.sessions.transcript import TranscriptEnd
 from hands.core.session import SessionId
 from hands.sessions.appended import Position
 from hands.sessions.files import replace_whole
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Pid, parse_pid
+from hands.sessions.transcript import TranscriptEnd
+
+BEGINNING = Position()
 
 # The spool's directory in the hands home, and the suffix of each kind of file in it.
 SPOOL = "spool"
@@ -119,6 +121,7 @@ class Heard:
     hook: Payload
     incarnation: str | None = None
     at_stop: TranscriptEnd | None = None
+    start: Position = BEGINNING
 
 
 @dataclass(frozen=True)
@@ -135,7 +138,7 @@ def title(spool: Path, session: SessionId) -> Path:
     return spool / f"{session}{TITLE}"
 
 
-def parse_record(spool: Path, line: bytes) -> Spooled:
+def parse_record(spool: Path, line: bytes, start: Position = BEGINNING) -> Spooled:
     """One line of a session's file. Raises Rejected, naming the problem, for a line that is no record: one a killed hook
     left torn, or one whose payload was not JSON."""
     # [LAW:parse-dont-validate] past this function nothing looks at a record's JSON again.
@@ -150,6 +153,7 @@ def parse_record(spool: Path, line: bytes) -> Spooled:
             at_stop = record.fields.get("at_stop")
             end = Payload.of(at_stop, "the stopped transcript") if at_stop is not None else None
             return Heard(
+                start=start,
                 pid=parse_pid(record.integer(PID)),
                 fritter=Path(address) if address else None,
                 reply=None if reply is None else _reply(spool, reply),

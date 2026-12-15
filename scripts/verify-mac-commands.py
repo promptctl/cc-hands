@@ -8,28 +8,39 @@ import subprocess
 import sys
 import tempfile
 import termios
-from collections.abc import Coroutine, Generator
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Protocol
 
 from hands.clock import SYSTEM
-from hands.core.effects import Fritter, Text, Type
-from hands.core.session import PromptText, SessionId
+from hands.core.drafts import AmendDraft, Reviewed, SendDraft, StageDraft
+from hands.core.effects import Fritter, Input, Submitted, Text, Type, Typed
+from hands.core.session import DraftName, PromptText, SessionId, Staged
+from hands.core.tmux import Keyboard
 from hands.daemon import desktop, discovery, terminal
 from hands.daemon.shellcommands import Pair
 from hands.sessions import hookconfig, spool, wrapper
 from hands.sessions.audit import AuditLog, Transcribed
 from hands.sessions.child import SpawnedChildren
+from hands.sessions.hearing import Hearing
 from hands.sessions.home import Home
+from hands.sessions.kernel import KERNEL
 from hands.sessions.marketplace import Catalog
-from hands.sessions.terminals import Untyped, type_into
+from hands.sessions.names import SessionNames
+from hands.sessions.reader import Reader
+from hands.sessions.registry import Sessions, unread, untyped
+from hands.sessions.tail import Tails
+from hands.sessions.terminals import Fritters, Untyped, type_into
 from hands.sessions.tmux import found_in
 from hands.sessions.typing import FritterSockets, Typist
+from hands.sessions.wide import begun, unit
+from hands.voice.drafts import Drafts
 
 # A controlled Claude with a real keyboard. Its test protocol travels on stdout
 # so a stalled repaint can be held until after the attempted delivery.
 PROGRAM = r"""
-import json, os, signal, subprocess, sys, tty
+import json, os, signal, subprocess, sys, tty, uuid
 from pathlib import Path
 
 if not os.isatty(0) or not os.isatty(1):
@@ -39,7 +50,9 @@ if not os.isatty(0) or not os.isatty(1):
 tty.setraw(0)
 name = Path.cwd().name.split()[0]
 def hook(kind,prompt=""):
-    payload = json.dumps(dict(hook_event_name=kind,session_id=name,cwd=os.getcwd(),prompt=prompt),separators=(",",":"))
+    payload = json.dumps(dict(hook_event_name=kind,session_id=name,cwd=os.getcwd(),prompt=prompt,
+        source="startup",prompt_id=uuid.uuid4().hex,permission_mode="default",
+        transcript_path=str(Path.cwd()/"session.jsonl")),separators=(",",":"))
     subprocess.run(["/bin/sh",os.environ["TEST_HOOK"]],input=payload,text=True,capture_output=True,check=True)
 
 def draw(value=""):
@@ -105,6 +118,57 @@ def receiver(home: Home, name: str) -> Fritter:
     assert event.fritter
     assert event.hook.session_id() == name
     return Fritter(event.fritter, event.pid)
+
+
+class HookReader(Protocol):
+    def live(self, read: spool.Heard, written_at: float) -> Awaitable[None]: ...
+
+
+async def send_reviewed(home: Home, controller: int, shop: Path, billing: Path) -> None:
+    """Hold the spool until after the receipt, then check what Hands hears from both terminals."""
+    submitted: list[Submitted] = []
+    fritters: Fritters = FritterSockets(guard=SYSTEM)
+    typist: Callable[[Type[Input]], Awaitable[None]] = untyped
+    keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = unread
+    sessions = Sessions(
+        SYSTEM,
+        lambda _: None,
+        typist=typist,
+        keyboards=keyboards,
+        prepare_prompt=fritters.prepare,
+        submitted_sink=submitted.append,
+    )
+    reader = Reader(sessions, Tails(sessions), sessions.apply)
+    names = SessionNames(home.spool, SYSTEM, sessions.live_session, lambda: None)
+    hearing: HookReader = Hearing(KERNEL, home, sessions, names, lambda _: None, reader, lambda: None)
+    drafts: Drafts = sessions
+
+    async def consume(name: str, *, start: int = 0) -> None:
+        events = home.spool / (name + spool.EVENTS)
+        lines = [line for line in events.read_bytes().splitlines() if line.strip()]
+        for line in lines[start:]:
+            event = spool.parse_record(home.spool, line)
+            assert isinstance(event, spool.Heard)
+            await hearing.live(event, events.stat().st_mtime)
+
+    await consume("Shop")
+    await consume("Billing")
+    target = SessionId("Shop")
+    assert sessions.live_session(SessionId("Billing")) is not None
+    question = Staged(PromptText("How do I run the tests? Don't run them."), ())
+    corrected = Staged(PromptText("How do I run just the unit tests? Don't run them."), ())
+    _ = await drafts.draft(StageDraft(target, question, DraftName("Shop", frozenset({"Shop"}))))
+    _ = await drafts.draft(AmendDraft(target, corrected))
+    with unit("session.action", lambda _: None, begun(SYSTEM)):
+        review = Reviewed(sessions.pending_drafts[target], SYSTEM.uuid())
+        result = await drafts.draft(SendDraft(target, review))
+    assert isinstance(result, Typed), result
+    _ = until(controller, b"READY")
+    assert (shop / "received").read_bytes() == b"\x1b[200~ " + corrected.text.encode() + b"\x1b[201~\r"
+    assert not (billing / "received").exists()
+    await consume("Shop", start=1)
+    await consume("Billing", start=1)
+    assert [(s.session, s.words) for s in submitted] == [(target, corrected.text)]
 
 
 def send(target: Fritter, session: str, message: str, *, refuse: str = "") -> None:
@@ -235,9 +299,8 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
         send(Fritter(selected.socket, other.pid), "Shop", "wrong", refuse="request is for")
         os.mkfifo(shop / "release")
         send(selected, "Billing", "wrong session", refuse="conversation")
-        send(selected, "Shop", "shop only")
-        _ = until(first, b"READY")
-        assert (shop / "received").read_bytes() == b"\x1b[200~ shop only\x1b[201~\r"
+        draft: Coroutine[object, object, None] = send_reviewed(home, first, shop, billing)
+        asyncio.run(draft)
         send(selected, "Shop", "wrong foreground", refuse="keyboard")
         _ = (shop / "release").write_bytes(b"go")
         _ = until(first, b"RETURNED")
@@ -277,7 +340,7 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
         assert profile.read_text() == original_login + "export LATER=kept\n"
         assert terminal.resolve(login, children) == found
     print(
-        f"{shell}, developer={developer} verified both receivers, recall, held redraw, foreground and switchback.",
+        f"{shell}, developer={developer} verified corrected Shop receipt and hook, both receivers, recall, held redraw, foreground and switchback.",
         flush=True,
     )
 

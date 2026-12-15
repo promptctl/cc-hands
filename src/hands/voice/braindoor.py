@@ -120,7 +120,7 @@ def brain_door(
         "amend_draft": Part(
             "silence",
             (
-                f"Hands reads the new draft back as it will be typed, or, when it is long, the sentences that changed as they now read. {whole_reply}",
+                f"Hands reads the entire new draft back as it will be typed. {whole_reply}",
             ),
         ),
         "use_model": Part(
