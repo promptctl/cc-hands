@@ -21,7 +21,7 @@ from hands.sessions.audit import tail as audit_tail
 from hands.sessions.focus import Unreadable, focused, set_focus
 from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
-from hands.voice.braindoor import ServedTool, brain_door
+from hands.voice.braindoor import ServedTool, brain_door, silent
 from hands.voice.briefing import as_sent
 from hands.voice.modelswitch import Switches
 from hands.voice.player import Player
@@ -82,12 +82,24 @@ async def test_only_stay_silent_ends_a_reply_on_nothing_and_each_reply_hands_say
     """The brain's stage reads `then` to tell a turn that acted from one closing on nothing, so the tools as the daemon
     gives them carry it: a turn closing on any of these but stay_silent is heard."""
     given = served(await two_sessions(tmp_path, []), Home(tmp_path / "home"))
-    whole = {"stage_draft", "amend_draft", "resume", "skip", "repeat", "use_model"}
+    whole = {"stage_draft", "amend_draft", "resume", "skip", "repeat", "use_model", "hear_voices", "use_voice"}
     assert {name: served_tool.then for name, served_tool in given.items() if served_tool.then != "reply"} == {
         "stay_silent": "nothing",
         **dict.fromkeys(whole, "silence"),
     }
     assert "send_draft" not in given
+
+
+async def test_only_a_successful_voice_tool_finishes_the_reply(tmp_path: Path) -> None:
+    given = served(await two_sessions(tmp_path, []), Home(tmp_path / "home"))
+    preview, choose = given["hear_voices"], given["use_voice"]
+    assert silent(preview, {"heard": ["alba"], "speaking_in": "charles"})
+    assert silent(choose, {"speaking_in": "alba"})
+    for action, refusal in (
+        (preview, await preview.tool.body(names=["No such voice"])),
+        (choose, await choose.tool.body(name="No such voice")),
+    ):
+        assert not silent(action, result_of(refusal))
 
 
 async def test_unnamed_turns_follow_the_focus_and_a_named_draft_stays_independent(tmp_path: Path) -> None:
