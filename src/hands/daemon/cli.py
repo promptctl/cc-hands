@@ -229,16 +229,20 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     from hands.voice.wifi import SAME_WIFI, ZONE, Unavailable, current
 
     if os.environ.get(ZONE):
-        from hands.voice.phoneaddress import address_with_token
+        from hands.voice.pairing import Invitation, Paired
 
         try:
             token = phone_token(children.clock, home)
-            address = asyncio.run(current(home, token))
+            checking: Coroutine[object, object, Invitation | Paired | None] = current(home, token)
+            invitation = asyncio.run(checking)
         except (Rejected, Unavailable) as error:
             return refused("hands", 1, str(error))
-        url = address_with_token(address + "/", token)
-        segno.make(url).terminal(compact=True)
-        print(url)
+        if not isinstance(invitation, Invitation):
+            print("A phone is paired. Choose Connect phone in the hand menu to disconnect and get a new code.")
+            return 0
+        segno.make(invitation.link).terminal(compact=True)
+        print(invitation.link)
+        print(f"Scan once before {invitation.expires.astimezone():%X}.")
         print(f"Keep the code and link private. Anyone with the link can talk to your sessions. {SAME_WIFI}")
         return 0
     # The name alone: the certificate is the daemon's to ask Tailscale for, as it serves the page.

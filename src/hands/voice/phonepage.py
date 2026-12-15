@@ -20,9 +20,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Never
+from typing import Never, Protocol
 
 from aiohttp import web
+from aiortc import RTCSessionDescription
 
 from hands.clock import Clock
 from hands.sessions.audit import Record
@@ -33,14 +34,15 @@ from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.overview import Overview, ReadDetail, overview, session_ref
 from hands.sessions.payload import Rejected
-from hands.sessions.wide import annotate, begun, continuing, fail, unit
+from hands.sessions.wide import Begun, annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
-from hands.voice.bearerroute import REFUSED, Handler, bearer_only, refusal
+from hands.voice.bearerroute import PAIRING, REFUSED, Handler, bearer_only, paired, refusal
 from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
 from hands.voice.longpoll import page_left, version_of, waited
 from hands.voice.pagescript import script_route
+from hands.voice.pairing import Grant
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
 from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, own_certificate, server_context
 from hands.voice.phonewake import wake_routes
@@ -141,7 +143,15 @@ def app_page() -> str:
     return f"{before}{links}{after}"
 
 
-def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list[web.RouteDef]:
+class Calls(Protocol):
+    def answer(
+        self, offer: Offer, remote: str, began: Begun, *, grant: Grant | None = None,
+    ) -> Awaitable[RTCSessionDescription | CallDeclined]: ...
+
+    def disconnect(self, grant: Grant) -> Awaitable[None]: ...
+
+
+def phone_routes(clock: Clock, phone: Calls, token: str, record: Record) -> list[web.RouteDef]:
     """The app at every path of its views, the scripts it is made of, and the one route that takes its calls."""
     page = app_page()
 
@@ -154,6 +164,7 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
         if (refused := refusal(request, token)) is not None:
             call_ended(record, began, remote, None, CallRefused(REFUSED))
             return refused
+        grant = paired(request)
         try:
             offer = parse_offer(await request.json())
         except (Rejected, json.JSONDecodeError) as error:
@@ -163,7 +174,12 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
             # The body could not be read at all, or the request went as it was.
             call_ended(record, began, remote, None, error)
             raise
-        match await phone.answer(offer, remote, began):
+        result = await phone.answer(offer, remote, began, grant=grant)
+        if (denied := refusal(request, token)) is not None:
+            return denied
+        match result:
+            case CallDeclined() if grant:
+                return web.Response(status=409, text="Close the call on the other page before connecting here.")
             case CallDeclined():
                 return web.Response(status=409, text="another page has hands' phone; press Connect to take it")
             case answer:
@@ -249,7 +265,9 @@ def phone_pages(
     app = web.Application()
     if wifi is not None:
         app[WIFI] = wifi
-        _ = app.add_routes(wifi_routes(wifi, token, record))
+        app[PAIRING] = wifi.pairing
+        calls: Calls = phone
+        _ = app.add_routes(wifi_routes(wifi, token, record, calls.disconnect))
     app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))
@@ -310,6 +328,8 @@ async def serve_phone(
                     wait = served.answered(answer)
                 await clock.sleep(wait)
     finally:
+        if wifi := pages.get(WIFI):
+            wifi.stop()
         await runner.cleanup()
 
 

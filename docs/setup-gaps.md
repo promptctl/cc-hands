@@ -409,16 +409,31 @@ question in the same project after reopening.
 
 ### 6. Connect a phone on Wi-Fi
 
-In a build configured for the [phone address service](phone-service.md),
-`hands phone` asks the running Mac to verify a browser-trusted Wi-Fi name
-before it shows the code. Wake the Mac, keep it on the same Wi-Fi and
-ask for a new code if the network changes. Guest networks can keep the
-devices apart. If the browser shows a certificate warning, close the page.
+Choose **✋ → Connect phone** in a build configured for the
+[phone address service](phone-service.md). The first code can take a
+minute. Keep your Mac awake with the project sessions open. Put both
+devices on the same Wi-Fi. Scan once before the time shown. Tap
+**Connect** on the phone to start audio.
 
-The page, wake files, session controls and audio come directly from the
-Mac. The operator receives the Mac’s LAN addresses and certificate request.
-The issuer and browser behavior have been rehearsed separately. A deployed
-domain, a production chain, the menu and live phone checks are still needed.
+Anyone with the link can talk to your sessions. Choose **Hide code**
+before sharing your screen. To cancel a code or end a pairing, choose
+**Connect phone → Disconnect and revoke**. The old link stops working
+even if someone scanned it just as you clicked. Choose **Show new code**
+to switch phones or replace a closed tab. A dropped call can reconnect
+in the same tab. Closing the tab returns audio to your Mac. Quitting
+Hands ends the pairing. The configured `hands phone` command shares the
+same code and reports an existing pairing.
+
+If the network changes, disconnect and scan a new code. Guest networks
+can keep devices apart. If the browser shows a certificate warning,
+close the page. The page, wake files, session controls and audio come
+directly from the Mac. The operator receives the Mac’s LAN addresses and
+certificate request.
+
+A desktop browser opened a decoded code, exchanged it only once and
+released its audio tracks on disconnect. The trusted listener and address
+service were checked separately. A deployed domain, production chain and
+camera scans on iPhone and Android still need verification.
 
 An unconfigured development build keeps the existing
 [tailnet and local addresses](../src/hands/voice/phoneaddress.py). The

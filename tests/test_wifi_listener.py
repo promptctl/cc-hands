@@ -17,6 +17,7 @@ from test_wifi import ZONE, Issuer
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.voice import phonepage, wifi
+from hands.voice.pairing import Grant, Invitation, Paired
 from hands.voice.phoneaddress import Untailed, phone_token
 from hands.voice.phonepage import serve_phone
 from hands.voice.wifi import current, probe
@@ -70,7 +71,15 @@ async def test_a_real_listener_checks_the_issuer_and_name_while_the_tailnet_is_u
     pages = web.Application()
     recorded: list[Entry] = []
     pages[phonepage.WIFI] = service
-    _ = pages.add_routes(wifi.routes(service, token, recorded.append))
+    disconnected: list[Grant] = []
+
+    def disconnect(grant: Grant) -> Awaitable[None]:
+        disconnected.append(grant)
+        done: asyncio.Future[None] = asyncio.Future()
+        done.set_result(None)
+        return done
+
+    _ = pages.add_routes(wifi.routes(service, token, recorded.append, disconnect))
     monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
     monkeypatch.setattr(phonepage, "PHONE_PORT", 0)
 
@@ -89,13 +98,17 @@ async def test_a_real_listener_checks_the_issuer_and_name_while_the_tailnet_is_u
         with pytest.raises(wifi.Unavailable):
             _ = await current(home, "wrong", port=port)
         assert not issuer.orders
-        url = await current(home, token, port=port)
+        with pytest.raises(wifi.Unavailable, match="changed"):
+            _ = await current(home, token, port=port, started="earlier")
+        invitation = await current(home, token, port=port)
+        assert isinstance(invitation, Invitation)
+        url = invitation.address
         assert url == f"https://{issuer.orders[0].host}:{port}"
         first = service.route
         assert first is not None
         issuer.age = datetime.timedelta(hours=1)
         issuer.remaining = datetime.timedelta(days=90)
-        assert await current(home, token, port=port) == url
+        assert await current(home, token, port=port) == invitation
         assert service.route is not None
         assert service.route.chain.ends > first.chain.ends
         assert len(issuer.orders) == 2
@@ -113,7 +126,18 @@ async def test_a_real_listener_checks_the_issuer_and_name_while_the_tailnet_is_u
         finally:
             await page.close()
         assert not blocked.done()
-        assert token not in str(recorded)
+        from hands.core.bearer import bearer
+
+        grant = service.pairing.redeem(bearer(invitation.code))
+        assert grant is not None
+        assert await current(home, token, port=port) == Paired(invitation.reference)
+        with pytest.raises(wifi.Unavailable):
+            _ = await current(home, grant.token, port=port, revoke=invitation.reference)
+        assert grant.active
+        assert await current(home, token, port=port, revoke=invitation.reference) is None
+        assert disconnected == [grant]
+        assert not grant.active
+        assert all(secret not in str(recorded) for secret in (token, invitation.code, grant.token))
     finally:
         _ = server.cancel()
         with pytest.raises(asyncio.CancelledError):

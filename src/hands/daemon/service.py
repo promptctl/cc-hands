@@ -31,25 +31,47 @@ class Process(Protocol):
     def stopped(self, grace: float) -> Coroutine[object, object, child.Ending | child.Lost | child.Unreaped]: ...
 
 
-def on_supervisor[T](loop: asyncio.AbstractEventLoop, work: Callable[[], Awaitable[T]]) -> T:
-    """The guide waits off the main thread. The supervisor lives until every caller has returned."""
+def submit[T](loop: asyncio.AbstractEventLoop, work: Callable[[], Awaitable[T]]) -> Future[T]:
+    """Start a guide request on the supervisor. A withdrawn request may still be winding down."""
     result = Future[T]()
 
     def completed(done: asyncio.Future[T]) -> None:
+        # Keep cancellation available until the last step. Claim publication atomically,
+        # after taking the task's outcome even if its page has gone.
         try:
-            result.set_result(done.result())
+            value = done.result()
         except BaseException as error:
-            result.set_exception(error)
+            if result.set_running_or_notify_cancel():
+                result.set_exception(error)
+        else:
+            if result.set_running_or_notify_cancel():
+                result.set_result(value)
 
     def schedule() -> None:
+        if result.cancelled():
+            return
         try:
-            asyncio.ensure_future(work()).add_done_callback(completed)
+            task = asyncio.ensure_future(work())
         except BaseException as error:
-            result.set_exception(error)
+            if result.set_running_or_notify_cancel():
+                result.set_exception(error)
+            return
+
+        def finished(page: Future[T]) -> None:
+            if page.cancelled():
+                _ = tell(loop, task.cancel)
+
+        task.add_done_callback(completed)
+        result.add_done_callback(finished)
 
     if not tell(loop, schedule):
         raise RuntimeError("The Hands supervisor is closed.")
-    return result.result()
+    return result
+
+
+def on_supervisor[T](loop: asyncio.AbstractEventLoop, work: Callable[[], Awaitable[T]]) -> T:
+    """Launch and stop wait off the main thread for the supervisor's result."""
+    return submit(loop, work).result()
 
 
 @dataclass(frozen=True)
@@ -78,7 +100,7 @@ type Launch = Callable[[], Voice | child.NeverStarted]
 
 
 @contextmanager
-def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[str, str]) -> Generator[Launch]:
+def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[str, str]) -> Generator[tuple[Launch, asyncio.AbstractEventLoop]]:
     """[LAW:effects-at-boundaries] The child and its reaper have one loop across all the guide's callbacks."""
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, name="Hands service supervision")
@@ -100,7 +122,7 @@ def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[s
         return on_supervisor(loop, launching)
 
     try:
-        yield launch
+        yield launch, loop
     finally:
         if not tell(loop, loop.stop):
             raise RuntimeError("The Hands supervisor closed unexpectedly.")

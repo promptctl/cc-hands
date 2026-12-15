@@ -23,8 +23,8 @@ from test_terminal_setup import Account
 from test_threads import Untimed
 
 from hands.brain import process
-from hands.daemon import audiosetup, diagnostics, discovery, readiness, service
-from hands.daemon.application import Action, Application, Checking, Menu, Terminal
+from hands.daemon import audiosetup, connectphone, diagnostics, discovery, readiness, service
+from hands.daemon.application import Action, Application, Checking, Checks, Menu
 from hands.daemon.cli import check_port, checklist, recording_health
 from hands.daemon.guidance import Page
 from hands.daemon.run import Startup, local_audio
@@ -35,6 +35,7 @@ from hands.sessions.waitstatus import Exited
 from hands.threads import tell
 from hands.voice.devicechoice import Choices, Off
 from hands.voice.listening import ListeningMode
+from hands.voice.pairing import VALID_FOR, Invitation, Pairing
 
 
 def test_the_guide_gets_the_supervisors_error_and_cannot_submit_work_after_shutdown() -> None:
@@ -114,11 +115,12 @@ class MacApp:
             audio,
             lambda: Page("Welcome", "", "Start"),
             speech,
-            Terminal(lambda _: Checking(self.checked, cancel)),
+            Checks(lambda _: Checking(self.checked, cancel)),
             lambda: Page("Connect Terminal", "", "Connect"),
             self.published.append,
             self.checks_closed.set,
             lambda _: Checking(self.checked, cancel),
+            lambda _owner, _revoke: Checking(self.checked, cancel),
         )
         return app
 
@@ -380,7 +382,7 @@ def test_the_terminal_check_cannot_outlive_its_service(tmp_path: Path, end: str)
         assert page.title == ("Voice couldn’t start" if end == "exit" else "Your Claude sign-in expired")
     assert fixture.cancelled
     fixture.checked.set_result(Page("Late", "", "Back"))
-    assert not app.terminal.take()
+    assert not app.checks.take()
 
 
 def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path) -> None:
@@ -618,7 +620,7 @@ def test_a_slow_project_check_cannot_replace_the_next_guide_page(tmp_path: Path,
         }[interrupt]
     assert fixture.cancelled
     fixture.checked.set_result(Page("Late", "", "Back"))
-    assert not app.terminal.take()
+    assert not app.checks.take()
 
 
 def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_claiming_it(
@@ -686,7 +688,7 @@ def test_a_stale_terminal_repair_cannot_take_voice_or_supersede_renewal(tmp_path
         fixture.checked.set_result(offered)
         return Checking(fixture.checked, lambda: None)
 
-    app.terminal = Terminal(project)
+    app.checks = Checks(project)
     pending = app.visit(app.open(), Action.TERMINAL)
     repair = app.visit(pending, Action.POLL)
     if change == "restart":
@@ -695,3 +697,95 @@ def test_a_stale_terminal_repair_cannot_take_voice_or_supersede_renewal(tmp_path
     shown = click(repair, "Stop voice and review setup")
     assert shown.title == ("Hands is ready" if change == "restart" else "Your Claude sign-in expired")
     assert not fixture.started[0].stops
+
+
+@pytest.mark.parametrize("action", ["hide", "expire", "replace", "late", "revoke", "back"])
+def test_phone_code_and_disconnect_belong_to_the_offering_run(tmp_path: Path, action: str) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    fixture.report()
+    app = fixture.app
+    phone = Pairing(fixture.mac.clock)
+    invite = phone.invite("https://phone.example.test")
+    assert isinstance(invite, Invitation)
+    actions: list[str | None] = []
+
+    def start(_owner: service.Observed, revoke: str | None) -> Checking:
+        actions.append(revoke)
+        return Checking(fixture.checked, fixture.checks_closed.set)
+
+    app.phone = start
+    pending = app.visit(app.open(), Action.PHONE)
+    assert isinstance(pending, diagnostics.Inspection)
+    assert actions == [None]
+    if action == "back":
+        assert app.visit(pending, Action.NEXT).title == "Hands is ready"
+        assert fixture.checks_closed.is_set()
+        return
+    page = connectphone.page(pending.owner, invite, app.status, app.connect_phone, app.connect_phone)
+    fixture.checked.set_result(page)
+    if action == "late":
+        fixture.mac.clock.advance(2)
+        fixture.report()
+        assert app.visit(pending, Action.POLL).title == "Hands is ready"
+        return
+    shown = app.visit(pending, Action.POLL)
+    assert isinstance(shown, connectphone.Code)
+    assert invite.code not in repr(shown)
+    assert shown.image not in repr(shown).encode()
+    assert invite.link not in str(fixture.published)
+    if action == "hide":
+        assert app.visit(shown, Action.NEXT).title == "Hands is ready"
+        assert phone.current == invite
+    elif action == "expire":
+        fixture.mac.clock.advance(VALID_FOR.total_seconds())
+        assert app.visit(shown, Action.POLL).title == "The code has expired"
+    elif action == "replace":
+        fixture.mac.clock.advance(2)
+        fixture.report()
+        assert app.visit(shown, Action.OTHER).title == "Hands is ready"
+        assert actions == [None]
+    else:
+        assert app.visit(shown, Action.OTHER).title == "Disconnecting phone…"
+        assert actions == [None, invite.reference]
+
+
+def test_withdrawing_a_guide_request_before_start_or_while_waiting_leaves_the_supervisor_available() -> None:
+    loop = Untimed()
+    entered = threading.Event()
+    retired = threading.Event()
+    visits: list[str] = []
+
+    async def slow() -> None:
+        visits.append("started")
+        entered.set()
+        try:
+            await asyncio.Future[None]()
+        finally:
+            retired.set()
+
+    def request() -> Awaitable[None]:
+        return slow()
+
+    # Before the supervisor takes its first callback there is no coroutine to abandon.
+    first = service.submit(loop, request)
+    assert first.cancel()
+    held = service.submit(loop, request)
+    worker = threading.Thread(target=loop.run_forever)
+    worker.start()
+    try:
+        assert entered.wait()
+        assert held.cancel()
+        assert retired.wait()
+
+        def next_page() -> Awaitable[str]:
+            ready = loop.create_future()
+            ready.set_result("ready")
+            return ready
+
+        assert service.on_supervisor(loop, next_page) == "ready"
+        assert visits == ["started"]
+    finally:
+        assert tell(loop, loop.stop)
+        worker.join()
+        loop.close()

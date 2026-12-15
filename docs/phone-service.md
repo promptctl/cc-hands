@@ -15,9 +15,12 @@ networks changes the first label and avoids the old DNS cache entry.
 
 The browser opens port 47616 directly on the Mac. It fetches the page,
 wake files and session views there and exchanges the WebRTC offer there.
-The browser and Mac exchange audio directly. The pairing secret travels
-in the URL fragment and in authenticated requests to the Mac. The address
-service receives no pairing secret, speech, transcript or terminal traffic.
+The browser and Mac exchange audio directly. The code carries a single-use
+invitation in the URL fragment. It expires after five minutes. The page
+removes it from the address bar and exchanges it with the Mac for access
+in that tab. Requests to the Mac carry a bearer in the Authorization
+header. The address service receives no pairing secret, speech,
+transcript or terminal traffic.
 
 ## Deploy an isolated issuer
 
@@ -97,3 +100,7 @@ certificate records can expose the stable installation label. The DNS
 operator can observe changes. Anyone able to reach the public issuer
 could use up its issuance allowance. Account for those exposures and the
 lifetime of obsolete DNS records before opening enrollment broadly.
+A screen recording of a visible code, a saved terminal link or a camera
+history entry can give its reader the unused invitation. A browser
+diagnostic export that includes authorization headers can expose the
+paired tab’s access until disconnect or Quit.

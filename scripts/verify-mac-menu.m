@@ -3,7 +3,7 @@
 #import "../mac-app/setup.m"
 #include <assert.h>
 
-typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Quitting };
+typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Quitting };
 
 @interface MenuCheck : HandsSetupWindow
 @property Scenario scenario;
@@ -21,7 +21,7 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 - (void)settle {
     [super settle];
     if (!self.busy && self.scenario != Quitting) {
-        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Setup ? 1 : 0));
+        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
         CFRunLoopStop(CFRunLoopGetMain());
     }
 }
@@ -33,7 +33,9 @@ static bool check(void *context, HandsAction action) {
     switch (action) {
         case HandsPoll: {
             dispatch_sync(dispatch_get_main_queue(), ^{
-                if (guide.scenario == Setup) {
+                if (guide.scenario == Phone) {
+                    [guide perform:HandsConnectPhone];
+                } else if (guide.scenario == Setup) {
                     [guide perform:HandsCheckSetup];
                 } else if (guide.scenario == StillConnected || guide.scenario == Disconnected) {
                     [guide perform:HandsTerminal];
@@ -43,10 +45,14 @@ static bool check(void *context, HandsAction action) {
                 }
                 if (guide.scenario == Quitting) [guide quit:nil];
             });
-            if (guide.scenario != Unchanged) HandsPage(context, "New choice", "", "Confirm", NULL);
+            if (guide.scenario != Unchanged) HandsPage(context, "New choice", "", "Confirm", NULL, NULL);
             if (guide.scenario == Quitting) dispatch_semaphore_wait(guide.quitEntered, DISPATCH_TIME_FOREVER);
             break;
         }
+        case HandsConnectPhone:
+            assert(guide.scenario == Phone && action == 8);
+            guide.clicks += 1;
+            break;
         case HandsCheckSetup:
             assert(guide.scenario == Setup && action == 7);
             guide.clicks += 1;

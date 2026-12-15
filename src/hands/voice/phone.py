@@ -55,6 +55,7 @@ from hands.voice.clientrecognition import ClientRecognition
 from hands.voice.clips import Clip, Sound, Transcriber
 from hands.voice.floorcontrol import FloorControl, Framed, GateEnded, GateOpened, Move, Refusal
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipMilestone, ClipOpened, ClipReleased, Told, TurnUnopened
+from hands.voice.pairing import Grant
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
@@ -67,10 +68,14 @@ IDLE_TIMEOUT_SECONDS = 3.0
 
 # Why a call ended: a newer call took its place, the page hung up, the connection failed, the page stopped sending
 # (closed outright, or the phone asleep), or hands stopped.
-PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped"]
+PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped", "disconnected"]
 
 # What an offer asks of the phone: to take it from whatever page has it, as a press of the page's Connect asks, or to
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
+
+
+class Peer(Protocol):
+    def close(self) -> Awaitable[None]: ...
 
 
 class ReadbackPlayer(Protocol):
@@ -574,6 +579,7 @@ class Call:
     began: Begun
     # Set by every message the page sends that hands reads; the watch hangs up a call that goes IDLE_TIMEOUT_SECONDS without one.
     heard: asyncio.Event
+    grant: Grant | None = None
     # Set as it arrives: its channel, its watch, and how long after its offer it came.
     channel: RTCDataChannel | None = None
     watch: asyncio.Task[None] | None = None
@@ -684,7 +690,9 @@ class Phone:
         """The rate the phone's audio is heard at: the pipeline's."""
         return self._audio_in_sample_rate
 
-    async def answer(self, offer: Offer, remote: str, began: Begun) -> RTCSessionDescription | CallDeclined:
+    async def answer(
+        self, offer: Offer, remote: str, began: Begun, *, grant: Grant | None = None,
+    ) -> RTCSessionDescription | CallDeclined:
         """Answer the call a page offers, `began` as it was offered, with every candidate hands has; it is taken once it
         connects. A resume while another page has the call or an offer in is declined, and nothing changes."""
         # [LAW:one-source-of-truth] no ICE server: the phone reaches hands at an address it already has, on the LAN or
@@ -692,7 +700,7 @@ class Phone:
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         outbound = Outbound(self._clock, self._audio_out_sample_rate)
         resampler = AudioResampler(format="s16", layout="mono", rate=self._audio_in_sample_rate)
-        call = Call(peer, outbound, resampler, offer.rate, remote, offer.asked, began, asyncio.Event())
+        call = Call(peer, outbound, resampler, offer.rate, remote, offer.asked, began, asyncio.Event(), grant)
         peer.addTrack(outbound)
 
         @peer.on("datachannel")
@@ -742,9 +750,11 @@ class Phone:
             raise
         # [LAW:single-enforcer] checked where the offer is put in, after every await of its answering: a press put in
         # while a resume was being answered is the page in the user's hand.
-        if offer.asked.claim == "resume" and any(
-            held.asked.page != offer.asked.page for held in (self._call, self._offered) if held is not None
-        ):
+        keep_other = grant is not None or offer.asked.claim == "resume"
+        if (grant is not None and not grant.active) or (keep_other and any(
+            held.asked.page != offer.asked.page or held.grant is not grant
+            for held in (self._call, self._offered) if held is not None
+        )):
             call_ended(self._record, began, remote, offer.asked, CallDeclined())
             await peer.close()
             return CallDeclined()
@@ -988,6 +998,22 @@ class Phone:
                 pass
             case call:
                 await call.peer.close()
+
+    async def disconnect(self, grant: Grant) -> None:
+        # [LAW:no-ambient-temporal-coupling] Give the desk back and detach both peers before either
+        # close can yield to the arrival of a new browser or a legacy client.
+        offered = self._offered
+        if offered is not None and offered.grant is grant:
+            self._offered = None
+        else:
+            offered = None
+        call = self._leave("disconnected") if self._call and self._call.grant is grant else None
+        if call:
+            if call.channel and call.channel.readyState == "open":
+                call.channel.send('{"kind":"disconnected"}')
+            peer: Peer = call.peer
+            await peer.close()
+        await self._let_go(offered, "disconnected")
 
     async def stop(self) -> None:
         """End the call and let go of any offer, as hands stops."""

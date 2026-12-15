@@ -8,6 +8,7 @@ from enum import IntEnum
 from typing import TypeGuard
 
 from hands.daemon import account, audiosetup, cli, indicator, readiness, service
+from hands.daemon.connectphone import Code
 from hands.daemon.diagnostics import Inspection
 from hands.daemon.guidance import STOP_VOICE, Page
 from hands.daemon.starting import Remedy
@@ -24,6 +25,7 @@ class Action(IntEnum):
     TERMINAL = 5
     QUIT = 6
     CHECK = 7
+    PHONE = 8
 
 
 @dataclass(frozen=True)
@@ -39,8 +41,8 @@ class Checking:
     stop: Callable[[], None]
 
 
-class Terminal:
-    """[LAW:no-ambient-temporal-coupling] A slow login shell cannot stall the live hand.
+class Checks:
+    """[LAW:no-ambient-temporal-coupling] A slow check cannot stall the live hand.
     Only the serial guide consumes a result. Quit may withdraw it from another thread.
     """
 
@@ -78,11 +80,12 @@ class Application:
     audio: audiosetup.Setup
     first: Callable[[], Page]
     repair_speech: Callable[[], Page]
-    terminal: Terminal
+    checks: Checks
     connection: Callable[[], Page]
     publish: Callable[[Menu | None], None]
     stop_checks: Callable[[], None]
     projects: Callable[[service.Observed], Checking]
+    phone: Callable[[service.Observed, str | None], Checking]
     menu: Menu | None = field(default=None, init=False)
 
     def show(self, menu: Menu | None) -> None:
@@ -93,8 +96,8 @@ class Application:
             self.publish(menu)
 
     def visit(self, current: Page | None, action: Action) -> Page:
-        if action in (Action.CHECK, Action.SHOW, Action.TERMINAL, Action.NEXT, Action.OTHER):
-            self.terminal.cancel()
+        if action in (Action.CHECK, Action.PHONE, Action.SHOW, Action.TERMINAL, Action.NEXT, Action.OTHER):
+            self.checks.cancel()
         if action in (Action.NEXT, Action.OTHER):
             if self.menu and not self.voice.active:
                 self.show(None)
@@ -103,6 +106,8 @@ class Application:
                 if not self.current(current.owner, state):
                     return self.display(state)
         match action:
+            case Action.PHONE:
+                return self.connect_phone()
             case Action.CHECK:
                 return self.check_setup()
             case Action.OPEN:
@@ -113,10 +118,16 @@ class Application:
                 status = self.display(state)
                 if action == Action.POLL and isinstance(current, Inspection):
                     if not self.current(current.owner, state):
-                        self.terminal.cancel()
+                        self.checks.cancel()
                         return status
-                    return self.terminal.take() or current
-                if self.menu and self.menu.terminal and (finished := self.terminal.take()):
+                    result = self.checks.take() or current
+                    if isinstance(result, Code) and self.signed.clock.wall() >= result.expires:
+                        return Inspection(
+                            "The code has expired", "Check whether your phone paired or get a new code.",
+                            "Connect phone", self.connect_phone, ("Back to Hands", self.status), owner=current.owner,
+                        )
+                    return result
+                if self.menu and self.menu.terminal and (finished := self.checks.take()):
                     return finished
                 if action == Action.POLL and current and before == self.menu:
                     return current
@@ -125,7 +136,7 @@ class Application:
                 state = self.voice.read()
                 if not self.available(state):
                     return self.display(state)
-                self.terminal.begin(state)
+                self.checks.begin(state)
                 return Page(
                     "Checking Terminal",
                     "You can keep using voice while Hands checks the connection.",
@@ -152,6 +163,18 @@ class Application:
         return (
             self.available(state) and owner.same_run(state)
             and heartbeat.last_said(owner.verdict) == heartbeat.last_said(state.verdict)
+        )
+
+    def connect_phone(self, revoke: str | None = None) -> Page:
+        state = self.voice.read()
+        if not self.available(state):
+            return self.display(state)
+        self.checks.begin(state, lambda owner: self.phone(owner, revoke))
+        return Inspection(
+            "Disconnecting phone…" if revoke else "Preparing a private code…",
+            "Voice stays available. You can return to Hands and choose Connect phone again. "
+            "The first code can take a minute.",
+            "Back to Hands", self.status, owner=state,
         )
 
     def check_setup(self) -> Page:
@@ -184,7 +207,7 @@ class Application:
         state = self.voice.read()
         if not self.available(state):
             return self.display(state)
-        self.terminal.begin(state, self.projects)
+        self.checks.begin(state, self.projects)
         return Inspection(
             "Checking projects · Hands.app",
             "Voice is still running. Hands won’t type into your terminals.",
@@ -317,7 +340,7 @@ class Application:
 
     def display(self, state: service.State) -> Page:
         if not self.available(state):
-            self.terminal.cancel()
+            self.checks.cancel()
         if isinstance(state, heartbeat.Unreadable):
             self.show(Menu("⚠︎ Hands", "Can’t read voice status"))
             return Page(
@@ -451,7 +474,7 @@ class Application:
 
     def quit(self) -> bool:
         with wide.unit("app.quit", self.signed.record, wide.begun(self.signed.clock)):
-            self.terminal.cancel(closing=True)
+            self.checks.cancel(closing=True)
             self.stop_checks()
             ended = self.voice.quit()
             wide.annotate(stopped=ended)

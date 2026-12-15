@@ -1032,7 +1032,8 @@ async def converse(
                             wake_models,
                             runtime,
                             read_detail=read_detail,
-                            wifi=Wifi(clock, home.phone, zone) if (zone := environment.get(ZONE)) else None,
+                            wifi=Wifi(clock, home.phone, zone, started=heart.started_at.isoformat())
+                            if (zone := environment.get(ZONE)) else None,
                         ),
                         home,
                         partial(tailnet, children, home),

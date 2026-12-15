@@ -5,7 +5,7 @@ import fcntl
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -238,12 +238,13 @@ def publish(menu: "Menu | None") -> None:
 def guide(controller: "Application") -> None:
     """AppKit owns the main thread. Quit addresses only the service, independently of the guide worker."""
     from hands.daemon.application import Action
+    from hands.daemon.connectphone import Code
 
     native = ctypes.CDLL(None)
     callback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int)
     native.HandsGuide.argtypes = [callback]
     native.HandsGuide.restype = None
-    native.HandsPage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+    native.HandsPage.argtypes = [ctypes.c_void_p, *([ctypes.c_char_p] * 5)]
     native.HandsPage.restype = None
 
     current: Page | None = None
@@ -266,7 +267,8 @@ def guide(controller: "Application") -> None:
         if page is not current or command != Action.POLL:
             current = page
             other = page.alternative[0].encode() if page.alternative else None
-            native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode(), other)
+            image = page.image if isinstance(page, Code) else None
+            native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode(), other, image)
         return True
 
     native.HandsGuide(callback(refresh))
@@ -326,12 +328,15 @@ def main() -> int:
                 from threading import Event
 
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, audiosetup, diagnostics, discovery, service, speech
-                from hands.daemon.application import Application, Checking, Terminal
+                from hands.daemon import account, audiosetup, connectphone, diagnostics, discovery, service, speech
+                from hands.daemon.application import Application, Checking, Checks
                 from hands.daemon.cli import parties_on, spawned_children
                 from hands.sessions import heartbeat
                 from hands.sessions.child import Probes
                 from hands.sessions.marketplace import Catalog
+                from hands.sessions.payload import Rejected
+                from hands.voice.phoneaddress import phone_token
+                from hands.voice.wifi import ZONE, Unavailable, current
 
                 record = audit_log_of(clock, home).record
                 guide_probes = Probes()
@@ -397,8 +402,36 @@ def main() -> int:
                     action = replace(connection, children=checks).project_window
                     return Checking(worker.submit(action, controller.status, lambda: controller.review(owner)), probes.close)
 
+                async def pairing(owner: service.Observed, revoke: str | None) -> Page:
+                    try:
+                        if not configured.get(ZONE):
+                            raise Unavailable("This build has no Wi-Fi address service. Use a release configured for phone access.")
+                        result = await current(
+                            home, phone_token(clock, home), started=owner.verdict.status.started_at.isoformat(), revoke=revoke,
+                        )
+                    except (OSError, Rejected, Unavailable) as error:
+                        return diagnostics.Inspection(
+                            "Couldn’t disconnect" if revoke else "Can’t show a code",
+                            str(error), "Check again", controller.connect_phone, ("Back to Hands", controller.status),
+                            owner=owner,
+                        )
+                    return connectphone.page(
+                        owner, result, controller.status, controller.connect_phone, controller.connect_phone,
+                    )
+
+                def phone(owner: service.Observed, revoke: str | None) -> Checking:
+                    def request() -> Awaitable[Page]:
+                        return pairing(owner, revoke)
+
+                    future = service.submit(supervisor, request)
+
+                    def cancel() -> None:
+                        _ = future.cancel()
+
+                    return Checking(future, cancel)
+
                 with (
-                    service.launcher(spawned_children(clock, record), home, configured) as launch,
+                    service.launcher(spawned_children(clock, record), home, configured) as (launch, supervisor),
                     ThreadPoolExecutor(max_workers=1, thread_name_prefix="Hands Terminal") as worker,
                 ):
                     managed = service.Service(
@@ -412,11 +445,12 @@ def main() -> int:
                         voice,
                         lambda: checked(check, ordinary.page),
                         local.page,
-                        Terminal(project),
+                        Checks(project),
                         reconnect,
                         publish,
                         guide_probes.close,
                         projects,
+                        phone,
                     )
                     present(controller)
                 return 0
