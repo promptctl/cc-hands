@@ -143,62 +143,104 @@ def test_a_phase_ends_as_it_did_without_a_firing_or_in_its_own_firing_or_in_what
     ] == [None] * (2 + len(ending_the_run))
 
 
-# What a test's own bound, the suite's, the test's own work before a shared fixture, and the fixture's setup each take, and
-# what installing SIGALRM's handler takes, as a system call takes time: binary fractions all, so what a bound has left is
-# exact, and any amount it is off by fails.
+# What a test's own bound and the suite's take, the test's own work before a shared fixture and the fixture's setup, and
+# what installing SIGALRM's handler takes, as a system call takes time, where a countdown starts and stops the instant it
+# is asked to: binary fractions all, so what a countdown has left is exact, and a remainder off by any amount fails, as
+# does a reading of the clock on the wrong side of a handler's install.
 OWN, SUITE, BEFORE, SHARED, HANDLER = 10.0, 30.0, 2.5, 4.0, 0.25
 
 
 @dataclass(frozen=True)
-class Countdown:
-    """The interval timer, started at `started` to fire `seconds` later."""
+class Started:
+    """The interval timer's countdown started, to fire `seconds` later."""
 
-    started: float
     seconds: float
 
 
+@dataclass(frozen=True)
+class Stopped:
+    """The interval timer's countdown stopped, with `left` of it still to run."""
+
+    left: float
+
+
 class SteppedTime:
-    """The process's real time, on a clock the test steps: the interval timer a countdown on it, each start and stop
-    recorded, never firing, and SIGALRM's handler kept as the process keeps it, each install taking `HANDLER` of it."""
+    """The process's real time, on a clock the test steps: SIGALRM's handler, each install of which takes `HANDLER`, and
+    the interval timer, whose countdown never fires. What the run did with the countdown is kept in `history`, in order.
+
+    [LAW:no-silent-failure] it holds the run to what SIGALRM's default does, which is end the process: a countdown started
+    under it, or left running as it is put back, is refused."""
 
     def __init__(self, clock: VirtualClock) -> None:
         self.clock = clock
-        self.handler: timeouts.Handler = signal.SIG_DFL
-        self.started: list[Countdown] = []
-        self.stopped: list[float] = []
+        self.handler: timeouts.Handler | signal.Handlers = signal.SIG_DFL
+        self.fires: float | None = None
+        self.history: list[Started | Stopped] = []
 
     def now(self) -> float:
         return self.clock.now()
 
-    def handle(self, handler: timeouts.Handler) -> None:
+    def handle(self, handler: timeouts.Handler | signal.Handlers) -> None:
+        if self.fires is not None and isinstance(handler, signal.Handlers):
+            raise RuntimeError(f"SIGALRM's handler set to {handler!r} with a countdown running")
         self.handler = handler
         self.clock.advance(HANDLER)
 
-    def setitimer(self, seconds: float) -> None:
-        match seconds:
-            case 0:
-                self.stopped.append(self.clock.now())
-            case _:
-                self.started.append(Countdown(self.clock.now(), seconds))
+    def start(self, seconds: float) -> None:
+        if isinstance(self.handler, signal.Handlers):
+            raise RuntimeError(f"a countdown started with SIGALRM's handler {self.handler!r}")
+        self.fires = self.clock.now() + seconds
+        self.history.append(Started(seconds))
+
+    def stop(self) -> None:
+        # What the countdown had left, as setitimer reports it: none with none running.
+        match self.fires:
+            case float(fires):
+                self.history.append(Stopped(fires - self.clock.now()))
+            case None:
+                self.history.append(Stopped(0.0))
+        self.fires = None
 
 
+@dataclass(frozen=True)
+class Stepping:
+    """A plugin that sets its run's real time to `real` as the run is configured."""
+
+    real: SteppedTime
+
+    def pytest_configure(self, config: pytest.Config) -> None:
+        config.stash[timeouts.REAL_TIME] = self.real
+
+
+@pytest.mark.parametrize(
+    ("before", "resumed", "spent"),
+    [
+        # With time left, the rest of it, as the test's own.
+        (BEFORE, Started(OWN - BEFORE), False),
+        # With none, its timer come due as the fixture begins and its firing yet to arrive, the suite's afresh: the
+        # test's own is spent.
+        (OWN, Started(SUITE), True),
+    ],
+)
 def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer_had_left(
-    pytester: pytest.Pytester,
+    pytester: pytest.Pytester, before: float, resumed: Started, spent: bool
 ) -> None:
     # A run of its own, so the timers it arms are its own and not this test's: armed by the plugin's own signal method,
     # on a time this test steps.
+    clock = VirtualClock()
+    real = SteppedTime(clock)
+    pytester.plugins.append(Stepping(real))
     module = pytester.makepyfile("def test_bounded(): pass")
     config = pytester.parseconfigure(
         module, "-p", "timeouts", f"--timeout={SUITE}", "--timeout-method=signal", "-p", "no:asyncio"
     )
     (item,) = pytester.genitems([pytester.getnode(config, module)])
-    clock = VirtualClock()
-    real = config.stash[timeouts.REAL_TIME] = SteppedTime(clock)
     # The test's own bound, armed as pytest-timeout arms it; its own work; then a shared fixture set up in it.
     config.hook.pytest_timeout_set_timer(item=item, settings=Settings(OWN, "signal", False, False))
-    clock.advance(BEFORE)
+    clock.advance(before)
     with timeouts.shared(config, "setup", "shared"):
         clock.advance(SHARED)
-    own, suite, resumed = real.started
-    paused, _ = real.stopped
-    assert [own.seconds, suite.seconds, resumed.seconds] == [OWN, SUITE, own.started + own.seconds - paused]
+    assert [real.history, timeouts.own_spent(item)] == [
+        [Started(OWN), Stopped(OWN - before), Started(SUITE), Stopped(SUITE - SHARED), resumed],
+        spent,
+    ]

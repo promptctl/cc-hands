@@ -69,25 +69,25 @@ class Timer:
         return Settings(self.seconds, self.method, self.func_only, self.debugger)
 
 
-# SIGALRM's handler: a function of the signal and the frame it landed in, or one of the signal module's own.
-type Handler = Callable[[int, FrameType | None], None] | signal.Handlers
+# SIGALRM's handler, a function of the signal and the frame it landed in.
+type Handler = Callable[[int, FrameType | None], None]
 
 
 class RealTime(Protocol):
-    """[LAW:effects-at-boundaries] the real time a bound is armed and reckoned on: the monotonic clock, and the process's
-    real-time interval timer (ITIMER_REAL), which counts down on it and fires SIGALRM's handler."""
+    """[LAW:effects-at-boundaries] the real time a bound is armed and reckoned on: the monotonic clock its deadline is read
+    off, and the process's real-time interval timer (ITIMER_REAL), which fires SIGALRM's handler."""
 
-    def now(self) -> float:
-        """Monotonic seconds, on the clock the interval timer counts down on."""
+    def now(self) -> float: ...
+
+    def handle(self, handler: Handler | signal.Handlers) -> None:
+        """SIGALRM handled by `handler`, or one of the signal module's own, from now on."""
         ...
 
-    def handle(self, handler: Handler) -> None:
-        """SIGALRM handled by `handler` from now on."""
+    def start(self, seconds: float) -> None:
+        """The interval timer's countdown started, to fire once `seconds` from now."""
         ...
 
-    def setitimer(self, seconds: float) -> None:
-        """The interval timer started to fire once in `seconds`, or stopped by 0."""
-        ...
+    def stop(self) -> None: ...
 
 
 class MachineTime:
@@ -97,16 +97,20 @@ class MachineTime:
     def now(self) -> float:
         return time.monotonic()
 
-    def handle(self, handler: Handler) -> None:
+    def handle(self, handler: Handler | signal.Handlers) -> None:
         _ = signal.signal(signal.SIGALRM, handler)
 
-    def setitimer(self, seconds: float) -> None:
+    def start(self, seconds: float) -> None:
         _ = signal.setitimer(signal.ITIMER_REAL, seconds)
 
+    def stop(self) -> None:
+        _ = signal.setitimer(signal.ITIMER_REAL, 0)
 
-# [LAW:one-source-of-truth] the run's real time, which every bound's deadline is read off and the signal method's timer
-# counts down on, so a deadline and the timer that enforces it are on one time: the machine's, set as the run is
-# configured, or one a test steps, set on a run of its own (tests/test_timeouts.py).
+
+# [LAW:one-source-of-truth] the run's real time, settled once as this plugin configures the run (`pytest_configure`,
+# trylast): every bound's deadline is read off it, and the signal method's timer counts down on it. The machine's, unless
+# a plugin of the run's own set another in a configure that ran first, as tests/test_timeouts.py sets one it steps;
+# pytest-timeout's own timers, under the thread method or off the main thread, count down on the machine's whatever it is.
 REAL_TIME = pytest.StashKey[RealTime]()
 
 
@@ -147,9 +151,9 @@ BOUND = pytest.StashKey[Armed | Paused | None]()
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     config.stash[SUITE] = Timer.suite(get_env_settings(config))
-    config.stash[REAL_TIME] = MachineTime()
+    real = config.stash.setdefault(REAL_TIME, MachineTime())
     config.stash[BOUND] = None
-    _ = config.pluginmanager.register(SignalMethod(), "timeouts.signal")
+    _ = config.pluginmanager.register(SignalMethod(real), "timeouts.signal")
 
 
 @pytest.hookimpl(wrapper=True)
@@ -167,13 +171,13 @@ class SignalMethod:
     """[LAW:single-enforcer] pytest-timeout's signal method, armed this plugin's way through the hooks pytest-timeout gives
     a plugin to arm its timers with: its timer, and its failure (`timeout_sigalrm`) raised from a handler installed before
     the timer starts, so every firing is said, ends the test's work and is spent (`saying_where`), the one at once
-    included. Off the main thread, as under the thread method, pytest-timeout arms its own. The timer and its handler are
-    the run's real time's (`REAL_TIME`).
+    included. Off the main thread, as under the thread method, pytest-timeout arms its own.
 
     [LAW:no-shared-mutable-globals] SIGALRM and the timer that sends it are the whole process's: whether this method's
     timer is armed is this one object's, set as it arms one and cleared as it stops it."""
 
-    def __init__(self) -> None:
+    def __init__(self, real: RealTime) -> None:
+        self.real = real
         self.armed = False
 
     @pytest.hookimpl
@@ -181,30 +185,28 @@ class SignalMethod:
         timer = Timer.read(settings)
         match timer.method:
             case "signal" if threading.current_thread() is threading.main_thread():
-                real = item.config.stash[REAL_TIME]
-                real.handle(saying_where(item, timer))
-                real.setitimer(timer.seconds)
+                self.real.handle(saying_where(item, timer))
+                self.real.start(timer.seconds)
                 self.armed = True
                 return True
             case "signal" | "thread":
                 return None
 
     @pytest.hookimpl
-    def pytest_timeout_cancel_timer(self, item: pytest.Item) -> Literal[True] | None:
+    def pytest_timeout_cancel_timer(self) -> Literal[True] | None:
         """The timer this method armed stopped, and its handler gone, as pytest-timeout stops its own; any other timer
         pytest-timeout stops itself."""
         match self.armed:
             case True:
-                real = item.config.stash[REAL_TIME]
-                real.setitimer(0)
-                real.handle(signal.SIG_DFL)
+                self.real.stop()
+                self.real.handle(signal.SIG_DFL)
                 self.armed = False
                 return True
             case False:
                 return None
 
 
-def saying_where(item: pytest.Item, timer: Timer) -> Callable[[int, FrameType | None], None]:
+def saying_where(item: pytest.Item, timer: Timer) -> Handler:
     """The handler of `item`'s `timer`: pytest-timeout's failure, saying where everything was if it ends the test, ending
     the test's work wherever it landed (`end`), and spending the test's bound (`spend`): under a debugger it returns, and
     nothing timed out. The firing is raised where it landed only where its ending has it so (`Ending.raised`); elsewhere
@@ -610,7 +612,7 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
 
 @dataclass(frozen=True)
 class Looked:
-    """Every serial thread as read at one moment, which lies between two readings of this plugin's clock."""
+    """Every serial thread as read at one moment, which lies between two readings of the machine's monotonic clock."""
 
     before: float
     serving: Mapping[SerialThread, Serving]
