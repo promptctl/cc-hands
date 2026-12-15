@@ -110,12 +110,7 @@ class HeldSummaries:
             prior = held.source
             if prior is None and source is None and held.turn == turn:
                 return held
-            if (
-                prior
-                and source
-                and prior.generation == source.generation
-                and (held.turn == turn or prior.ids & source.ids)
-            ):
+            if prior and source and source.continues(prior):
                 return replace(held, turn=turn, source=source)
         return TurnSummaries(turn, (), source=source)
 
@@ -149,11 +144,6 @@ async def narrate(
             case Summarise(session=session, turn=turn, closing=closing):
                 delivered = delivery(await set_to(aloud), await _overlay(overlays, session))
                 delta = await read.taken(session)
-                # Consume the comparison in order even when its process was replaced in the queue.
-                if not sessions.owns(story):
-                    utterance.annotate(replaced=True)
-                    utterance.settle("noted")
-                    continue
                 told = await summarise_turn(
                     tails,
                     session,
@@ -164,6 +154,7 @@ async def narrate(
                     delivered,
                     held_summaries,
                     source=story,
+                    current=lambda story=story: sessions.owns(story),
                 )
                 if not sessions.owns(story):
                     held_summaries.gone(session)
@@ -194,6 +185,7 @@ async def summarise_turn(
     held_summaries: HeldSummaries,
     *,
     source: Summarise | None = None,
+    current: Callable[[], bool] = lambda: True,
 ) -> Finished | Unread | None:
     """Summarise what the turn did beyond what was told before, and what the floor hands the model of it as the turn
     finishes; None when there is nothing new, or when it is held until the user asks.
@@ -205,7 +197,7 @@ async def summarise_turn(
     """
     utterance.annotate(delivered=delivered)
     try:
-        told = await tails.tell(session, turn, closing)
+        told = await tails.tell(session, turn, closing, current=current)
     except _FAILURES as error:
         _unread(session, error)
         utterance.fail(f"the turn could not be read: {type(error).__name__}: {error}")
@@ -230,6 +222,7 @@ async def summarise_turn(
         tree.asked(),
         tree.parts,
         frozenset(task.id for task in reporting(told.turn)),
+        source,
     )
     # [LAW:nothing-unseen] what the model is handed to say of the turn: the last thing the session said and what hands adds
     # from its record. `topics` is every part of the summary tree built and not played, which makes this the one place a
@@ -248,7 +241,7 @@ async def summarise_turn(
     )
     # Marked told however it is delivered, so the tail lets the steps go: what is kept of them is the tree's parts, held
     # with the telling until the session's next turn, for the user to open.
-    await tails.spoken(told)
+    await tails.spoken(told, current=current)
     held_summaries.put(session, turn, news, source=source)
     return _delivered(delivered, lambda amount: Finished(session, (news,), amount))
 

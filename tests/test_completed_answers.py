@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -17,13 +17,13 @@ from hands.core.attention import Attention
 from hands.core.delta import Delta
 from hands.core.effects import Heard, Story
 from hands.core.events import Joined, Prompted, StatusReported, Stopped
-from hands.core.session import PromptId, RequestId, SessionId
-from hands.core.status import Busy, Report, Stamp
+from hands.core.session import PromptId, RequestId, SessionId, Untold
+from hands.core.status import Busy, Idle, Report, Stamp
 from hands.core.stopfailure import StopFailed
 from hands.sessions.delta import NoChanges
 from hands.sessions.focus import focused
 from hands.sessions.overlays import Overlays
-from hands.sessions.tail import Tails
+from hands.sessions.tail import Tails, TurnSummary
 from hands.voice.narrator import narrate
 from hands.voice.utterance import Utterance, Utterances
 
@@ -258,3 +258,53 @@ async def test_only_the_new_turns_runner_can_name_the_failures(tmp_path: Path) -
         assert HOW not in failed
         assert not desk.writes
         assert not desk.children.asked
+
+
+async def test_a_stop_inherited_from_before_resume_cannot_answer_for_the_new_process(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    sessions = desk.sessions
+    await sessions.apply(Prompted(SHOP, 1, None, PromptId("p1"), CORRECTED))
+    await sessions.apply(StatusReported(SHOP, Report(Busy(), Stamp(1000)), at=1))
+    await sessions.apply(StatusReported(SHOP, Report(Idle(), Stamp(2000)), at=2))
+    assert isinstance(sessions.live_sessions()[SHOP].turn, Untold)
+    await sessions.apply(Joined(replace(desk.shop, pid=700), "resume"))
+    await sessions.apply(stop(SHOP, "p1", HOW))
+    late = await call(desk, "tell_turn", session=SHOP)
+    assert "error" in late
+    assert HOW not in str(late)
+    await sessions.apply(Prompted(SHOP, 3, None, PromptId("p2"), "Another question"))
+    await sessions.apply(stop(SHOP, "p2", "New answer."))
+    assert "New answer." in str((await call(desk, "tell_turn", session=SHOP))["turn"])
+
+
+class Transcript(Protocol):
+    def tell(
+        self, session: SessionId, turn: PromptId | None, closing: str | None, *, current: Callable[[], bool] = ...
+    ) -> Awaitable[TurnSummary | None]: ...
+
+    def spoken(self, summary: TurnSummary, *, current: Callable[[], bool] = ...) -> Awaitable[None]: ...
+
+
+async def test_a_replaced_reader_cannot_consume_the_next_sessions_steps(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    sessions = desk.sessions
+    prompt = PromptId("p1")
+    await sessions.apply(Prompted(SHOP, 1, None, prompt, CORRECTED))
+    await sessions.apply(stop(SHOP, prompt, HOW))
+    old = sessions.completed(SHOP)
+    assert old is not None
+    replacement = replace(desk.shop, pid=605, transcript=tmp_path / "replacement.jsonl")
+    _ = replacement.transcript.write_text("\n".join([_prompt(prompt, "Run tests"), REQUEST, sample_failures()]) + "\n")
+    tails: Transcript = Tails(sessions)
+    await sessions.apply(Joined(replacement, "resume"))
+    assert await tails.tell(SHOP, prompt, old.closing, current=lambda: sessions.owns(old)) is None
+    new = await tails.tell(SHOP, prompt, None)
+    assert new is not None
+    await tails.spoken(new, current=lambda: sessions.owns(old))
+    assert await tails.tell(SHOP, prompt, None) == new
+    await tails.spoken(new)
+    after = await tails.tell(SHOP, prompt, None)
+    assert after is not None
+    assert not after.turn.steps

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from hands.core.attention import Amount
-from hands.core.effects import Narrate, SessionGone
+from hands.core.effects import Narrate, SessionGone, Summarise
 from hands.core.occurrences import Occurrence
 from hands.core.progress import Doing
 from hands.core.session import Opened, PromptId, Session, SessionId, holds, ids
@@ -33,10 +33,13 @@ class News:
     parts: tuple[Segment, ...]
     # The subagents whose reports it carries, and with them their work.
     reported: frozenset[AgentId]
+    source: Summarise | None = None
 
 
 def went_on(before: News, after: News) -> bool:
     """Whether `after` tells more of the turn `before` told, rather than the turn after it."""
+    if before.source and after.source:
+        return after.source.continues(before.source)
     return after.turn is not None and after.turn == before.turn
 
 

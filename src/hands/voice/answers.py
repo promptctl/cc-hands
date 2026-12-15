@@ -3,13 +3,13 @@
 from dataclasses import dataclass
 
 from hands.core.drilldown import drill
-from hands.core.effects import ToldByStop
+from hands.core.effects import Summarise, ToldByStop
 from hands.core.session import SessionId
 from hands.core.standing import spoken_state
 from hands.core.summaries import bounded
 from hands.core.summarytree import THE_TESTS
-from hands.core.turn import Ran
-from hands.sessions.registry import Completion, Sessions
+from hands.core.turn import Interruption, Ran
+from hands.sessions.registry import Sessions
 from hands.voice.narrator import HeldSummaries, TurnSummaries
 from hands.voice.readback import spoken_name
 from hands.voice.speech import REPLY_SHOWN, told
@@ -22,7 +22,7 @@ class CompletedAnswer:
 
     session: SessionId
     name: str
-    completion: Completion | None
+    completion: Summarise | None
     held: TurnSummaries | None
 
     @classmethod
@@ -31,7 +31,7 @@ class CompletedAnswer:
         held = summaries.of(session)
         # [LAW:no-ambient-temporal-coupling] Identical words and prompt ids can arrive twice.
         # Only the exact decision handed to the narrator can supply its details.
-        if held and held.source is not (latest.story if latest else None):
+        if held and held.source is not latest:
             held = None
         return cls(session, spoken_name(sessions, session), latest, held)
 
@@ -43,7 +43,7 @@ class CompletedAnswer:
         if answer_id and (not self.completion or self.completion.answer_id != answer_id):
             return {"error": f"The answer from {self.name} has changed. Ask whether to use the latest answer."}
         if self.completion:
-            ending = self.completion.story.ending
+            ending = self.completion.ending
             if isinstance(ending, ToldByStop) and ending.failure:
                 return {
                     "error": f"{self.name} could not finish its answer ({ending.failure.diagnostic()}).",
@@ -72,7 +72,7 @@ class CompletedAnswer:
             }
         limit = self.limitation()
         if limit:
-            closing = self.completion.story.closing if self.completion else None
+            closing = self.completion.closing if self.completion else None
             if not closing:
                 return {"error": limit, "now": spoken_state(live), **self.reference}
             turn = f"{self.name} replied:\n{bounded(closing, REPLY_SHOWN)}\n{limit}"
@@ -95,12 +95,16 @@ class CompletedAnswer:
             return {"error": limit, **self.reference}
         held = self.held
         topic = part.strip().lower()
-        if held and topic == THE_TESTS.name and not any(segment.topic == THE_TESTS for segment in held.parts):
-            unresolved = any(
-                isinstance(step, Ran) and step.failed is None for segment in held.parts for step in segment.covers
-            )
-            gap = " A command was requested but its result is missing." if unresolved else ""
-            return {"error": f"No test result was recorded for this turn in {self.name}.{gap}", **self.reference}
+        gap = ""
+        if held and topic == THE_TESTS.name:
+            steps = tuple(step for segment in held.parts for step in segment.covers)
+            if any(isinstance(step, Interruption) for step in steps):
+                gap = "The turn was interrupted. "
+            if any(isinstance(step, Ran) and step.failed is None for step in steps):
+                gap += "A command was requested but its result is missing."
+            if not any(segment.topic == THE_TESTS for segment in held.parts):
+                reason = f"No test result was recorded for this turn in {self.name}."
+                return {"error": f"{reason} {gap}".strip(), **self.reference}
         if held is None or not held.parts:
             return {
                 "error": f"hands holds no finished turn of {self.name} to open; read_session and read_turn read what it did"
@@ -115,5 +119,6 @@ class CompletedAnswer:
             "parts": [{"part": topic, "told": text} for topic, text in drilled.told],
             "deeper": drilled.deeper,
             "depth": depth,
+            **({"limitation": gap.strip()} if gap else {}),
             **self.reference,
         }

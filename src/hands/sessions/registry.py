@@ -108,14 +108,6 @@ EFFECT_KINDS = tuple(kind.__name__ for kind in get_args(Effect))
 
 
 @dataclass(frozen=True)
-class Completion:
-    """The last accepted telling, even while comparison and transcript reading are still pending."""
-
-    story: Summarise
-    answer_id: str
-
-
-@dataclass(frozen=True)
 class Performed:
     """An effect an applied event called for and how its performing went: "ok"; "failed", with why; "cancelled" partway;
     or "not performed", because one of its session's effects decided before it failed first, or the daemon stopped
@@ -211,7 +203,7 @@ class Sessions:
         self._let_go: set[RequestId] = set()
         self._heard: asyncio.Queue[Heard] = asyncio.Queue()
         # Apart from what is heard: a summary takes seconds of model time, which must not hold up a permission request.
-        self._completed: dict[SessionId, Completion] = {}
+        self._completed: dict[SessionId, Summarise] = {}
         self._story: asyncio.Queue[Story] = asyncio.Queue()
         # [LAW:effects-at-boundaries] where each is handed as it is performed, in the order its session's effects were
         # decided: by default onto the queues `story` and `heard` read, for the narrator and the speech that say them.
@@ -280,15 +272,15 @@ class Sessions:
             session = event.session if isinstance(event, Ended) else event.membership.id
             current = after.sessions.get(session)
             previous = self._completed.get(session)
-            if previous and (not isinstance(current, Session) or previous.story.generation != current.generation):
+            if previous and (not isinstance(current, Session) or previous.generation != current.generation):
                 del self._completed[session]
         for index, effect in enumerate(effects):
             if isinstance(effect, Summarise):
                 owner = after.sessions[effect.session]
-                story = replace(effect, generation=owner.generation)
+                story = replace(effect, answer_id=self._clock.uuid())
                 effects[index] = story
-                if isinstance(owner, Session):
-                    self._completed[effect.session] = Completion(story, self._clock.uuid())
+                if isinstance(owner, Session) and owner.generation == story.generation:
+                    self._completed[effect.session] = story
         changed = self._became(after)
         performed = _unperformed(effects)
         # Begun now, as it is decided, in the context of whatever unit of work applied it: inside a hook post's, it is that
@@ -571,7 +563,7 @@ class Sessions:
             await self._clock.sleep(period)
             await self.apply(Tick(self._clock.now()))
 
-    def completed(self, session: SessionId) -> Completion | None:
+    def completed(self, session: SessionId) -> Summarise | None:
         """The latest completed turn of this live session, independent of its current work."""
         return self._completed.get(session)
 

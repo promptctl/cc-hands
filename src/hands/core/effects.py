@@ -1,7 +1,7 @@
 """What the reducer asks the edges to do. Adapters perform these and nothing else."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -297,8 +297,16 @@ class Summarise:
     # [LAW:one-source-of-truth] every id the told turn went by as it was decided (`ids(told)`): which turn of Claude
     # Code's this telling ends, said by the telling itself, never re-read from a model that may have moved on since.
     ids: frozenset[PromptId] = frozenset()
-    # Which process owned the turn when accepted, even if the same session resumes before narration.
+    # Which process opened the turn, even if the same session resumes before its Stop arrives.
     generation: int = 0
+    # A reference assigned by Sessions to this delivery. It does not change the reducer's decision.
+    answer_id: str = field(default="", compare=False)
+
+    def continues(self, prior: "Summarise") -> bool:
+        return (
+            self.session == prior.session and self.generation == prior.generation
+            and self.turn is not None and (self.turn == prior.turn or not self.ids.isdisjoint(prior.ids))
+        )
 
     @property
     def closing(self) -> str | None:

@@ -253,6 +253,10 @@ def told(session: SessionId, name: str, news: Sequence[News], amount: Amount) ->
     accounts = _account(news[0], shown) + "".join(
         f"{_then(before, each)}{_account(each, shown)}" for before, each in pairwise(news)
     )
+    # [LAW:one-source-of-truth] A follow-up to a watched turn uses the same reference
+    # as a direct answer, even when another turn finishes before the listener speaks.
+    if (source := news[-1].source) and source.answer_id:
+        accounts += f"Latest answer ID for follow-up tools: {source.answer_id}. "
     asked = news[-1].asked
     ending = (
         f"It is waiting on the user's answer to this, so end by asking it, with what it refers to, so they can answer without looking at the screen: {asked}"

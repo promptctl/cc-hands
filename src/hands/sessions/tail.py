@@ -325,7 +325,9 @@ class Tails:
             transcribed, self._transcribed = self._transcribed, []
             return transcribed
 
-    async def tell(self, session: SessionId, turn: PromptId | None, closing: str | None) -> TurnSummary | None:
+    async def tell(
+        self, session: SessionId, turn: PromptId | None, closing: str | None, *, current: Callable[[], bool] = lambda: True
+    ) -> TurnSummary | None:
         """What the session has not been told of the turn `turn` names, or None before anything has opened one.
 
         `turn` is any prompt id the turn's records carry, and names it whatever has been read since it ended; None
@@ -333,6 +335,10 @@ class Tails:
         reply's own record 46 to 77 ms after the hook fires, so the hook's copy stands in until the record lands.
         """
         async with self._reading:
+            # [LAW:no-ambient-temporal-coupling] Look up the transcript only while it still belongs
+            # to this telling. The session can resume while we wait behind a catch-up.
+            if not current():
+                return None
             through = self._known.stamp()
             followed = self._follow(session)
             if followed is None:
@@ -381,7 +387,7 @@ class Tails:
                 transcript,
             )
 
-    async def spoken(self, summary: TurnSummary) -> None:
+    async def spoken(self, summary: TurnSummary, *, current: Callable[[], bool] = lambda: True) -> None:
         """Mark what a telling held as told, on the turn it was made of, whatever has opened since, and let go of it.
 
         [LAW:carrying-cost] a turn's steps hold its whole output, and a session that goes idle after a long turn would
@@ -392,6 +398,8 @@ class Tails:
         told are one step here, so a mark can never land on a turn it was not made of.
         """
         async with self._reading:
+            if not current():
+                return
             following = self._following.get(summary.session)
             reading = None if following is None else following.numbered(summary.number)
             if following is None or reading is None:
