@@ -607,10 +607,10 @@ WARM_UP_SECONDS = 3
 
 
 def warmed(on: OnMLX, pair: streaming.Paired) -> streaming.Paired:
-    """`pair` once it has decoded a reader's first words as the listener feeds a clip, then restarted as a run begins one.
-    [LAW:one-source-of-truth] a pair's first decode on a fresh GPU compiles its kernels and reads its weights in, 10 to 15 s
-    on a CI runner: work every test of its module shares, so it is done in the module's setup, where tests/prices.py prices
-    a module's shared work, and never in whichever of its tests decodes first."""
+    """`pair` once it has decoded a reader's first words as the listener feeds a clip, then restarted as a run begins one:
+    a pair's first decode reads its weights in, work every test of its module shares, so it is done in the module's setup
+    and never in whichever of its tests decodes first. The process's first decode compiles MLX's kernels besides, which a
+    later module's pair in the same process does not: 10 to 15 s together on a CI runner."""
     audio, rate = cast(
         tuple[streaming.Samples, int],
         soundfile.read(WARM_UP, frames=WARM_UP_SECONDS * streaming.RATE, dtype="float32"),  # (untyped in soundfile)
@@ -644,10 +644,9 @@ async def unprompted() -> None:
 
 @pytest.fixture(scope="module")
 def whisper_loaded() -> None:
-    """Whisper's model loaded and run once, as a Whisper is built, in the setup of a module of tests that build their own:
-    MLX Whisper keeps the model for the process, so each of theirs is built on it. [LAW:one-source-of-truth] the load, 10
-    to 15 s on a CI runner, is work the module's tests share, so it is the module's setup, where tests/prices.py prices a
-    module's shared work, and never in whichever of its tests builds a Whisper first."""
+    """Whisper's model loaded and run once, as a Whisper is built, in the setup of a module of tests that build their own,
+    so none of its tests pays it. MLX Whisper keeps the model, and MLX the kernels it compiled, for the process: the first
+    such module a process sets up pays their first use, 10 to 15 s on a CI runner, and each later one builds on them."""
     _ = Whisper(clock=VirtualClock(), prompt=unprompted, record=lambda _: None)
 
 
