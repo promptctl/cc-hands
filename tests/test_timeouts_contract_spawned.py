@@ -20,11 +20,8 @@ from conftest import beside_the_suite
 
 # Each unit sleeps longer than half the bound, so two of them together overrun it and either alone does not.
 BOUND = ["--timeout=2"]
-# How long a spawned run may take before it fails the test that ran it.
-RUN_LIMIT = 60
-# A bound past any setup, for a run whose firing the test drives itself, and inside the run's limit: a drive that never
-# fires is ended by it, and says so (breakoff's `fired_in_select`), before the limit ends the run saying nothing.
-UNFIRED = [f"--timeout={RUN_LIMIT // 2}"]
+# A bound past any setup, for a run whose firing the test drives itself.
+UNFIRED = ["--timeout=30"]
 # A suite with no bound: nothing is re-armed once a firing spends a test's own.
 UNBOUNDED = ["--timeout=0"]
 
@@ -715,7 +712,7 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
 
 def run(suite: pytest.Pytester, method: str, *args: str) -> pytest.RunResult:
     # A timer the plugin never restored hangs the run: the run's own bound ends it, failing this test.
-    return suite.runpytest_subprocess("-p", "timeouts", *BOUND, f"--timeout-method={method}", *args, timeout=RUN_LIMIT)
+    return suite.runpytest_subprocess("-p", "timeouts", *BOUND, f"--timeout-method={method}", *args, timeout=60)
 
 
 @pytest.mark.outside
