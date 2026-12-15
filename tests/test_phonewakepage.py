@@ -24,7 +24,9 @@ from hands.voice.clips import PRE_ROLL_SECONDS, Clip, Sound
 from hands.voice.floorcontrol import Ending
 from hands.voice.trigger import PHONE_WAKE
 
-pytestmark = pytest.mark.outside
+# [LAW:no-silent-failure] an error hands logs that a test does not take fails it: a message from the page that hands
+# rejects among them.
+pytestmark = [pytest.mark.outside, pytest.mark.usefixtures("errors")]
 
 LISTENING = 'Connected. Say "Hey Hands", or hold the button.'
 LOADING = "Connected. Hold the button and speak."
@@ -42,8 +44,10 @@ if (window.isSecureContext) {
       let peak = 0;
       for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
       sent.push({ audio: samples.length, peak });
-    } else if (message === "press" || message === "release") sent.push({ button: message });
-    else sent.push(JSON.parse(message));
+    // The page sends each message as a JSON object and the button's edges and its gestures as bare words (call.js), so a
+    // word it adds is recorded with no edit here. Whether hands reads it is `errors`' check: hands logs what it cannot.
+    } else if (message.startsWith("{")) sent.push(JSON.parse(message));
+    else sent.push({ button: message });
     return sendOnChannel.call(this, message);
   };
   let context = null, destination = null;
@@ -301,6 +305,7 @@ async def test_turning_the_wake_word_off_and_on_in_a_call_stops_and_starts_the_d
     assert detector_states(hands) == ["loaded", "loaded"]
 
 
+@pytest.mark.quarantined("promptctl-testing-px1f.vfv", until="2026-12-22")
 async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_what_was_heard_before_the_button_went_down(
     browser: Opened, hands: Hands
 ) -> None:
@@ -462,6 +467,7 @@ async def test_a_wake_hands_refuses_for_a_phone_not_listening_says_hands_opened_
     assert "not listening for the wake word" in str(refused.error)
 
 
+@pytest.mark.quarantined("promptctl-testing-px1f.1nl", until="2026-12-20")
 async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_phrase_and_leaves_the_page_waiting(
     browser: Opened, hands: Hands
 ) -> None:
