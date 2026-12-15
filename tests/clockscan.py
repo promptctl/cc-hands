@@ -126,6 +126,32 @@ SYSTEM = frozenset({"hands.clock.SYSTEM", "hands.clock.SystemClock"})
 # randomness, which a call hands no seconds to read.
 MENTIONED = SYSTEM | CALLS
 
+# The composition roots, each binding the machine's clock for its process: the daemon commands, the standalone native
+# client, the desktop app, and the speech check it runs in a process of its own.
+ROOTS = ("daemon/cli.py", "client/app.py", "daemon/desktop.py", "daemon/speechcheck.py")
+
+# The modules of hands that may bind the machine's clock to a name their importers see, as tests/test_clock_boundary.py
+# holds every other to reaching none of the machine's time: the adapters and the roots.
+BINDERS = tuple(f"{hands.__name__}.{path.removesuffix('.py').replace('/', '.')}." for path in (*ADAPTERS, *ROOTS))
+
+# The machine's clock and its class, each with its own name.
+MACHINE = tuple((resolved(name), name) for name in sorted(SYSTEM))
+
+
+def _named(dotted: str) -> str:
+    """[LAW:one-source-of-truth] the machine's clock, or its class, by its own name, whatever name a module that may bind it
+    binds it to, as the interpreter binds it: `from hands.daemon.cli import CLOCK` is a reach of the clock wherever cli
+    binds CLOCK to it. Any other name, as written."""
+    if not dotted.startswith(BINDERS):
+        return dotted
+    try:
+        target = resolved(dotted)
+    # A name no module of hands binds where its importers see it, as a function's own or an instance's, is not the clock.
+    except (ImportError, AttributeError):
+        return dotted
+    return next((name for clock, name in MACHINE if target is clock), dotted)
+
+
 # The event loop's timers, on whatever loop they are called on: anything not a clock is the loop the machine's time runs.
 LOOP = ("call_later", "call_at", "time")
 
@@ -167,9 +193,10 @@ def reached(source: str, package: str = "hands") -> set[str]:
             # Every name a star brings in is the module's, so each of its waits is reached unnamed.
             case ast.ImportFrom(module=str(module), names=[ast.alias(name="*")], level=0) if module in STARRED:
                 found.add(f"{module}.*")
-            case ast.Name() | ast.Attribute() if (name := qualified(node, named)) in MENTIONED or (
-                name in WAITS and id(node) not in called
-            ):
+            # A name read, not one bound: `asyncio.sleep = fake` reaches nothing.
+            case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()) if (
+                name := _named(qualified(node, named))
+            ) in MENTIONED or (name in WAITS and id(node) not in called):
                 found.add(name)
             case ast.Call(func=func, args=args, keywords=keywords) if (
                 place := WAITS.get(name := qualified(func, named))

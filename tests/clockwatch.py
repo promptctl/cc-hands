@@ -15,9 +15,10 @@ stack who called, in one of two ways:
 
 A module held to move or for good is held, facility by facility, to what the scan reads its source reach, which is the
 same on every run of a tree, and whole for what its run reaches, as a library reaches some only on a race. So a held
-module that reaches one more facility in its source fails any run, and so does an entry that holds one its source no
-longer reaches. Only a run of the whole suite sees every run's reaches, so only it can prove a module held for its run
-alone stale, and any other run says it did not check.
+module whose source reaches one more facility fails every run, and so does an entry holding one its source no longer
+reaches. A module held for its run's reaches alone, with no facility of its source's, is found stale by a run of the whole
+suite that passed and saw it reach nothing, and every other run says it could not tell, and why. That finding rests on
+the run: a module whose one reach is a library's race is found stale by a run the race did not come in.
 
 Outside both, nothing is charged and nothing is proven: a library's read of the clock, a wait `WAITS` does not name, the
 hooks around a test's phases, a package's or the session's fixture, collection, a thread's work, which starts in a
@@ -51,10 +52,8 @@ from hands.clock import SystemClock
 CLOCK_TESTS = ("test_clock.py", "test_clock_boundary.py", "test_clockwatch.py")
 
 # [LAW:no-ambient-temporal-coupling] exception: test modules whose verdict still waits on the machine's time, struck off as
-# each moves onto a VirtualClock it advances, each with every facility its source reaches, by the code scan's name. A
-# module whose source reaches one more fails every run, and so does an entry holding one its source no longer reaches.
-# What a module's run reaches is held whole: a library reaches some only on a race, as subprocess's communicate sleeps
-# only while its child still runs, and a module is moved whole or not at all.
+# each moves onto a VirtualClock it advances, each with every facility its source reaches, by the code scan's name, held
+# as the module's docstring says. A module is moved whole or not at all.
 TO_MOVE: Mapping[str, AbstractSet[str]] = {
     "conftest.py": {".time", "asyncio.sleep", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM", "time", "time.sleep", "uuid"},
     "fixtures/standin_daemon.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
@@ -266,6 +265,9 @@ class Watch:
         outside: Callable[[pytest.Item], bool],
     ) -> None:
         self.tests = tests
+        # [LAW:single-enforcer] a module is held one way, to move or for good.
+        if both := sorted(to_move.keys() & permanent.keys()):
+            raise pytest.UsageError(f"held both to move and for good (tests/clockwatch.py): {both}")
         # Every module that may reach the machine's time, held to move or for good, with what its source is held to reach.
         self.held: Mapping[str, AbstractSet[str]] = {
             **to_move,
@@ -282,7 +284,7 @@ class Watch:
         # [LAW:nothing-unseen] what was reached as no test's own work, by where the run was: outside what the watch proves,
         # and named for it.
         self.unowned: defaultdict[str, set[str]] = defaultdict(set)
-        self.verdict = Verdict({}, {}, frozenset())
+        self.verdict = Verdict({}, {}, Unchecked(("the session has not finished",)))
         self._ran: set[str] = set()
         self._skipped = False
         self._deselected = False
@@ -390,73 +392,104 @@ class Watch:
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         modules = {path.relative_to(self.tests).as_posix() for path in self.tests.rglob("test_*.py")}
-        ran = part(
-            passed=session.exitstatus == pytest.ExitCode.OK,
-            skipped=self._skipped,
-            deselected=self._deselected,
-            unran=len(modules - self._ran),
+        self.verdict = verdict(
+            # The scan reads the whole of tests/, whatever this run ran.
+            scanned=offenders(self.tests, (*CLOCK_TESTS, Path(__file__).name)),
+            seen=self.seen,
+            held=self.held,
+            why=unchecked(
+                passed=session.exitstatus == pytest.ExitCode.OK,
+                skipped=self._skipped,
+                deselected=self._deselected,
+                unran=len(modules - self._ran),
+            ),
         )
-        # The scan reads the whole of tests/, whatever this run ran.
-        scanned = offenders(self.tests, (*CLOCK_TESTS, Path(__file__).name))
-        self.verdict = verdict(scanned, self.seen, self.held, ran)
         # Only a run that would pass fails for the watch: an interrupted or empty one keeps its own status.
         if (self.verdict.fails() or self.unmarked) and session.exitstatus == pytest.ExitCode.OK:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
-        if self.verdict.unheld:
-            terminalreporter.section(
-                "reached the machine's time beyond what TO_MOVE or PERMANENT hold (tests/clockwatch.py)", red=True
-            )
-            for module, facilities in sorted(self.verdict.unheld.items()):
-                terminalreporter.line(f"{module}: {sorted(facilities)}")
-        if self.verdict.stale_reaches:
-            terminalreporter.section(
-                "in TO_MOVE or PERMANENT for a reach its source no longer makes (tests/clockwatch.py)", red=True
-            )
-            for module, facilities in sorted(self.verdict.stale_reaches.items()):
-                terminalreporter.line(f"{module}: {sorted(facilities)}")
+        _section(
+            terminalreporter,
+            "reached the machine's time beyond what TO_MOVE or PERMANENT hold",
+            _reaches(self.verdict.unheld),
+        )
+        _section(
+            terminalreporter,
+            "in TO_MOVE or PERMANENT for a reach its source no longer makes",
+            _reaches(self.verdict.stale_reaches),
+        )
         match self.verdict.stale:
-            case Part(why=why):
-                # [LAW:nothing-unseen] a run that could not check says so, so it never reads as one that checked and found none.
-                terminalreporter.section(
-                    "not checked: whether each module TO_MOVE or PERMANENT holds for its run alone still reaches anything (tests/clockwatch.py)"
+            case Unchecked(why=why):
+                # [LAW:nothing-unseen] a run that could not tell says so, so it never reads as one that checked and found none.
+                _section(
+                    terminalreporter,
+                    "not checked: whether each module TO_MOVE or PERMANENT holds for its run's reaches alone still reaches anything",
+                    [f"this run could not tell: {'; '.join(why)}"],
+                    red=False,
                 )
-                terminalreporter.line(f"only part of the suite ran: {'; '.join(why)}")
-            case stale if stale:
-                terminalreporter.section(
-                    "in TO_MOVE or PERMANENT for its run alone, and the whole suite's run reached nothing the watch sees (tests/clockwatch.py)",
-                    red=True,
+            case Checked(stale=stale):
+                _section(
+                    terminalreporter,
+                    "in TO_MOVE or PERMANENT for its run's reaches alone, and the whole suite's run saw it reach nothing",
+                    sorted(stale),
                 )
-                terminalreporter.line(", ".join(sorted(stale)))
-            case _:
-                pass
-        if self.unmarked:
-            terminalreporter.section("in PERMANENT, not marked outside (tests/clockwatch.py)", red=True)
-            for module, tests in sorted(self.unmarked.items()):
-                terminalreporter.line(f"{module}, held for good: {self.permanent[module].why}")
-                terminalreporter.line("\n".join(tests))
-        if self.unowned:
-            terminalreporter.section(
-                "reached as no test's own work, outside what the watch proves (tests/clockwatch.py)"
-            )
-            for where, facilities in sorted(self.unowned.items()):
-                terminalreporter.line(f"{where}: {sorted(facilities)}")
+        _section(
+            terminalreporter,
+            "in PERMANENT, not marked outside",
+            [
+                line
+                for module, tests in sorted(self.unmarked.items())
+                for line in (f"{module}, held for good: {self.permanent[module].why}", *tests)
+            ],
+        )
+        _section(
+            terminalreporter,
+            "reached as no test's own work, outside what the watch proves",
+            _reaches(self.unowned),
+            red=False,
+        )
+
+
+def _reaches(found: Mapping[str, AbstractSet[str]]) -> list[str]:
+    """A line for each module, or place in the run, with the facilities found for it."""
+    return [f"{where}: {sorted(facilities)}" for where, facilities in sorted(found.items())]
+
+
+def _section(reporter: pytest.TerminalReporter, heading: str, lines: Sequence[str], *, red: bool = True) -> None:
+    """A section of the watch's summary, there when it has a line to say."""
+    if lines:
+        reporter.section(f"{heading} (tests/clockwatch.py)", red=red)
+        reporter.line("\n".join(lines))
 
 
 @dataclass(frozen=True)
-class Part:
-    """A run of part of the suite, with each fact of it that makes it only part. It sees only its part's reaches, so it
-    proves no module held for its run's reaches alone stale."""
+class Checked:
+    """A run that could tell, as it ran the whole suite and passed: each module held for its run's reaches alone that it saw
+    reach nothing."""
+
+    stale: AbstractSet[str]
+
+    def fails(self) -> bool:
+        return bool(self.stale)
+
+
+@dataclass(frozen=True)
+class Unchecked:
+    """A run that could not tell whether a module held for its run's reaches alone still reaches anything, with each reason:
+    it sees only the reaches of the tests it ran through."""
 
     why: tuple[str, ...]
 
+    def fails(self) -> bool:
+        return False
 
-def part(*, passed: bool, skipped: bool, deselected: bool, unran: int) -> Part | None:
-    """The run as part of the suite, or None for the whole: it passed, and every test module ran with each test in it
-    neither skipped nor deselected."""
-    # [LAW:dataflow-not-control-flow] each fact that makes a run part of the suite is a row, read alike.
-    why = tuple(
+
+def unchecked(*, passed: bool, skipped: bool, deselected: bool, unran: int) -> tuple[str, ...]:
+    """Each reason a run cannot tell whether a module held for its run's reaches alone still reaches anything, and none for
+    one that passed with every test module run, no test in it skipped or deselected."""
+    # [LAW:dataflow-not-control-flow] each fact that keeps a run from telling is a row, read alike.
+    return tuple(
         reason
         for reason, holds in (
             ("it did not pass", not passed),
@@ -466,54 +499,49 @@ def part(*, passed: bool, skipped: bool, deselected: bool, unran: int) -> Part |
         )
         if holds
     )
-    return Part(why) if why else None
 
 
 @dataclass(frozen=True)
 class Verdict:
     """What a run's watch finds wrong with TO_MOVE and PERMANENT.
 
-    [LAW:types-are-the-program] each fact in its own shape: a module that reached what no entry holds, an entry that holds a
-    reach its module's source no longer makes, and the modules held for their run alone that reached nothing, or the run
-    that was only part of the suite and so could not tell."""
+    [LAW:types-are-the-program] each fact in its own shape: each module with what it reached beyond its entry, each module
+    with what its entry holds that its source no longer reaches, and whether the run could tell which modules held for
+    their run's reaches alone reached nothing."""
 
     unheld: Mapping[str, AbstractSet[str]]
     stale_reaches: Mapping[str, AbstractSet[str]]
-    stale: AbstractSet[str] | Part
+    stale: Checked | Unchecked
 
     def fails(self) -> bool:
-        return bool(self.unheld or self.stale_reaches) or (not isinstance(self.stale, Part) and bool(self.stale))
+        return bool(self.unheld or self.stale_reaches) or self.stale.fails()
 
 
 def verdict(
+    *,
     scanned: Mapping[str, AbstractSet[str]],
     seen: Mapping[str, AbstractSet[str]],
     held: Mapping[str, AbstractSet[str]],
-    ran: Part | None,
+    why: tuple[str, ...],
 ) -> Verdict:
     """The verdict on what the code scan read each module's source reach, and what the run saw each module's tests' own
-    work reach, against the reaches each `held` module's source is held to.
-
-    A held module is held, facility by facility, to what the scan reads, which is the same on every run of a tree, and
-    whole for what its run reaches, as a library reaches some only on a race. So whether a held module passes never
-    changes with the run, and only the whole suite, which sees every run's reaches, can prove one held for its run alone
-    stale."""
+    work reach, against the facilities each `held` module's source is held to, as the module's docstring says: `why` is
+    each reason the run cannot tell whether a module held for its run's reaches alone still reaches anything."""
     nothing: AbstractSet[str] = frozenset()
+    charged = scanned.keys() | seen.keys()
 
     def beyond(module: str) -> AbstractSet[str]:
         source = scanned.get(module, nothing) - held.get(module, nothing)
         return source | (nothing if module in held else seen.get(module, nothing))
 
     return Verdict(
-        unheld={module: found for module in scanned.keys() | seen.keys() if (found := beyond(module))},
+        unheld={module: found for module in charged if (found := beyond(module))},
         stale_reaches={
             module: gone for module, reaches in held.items() if (gone := reaches - scanned.get(module, nothing))
         },
-        stale=ran
-        if ran is not None
-        else frozenset(
-            module for module, reaches in held.items() if not reaches and module not in scanned.keys() | seen.keys()
-        ),
+        stale=Unchecked(why)
+        if why
+        else Checked(frozenset(module for module, reaches in held.items() if not reaches and module not in charged)),
     )
 
 
@@ -525,8 +553,6 @@ def register(
 ) -> None:
     """The watch on this run, holding the modules `to_move` and the ones `permanent` holds for good, each to what its source
     reaches, whose tests must each be one `outside` says needs the outside."""
-    if both := sorted(to_move.keys() & permanent.keys()):
-        raise pytest.UsageError(f"held both to move and for good (tests/clockwatch.py): {both}")
     patch = pytest.MonkeyPatch()
     config.add_cleanup(patch.undo)
     watch = Watch((config.rootpath / "tests").resolve(), patch, to_move, permanent, outside)

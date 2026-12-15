@@ -15,7 +15,7 @@ from types import MappingProxyType
 
 import pytest
 from clockscan import WAITS, Deadline, resolved
-from clockwatch import UNPHASED, Part, Permanent, Verdict, Watch, methods, part, verdict
+from clockwatch import UNPHASED, Checked, Permanent, Unchecked, Verdict, Watch, methods, unchecked, verdict
 from conftest import beside_the_suite
 
 from hands.clock import Clock
@@ -293,7 +293,7 @@ def test_a_module_held_by_no_entry_is_charged_all_its_source_and_its_run_reach_a
     scanned = {"test_free.py": {"uuid"}, "test_held.py": {"time", "uuid"}}
     seen = {"test_free.py": {"time.sleep"}, "test_held.py": {"asyncio.sleep"}, "test_run.py": {"threading.Event.wait"}}
     held = {"test_held.py": {"time"}, "test_run.py": set[str]()}
-    assert verdict(scanned, seen, held, None).unheld == {
+    assert verdict(scanned=scanned, seen=seen, held=held, why=()).unheld == {
         "test_free.py": {"uuid", "time.sleep"},
         "test_held.py": {"uuid"},
     }
@@ -302,20 +302,22 @@ def test_a_module_held_by_no_entry_is_charged_all_its_source_and_its_run_reach_a
 def test_an_entry_holding_a_reach_its_source_no_longer_makes_is_stale_in_any_run() -> None:
     held = {"test_held.py": {"time", "uuid"}, "test_gone.py": {"time"}}
     stale = {"test_held.py": {"uuid"}, "test_gone.py": {"time"}}
-    for ran in (None, Part(("tests were deselected",))):
-        assert verdict({"test_held.py": {"time"}}, {}, held, ran).stale_reaches == stale
+    for why in ((), ("tests were deselected",)):
+        assert verdict(scanned={"test_held.py": {"time"}}, seen={}, held=held, why=why).stale_reaches == stale
 
 
-def test_a_module_held_for_its_run_alone_that_reached_nothing_is_stale_only_in_a_whole_run_and_a_part_says_it_did_not_check() -> (
+def test_a_module_held_for_its_run_alone_that_reached_nothing_fails_only_a_run_that_can_tell_and_any_other_says_why_not() -> (
     None
 ):
     held = {"test_quiet.py": set[str](), "test_waits.py": set[str](), "test_source.py": {"time"}}
-    seen = {"test_waits.py": {"time.sleep"}}
-    assert verdict({"test_source.py": {"time"}}, seen, held, None) == Verdict({}, {}, {"test_quiet.py"})
-    ran = Part(("tests were deselected",))
-    assert verdict({"test_source.py": {"time"}}, seen, held, ran) == Verdict({}, {}, ran)
-    assert not Verdict({}, {}, ran).fails()
-    assert Verdict({}, {}, {"test_quiet.py"}).fails()
+    scanned, seen = {"test_source.py": {"time"}}, {"test_waits.py": {"time.sleep"}}
+    whole = verdict(scanned=scanned, seen=seen, held=held, why=())
+    assert whole == Verdict({}, {}, Checked({"test_quiet.py"}))
+    assert whole.fails()
+    part = verdict(scanned=scanned, seen=seen, held=held, why=("tests were deselected",))
+    assert part == Verdict({}, {}, Unchecked(("tests were deselected",)))
+    assert not part.fails()
+    assert not Verdict({}, {}, Checked(frozenset())).fails()
 
 
 @pytest.mark.parametrize(
@@ -327,16 +329,19 @@ def test_a_module_held_for_its_run_alone_that_reached_nothing_is_stale_only_in_a
         (True, False, False, 3, "3 test modules did not run"),
     ],
 )
-def test_a_run_is_part_of_the_suite_for_each_fact_that_makes_it_so(
+def test_a_run_cannot_tell_for_each_fact_that_keeps_it_from_seeing_every_runs_reaches(
     passed: bool, skipped: bool, deselected: bool, unran: int, why: str
 ) -> None:
-    assert part(passed=passed, skipped=skipped, deselected=deselected, unran=unran) == Part((why,))
+    assert unchecked(passed=passed, skipped=skipped, deselected=deselected, unran=unran) == (why,)
 
 
-def test_a_run_that_passed_with_every_module_run_and_nothing_skipped_or_deselected_is_the_whole_suite() -> None:
-    assert part(passed=True, skipped=False, deselected=False, unran=0) is None
-    assert part(passed=False, skipped=True, deselected=True, unran=2) == Part(
-        ("it did not pass", "a test was skipped", "tests were deselected", "2 test modules did not run")
+def test_a_run_that_passed_with_every_module_run_and_nothing_skipped_or_deselected_can_tell() -> None:
+    assert unchecked(passed=True, skipped=False, deselected=False, unran=0) == ()
+    assert unchecked(passed=False, skipped=True, deselected=True, unran=2) == (
+        "it did not pass",
+        "a test was skipped",
+        "tests were deselected",
+        "2 test modules did not run",
     )
 
 
@@ -426,7 +431,7 @@ def test_an_entry_never_reached_fails_a_run_of_the_whole_suite_and_no_part_of_it
     assert "test_quiet.py" in whole.outlines
     some = run(pytester, monkeypatch, {"test_quiet": quiet}, "-k", "nothing", to_move=UNREACHED)
     assert some.ret == pytest.ExitCode.OK
-    assert "only part of the suite ran: tests were deselected" in some.outlines
+    assert "this run could not tell: tests were deselected" in some.outlines
 
 
 @pytest.mark.outside

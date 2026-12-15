@@ -3,14 +3,13 @@
 import ast
 from pathlib import Path
 
-from clockscan import METHODS, UNTYPED, WAITS, offenders, reached
-from imports import canonical, imported, package, qualified
+import pytest
+from clockscan import METHODS, ROOTS, UNTYPED, WAITS, offenders, reached
+from imports import imported, package, qualified
 
 import hands
-
-# The composition roots, each binding the machine's clock for its process and reaching nothing else of the machine's time:
-# the daemon commands, the standalone native client, the desktop app, and the speech check it runs in a process of its own.
-ROOTS = ("daemon/cli.py", "client/app.py", "daemon/desktop.py", "daemon/speechcheck.py")
+from hands.clock import SYSTEM, SystemClock
+from hands.daemon import cli
 
 
 def test_only_the_clock_adapter_reaches_real_time_and_randomness() -> None:
@@ -58,33 +57,21 @@ def test_a_facility_handed_on_as_a_value_is_reached_as_one_called_is() -> None:
     assert reached("import asyncio\nasyncio.sleep(0)\n', '.join(parts)\nrun(ev.wait)\n") == set()
 
 
-def test_a_name_is_read_as_what_each_module_that_binds_it_to_another_binds_it_to(tmp_path: Path) -> None:
-    """Through an import, an assignment, a module's own name and a package's own module, and not through a name a
-    function binds, which its module's importers never see."""
-    root = tmp_path / "pkg"
-    (root / "sub").mkdir(parents=True)
-    _ = (root / "__init__.py").write_text("from . import root\n")
-    _ = (root / "clock.py").write_text("SYSTEM = SystemClock()\n")
-    _ = (root / "root.py").write_text(
-        "from pkg.clock import SYSTEM\nfrom pkg import clock as clocks\nOURS: Clock = SYSTEM\nAGAIN = OURS\n"
-        "def local():\n    from pkg.clock import SYSTEM as HIDDEN\n"
+def test_a_name_read_is_a_reach_and_one_bound_is_none() -> None:
+    assert (
+        reached("import asyncio\nfrom datetime import datetime\nasyncio.sleep = fake\ndatetime.now = fake\n") == set()
     )
-    _ = (root / "sub" / "__init__.py").write_text("from ..root import AGAIN as THE_CLOCK\n")
-    read = {
-        "pkg.root.SYSTEM": "pkg.clock.SYSTEM",
-        "pkg.root.clocks.SYSTEM.now": "pkg.clock.SYSTEM.now",
-        "pkg.root.OURS": "pkg.clock.SYSTEM",
-        "pkg.sub.THE_CLOCK": "pkg.clock.SYSTEM",
-        "pkg.root": "pkg.root",
-        "pkg.root.HIDDEN": "pkg.root.HIDDEN",
-        "pkg.clock.SYSTEM": "pkg.clock.SYSTEM",
-        "asyncio.sleep": "asyncio.sleep",
-    }
-    assert {name: canonical(name, root) for name in read} == read
 
 
-def test_the_machines_clock_reached_through_a_name_a_composition_root_binds_is_reached() -> None:
-    assert reached("from hands.daemon.cli import SYSTEM\nSYSTEM.now()\n") == {"hands.clock.SYSTEM"}
+def test_the_machines_clock_is_reached_by_whatever_name_a_composition_root_binds_it_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli, "CLOCK", SYSTEM, raising=False)
+    monkeypatch.setattr(cli, "CLOCKS", SystemClock, raising=False)
+    assert reached("from hands.daemon.cli import SYSTEM, CLOCK\nSYSTEM.now()\nCLOCK.now()\n") == {"hands.clock.SYSTEM"}
+    assert reached("from hands.daemon import cli\ncli.CLOCKS()\n") == {"hands.clock.SystemClock"}
+    # A name a root binds to anything else, or that no root binds where its importers see it, is read as written.
+    assert reached("from hands.daemon.cli import main, unbound\nrun(main, unbound)\n") == set()
 
 
 def test_the_check_passes_a_bare_yield_and_catches_a_lock_acquired_on_seconds() -> None:
