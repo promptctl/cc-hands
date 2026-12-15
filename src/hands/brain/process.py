@@ -983,7 +983,7 @@ def pane_launch(workspace: Path) -> tuple[str, ...]:
         "sh",
         str(workspace / pane.ERR),
         sys.executable,
-        "-I",
+        "-IB",
         str(PANE_PROCESS),
         str(workspace),
     )

@@ -72,10 +72,14 @@ which needs an existing hub. It cannot run the whole setup on a new Mac.
 The [current updater](../src/hands/daemon/update.py) builds from `master`
 and can leave some components updated if a later step fails.
 
-On an Apple silicon build machine with the tools in the manual route,
-run `scripts/build-mac-app.sh` to create `dist/Hands.app`. The build fetches
+On an Apple silicon build machine with the tools in the manual route
+and `pkg-config` (Homebrew `pkgconf`), run `scripts/build-mac-app.sh` to
+create `dist/Hands.app`. The build fetches
 pinned sources and packages the locked Python environment, PortAudio,
-tmux and fritter. It reads the minimum macOS version from the bundled
+tmux, fritter and an audio build of FFmpeg with Opus. The bundle’s
+`Contents/Resources/Notices` lists native images, package terms and
+source archives. Check those terms and supply corresponding sources
+with the release. The build reads the minimum macOS version from the bundled
 binaries (currently 15.2). The development signature is for local testing.
 Run `scripts/verify-mac-app.sh dist/Hands.app` to check a relocated copy with
 temporary accounts, including one with existing development data.
@@ -84,8 +88,8 @@ This app can show the available audio devices before sign-in. Guided
 account setup, speech downloads and a trusted installer are still needed.
 On a fresh account the app uses `~/.hands`. If that location is already
 in use, the app keeps its data in
-`~/Library/Application Support/com.promptctl.hands/Data` and shows the
-location during setup.
+a new folder under `~/Library/Application Support/com.promptctl.hands/`.
+Setup shows the chosen location and remembers it across launches.
 
 **Ready when** a signed installer on a clean Mac supplies the runtime,
 native Claude Code if needed, audio support, tmux and speech models. Show

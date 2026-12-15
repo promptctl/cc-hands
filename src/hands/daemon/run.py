@@ -362,10 +362,9 @@ async def outlived(brain: Brain) -> None:
     raise RuntimeError(f"{brain_ended(await brain.exited())} while hands was running")
 
 
-def echo_cache(environment: Mapping[str, str]) -> Path:
-    """[LAW:effects-at-boundaries] the installed app supplies a private cache to all its model loaders."""
-    root = Path(environment.get("XDG_CACHE_HOME", ""))
-    return root / dtln.MODEL_DIRECTORY if root.is_absolute() else dtln.CACHE
+def echo_cache(home: Home) -> Path:
+    """[LAW:effects-at-boundaries] keep the checkout's existing model even under a custom XDG cache."""
+    return home.root / "cache" / dtln.MODEL_DIRECTORY if home.application_marker.is_file() else dtln.CACHE
 
 
 async def run(
@@ -614,7 +613,7 @@ async def run(
                     return await off_loop(
                         lambda: build_voice(
                             clock, config, minded.llm, floor_control, player, floor, vocabulary,
-                            home.clips, record, partial(dtln.pretrained, echo_cache(environment)), session_opened=client_views.opened,
+                            home.clips, record, partial(dtln.pretrained, echo_cache(home)), session_opened=client_views.opened,
                         ),
                         "the voice load",
                     )

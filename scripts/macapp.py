@@ -85,6 +85,11 @@ def relocate(binary: Path, app: Path, site: Path) -> tuple[int, ...]:
             omp = site / "torch/lib/libomp.dylib"
             edits.extend(("-add_rpath", "@loader_path/" + os.path.relpath(omp.parent, binary.parent)))
             candidates = [omp]
+        elif binary.is_relative_to(site / "av") and binary.suffix == ".so" and library.startswith("@loader_path/"):
+            # The FFmpeg libraries live together but their Python callers sit at several package depths.
+            codec = site / "av/.dylibs" / Path(library).name
+            edits.extend(("-change", library, "@loader_path/" + os.path.relpath(codec, binary.parent)))
+            candidates = [codec]
         elif library.startswith("@loader_path/"):
             candidates = [binary.parent / library.removeprefix("@loader_path/")]
         elif library.startswith("@rpath/"):
@@ -100,10 +105,15 @@ def relocate(binary: Path, app: Path, site: Path) -> tuple[int, ...]:
     return image.minimum
 
 
-def inventory(notices: Path) -> None:
+def inventory(notices: Path) -> dict[Path, str]:
     """Keep package-provided terms in the installed distribution next to the code they cover."""
+    owners: dict[Path, str] = {}
     with (notices / "python-packages.txt").open("w") as out:
         for dist in sorted(distributions(), key=lambda d: d.name.lower()):
+            entries = dist.files or ()
+            origin = f"{dist.name}=={dist.version}"
+            for entry in entries:
+                owners[Path(str(entry.locate()))] = origin
             if dist.name.lower() == "hands":
                 continue
             meta = dist.metadata
@@ -111,7 +121,7 @@ def inventory(notices: Path) -> None:
             if not terms:
                 classifiers = cast(list[str], meta.get_all("Classifier", []))
                 terms = ", ".join(c for c in classifiers if c.startswith("License ::"))
-            files = [str(f) for f in dist.files or () if f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))]
+            files = [str(f) for f in entries if f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))]
             if not terms and not files:
                 raise ValueError(f"Missing license information for {dist.name}")
             print(f"https://pypi.org/project/{dist.name}/{dist.version}/", terms or "", *files, sep="\n", file=out)
@@ -119,6 +129,34 @@ def inventory(notices: Path) -> None:
     with (notices / "sources.txt").open("a") as out:
         for file in [Path("uv.lock"), Path("fritter/go.sum")]:
             print(hashlib.sha256(file.read_bytes()).hexdigest(), file, file=out)
+    return owners
+
+
+def native_inventory(app: Path, runtime: Path, site: Path, notices: Path) -> tuple[int, ...]:
+    """Every shipped native image must have a known origin, including replacements for wheel dependencies."""
+    owners = inventory(notices)
+    minimum: tuple[int, ...] = ()
+    with (notices / "native.tsv").open("w") as out:
+        print("origin", "minimum macOS", "SHA256 before app signing", "path", sep="\t", file=out)
+        for file in sorted(binaries(app)):
+            floor = relocate(file, app, site)
+            minimum = max(minimum, floor)
+            if file.parent == site / "av/.dylibs":
+                source = "FFmpeg + Opus (sources.txt, ffmpeg.txt, opus.txt)"
+            elif file.is_relative_to(site):
+                source = owners[file]
+            elif file == runtime / "bin/tmux-server":
+                source = "tmux + libevent (sources.txt, tmux.txt, libevent.txt)"
+            elif file.is_relative_to(runtime):
+                source = "CPython (sources.txt, python.txt)"
+            elif file == app / "Contents/MacOS/Hands":
+                source = f"hands=={version('hands')}"
+            else:
+                raise ValueError(f"No origin for {file}")
+            with file.open("rb") as content:
+                digest = hashlib.file_digest(content, "sha256").hexdigest()
+            print(source, ".".join(map(str, floor)), digest, file.relative_to(app), sep="\t", file=out)
+    return minimum
 
 
 def assemble(app: Path) -> None:
@@ -126,8 +164,7 @@ def assemble(app: Path) -> None:
     resources = contents / "Resources"
     runtime = resources / "runtime"
     site = runtime / "lib/python3.12/site-packages"
-    inventory(resources / "Notices")
-    minimum = max(relocate(file, app, site) for file in binaries(app))
+    minimum = native_inventory(app, runtime, site, resources / "Notices")
     release = version("hands")
     info = {
         "CFBundleIdentifier": "com.promptctl.hands",

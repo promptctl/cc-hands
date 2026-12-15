@@ -4,37 +4,52 @@ import ctypes
 import fcntl
 import os
 import sys
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Callable, Mapping
 from importlib.metadata import version
 from pathlib import Path
 
+from hands.clock import Clock
+from hands.daemon.exits import Failed
+from hands.sessions import wide
+from hands.sessions.files import replace_whole
 from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
+from hands.voice.portaudio import Lists, default_input, default_output
 
 
 def application_home(account: Path) -> Home:
     """Claim the documented location only when we create it. Never migrate an earlier installation."""
     support = account / "Library/Application Support/com.promptctl.hands"
     support.mkdir(mode=0o700, parents=True, exist_ok=True)
-    primary = account / DEFAULT_HOME
-    private = support / "Data"
+    if support.is_symlink():
+        raise OSError(f"Hands cannot safely use the link at {support}.")
+    location = support / "location"
     # [LAW:no-ambient-temporal-coupling] Finder and the CLI can both be the first process.
-    # Keep the private choice even if the developer later removes their own home.
+    # A later change to the developer's home must never redirect the app to a different history.
     with (support / "setup.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if private.is_symlink():
-            raise OSError(f"Hands cannot safely use the link at {private}.")
-        if private.is_dir():
-            return Home(private)
-        marker = primary / ".com.promptctl.hands"
         try:
-            primary.mkdir(mode=0o700)
-        except FileExistsError:
-            if not primary.is_symlink() and marker.is_file():
-                return Home(primary)
-            private.mkdir(mode=0o700)
-            return Home(private)
-        marker.touch(mode=0o600, exist_ok=False)
-        return Home(primary)
+            selected = location.read_text()
+        except FileNotFoundError:
+            root = account / DEFAULT_HOME
+            try:
+                root.mkdir(mode=0o700)
+            except FileExistsError:
+                root = Path(tempfile.mkdtemp(dir=support, prefix="Data-"))
+            home = Home(root)
+            home.application_marker.touch(mode=0o600, exist_ok=False)
+            replace_whole(location, root.name, 0o600)
+            return home
+        if selected == DEFAULT_HOME:
+            home = Home(account / DEFAULT_HOME)
+        elif selected.startswith("Data-") and selected == Path(selected).name:
+            home = Home(support / selected)
+        else:
+            raise OSError(f"Hands cannot read its data location in {location}. Restore it before reopening Hands.")
+        marker = home.application_marker
+        if home.root.is_symlink() or marker.is_symlink() or not marker.is_file():
+            raise OSError(f"Restore the original Hands data folder at {home.root} before reopening Hands.")
+        return home
 
 
 def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict[str, str]:
@@ -73,39 +88,67 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
     }
 
 
-def setup(home: Home) -> str:
-    from hands.daemon.cli import open_portaudio
-    from hands.voice.portaudio import default_input, default_output
+def setup(home: Home, clock: Clock, portaudio: Callable[[], Lists]) -> str | Failed:
+    from hands.daemon.cli import audit_log_of
 
-    audio = open_portaudio()
-    try:
-        microphone, speaker = default_input(audio), default_output(audio)
-    finally:
-        audio.terminate()
-    return (
-        f"Hands {version('hands')} is installed on this Mac.\n\n"
-        f"Microphone   {microphone or 'Connect a microphone'}\n"
-        f"Speakers   {speaker or 'Connect an output device'}\n\n"
-        f"Your settings and history stay in {home.root}.\n\n"
-        "Next, connect Claude Code and download the speech models."
-    )
+    with wide.unit("hands.command", audit_log_of(clock, home).record, wide.begun(clock)):
+        release = version("hands")
+        wide.annotate(command="setup", build=release, stage="audio_devices")
+        try:
+            audio = portaudio()
+            try:
+                microphone, speaker = default_input(audio), default_output(audio)
+            finally:
+                audio.terminate()
+        except (ImportError, OSError) as error:
+            # [LAW:nothing-unseen] Device names, including those a driver embeds in errors, stay on screen.
+            wide.annotate(exit_code=1)
+            wide.fail(wide.exited(1, "Could not check audio devices"))
+            return Failed(1, f"Check your sound settings and reopen Hands. The audio check failed ({error}).")
+        wide.annotate(has_input=bool(microphone), has_output=bool(speaker), exit_code=0)
+        return (
+            f"Hands {release} is installed on this Mac.\n\n"
+            f"Microphone   {microphone or 'Connect a microphone'}\n"
+            f"Speakers   {speaker or 'Connect an output device'}\n\n"
+            f"Your settings and history stay in {home.root}.\n\n"
+            "Next, connect Claude Code and download the speech models."
+        )
+
+
+def show(title: str, detail: str) -> None:
+    alert = ctypes.CDLL(None).HandsMessage
+    alert.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    alert.restype = None
+    alert(title.encode(), detail.encode())
 
 
 def main() -> int:
-    home = application_home(Path.home())
-    configured = environment(os.environ, home, Path(sys.prefix))
-    os.environ.clear()
-    os.environ.update(configured)
-    if len(sys.argv) == 1 or sys.argv[1:] == ["--setup-status"]:
-        report = setup(home)
-        if len(sys.argv) == 1:
-            show = ctypes.CDLL(None).HandsMessage
-            show.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-            show.restype = None
-            show(b"Set up Hands", report.encode())
-        else:
-            print(report)
-        return 0
+    gui = len(sys.argv) == 1
+    try:
+        home = application_home(Path.home())
+        configured = environment(os.environ, home, Path(sys.prefix))
+        os.environ.clear()
+        os.environ.update(configured)
+        if gui or sys.argv[1:] == ["--setup-status"]:
+            from hands.daemon.cli import PROCESS_CLOCK, open_portaudio
+
+            report = setup(home, PROCESS_CLOCK, open_portaudio)
+            if isinstance(report, Failed):
+                if gui:
+                    show("Hands couldn’t check your audio", report.why)
+                else:
+                    print(report.why, file=sys.stderr)
+                return report.code
+            if gui:
+                show("Set up Hands", report)
+            else:
+                print(report)
+            return 0
+    except (OSError, ImportError) as error:
+        print(f"Hands couldn’t open: {error}", file=sys.stderr)
+        if gui:
+            show("Hands couldn’t open", str(error))
+        return 1
     if sys.argv[1] == "hands-attention":
         from hands.sessions.attention import main as attention
 

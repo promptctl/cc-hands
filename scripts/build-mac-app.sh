@@ -36,11 +36,17 @@ source_archive https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar
 source_archive https://files.portaudio.com/archives/pa_stable_v190700_20210406.tgz \
     47efbf42c77c19a05d22e627d42873e991ec0c1357219c0d74ce6a2948cb2def
 
+source_archive https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz \
+    b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3
+source_archive https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz \
+    65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+
 runtime="$resources/runtime"
 mkdir -p "$runtime/bin" "$runtime/lib"
 cp "$stage/python/bin/python3.12" "$runtime/bin/"
 cp "$stage/python/lib/libpython3.12.dylib" "$runtime/lib/"
 mv "$stage/python/lib/python3.12" "$runtime/lib/"
+mv "$stage/python/include" "$runtime/"
 stdlib="$runtime/lib/python3.12"
 rm -rf "$stdlib/site-packages" "$stdlib/lib-dynload/"_tkinter.* "$stdlib/idlelib" "$stdlib/tkinter"
 cp "$stdlib/LICENSE.txt" "$notices/python.txt"
@@ -58,18 +64,58 @@ cp "$stage/portaudio/LICENSE.txt" "$notices/portaudio.txt"
     cd "$stage/tmux-3.8a"
     ./configure --quiet --disable-utf8proc --disable-jemalloc
     make -s -j 3
-    cp tmux "$runtime/bin/"
+    cp tmux "$runtime/bin/tmux-server"
+    # Explicit -S still addresses a particular terminal. A server Hands creates gets no user's config.
+    cat > "$runtime/bin/tmux" <<'SH'
+#!/bin/sh
+exec "$(/usr/bin/dirname "$0")/tmux-server" -L com.promptctl.hands -f /dev/null "$@"
+SH
+    chmod 755 "$runtime/bin/tmux"
+)
+# PyAV's wheel includes optional video encoders with their own distribution terms.
+# Build its exact FFmpeg ABI from source with the audio codecs Hands and WebRTC need.
+(
+    cd "$stage/opus-1.5.2"
+    ./configure --quiet --prefix="$stage/audio" --disable-shared --disable-doc --disable-extra-programs --with-pic
+    make -s -j 3 install
+    cp COPYING "$notices/opus.txt"
+    cd "$stage/ffmpeg-8.1.1"
+    export PKG_CONFIG_LIBDIR="$stage/audio/lib/pkgconfig"
+    ./configure --prefix="$stage/media" --disable-autodetect --disable-static --enable-shared \
+        --install-name-dir=@loader_path --disable-programs --disable-doc --disable-debug \
+        --disable-everything --enable-libopus --enable-protocol=file,pipe \
+        --enable-decoder='pcm_*,libopus,opus,flac,mp3*,aac,alac,vorbis' --enable-encoder='pcm_*,libopus,flac,aac' \
+        --enable-demuxer='pcm_*,wav,aiff,flac,ogg,mp3,aac,mov,matroska' --enable-muxer='pcm_*,wav,aiff,flac,ogg,opus' \
+        --enable-parser='opus,flac,mpegaudio,aac' --enable-filter='abuffer,abuffersink,aformat,aresample,atempo'
+    make -s -j 3 install
+    cp COPYING.LGPLv2.1 "$notices/ffmpeg.txt"
+    grep "^FFMPEG_CONFIGURATION=" ffbuild/config.mak | sed "s|$stage|<build>|g" >> "$notices/sources.txt"
 )
 # [LAW:effects-at-boundaries] install into a disposable, noneditable environment. Its absolute
 # script shebangs and interpreter symlinks have no place in the relocated application.
 export UV_PROJECT_ENVIRONMENT="$stage/dependencies"
 # uv's noneditable cache can outlive a source edit with unchanged pyproject metadata.
 uv build --wheel --out-dir "$stage/wheel"
-uv sync --quiet --locked --no-dev --no-install-project --link-mode copy --python "$runtime/bin/python3.12" \
+uv sync --quiet --locked --no-dev --no-install-project --no-install-package av --link-mode copy --python "$runtime/bin/python3.12" \
     --python-platform aarch64-apple-darwin
+# Build the locked PyAV source against this FFmpeg. Wheel extensions can require
+# symbols re-exported by their own codec build even when library versions match.
+"$runtime/bin/python3.12" -IB - <<'PY' > "$stage/av.txt"
+import tomllib
+with open("uv.lock", "rb") as lock:
+    [source] = [p["sdist"] for p in tomllib.load(lock)["package"] if p["name"] == "av"]
+print(f'av @ {source["url"]} --hash={source["hash"]}')
+PY
+cat "$stage/av.txt" >> "$notices/sources.txt"
+PKG_CONFIG_LIBDIR="$stage/media/lib/pkgconfig" PKG_CONFIG_PATH="" \
+    uv pip install --no-cache --no-deps --require-hashes --python "$UV_PROJECT_ENVIRONMENT/bin/python" -r "$stage/av.txt"
 uv pip install --quiet --no-deps --link-mode copy --python "$UV_PROJECT_ENVIRONMENT/bin/python" "$stage"/wheel/*.whl
+mv "$runtime/include" "$stage/python/"
 mv "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages" "$stdlib/"
-rm "$stdlib"/site-packages/hands-*.dist-info/direct_url.json
+site="$stdlib/site-packages"
+rm "$site"/hands-*.dist-info/direct_url.json "$site"/_sounddevice_data/portaudio-binaries/*.dll
+mkdir "$site/av/.dylibs"
+cp -P "$stage"/media/lib/*.dylib "$site/av/.dylibs/"
 (
     cd fritter
     go version >> "$notices/sources.txt"

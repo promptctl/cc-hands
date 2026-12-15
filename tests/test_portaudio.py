@@ -1,12 +1,16 @@
 """`hands devices`: it prints the names hands matches a configured device by, and the system's default among them."""
 
+import json
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
-from hands.daemon import cli, exits
+from hands.daemon import cli, desktop, exits
+from hands.sessions.audit import segment
+from hands.sessions.home import Home
 from hands.sessions.wide import begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.portaudio import Listed, Lists, default_input, default_output, device_index, listing
@@ -60,6 +64,31 @@ MAC = [
     device(CURLY, 1, 2),
     device("Aggregate Device", 0, 0),
 ]
+
+
+@pytest.mark.parametrize("refuses", [False, True])
+def test_setup_only_shows_device_names_to_the_person_at_the_mac(tmp_path: Path, *, refuses: bool) -> None:
+    mac = Listing(MAC, default_input=CURLY, default_output=None)
+
+    def refuse() -> object:
+        raise OSError(f"Cannot access {CURLY}")
+
+    if refuses:
+        mac.get_default_input_device_info = refuse
+    home = Home(tmp_path)
+    report = desktop.setup(home, VirtualClock(), lambda: mac)
+    assert mac.ended
+    [event] = map(json.loads, segment(home.audit, 0).read_text().splitlines())
+    assert (event["event"], event["facts"]["command"]) == ("hands.command", "setup")
+    assert CURLY not in str(event)
+    if refuses:
+        assert isinstance(report, exits.Failed)
+        assert CURLY in report.why
+        assert (event["outcome"], event["facts"]["exit_code"]) == ("failed", 1)
+    else:
+        assert isinstance(report, str)
+        assert CURLY in report
+        assert (event["facts"]["has_input"], event["facts"]["has_output"], event["facts"]["exit_code"]) == (True, False, 0)
 
 
 def test_each_side_lists_the_devices_that_carry_sound_that_way_and_marks_the_default() -> None:

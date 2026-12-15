@@ -2,7 +2,10 @@
 #import <AppKit/AppKit.h>
 #include <dlfcn.h>
 
+static BOOL alerted = NO;
+
 void HandsMessage(const char *title, const char *detail) {
+    alerted = YES;
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     NSAlert *alert = [[NSAlert alloc] init];
@@ -38,6 +41,9 @@ int main(int argc, char **argv) {
         NSString *library = [runtime stringByAppendingPathComponent:@"lib/libpython3.12.dylib"];
         if (![[NSFileManager defaultManager] isExecutableFileAtPath:python])
             return failed(gui, @"The Python interpreter is missing. Open Hands.pkg to repair Hands.");
+        // CPython's macOS getpath reads executable overrides even before isolated site initialization.
+        unsetenv("__PYVENV_LAUNCHER__");
+        unsetenv("PYTHONEXECUTABLE");
         void *handle = dlopen(library.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
         int (*run)(int, char **) = handle ? dlsym(handle, "Py_BytesMain") : NULL;
         if (!run) return failed(gui, [NSString stringWithFormat:@"Open Hands.pkg to repair the runtime. %s", dlerror()]);
@@ -51,7 +57,7 @@ int main(int argc, char **argv) {
         for (int i = 1; i < argc; ++i) args[i + 4] = argv[i];
         int status = run(argc + 4, args);
         free(args);
-        if (gui && status) return failed(YES, @"Local setup could not start. Reopen Hands.pkg to repair the application.");
+        if (gui && status && !alerted) return failed(YES, @"Local setup could not start. Reopen Hands.pkg to repair the application.");
         return status;
     }
 }

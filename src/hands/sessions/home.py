@@ -14,6 +14,11 @@ class Home:
     root: Path
 
     @property
+    def application_marker(self) -> Path:
+        """Created only when Hands.app makes a new data directory for itself."""
+        return self.root / ".com.promptctl.hands"
+
+    @property
     def trust(self) -> Path:
         """The certificates the brain trusts, hands' proxy's authority among them, written by the daemon's proxy as it
         starts (`hands.sessions.authority`)."""

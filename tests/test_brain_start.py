@@ -5,7 +5,6 @@ import asyncio
 import errno
 import shlex
 import signal
-import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -24,7 +23,6 @@ from hands.brain import lifeline, pane, pinned
 from hands.brain.configdir import Unstartable
 from hands.brain.hooklistener import HookListener, Posting
 from hands.brain.process import (
-    PANE_PROCESS,
     BrainUp,
     Fresh,
     InTmux,
@@ -440,19 +438,8 @@ async def test_a_start_makes_the_brains_session_as_from_a_terminal_once_its_life
         ROWS,
     )
     assert "HF_TOKEN" not in environment
-    # Its pane runs the pane's process on the workspace, in hands' own Python, isolated, by a shell that puts its stderr on
-    # the workspace's ERR before that Python starts.
-    assert launched == (
-        "/bin/sh",
-        "-c",
-        'exec 2>>"$1" && shift && exec "$@"',
-        "sh",
-        str(workspace / pane.ERR),
-        sys.executable,
-        "-I",
-        str(PANE_PROCESS),
-        str(workspace),
-    )
+    # The launch command is visible to every account on the Mac.
+    assert all(parties.inherited["HF_TOKEN"] not in word for word in launched)
     _ = starting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await starting

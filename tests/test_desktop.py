@@ -7,7 +7,7 @@ from macapp import load_commands
 
 from hands.daemon.desktop import application_home, environment
 from hands.daemon.run import echo_cache
-from hands.sessions.home import Home, default_home
+from hands.sessions.home import default_home
 from hands.voice import dtln
 
 
@@ -33,12 +33,26 @@ def test_upgrade_and_development_never_share_settings(tmp_path: Path, *, linked:
     assert application_home(tmp_path).voice.read_text() == "Release"
 
 
+def test_a_second_development_home_is_never_claimed_or_followed(tmp_path: Path) -> None:
+    (tmp_path / ".hands").mkdir()
+    custom = tmp_path / "Library/Application Support/com.promptctl.hands/Data"
+    custom.mkdir(parents=True)
+    _ = (custom / "voice").write_text("Development")
+    app = application_home(tmp_path)
+    _ = app.voice.write_text("Release")
+    assert (custom / "voice").read_text() == "Development"
+    _ = app.root.rename(tmp_path / "saved")
+    app.root.symlink_to(custom)
+    with pytest.raises(OSError, match="Restore"):
+        _ = application_home(tmp_path)
+
+
 def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) -> None:
     development = tmp_path / "developer"
     runtime = tmp_path / "Hands Application"
-    app = Home(tmp_path / "installed")
+    app = application_home(tmp_path)
     inherited = dict.fromkeys(
-        ("PYTHONPATH", "VIRTUAL_ENV", "HANDS_HOME", "PATH", "HF_HOME", "TMUX", "CLAUDE_CONFIG_DIR"), str(development)
+        ("PYTHONPATH", "VIRTUAL_ENV", "HANDS_HOME", "PATH", "XDG_CACHE_HOME", "HF_HOME", "TMUX", "CLAUDE_CONFIG_DIR"), str(development)
     )
     inherited["HOME"] = str(tmp_path)
     child = environment(inherited, app, runtime)
@@ -46,8 +60,8 @@ def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) 
     assert child["HOME"] == str(tmp_path)
     assert child["PATH"].split(":")[0] == str(runtime / "bin")
     assert Path(child["HF_HOME"]).is_relative_to(app.root)
-    assert echo_cache(child).is_relative_to(app.root)
-    assert echo_cache(inherited) == dtln.CACHE
+    assert echo_cache(default_home(child)).is_relative_to(app.root)
+    assert echo_cache(default_home(inherited)) == dtln.CACHE
     assert all(str(development) not in value for value in child.values())
     assert default_home(inherited).root == development
 
