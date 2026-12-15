@@ -9,7 +9,7 @@ from typing import Literal
 from faketerminals import PASTE_END, PASTE_START
 from test_draft_review import BILL, CORRECTED, QUESTION, SHOP, Conversation, call, start
 
-from hands.core.effects import Allow, AllowWith, Approve, Asking, HookReply, Withdraw
+from hands.core.effects import Allow, AllowWith, Approve, Asking, Deny, HookReply, Withdraw
 from hands.core.events import Abandoned, Ended, Joined, PermissionRequested, StatusReported, ToolFinished
 from hands.core.permissions import SpokenAnswer
 from hands.core.place import ClientCall, ReadbackReceipt
@@ -375,3 +375,33 @@ async def test_two_requests_from_shop_can_be_selected_and_heard_separately(tmp_p
     assert second.result() == Allow()
     assert not first.done()
     desk.sessions.release_waiting()
+
+
+async def test_a_new_replay_immediately_retires_the_first_selection(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "sample.db"})
+    shop, _ = present(desk, SHOP, "shop", edit, "Shop wants to edit the database. Allow it?")
+    bill, _ = present(desk, BILL, "bill", edit, "Billing wants to edit its database. Allow it?")
+    _ = await call(desk, "repeat_decision", request="shop", response=response(desk, "Shop."))
+    _ = await call(desk, "repeat_decision", request="bill", response=response(desk, "Billing."), played=False)
+    reading = desk.spans.readback_receipt(str(desk.calls))
+    assert reading is not None
+    first = response(desk, "Yes.")
+    second = response(desk, "Allow Billing.")
+    reading.confirm()
+    _ = await call(desk, "answer_permission", request="shop", decision="allow", response=first)
+    _ = await call(desk, "answer_permission", request="bill", decision="allow", response=second)
+    assert not shop.done()
+    assert not bill.done()
+    _ = await call(desk, "repeat_decision", request="shop", response=response(desk, "Shop."))
+    await desk.sessions.apply(ToolFinished(BILL, 2, edit, None))
+    assert bill.result() == Withdraw()
+    _ = await call(desk, "answer_permission", request="shop", decision="allow", response=response(desk, "Allow request two."))
+    assert not shop.done()
+    reason = "Ask me again after the backup. Do not repeat the operation in Billing."
+    _ = await call(
+        desk, "answer_permission", request="shop", decision="deny", message=reason,
+        response=response(desk, f"Deny that. {reason}"),
+    )
+    assert shop.result() == Deny(reason)

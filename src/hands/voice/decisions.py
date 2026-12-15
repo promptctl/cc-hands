@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from hands.clock import Clock
-from hands.core.effects import Allow, Approve, Asking, Decision
+from hands.core.effects import Allow, Approve, Asking, Decision, Deny, KeepPlanning
 from hands.core.permissions import PresentedQuestion, QuestionsAtStart, SpokenAnswer, heard
 from hands.core.place import ReadbackReceipt
 from hands.core.playback import Labelled
@@ -26,7 +26,7 @@ class Reading:
 class Questions:
     def __init__(self) -> None:
         self._readings: dict[RequestId, Reading] = {}
-        self._selected: tuple[RequestId, float] | None = None
+        self._selected: Reading | None = None
         self._number = 0
 
     def present(self, question: Asking, label: str, words: str, clock: Clock) -> Labelled:
@@ -36,29 +36,35 @@ class Questions:
             self._number = 0
         self._number += 1
         offer = PresentedQuestion(question.request, label, words, f"request {spoken_count(self._number)}")
+        played = self._begin(question, offer, clock, replay=False)
+        return Labelled(words, f"the question from {label}", ReadbackReceipt(when_played=played))
+
+    def _begin(self, question: Asking, offer: PresentedQuestion, clock: Clock, *, replay: bool) -> Callable[[], None]:
+        # The new reading owns the next answer immediately. An old receipt can only finish its old reading.
         reading = Reading(question, offer, clock.now())
         self._readings[question.request] = reading
-        self._selected = None
+        self._selected = reading if replay or len(self._readings) == 1 else None
 
-        def heard() -> None:
+        def played() -> None:
             reading.heard = clock.now()
-            if len(self._readings) == 1 and self._readings.get(question.request) is reading:
-                self._selected = question.request, reading.heard
 
-        return Labelled(words, f"the question from {label}", ReadbackReceipt(when_played=heard))
+        return played
 
     def pending(self, live: Mapping[SessionId, Session]) -> None:
         self._readings = {
             request: reading for request, reading in self._readings.items()
             if holds(live.get(reading.question.session), request)
         }
+        if self._selected is not None and self._selected.offer.request not in self._readings:
+            self._selected = None
 
     def at(self, began: float) -> QuestionsAtStart:
         # [LAW:no-ambient-temporal-coupling] A press can reach the pipeline after playback finishes.
+        target = self._selected
         return QuestionsAtStart(
             tuple(reading.offer for reading in self._readings.values() if reading.presented <= began),
             tuple(r for r, reading in self._readings.items() if reading.heard is not None and reading.heard <= began),
-            self._selected[0] if self._selected is not None and self._selected[1] <= began else None,
+            target.offer.request if target is not None and target.heard is not None and target.heard <= began else None,
         )
 
     def resolve(
@@ -75,14 +81,22 @@ class Questions:
             return read_back("That reply was already handled.", "the earlier reply")
         window = turn.questions
         words = as_heard(turn.words)
+        if isinstance(decision, Deny | KeepPlanning):
+            # Feedback belongs to the waiting session, even when it names another
+            # project or tells the session to ask again.
+            words = words.removesuffix(" " + as_heard(decision.message))
         offers = window.presented
         if not words or any(words == as_heard(item.words) for item in offers):
             return {"error": "No new answer was heard. Leave the decision pending."}
         # [LAW:no-ambient-temporal-coupling] Resolve names before consulting live requests.
         # Withdrawal during transcription cannot make a name refer to the remaining question.
         named = [item for item in offers if _mentions(words, item.label)]
-        numbered = [item for item in offers if _mentions(words, item.choice)]
+        numbers = set(re.findall(r"\brequest \d+\b", words))
+        numbered = [item for item in offers if as_heard(item.choice) in numbers]
         candidates = named or list(offers)
+        if numbers and len(numbers) != len(numbered):
+            turn.used = True
+            return read_back("That request number is no longer available.", "the unavailable request")
         if numbered:
             candidates = [item for item in numbered if item in candidates]
         elif not named and window.selected is not None:
@@ -99,13 +113,7 @@ class Questions:
             return read_back("That request is no longer available. Check its terminal.", "the stale request")
         if decision is None:
             turn.used = True
-
-            def selected() -> None:
-                if self._readings.get(request) is reading:
-                    reading.heard = clock.now()
-                    self._selected = request, reading.heard
-
-            on_readback(selected)
+            on_readback(self._begin(reading.question, offer, clock, replay=True))
             return read_back(offer.words, f"the question from {offer.label}")
         if request not in window.heard or (not named and not numbered and window.selected != request):
             return read_back(f"Ask me to repeat the question from {offer.label} first.", "the unheard question")
