@@ -15,7 +15,7 @@ from functools import cache
 from pathlib import Path
 from typing import override
 
-from imports import imported, package, qualified, written
+from imports import imported, package, qualified, typed, written
 
 import hands
 
@@ -25,7 +25,7 @@ ADAPTERS = ("clock.py", "virtualclock.py")
 # Modules whose facilities are all the machine's time or randomness, so importing one is reaching for it.
 MODULES = ("time", "uuid", "secrets", "random")
 
-# Calls that read real time or randomness, by the name they were imported as, however that was spelled.
+# Functions that read real time or randomness, by the name they were imported as, however that was spelled.
 CALLS = frozenset({"datetime.datetime.now", "datetime.datetime.utcnow", "datetime.datetime.today", "datetime.date.today", "os.urandom"})  # fmt: skip
 
 
@@ -122,6 +122,10 @@ UNREAD = object()
 # The machine's clock itself, which only a composition root hands on.
 SYSTEM = frozenset({"hands.clock.SYSTEM", "hands.clock.SystemClock"})
 
+# The names every mention of is a reach, called or handed on: the machine's clock, and the calls that read real time or
+# randomness, which a call hands no seconds to read.
+MENTIONED = SYSTEM | CALLS
+
 # The event loop's timers, on whatever loop they are called on: anything not a clock is the loop the machine's time runs.
 LOOP = ("call_later", "call_at", "time")
 
@@ -148,7 +152,12 @@ def reached(source: str, package: str = "hands") -> set[str]:
     and in code it writes out for another interpreter to run."""
     tree = ast.parse(source)
     named = imported(tree, package)
-    found: set[str] = set()
+    # A wait is read for its seconds where it is called, and anywhere else it is handed on as a value, which may wait.
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    # A type names what a value is, and makes nothing.
+    types = typed(tree)
+    # Importing the machine's clock binds it, so the module may hand it on by that name, used here or not.
+    found = {name for name in named.values() if name in SYSTEM}
     for node in ast.walk(tree):
         match node:
             # Code written as a string, for pytester or `python -c`, reaches whatever it would reach run.
@@ -161,15 +170,16 @@ def reached(source: str, package: str = "hands") -> set[str]:
             # Every name a star brings in is the module's, so each of its waits is reached unnamed.
             case ast.ImportFrom(module=str(module), names=[ast.alias(name="*")], level=0) if module in STARRED:
                 found.add(f"{module}.*")
-            case ast.Name() | ast.Attribute() if qualified(node, named) in SYSTEM:
-                found.add(qualified(node, named))
+            # A name read, not one bound (`asyncio.sleep = fake`) or a type.
+            case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()) if id(node) not in types and (
+                (name := qualified(node, named)) in MENTIONED or (name in WAITS and id(node) not in called)
+            ):
+                found.add(name)
             case ast.Call(func=func, args=args, keywords=keywords) if (
                 place := WAITS.get(name := qualified(func, named))
             ) is not None:
                 if place.waits(_handed(place, args[1:] if name in METHODS else args, keywords)):
                     found.add(name)
-            case ast.Call(func=func) if (name := qualified(func, named)) in CALLS:
-                found.add(name)
             case ast.Call(func=ast.Attribute(attr=attr), args=args, keywords=keywords) if (
                 place := UNTYPED.get(attr)
             ) is not None:

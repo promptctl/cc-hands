@@ -23,7 +23,7 @@ from loguru import logger
 from hands.brain import configdir, pinned
 from hands.brain.handover import Carried, HandedIn, Handing, start_facts
 from hands.brain.hooklistener import Listen, listen_on_loopback
-from hands.clock import SYSTEM, Clock
+from hands.clock import Clock
 from hands.core.tmux import Keyboard
 from hands.daemon import exits, indicator, preflight, readiness, update, watchdog
 from hands.daemon.config import OwnModel, Settings, edited, load
@@ -313,7 +313,20 @@ def entry(application: Home | None = None) -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(parties=parties_on(configdir.this_machine(), Probes() if application else None), application=application)
+    # [LAW:effects-at-boundaries] the process's arguments, the machine's clock every command is handed, the pin of the
+    # Claude Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command
+    # reaches the world through, each bound here for every command. The clock is imported here, where the process starts,
+    # so no importer of cli reaches it by another name.
+    from hands.clock import SYSTEM
+
+    return main(
+        sys.argv[1:],
+        SYSTEM,
+        pinned.PIN,
+        pinned.RELEASE,
+        parties=parties_on(configdir.this_machine(), Probes() if application else None),
+        application=application,
+    )
 
 
 def brain_start(parties: Parties) -> "BrainStart":
@@ -332,17 +345,13 @@ def brain_start(parties: Parties) -> "BrainStart":
     )
 
 
-# [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude
-# Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command reaches
-# the world through, each bound here for every command.
-PROCESS_CLOCK: Clock = SYSTEM
-
-
+# [LAW:effects-at-boundaries] the arguments, clock, pin, release source and parties a command runs on are its caller's to
+# name: the process's root binds each.
 def main(
-    argv: Sequence[str] | None = None,
-    clock: Clock = PROCESS_CLOCK,
-    pin: pinned.Pin = pinned.PIN,
-    release: pinned.Source = pinned.RELEASE,
+    argv: Sequence[str],
+    clock: Clock,
+    pin: pinned.Pin,
+    release: pinned.Source,
     *,
     parties: Parties,
     application: Home | None = None,

@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from fakemachine import UNMANAGED
 
+from hands.brain import pinned
 from hands.clock import Clock
 from hands.daemon import cli
 
@@ -12,4 +13,4 @@ from hands.daemon import cli
 def main_on_the_machine(argv: Sequence[str], clock: Clock) -> int:
     """[LAW:locality-or-seam] the one place a fixture's command meets the root's real parties, as tests/fakeparties.py
     is the one place a test's meets their fakes."""
-    return cli.main(argv, clock, parties=cli.parties_on(UNMANAGED))
+    return cli.main(argv, clock, pinned.PIN, pinned.RELEASE, parties=cli.parties_on(UNMANAGED))
