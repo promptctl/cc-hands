@@ -130,5 +130,8 @@ def test_a_unit_hold_taken_inside_the_offline_held_run_stops_it_saying_what_is_o
         [sys.executable, "-c", code], cwd=Path(offline.__file__).parent, capture_output=True, text=True, timeout=30
     )
     assert held.returncode != 0
-    assert "loopback open: True" in held.stderr, held.stderr
-    assert "a process start refused: False" in held.stderr, held.stderr
+    assert "a connection on loopback: answered, held to EPERM" in held.stderr, held.stderr
+    assert "a process start: answered, held to EPERM" in held.stderr, held.stderr
+    assert f"a lookup of {offline.COREAUDIOD}: KERN_SUCCESS, held to BOOTSTRAP_NOT_PRIVILEGED" in held.stderr, (
+        held.stderr
+    )

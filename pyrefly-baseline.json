@@ -16822,52 +16822,10 @@
       "severity": "error"
     },
     {
-      "column": 44,
-      "path": "tests/offline.py",
-      "name": "implicit-any-empty-container",
-      "concise_description": "Cannot infer type of empty container; it will be treated as containing `Any`",
-      "severity": "error"
-    },
-    {
       "column": 23,
       "path": "tests/offline.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/offline.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `CompletedProcess[bytes]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/offline.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `stat_result` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -16882,13 +16840,6 @@
       "path": "tests/offline.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `filename` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
