@@ -13,6 +13,7 @@ from fixtures import pins
 from hands.brain import pinned
 from hands.daemon import terminal
 from hands.daemon.desktop import Page, TerminalSetup
+from hands.sessions import wrapper
 from hands.sessions.child import Outcome
 from hands.sessions.home import Home
 from hands.sessions.wide import WideEvent
@@ -158,8 +159,11 @@ def test_no_execution_until_publisher_verification_and_no_private_output_in_fail
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
-def test_only_real_claude_behind_developer_shim_is_asked_in_its_own_login(tmp_path: Path, *, signed_in: bool) -> None:
+def test_only_real_claude_behind_developer_shim_is_asked_in_its_own_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, signed_in: bool
+) -> None:
     account = Account(tmp_path)
+    monkeypatch.setattr(wrapper, "PACKAGED", executable(tmp_path / "app/fritter", "development"))
     fritter = executable(tmp_path / "dev/fritter", "development")
     shim = executable(fritter.with_name("claude"), shim_script(fritter))
     ordinary = executable(tmp_path / "native/claude", "native")
@@ -226,15 +230,24 @@ def test_regular_executable_cannot_use_the_private_configuration(tmp_path: Path)
     assert [asked.argv[-1] for asked in account.asked] == [terminal.PROBE]
 
 
-def test_broken_forwarder_is_not_ready_even_when_the_ordinary_program_is_valid(tmp_path: Path) -> None:
+def test_a_different_helper_needs_consent_bound_to_its_actual_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     account = Account(tmp_path)
+    monkeypatch.setattr(wrapper, "PACKAGED", executable(tmp_path / "app/fritter", "packaged"))
     helper = executable(tmp_path / "dev/fritter", "unrelated")
     shim = executable(helper.with_name("claude"), shim_script(helper))
     account.existing(shim)
     ordinary = executable(tmp_path / "native/claude", "native")
     account.search += ":" + str(ordinary.parent)
     account.status = exited(0, FRAME + auth_status(True).encode())
-    result = account.guide().page()
+    offer = account.guide().page()
+    assert str(helper) in offer.detail
+    assert helper.read_text() == "unrelated"
+    _ = helper.write_text("different build")
+    another = click(offer, "Run this helper once")
+    assert not any(str(helper) in attempt.argv[-1] for attempt in account.asked)
+    result = click(another, "Run this helper once")
     assert "wrapper" in result.detail
     assert str(helper) in account.asked[-1].argv[-1]
-    assert helper.read_text() == "unrelated"
+    assert helper.read_text() == "different build"

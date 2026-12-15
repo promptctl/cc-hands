@@ -157,6 +157,8 @@ a fresh shell afterward. Close the window to decline either change.
 Setup checks Anthropic’s signature before asking Claude Code for its
 version and sign-in status. An alias, a broken wrapper or an unrelated
 program with the same name needs attention before setup can continue.
+If a development wrapper uses a different build of fritter, setup asks
+before running that helper once to check that it can start Claude Code.
 The first time you run `claude` in your project, sign in if prompted
 and review the trust question there. The
 [terminal rehearsal](../scripts/verify-mac-terminal.py) uses disposable

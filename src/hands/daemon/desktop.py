@@ -187,6 +187,15 @@ class TerminalSetup:
                         "Set up Terminal",
                         lambda: self.page(result),
                     )
+                case terminal.CheckHelper(path=helper):
+                    return Page(
+                        "Another Hands installation starts claude",
+                        f"Your wrapper uses {helper}. This program differs from the one in this app. "
+                        "If you recognize and trust this build, allow it to run Claude Code’s version check once. "
+                        "Otherwise close setup. Hands won’t replace it.",
+                        "Run this helper once",
+                        lambda: self.page(result),
+                    )
                 case terminal.Ready():
                     wide.annotate(version=result.version, signed_in=result.signed_in)
                     account = (

@@ -3,6 +3,7 @@
 import hashlib
 import os
 import select
+import shlex
 import subprocess
 import tempfile
 from collections.abc import Awaitable, Mapping
@@ -146,6 +147,20 @@ def verify(shell: str, home: Path) -> None:
     assert profile.read_text() == existing
     assert shim.read_text() == script
     session(login, shim)
+    # A different development build must never be launched merely by opening the installer.
+    original_helper = development.fritter.rename(development.bin / "my helper")
+    marker = home / "helper launched"
+    _ = development.fritter.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(marker))}\nexec {shlex.quote(str(original_helper))} "$@"\n'
+    )
+    development.fritter.chmod(0o755)
+    permission = guide.page()
+    assert not marker.exists()
+    allowed = click(permission, "Run this helper once")
+    assert "keep using" in allowed.detail, allowed
+    assert marker.read_text().count("--version") == 1
+    assert guide.page().action == permission.action
+    assert marker.read_text().count("--version") == 1
     assert "private@example.org" not in repr(events)
     print(f"{shell} identified a terminal-only alias and retained the managed account and development wrapper")
 

@@ -38,7 +38,7 @@ TERMINAL_LIMIT = 30.0
 BEGIN = r"builtin printf '\000Hands\000'"
 PROBE = (
     r"""
-if [[ -n "$ZSH_VERSION" ]]; then
+if [[ -n "${ZSH_VERSION-}" ]]; then
     result=$(builtin whence -w 'claude') || :
     kind=${result#*: }
     resolved=$(builtin whence -p 'claude') || :
@@ -79,7 +79,15 @@ class Ready:
     signed_in: bool
 
 
-type Offer = Install | Connect
+@dataclass(frozen=True)
+class CheckHelper:
+    """Consent for one forwarding check applies only to this build of the user's own helper."""
+
+    path: Path
+    digest: str
+
+
+type Offer = Install | Connect | CheckHelper
 
 
 @dataclass(frozen=True)
@@ -239,7 +247,7 @@ def verified(children: Children, command: Path) -> Path:
     return executable
 
 
-def inspect(login: Login, children: Children) -> Offer | Ready:
+def inspect(login: Login, children: Children, approved: CheckHelper | None = None) -> Offer | Ready:
     code, data = login.run(children, PROBE)
     if code:
         raise Conflict("Your login shell ended before the check finished. Check Terminal and try again.")
@@ -262,6 +270,11 @@ def inspect(login: Login, children: Children) -> Offer | Ready:
     # verified executable, keeping the account response out of the wrapper.
     version_command = f"{program} --version"
     if found.fritter is not None:
+        if not wrapper.carried(found.fritter):
+            with found.fritter.open("rb") as helper:
+                check = CheckHelper(found.fritter, hashlib.file_digest(helper, "sha256").hexdigest())
+            if approved != check:
+                return check
         # Open the output frame inside the nested tty, after the terminal driver echoes its EOF.
         child = 'test -t 0 && test -t 1 && test -S "$FRITTER_SOCKET" && ' + BEGIN + ' && exec "$1" --version'
         version_command = shlex.join((str(found.fritter), "--", "/bin/sh", "-c", child, "probe", str(executable)))
@@ -362,6 +375,8 @@ def prepare(
 ) -> Offer | Ready:
     # [LAW:no-ambient-temporal-coupling] The account can change while the page is on screen. A click is
     # permission only for the action and destination displayed, never whatever turns out to be missing now.
+    if isinstance(consent, CheckHelper):
+        return inspect(login, children, consent)
     current = inspect(login, children)
     if consent is None or current != consent:
         return current
