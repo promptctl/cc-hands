@@ -1,4 +1,4 @@
-"""LaunchServices held to the real lsappinfo (lsappinfo of macOS 26): the app it reads in front is the app AppKit knows."""
+"""LaunchServices held to the real lsappinfo of the Mac it runs on: the app it reads in front is the app AppKit knows."""
 
 import AppKit
 import pytest

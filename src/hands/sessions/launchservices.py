@@ -27,8 +27,11 @@ _FRONT_TAB: Mapping[str, str] = {
 }
 
 _LSAPPINFO = "/usr/bin/lsappinfo"
-# lsappinfo info -only names one field a line: "pid"=93900, "CFBundleIdentifier"="com.google.Chrome".
-_FIELD = re.compile(r'^"(\w+)"=(?:"(.*)"|(\d+))$', re.MULTILINE)
+# lsappinfo's global -all has `info -only` name each field it asks by LaunchServices' own key, "pid"=1406,
+# "CFBundleIdentifier"="com.apple.Safari", and macOS 27 prints them in one record: { "CFBundleIdentifier"="com.apple.Safari",
+# "LSASN"=ASN:0x0-0x38038:, "LSDisplayName"="Safari", "pid"=1406 }. Without -all, 27 prints its long human-readable
+# summary instead. A field is read wherever it stands, so no form lsappinfo prints them in is a case of its own.
+_FIELD = re.compile(r'"(\w+)"=(?:"([^"]*)"|(\d+))')
 
 
 @dataclass(frozen=True)
@@ -47,7 +50,7 @@ def serial_of(front: str) -> str | FrontUnread:
 
 
 def launched(serial: str, info: str) -> Launched | FrontUnread:
-    """The app lsappinfo's `info -only pid -only bundleid -only name` answer for `serial` names."""
+    """The app lsappinfo's `-all info` answer for `serial` names by its pid, bundle id and name fields."""
     fields = {match[1]: match[2] if match[3] is None else match[3] for match in _FIELD.finditer(info)}
     match fields:
         case {"pid": pid, "LSDisplayName": name}:
@@ -98,7 +101,9 @@ class LaunchServices:
             serial = _known(serial_of(await self._ran(_LSAPPINFO, "front")))
             return launched(
                 serial,
-                await self._ran(_LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", serial),
+                await self._ran(
+                    _LSAPPINFO, "-all", "info", "-only", "pid", "-only", "bundleid", "-only", "name", serial
+                ),
             )
         except _Unread as unread:
             return FrontUnread(str(unread))
