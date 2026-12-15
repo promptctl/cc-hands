@@ -130,6 +130,21 @@ void HandsPage(void *context, const char *title, const char *detail, const char 
     });
 }
 
+// The setup worker waits for the window to consume each update. A queued backlog of
+// downloads must never overwrite the final page or keep downloading after Close.
+bool HandsProgress(const char *title, const char *detail) {
+    __block bool open = false;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
+        if (controller && !controller.closing) {
+            controller.title.stringValue = [NSString stringWithUTF8String:title];
+            controller.detail.stringValue = [NSString stringWithUTF8String:detail];
+            open = true;
+        }
+    });
+    return open;
+}
+
 void HandsGuide(HandsCheck check) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];

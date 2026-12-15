@@ -85,6 +85,13 @@ MODEL_DIRECTORY = Path("hands") / "dtln-aec" / REVISION
 CACHE = Path.home() / ".cache" / MODEL_DIRECTORY
 
 
+def pins() -> tuple[Pin, ...]:
+    return tuple(
+        Pin(name, f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}", digest, REVISION)
+        for name, digest in PARTS
+    )
+
+
 def fetched(directory: Path) -> dict[str, Kept]:
     """The two parts' files by name, in the order the model runs them, fetched from the model's repository at REVISION
     into `directory` unless they are there, each held to its digest, and how each was come by.
@@ -93,19 +100,7 @@ def fetched(directory: Path) -> dict[str, Kept]:
     nothing to say why, so a file that is not the one pinned is refused by name (`hands.voice.pinnedfile`, Unserved)."""
     # The desk's load is not given up on, so nothing sets this.
     stop = threading.Event()
-    return {
-        name: pinnedfile.fetched(
-            directory,
-            Pin(
-                name,
-                f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}",
-                digest,
-                REVISION,
-            ),
-            stop,
-        )
-        for name, digest in PARTS
-    }
+    return {pin.name: pinnedfile.fetched(directory, pin, stop) for pin in pins()}
 
 
 def _part(path: Path) -> tuple[Part, tuple[int, ...]]:

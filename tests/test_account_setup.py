@@ -99,6 +99,22 @@ class Mac:
         )
 
 
+def test_quitting_on_the_answer_page_resumes_local_work_without_contacting_claude(tmp_path: Path) -> None:
+    mac = Mac(tmp_path)
+    mac.signed_in()
+    speech = Page("Local speech", "Verify the models", "Download")
+    first = Page("Welcome", "Connect Claude", "Start")
+    guide = replace(mac.guide(), proceed=lambda: speech)
+    assert guide.resume(lambda: first) == first
+    assert click(guide.page(), "Ask Claude").title == "Claude answered"
+    mac.result = Result.OFFLINE
+    asked = len(mac.children.asked)
+    reopened = replace(mac.guide(), proceed=lambda: speech)
+    assert reopened.resume(lambda: first) == speech
+    assert len(mac.requests) == 1
+    assert len(mac.children.asked) == asked
+
+
 def test_cancel_then_late_login_rechecks_first_run_and_the_actual_account(tmp_path: Path) -> None:
     mac = Mac(tmp_path)
     guide = mac.guide()

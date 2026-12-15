@@ -81,6 +81,18 @@ class Setup:
             self.page,
         )
 
+    def resume(self, first: Callable[[], Page]) -> Page:
+        """The checkpoint only routes to local work. It grants no access and proves no current readiness."""
+        if busy := self.active():
+            return busy
+        if self.proceed and self.checkpoint.is_file() and not self.checkpoint.is_symlink():
+            return self.proceed()
+        return first()
+
+    @property
+    def checkpoint(self) -> Path:
+        return self.home.root / "setup-speech"
+
     def active(self) -> Page | None:
         """Opening the app during a run goes straight to its status. Do no work on its account."""
         with cli.during_setup(self.clock, self.home, self.record) as owner:
@@ -105,6 +117,7 @@ class Setup:
                     )
                 if action == stop:
                     # Both identity and the expired state were checked again under the original home lock.
+                    self.checkpoint.unlink(missing_ok=True)
                     sent = self.parties.processes.signal(pid, signal.SIGTERM)
                     wide.annotate(stop_sent=sent)
                     return Page(
@@ -250,6 +263,9 @@ class Setup:
         result = self.prove(runnable.claude.path, held, model)
         wide.annotate(result=result.name, model=model)
         if result is Result.ANSWERED:
+            # Save before displaying Continue. Closing that page must not incur another model request.
+            if self.proceed:
+                replace_whole(self.checkpoint, "", 0o600)
             return Page(
                 "Claude answered",
                 "Your Hands account is connected. Your Terminal login is unchanged.",

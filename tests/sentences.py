@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hands.brain import pinned
+from hands.voice.speechfiles import SENTENCES
 
 
 class ChecksumMismatch(Exception):
@@ -34,8 +35,8 @@ class Pin:
 
 # [LAW:one-source-of-truth] the pin: the archive at a commit of NLTK's data, and the SHA-256 NLTK's index gives it.
 PUNKT_TAB = Pin(
-    url="https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/tokenizers/punkt_tab.zip",
-    sha256="e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106",
+    url=SENTENCES.url,
+    sha256=SENTENCES.digest,
     subdir="tokenizers",
 )
 

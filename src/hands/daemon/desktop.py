@@ -88,6 +88,8 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
         "HF_HOME": str(cache / "huggingface"),
+        # Setup transfers pinned files explicitly. A default speech load must not try gated cloning weights.
+        "HF_HUB_OFFLINE": "1",
         "XDG_CACHE_HOME": str(cache),
         "NLTK_DATA": str(cache / "nltk_data"),
     }
@@ -205,6 +207,14 @@ class TerminalSetup:
                     )
 
 
+def progress(title: str, detail: str) -> bool:
+    report = ctypes.CDLL(None).HandsProgress
+    report.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    report.restype = ctypes.c_bool
+    result: bool = report(title.encode(), detail.encode())
+    return result
+
+
 def guide(begin: Callable[[], Page]) -> None:
     """AppKit owns the main thread and calls us off it, once per check."""
     native = ctypes.CDLL(None)
@@ -252,13 +262,21 @@ def main() -> int:
 
             if gui or login:
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account
+                from hands.daemon import account, speech
                 from hands.daemon.cli import parties_on
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
                 parties = parties_on(this_machine())
                 app = Path(sys.prefix).parents[1] / "MacOS/Hands"
-                signed = account.setup(home, configured, app, parties, PROCESS_CLOCK, record)
+                local = speech.setup(
+                    home,
+                    parties.children_on(PROCESS_CLOCK, lambda _: None),
+                    configured,
+                    Path(sys.executable),
+                    record,
+                    progress,
+                )
+                signed = account.setup(home, configured, app, parties, PROCESS_CLOCK, record, local.page)
                 if login:
                     return signed.login(sys.argv[2])
                 ordinary = TerminalSetup(
@@ -269,7 +287,7 @@ def main() -> int:
                     pinned.RELEASE,
                     signed.introduction,
                 )
-                guide(lambda: signed.active() or checked(check, ordinary.page))
+                guide(lambda: signed.resume(lambda: checked(check, ordinary.page)))
                 return 0
             report = check()
             if isinstance(report, Failed):
