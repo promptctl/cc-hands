@@ -8,10 +8,18 @@ from hands.core.session import Blocker, Held, Permission, Plan, Question, Regist
 
 
 @dataclass(frozen=True)
+class PresentedQuestion:
+    request: RequestId
+    label: str
+    words: str
+    choice: str
+
+
+@dataclass(frozen=True)
 class QuestionsAtStart:
     """The decisions available when this listener started speaking."""
 
-    presented: tuple[RequestId, ...] = ()
+    presented: tuple[PresentedQuestion, ...] = ()
     heard: tuple[RequestId, ...] = ()
     selected: RequestId | None = None
 

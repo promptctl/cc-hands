@@ -3725,8 +3725,10 @@ async def test_waiting_announcements_follow_the_watch_and_decisions_come_first(
         desk.sessions.release_waiting()
 
 
-@pytest.mark.parametrize("early", [True, False])
-async def test_only_a_question_heard_before_the_first_clip_can_be_answered(tmp_path: Path, early: bool) -> None:
+@pytest.mark.parametrize(("early", "joined"), [(True, False), (False, False), (False, True)])
+async def test_only_a_question_heard_before_the_first_clip_can_be_answered(
+    tmp_path: Path, early: bool, joined: bool
+) -> None:
     desks: list[Conversation] = []
     tools: list[ServedTool] = []
 
@@ -3747,15 +3749,27 @@ async def test_only_a_question_heard_before_the_first_clip_can_be_answered(tmp_p
         request = await sessions.heard()
         assert isinstance(request, Narrate)
         rig.out.delivers_private_lines = not early
+        notification = None
+        if joined:
+            notification = rig.brain.opens()
+            earlier, _ = rig.request()
+            rig.stream(earlier, "The build finished.")
+            rig.close(earlier)
         notice = Unprompted(request, (unasked(),))
         await user.queue_frame(AnnouncementsReady((notice,), lambda _: "Shop", desk.sessions.live_sessions))
         await stage.until(lambda: len(rig.brain.asked) == 1)
+        if notification is not None:
+            rig.brain.running = rig.brain.answers = notification
         exchange, _ = rig.request()
         question = "Shop wants to change the sample database. Allow it?"
         rig.stream(exchange, question)
         rig.close(exchange)
+        if notification is not None:
+            notification.ended.set_result(BrainAnswered(PromptId("n1"), None))
         rig.brain.end()
         await stage.until(lambda: question in rig.out.said())
+        if joined:
+            assert rig.out.said() == ["The build finished.", question]
         [reading] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame.text == question]
         assert reading.receipt is not None
         assert reading.reply_to == "desk"
@@ -3767,15 +3781,23 @@ async def test_only_a_question_heard_before_the_first_clip_can_be_answered(tmp_p
         desk.actions.desk_capture(2, desk.clock.now())
         await user.queue_frame(GateTurnOpened(clip=last, turn=TurnId(2)))
         await stage.stop()
+        interruption = None
+        if joined:
+            interruption = rig.brain.opens()
+            _ = rig.request()
         reason = "Ask me before changing the database."
         await user.queue_frame(UserWords(f"Deny that. {reason}", "desk", last, first_clip=first))
         await stage.until(lambda: len(rig.brain.asked) == 2)
+        if interruption is not None:
+            rig.brain.running = rig.brain.answers = interruption
         exchange, _ = rig.request()
         name = "mcp__hands__answer_permission"
         rig.calls(exchange, ("t1", name))
         with rig.call_spans.running("t1"):
             result = result_of(await desk.tools["answer_permission"].body(request="edit", decision="deny", message=reason))
         _ = rig.request(answering(name, result))
+        if interruption is not None:
+            interruption.ended.set_result(BrainAnswered(PromptId("n2"), None))
         rig.brain.end()
         expected = "Ask me to repeat the question from Shop first." if early else "Denied Edit for Shop."
         await stage.until(lambda: expected in rig.out.said())

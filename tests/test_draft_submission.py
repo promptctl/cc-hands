@@ -337,3 +337,41 @@ async def test_questions_need_all_answers_and_plan_approval_is_distinct(tmp_path
     _ = await call(desk, "answer_plan", request="plan", decision="approve", response=response(desk, "Approve it."))
     assert plan.result() == Approve("resume")
     assert not desk.writes
+
+
+async def test_withdrawing_the_named_request_never_redirects_to_an_earlier_selection(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    edit = Permission("Edit", {"file_path": "example"})
+    shop, _ = present(desk, SHOP, "shop", edit, "Shop wants to edit the sample. Allow that?")
+    bill, _ = present(desk, BILL, "bill", edit, "Billing wants to edit its sample. Allow that?")
+    _ = await call(desk, "repeat_decision", request="shop", response=response(desk, "Shop."))
+    answer = response(desk, "Allow Billing.")
+    assert bill.cancel()
+    await desk.sessions.apply(Abandoned(BILL, RequestId("bill"), 2))
+    _ = await call(desk, "answer_permission", request="shop", decision="allow", response=answer)
+    assert not shop.done()
+    for words in ("Shop", "Repeat Shop’s question", "Repeat that please", "Can you say it again?", "Don’t allow that"):
+        _ = await call(desk, "answer_permission", request="shop", decision="allow", response=response(desk, words))
+        assert not shop.done()
+    desk.sessions.release_waiting()
+
+
+async def test_two_requests_from_shop_can_be_selected_and_heard_separately(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    change = "Shop wants to edit a file. Allow that?"
+    listing = "Shop wants to list files. Allow that?"
+    first, _ = present(desk, SHOP, "edit", Permission("Edit", {}), change)
+    second, _ = present(desk, SHOP, "list", Permission("Bash", {"command": "ls"}), listing)
+    choose = await call(desk, "answer_permission", request="edit", decision="allow", response=response(desk, "Shop"))
+    assert choose["says"] == f"Which request do you mean? Request one. {change} Request two. {listing}"
+    pick = response(desk, "Request two.")
+    _ = await call(desk, "answer_permission", request="list", decision="allow", response=pick)
+    assert not second.done()
+    repeat = await call(desk, "repeat_decision", request="list", response=pick)
+    assert repeat["says"] == listing
+    _ = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Yes"))
+    assert second.result() == Allow()
+    assert not first.done()
+    desk.sessions.release_waiting()

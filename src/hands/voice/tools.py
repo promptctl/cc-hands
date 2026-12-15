@@ -1357,7 +1357,7 @@ def permission_tools(sessions: Sessions, directed: ActionTools | None = None) ->
         Args:
             request: The request id given with the permission, question or plan.
         """
-        if directed is not None and (result := directed.resolve_decision(RequestId(request), repeat=True)) is not None:
+        if directed is not None and (result := directed.resolve_decision(RequestId(request), None)) is not None:
             return result
         return {"error": "No pending question to repeat."}
 
@@ -1371,7 +1371,7 @@ async def _decide(
     # [LAW:no-silent-failure] the model hears a refused answer and says it; the tool's event keeps it.
     try:
         identity, choice = _request_id(request), decision()
-        if directed is not None and (refusal := directed.resolve_decision(identity)) is not None:
+        if directed is not None and (refusal := directed.resolve_decision(identity, choice)) is not None:
             return refusal
         outcome = await sessions.deliver(identity, choice)
         if isinstance(outcome, Undelivered):

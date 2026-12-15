@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from hands.clock import Clock
-from hands.core.effects import Allow, Asking, Deny
+from hands.core.effects import Allow, Asking, Decision, Deny
 from hands.core.permissions import QuestionsAtStart
 from hands.core.place import ClientCall, ReplyTo
 from hands.core.playback import Labelled
@@ -142,7 +142,7 @@ class DirectedActions:
         starts: hoststart.StartsProjects | None = None,
         *,
         sessions: Sessions | None = None,
-        listener: Callable[[], ReplyTo] = lambda: "desk",
+        listener: Callable[[], ReplyTo | None] = lambda: "desk",
     ) -> None:
         self._address = address
         self._when_gone = when_gone
@@ -173,7 +173,7 @@ class DirectedActions:
     def question(self, question: Asking, words: str) -> tuple[ReplyTo, Labelled] | None:
         destination = self._listener()
         client = self._client(destination)
-        if client is None or self._sessions is None:
+        if destination is None or client is None or self._sessions is None:
             return None
         live = self._sessions.live_sessions()
         client.questions.pending(live)
@@ -199,14 +199,14 @@ class DirectedActions:
             client.questions.pending(self._sessions.live_sessions())
         return client.questions.at(at)
 
-    def resolve_decision(self, request: RequestId, *, repeat: bool = False) -> Result | None:
+    def resolve_decision(self, request: RequestId, decision: Decision | None) -> Result | None:
         address = self._address()
         client = self._client(address.destination)
         if client is None or self._sessions is None or address.answer is None:
             return {"error": "No question was presented to this listener before they spoke. Leave it pending."}
         client.questions.pending(self._sessions.live_sessions())
         return client.questions.resolve(
-            address.answer, request, repeat=repeat, on_readback=self._on_readback, clock=self._clock
+            address.answer, request, decision=decision, on_readback=self._on_readback, clock=self._clock
         )
 
     def offer_draft(self, target: LocalDraft) -> None:
@@ -476,7 +476,7 @@ class SpokenActions(Protocol):
 
 
 class ActionTools(Protocol):
-    def resolve_decision(self, request: RequestId, *, repeat: bool = False) -> Result | None: ...
+    def resolve_decision(self, request: RequestId, decision: Decision | None) -> Result | None: ...
     def offer_draft(self, target: LocalDraft) -> None: ...
     def propose_start(self, host: str, project: str, model: str) -> Awaitable[Result]: ...
     def propose(self, action: Requested, text: str) -> Awaitable[Result]: ...

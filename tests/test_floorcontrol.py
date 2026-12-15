@@ -8,7 +8,7 @@ from typing import cast, get_args
 import pytest
 from conftest import Contended, events
 
-from hands.core.place import Place
+from hands.core.place import ClientCall, Place
 from hands.sessions.audit import Entry
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import Fate
@@ -672,3 +672,12 @@ async def test_a_frame_captured_as_the_gate_is_written_is_delivered_under_the_ga
     desk = framed(*captured)
     assert await frames(floor_control, 2) == [desk.frame, Gate(Open("push-to-talk"))]
     assert (desk.gate, desk.frame.audio) == (Gate(), SILENCE)
+
+
+def test_a_call_connecting_during_a_desk_turn_does_not_take_the_next_question() -> None:
+    call = ClientCall("phone", "first")
+    _, connected = Gate().after("start", "push-to-talk").called("phone", call)
+    assert connected.phone_call == call
+    desk = connected.after("stop", "push-to-talk")
+    assert desk.listener == "desk"
+    assert desk.after("start", "phone push-to-talk").listener == call

@@ -102,6 +102,7 @@ from hands.sessions.wide import Begun, annotate, begun, child, continuing, count
 from hands.voice.braindoor import ServedTool, silent, whole
 from hands.voice.clips import Clip, ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
+from hands.voice.decisions import decision_note
 from hands.voice.directed import DraftProposal, Proposal, Receipt, SpokenActions, StartProposal
 from hands.voice.floor import Announcements, AnnouncementsReady
 from hands.voice.narrator import set_to
@@ -284,6 +285,7 @@ class _Turn:
     # When the turn was asked, by the wall's clock: what the phone's page counts the turn's time from.
     started_at: Epoch
     dialog: SessionQuestion | SpokenAnswer | None = None
+    joined_listener: UserAsked | None = None
     # The turn of Claude Code's whose requests are this one's, once its first is heard (`BrainStage._of`).
     running: ClaudeTurn | None = None
     # The turn of the stage's that said what this one asked, where hands' words were filed into a turn Claude Code
@@ -450,11 +452,13 @@ class _Turn:
 
     @property
     def reply_to(self) -> ReplyTo | None:
-        return self.asker.reply_to if isinstance(self.asker, UserAsked) else None
+        listener = self.joined_listener or self.asker
+        return listener.reply_to if isinstance(listener, UserAsked) else None
 
     @property
     def clip(self) -> Clip | None:
-        return self.asker.clip if isinstance(self.asker, UserAsked) else None
+        listener = self.joined_listener or self.asker
+        return listener.clip if isinstance(listener, UserAsked) else None
 
     def asking(self) -> Asked | None:
         """The permission the user's next words answer: the one they heard asked, while it is still open."""
@@ -901,7 +905,8 @@ class BrainStage(FrameProcessor):
         note = _notes(*notes)
         annotate(barge_ins_told=cuts, told_ms=_ms(self._clock.now() - telling))
         # After the words, so a turn of the user's never opens with [hands], which marks a message as hands' own.
-        typed = _notes(text, _seen(asker), note)
+        choices = decision_note(dialog) if isinstance(dialog, SpokenAnswer) else ""
+        typed = _notes(text, _seen(asker), choices, note)
         # What is typed into the brain for the turn, as it is typed.
         annotate(asked=typed)
         turn = self._turn = self._begin(asker, utterances, here(), _since(arrived, released))
@@ -965,6 +970,22 @@ class BrainStage(FrameProcessor):
                 turn.acknowledging.cancel()
                 turn.over()
             await asyncio.wait({turn.speaking})
+            if (
+                isinstance(turn.dialog, SessionQuestion)
+                and self._directed is not None
+                and not turn.interrupted
+                and asked.exception() is None
+                and isinstance(completed := asked.result(), BrainAnswered)
+                and completed.error is None
+                and (wording := turn.reply.strip())
+            ):
+                await self._floor.wait()
+                if presentation := self._directed.question(turn.dialog, wording):
+                    destination, line = presentation
+                    turn.spoken.append(line.text)
+                    await self.push_frame(
+                        line_frame(line, reply_to=destination, turn_id=turn.span.traceparent, append_to_context=False)
+                    )
             # [LAW:single-enforcer] a refusal the user heard asked is never left to silence, whatever the model did after it.
             refusals = tuple(brain_refused(permission) for permission in turn.unacknowledged)
             annotate(refusals=refusals)
@@ -1184,8 +1205,7 @@ class BrainStage(FrameProcessor):
                     # The brain's own words after a refusal are its acknowledgement of it.
                     if has_words(words):
                         turn.unacknowledged.clear()
-                    if not isinstance(turn.dialog, SessionQuestion) or self._directed is None:
-                        await self.push_frame(ReplyText(words, clip=turn.clip))
+                    await self.push_frame(ReplyText(words, clip=turn.clip))
                 case _Aside(line=line, since=since):
                     turn.asides.append((line, _ms(self._clock.now() - since)))
                     # Kept out of the replies the audit log records: the brain never said it.
@@ -1199,14 +1219,6 @@ class BrainStage(FrameProcessor):
             words = await self._handed(turn)
         # Not on a barge-in, which cancels this: an end would have TTS say the sentence the user spoke over.
         await self._reply(turn, False)
-        if isinstance(turn.dialog, SessionQuestion) and self._directed is not None:
-            # A question is one labelled line so replay and the playback receipt refer to the same words.
-            wording = "".join(turn.spoken).strip()
-            if wording and (presentation := self._directed.question(turn.dialog, wording)):
-                destination, line = presentation
-                await self.push_frame(
-                    line_frame(line, reply_to=destination, turn_id=turn.span.traceparent, append_to_context=False)
-                )
 
     async def _heard(self, turn: _Turn) -> bool:
         """Whether what a turn says is spoken: always for a turn someone asked, and for one nobody asked once hands' words
@@ -1379,6 +1391,9 @@ class BrainStage(FrameProcessor):
             elif turn is not asked:
                 # [LAW:nothing-unseen] filed into a turn Claude Code opened itself: that turn says what they asked.
                 asked.joined = turn
+                turn.dialog = asked.dialog
+                if isinstance(asked.dialog, SpokenAnswer) and isinstance(asked.asker, UserAsked):
+                    turn.joined_listener = asked.asker
         elif turn is None:
             turn = self._unawaited(running)
             turn.running, self._turns[running] = running, turn
@@ -1458,7 +1473,11 @@ class BrainStage(FrameProcessor):
                     ),
                     None,
                 )
+                # [LAW:one-source-of-truth] Keep just the current question's reply for a single
+                # labelled line. An earlier notification on the same turn streams independently.
                 match again:
+                    case _ if isinstance(turn.dialog, SessionQuestion) and self._directed is not None:
+                        pass
                     case int():
                         turn.broken[again] = replace(turn.broken[again], repeated=True)
                         turn.said.put_nowait(text.removeprefix(turn.broken[again].heard))

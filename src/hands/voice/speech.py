@@ -347,7 +347,7 @@ def _ask_user(on: Blocker) -> str:
             )
         case Question():
             return (
-                "Put the questions to the user as a person would, with their options, one at a time. "
+                "Read all the questions with their options together, in order, so the user can replay the full set. "
                 "When they have answered all of them, call answer_question with that request id."
             )
         case Plan():
