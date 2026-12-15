@@ -2,6 +2,8 @@
 // a status item, a Python interpreter or a window.
 #import "../mac-app/setup.m"
 #include <assert.h>
+#include <fcntl.h>
+#include <sys/file.h>
 
 typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Quitting };
 
@@ -75,15 +77,87 @@ static bool check(void *context, HandsAction action) {
     return true;
 }
 
-int main(void) {
+// A real, windowless process takes the launcher's shared version lock. The pipes
+// let the test put presentation on either side of the installer's decision.
+static char receive(int fd) {
+    char value;
+    assert(read(fd, &value, 1) == 1);
+    return value;
+}
+
+static int holder(const char *path, NSString *receipt) {
+    assert(open(path, O_RDONLY | O_SHLOCK | O_NONBLOCK) >= 0);
+    assert(write(STDOUT_FILENO, "L", 1) == 1);
+    switch (receive(STDIN_FILENO)) {
+        case 'P':
+            assert(acknowledgeSetup(receipt));
+            assert(write(STDOUT_FILENO, "A", 1) == 1);
+            break;
+        case 'T':
+            // Timeout was chosen with this process still alive. A presentation now is too late.
+            assert(notify_post(receipt.UTF8String) == NOTIFY_STATUS_OK);
+            assert(write(STDOUT_FILENO, "T", 1) == 1);
+            break;
+        case 'X':
+            return 0;
+        default:
+            abort();
+    }
+    assert(receive(STDIN_FILENO) == 'X');
+    return 0;
+}
+
+static void handoff(char action) {
+    char path[] = "/tmp/hands-install.XXXXXXXX";
+    int version = mkstemp(path);
+    assert(version >= 0);
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments[0]];
+    NSPipe *control = NSPipe.pipe, *status = NSPipe.pipe;
+    task.standardInput = control;
+    task.standardOutput = status;
+    int send = control.fileHandleForWriting.fileDescriptor;
+    int readStatus = status.fileHandleForReading.fileDescriptor;
+    __block BOOL stopped = NO;
+    NSString *file = @(path);
+    int result = waitForSetup(^pid_t(NSString *receipt) {
+        task.arguments = @[file, receipt];
+        assert([task launchAndReturnError:NULL]);
+        assert(receive(readStatus) == 'L');
+        assert(flock(version, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK);
+        if (action != 'T') assert(write(send, &action, 1) == 1);
+        return task.processIdentifier;
+    }, ^{
+        assert(action == 'T');
+        assert(write(send, "T", 1) == 1);
+        assert(receive(readStatus) == 'T');
+        stopped = YES;
+        [task terminate];
+    }, action == 'T' ? 0 : 5000);
+    assert(stopped == (action == 'T'));
+    if (action == 'P') {
+        assert(result == 0 && receive(readStatus) == 'A');
+        assert(flock(version, LOCK_EX | LOCK_NB) < 0);
+        assert(write(send, "X", 1) == 1);
+    } else {
+        // Before waiting on NSTask, the installer must be able to take the restoration lock.
+        assert(result != 0 && flock(version, LOCK_EX | LOCK_NB) == 0);
+    }
+    [task waitUntilExit];
+    assert(flock(version, LOCK_EX | LOCK_NB) == 0);
+    close(version);
+    unlink(path);
+}
+
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        alarm(10);
-        assert(waitForSetup(^BOOL(NSString *receipt) { return NO; }, 0) == 1);
-        assert(waitForSetup(^BOOL(NSString *receipt) { return YES; }, 0) == 1);
-        assert(waitForSetup(^BOOL(NSString *receipt) {
-            acknowledgeSetup(@[@"Hands", @"--finish-install", receipt]);
-            return YES;
-        }, 1000) == 0);
+        alarm(15);
+        if (argc == 3) return holder(argv[1], @(argv[2]));
+        assert(waitForSetup(^pid_t(NSString *receipt) { return 0; }, ^{ abort(); }, 0) == 1);
+        handoff('X');
+        handoff('T');
+        handoff('P');
+        puts("Early exit and stalled setup released the version lock. Only accepted setup continued.");
         for (Scenario scenario = Unchanged; scenario <= Quitting; scenario++) {
             MenuCheck *guide = [[MenuCheck alloc] init];
             guide.scenario = scenario;

@@ -82,8 +82,9 @@ Finish your draft and end any call. Choose **Quit Hands** from the hand
 menu. Closing the window leaves voice running. Keep project terminals open.
 Reopen Hands.pkg to update or repair, or open an earlier compatible package
 to go back. The installer checks the staged runtime before switching apps.
-The installer waits for the setup window to appear. If startup fails and
-the new app exits before showing that window, the installer switches back.
+The installer waits for the setup window to appear. If the new app stalls
+before setup, the installer stops that launch and restores the previous
+app after the process exits. Other running copies still block replacement.
 
 Setup rechecks the Terminal connection. Choose **Review setup** if it
 changed. A different plugin version may need **Repair connection**.
@@ -365,6 +366,8 @@ open the hand and choose **Stop voice to sign in**. After signing in,
 ask a fresh question. Hands won’t repeat your last request.
 
 Check clicks and Quit during a status read without opening a window.
+The same check uses a helper to hold the application lock through a
+failed launch. It checks the lock again before rollback can begin.
 
 ```sh
 mkdir -p build

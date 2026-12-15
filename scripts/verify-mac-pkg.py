@@ -95,6 +95,18 @@ def earlier(payload: Path, old: Path) -> None:
     _ = run("/usr/bin/codesign", "--force", "--sign", "-", "--preserve-metadata=entitlements", old)
 
 
+def verify_installed(app: Path, expected: Path) -> str:
+    """The CLI can keep its release string when only the native launcher changes."""
+    metadata = "Contents/Info.plist"
+    wanted: dict[str, object] = plistlib.loads((expected / metadata).read_bytes())
+    actual: dict[str, object] = plistlib.loads((app / metadata).read_bytes())
+    assert actual["CFBundleVersion"] == wanted["CFBundleVersion"]
+    assert rehearsal_requirement(app) == rehearsal_requirement(expected)
+    release = wanted["HandsRelease"]
+    assert isinstance(release, str)
+    return "hands " + release
+
+
 def exercise(package: Path, temp: Path) -> None:
     if os.getuid() == 0:
         raise RuntimeError("Rehearse as an ordinary user.")
@@ -191,7 +203,8 @@ def exercise(package: Path, temp: Path) -> None:
     commit("runtime", failure="unchanged")
     assert installed("--version") == "hands 0.0.1"
     commit("open", failure="back in Applications")
-    assert installed("--version") == "hands 0.0.1"
+    assert installed("--version") == verify_installed(app, old)
+    assert "I tell each finished turn as it finishes" in installed("hands-attention")
     # A damaged download cannot be committed, while a damaged installed runtime is repairable.
     interpreter = "Contents/Resources/runtime/bin/python3.12"
     (stage / interpreter).unlink()
@@ -200,13 +213,12 @@ def exercise(package: Path, temp: Path) -> None:
     shutil.rmtree(stage)
     clone(payload, stage)
     commit()
-    version = installed("--version")
-    assert version == "hands " + plistlib.loads((payload / "Contents/Info.plist").read_bytes())["HandsRelease"]
+    assert installed("--version") == verify_installed(app, payload)
     (app / interpreter).unlink()
     _ = run(*preflight)
     clone(payload, stage)
     commit()
-    assert installed("--version") == version
+    assert installed("--version") == verify_installed(app, payload)
     _ = run(*preflight)
     clone(old, stage)
     _ = post.write_text(previous)
