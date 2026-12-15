@@ -2268,7 +2268,10 @@ async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_it
     # And each step its stop could not take.
     gone = "[Errno 2] No such file or directory"
     keys.unfinished = Unfinished(
-        untold=gone, unclaimed=gone, unended="error connecting to /tmp/tmux-501/default (Permission denied)", unstopped="unreaped after 2s"
+        untold=gone,
+        unclaimed=gone,
+        unended="error connecting to /tmp/tmux-501/default (Permission denied)",
+        unstopped="unreaped after 2s",
     )
     await brain.stop()
     [ran], [shutdown] = events(recorded, "brain.run"), events(recorded, "brain.shutdown")
