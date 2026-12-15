@@ -71,7 +71,9 @@ async def test_follow_the_wait_then_reread_the_same_ref_as_the_overview_changes(
         lambda: spans.reply_address().destination, lambda _: asyncio.Future(), lambda heard: heard()
     )
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
     with spans.running("desk"):
         said = await show.body()
         assert "site, review on west" in str(said["says"])
@@ -113,7 +115,9 @@ async def test_desk_and_successive_calls_keep_their_own_choices_during_a_read() 
         lambda: spans.reply_address().destination, lives.__getitem__, lambda heard: heard()
     )
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
     with spans.running("desk"):
         await show.body()
         assert (await follow.body(which="listed", host="west"))["text"] == "west asks about same"
@@ -149,7 +153,7 @@ async def test_ordinals_follow_delivery_and_an_explicit_read_becomes_the_followu
     )
     read = selected_reader(hosts.registry, hosts, hosts.clock)
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(read, selections.current)
+    follow = follow_session_tool(read, selections.current, hosts.registry.snapshot)
     explicit = session_detail_tool(read, selections.current)
     spans.opened("first", root(hosts.clock), ReplyAddress("desk"))
     with spans.running("first"):
@@ -178,7 +182,9 @@ async def test_homophones_remain_ambiguous_and_a_named_choice_can_leave_clarific
     )
     selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
     words = (await show.body(include_quiet=True))["says"]
     assert "choice 1, red team" in str(words)
     assert "choice 2, red team" in str(words)
@@ -207,7 +213,9 @@ async def test_qualification_uses_the_freshness_in_the_question_and_numbers_in_t
     hosts.report(WEST, 0, replace(WAIT, cwd=Path("/red_team"), name=None))
     selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
-    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    follow = follow_session_tool(
+        selected_reader(hosts.registry, hosts, hosts.clock), selections.current, hosts.registry.snapshot
+    )
     await show.body()
     question = await follow.body(which="listed", name="red team")
     assert str(question["says"]).count("choice 2") == 1
@@ -233,7 +241,10 @@ async def test_a_qualified_read_does_not_discard_an_overview_still_being_spoken(
     )
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
     read = selected_reader(hosts.registry, hosts, hosts.clock)
-    explicit, follow = session_detail_tool(read, selections.current), follow_session_tool(read, selections.current)
+    explicit, follow = (
+        session_detail_tool(read, selections.current),
+        follow_session_tool(read, selections.current, hosts.registry.snapshot),
+    )
     for call in ("overview", "detail"):
         spans.opened(call, root(hosts.clock), ReplyAddress("desk"))
     with spans.running("overview"):
@@ -343,3 +354,112 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
         assert "replacement" in str(refreshed["says"])
         live.set_result(None)
         assert "error" in await latest.body()
+
+
+async def test_the_names_heard_outlive_a_change_in_activity_without_stealing_focus(tmp_path: Path) -> None:
+    hosts = Hosts()
+    home = Home(tmp_path)
+    set_focus(home, SessionId("editor"))
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    empty = str((await show.body(include_quiet=True))["says"])
+    assert "new terminal" in empty
+    assert "run Claude" in empty
+    shop = HostSession(SessionId("shop"), Path("/work/Shop"), None, AtRest())
+    billing = HostSession(SessionId("bill"), Path("/work/Billing"), "Shop", AtRest())
+    hosts.report(EAST, 0, shop, billing)
+    heard = str((await show.body(include_quiet=True))["says"])
+    assert "Billing, Shop, idle" in heard
+    assert "choice 2, Shop, idle" in heard
+    hosts.report(EAST, 1, replace(shop, standing=WAIT.standing), billing)
+    ask = await follow.body(which="listed", name="Shop")
+    assert "Which session" in str(ask["says"])
+    assert hosts.reads == []
+    answer = await follow.body(which="listed", name="Choice two Shop.")
+    assert answer["project"] == "Shop"
+    assert answer["text"] == "east asks about shop"
+    assert (await follow.body(which="listed", name="choice 2, Shop"))["text"] == "east asks about shop"
+    assert (await follow.body(which="listed", name="billing shop"))["text"] == "east asks about bill"
+    assert (await follow.body(which="listed", name="Billing"))["text"] == "east asks about bill"
+    assert hosts.reads == [SessionRef(host=EAST, session_id=s.id) for s in (shop, shop, billing, billing)]
+    assert focused(home) == SessionId("editor")
+
+
+async def test_similar_work_names_need_a_choice_and_accept_transcribed_separators() -> None:
+    hosts = Hosts()
+    one = HostSession(SessionId("one"), Path("/work/Shop"), "unit-tests", AtRest())
+    two = replace(one, id=SessionId("two"), name="integration_tests")
+    hosts.report(EAST, 0, one, two)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body(include_quiet=True)
+    for fragment in ("shop", "tests"):
+        question = await follow.body(which="listed", name=fragment)
+        assert "Which session" in str(question["says"])
+        assert "Shop, integration tests" in str(question["says"])
+    assert not hosts.reads
+    assert (await follow.body(which="listed", name="Shop unit tests."))["text"] == "east asks about one"
+    assert (await follow.body(which="listed", name="Shop unit-tests"))["text"] == "east asks about one"
+    assert (await follow.body(which="listed", name="integration-tests"))["text"] == "east asks about two"
+
+
+async def test_same_id_replacement_before_use_is_offered_again_and_a_rename_during_read_discards_the_answer() -> None:
+    hosts = Hosts()
+    shop = HostSession(SessionId("shop"), Path("/work/Shop"), "expenses", AtRest(), "0")
+    hosts.report(EAST, 0, shop)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body(include_quiet=True)
+    resumed = replace(shop, generation="host-member")
+    hosts.report(EAST, 1, resumed)
+    changed = await follow.body(which="listed", name="Shop")
+    assert changed["kind"] == "absent"
+    assert "Shop, expenses" in str(changed["says"])
+    assert "text" not in changed
+    assert not hosts.reads
+    assert "error" in await follow.body(which="selected")
+    hosts.hold = asyncio.get_running_loop().create_future()
+    reading = asyncio.ensure_future(follow.body(which="listed", name="Shop expenses"))
+    await hosts.reading
+    hosts.report(EAST, 2, replace(resumed, name="returns"))
+    hosts.hold.set_result(None)
+    renamed = await reading
+    assert "Shop, returns" in str(renamed["says"])
+    assert "text" not in renamed
+    assert "error" in await follow.body(which="selected")
+    assert (await follow.body(which="listed", name="returns"))["text"] == "east asks about shop"
+    hosts.report(EAST, 3)
+    closed = await follow.body(which="selected")
+    assert "No sessions are open" in str(closed["says"])
+    assert len(hosts.reads) == 2
+
+
+async def test_an_outdated_clarification_and_an_older_read_cannot_replace_the_latest_choice() -> None:
+    hosts = Hosts()
+    hosts.report(EAST, 0, WAIT)
+    hosts.report(WEST, 0, WAIT)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    snapshot = hosts.registry.snapshot
+    show = session_overview_tool(snapshot, choices.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)
+    _ = await show.body()
+    assert "Which session" in str((await follow.body(which="listed", name="review"))["says"])
+    hosts.report(EAST, 1, replace(WAIT, name="release"))
+    refreshed = await follow.body(which="selected")
+    assert "release" in str(refreshed["says"])
+    assert hosts.reads == []
+    gate = hosts.hold = asyncio.get_running_loop().create_future()
+    old = asyncio.ensure_future(follow.body(which="listed", name="release"))
+    await hosts.reading
+    hosts.hold = None
+    hosts.report(EAST, 2)
+    assert (await follow.body(which="listed", name="review"))["text"] == "west asks about same"
+    gate.set_result(None)
+    assert (await old)["kind"] == "absent"
+    assert (await follow.body(which="selected"))["text"] == "west asks about same"

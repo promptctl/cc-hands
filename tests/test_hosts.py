@@ -124,7 +124,7 @@ from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
 from hands.voice.phonepage import detail_route
-from hands.voice.selection import session_detail_tool
+from hands.voice.selection import ConversationSelections, follow_session_tool, session_detail_tool, session_overview_tool
 
 A = HostName("studio")
 B = HostName("laptop")
@@ -2232,3 +2232,35 @@ def test_hands_restart_asks_a_host_agent_that_is_running_and_says_it_back_once_i
     assert (
         restart.said(outcome, LATER) == "hands host restarted: pid 4242 is running again after 0s, with 1 live session."
     )
+
+
+async def test_spoken_title_is_checked_on_the_host_before_its_next_report(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    desk = peer(tmp_path / "desk", clock)
+    member = replace(desk.joined(FIRST, 1), cwd=Path("/work/Shop"))
+    desk.sessions.hear(SessionJoined(member, "startup"))
+    snapshot = hub.heard.registry.snapshot
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    show = session_overview_tool(snapshot, selections.current)
+    follow = follow_session_tool(read, selections.current, snapshot)
+    async with running(hub, report_own(hub.listener, desk.reporter)):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(HUB))
+        assert "Shop" in str((await show.body(include_quiet=True))["says"])
+        # A /rename is visible in the transcript before any hook or scheduled title refresh.
+        _ = member.transcript.write_text(
+            json.dumps({"type": "custom-title", "customTitle": "cart", "sessionId": FIRST}, separators=(",", ":")) + "\n"
+        )
+        stale = await follow.body(which="listed", name="Shop")
+        assert "text" not in stale
+        assert "Shop, cart" in str(stale["says"])
+        assert (await follow.body(which="listed", name="cart"))["project"] == "Shop"
+
+        # Same ID, title, process, project and standing. The restart alone changes membership.
+        previous = hub.heard.standing(HUB)[FIRST]
+        desk.sessions.hear(SessionJoined(member, "resume"))
+        await hub.heard.until(lambda: hub.heard.standing(HUB)[FIRST] != previous)
+        assert (await follow.body(which="selected"))["kind"] == "absent"
+        assert (await follow.body(which="listed", name="Shop cart"))["project"] == "Shop"
+        assert clock.now() == 0

@@ -100,7 +100,11 @@ class HostRegistry:
 
         def observed(session: HostSession) -> Observation:
             old = previous.get(session.id)
-            membership = old.membership if old else f"{current.epoch}/{report.order.n}/{report.heard.isoformat()}"
+            # A restart can replace the same id between reports without an intervening SessionEnded.
+            if old is not None and old.session.generation == session.generation:
+                membership = old.membership
+            else:
+                membership = f"{current.epoch}/{report.order.n}/{report.heard.isoformat()}"
             return Observation(session, report.heard, membership)
 
         if isinstance(report.message, HostSnapshot):

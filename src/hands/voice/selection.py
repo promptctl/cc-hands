@@ -1,6 +1,7 @@
 """The sessions a listener was offered, and the one their follow-up refers to."""
 
 import asyncio
+import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -9,6 +10,7 @@ from typing import Literal
 from hands.core.place import ClientCall, ReplyTo
 from hands.core.spoken import spoken
 from hands.sessions.hostregistry import HostView
+from hands.sessions.hostreport import HostSession
 from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
 from hands.sessions.payload import Rejected
 from hands.voice.tool import Body, Result, Tool, read_back, tool
@@ -20,32 +22,63 @@ Which = Literal["selected", "listed", "waiting", "last_seen_waiting"]
 class Choice:
     row: Row
     label: str
-    project: str
-    work: str
+    session: HostSession
     position: int
+
+    @property
+    def project(self) -> str:
+        return self.session.cwd.name
+
+    @property
+    def work(self) -> str:
+        return self.session.name or ""
+
+    def names(self) -> set[str]:
+        return {_as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
+
+    def current(self, hosts: tuple[HostView, ...]) -> bool:
+        ref = self.row["ref"]
+        return any(
+            item.membership == self.row["membership"] and self.session.same_choice(item.session)
+            for host in hosts
+            if host.host == ref["host"]
+            for item in host.sessions
+        )
 
     def matches(self, which: Which, name: str, host: str) -> bool:
         if which != "listed" and (not self.row["waiting"] or self.row["stale"] != (which == "last_seen_waiting")):
             return False
-        return (not host or _as_heard(self.row["ref"]["host"]) == host) and (
-            not name
-            or name
-            in (_as_heard(self.label), _as_heard(self.row["label"]), _as_heard(self.project), _as_heard(self.work))
-        )
+        return (not host or _as_heard(self.row["ref"]["host"]) == host) and (not name or name in self.names())
+
+
+_NUMBERS = {
+    word: str(i)
+    for i, word in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"])
+}
 
 
 def _as_heard(words: str) -> str:
-    return " ".join(spoken(words).text.casefold().split())
+    """Use the words that survive playback and transcription, including numbered qualifiers."""
+    tokens = re.sub(r"[\W_]+", " ", spoken(words).text.casefold()).split()
+    return " ".join(_NUMBERS.get(word, word) for word in tokens)
+
+
+def _short(label: str) -> str:
+    # Generated work names are already short. A folder or a manual title can be a sentence.
+    return " ".join(spoken(label).text.split()[:6])[:60].rstrip(" ,")
 
 
 def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
     """Assign the labels this presentation will both speak and accept on the next turn."""
-    labels = [spoken(choice.row["label"]).text for choice in choices]
-    counts = Counter(_as_heard(label) for label in labels)
+    # [LAW:one-source-of-truth] a session's title can also be another project's name.
+    # Reserve every phrase the resolver accepts before offering any as an unambiguous answer.
+    choices = tuple(replace(c, label=_short(c.row["label"])) for c in choices)
+    counts = Counter(alias for choice in choices for alias in choice.names())
     occupied = set(counts)
     presented: list[Choice] = []
-    for position, (choice, label) in enumerate(zip(choices, labels, strict=True), start=1):
-        if not label or counts[_as_heard(label)] > 1:
+    for position, choice in enumerate(choices, start=1):
+        label = choice.label
+        if not _as_heard(label) or counts[_as_heard(label)] > 1:
             label = f"choice {position}, {label or choice.row['ref']['host']}"
             while _as_heard(label) in occupied:
                 label = f"choice {position}, {label}"
@@ -62,8 +95,9 @@ class Picked:
 
 
 class Selection:
-    def __init__(self, on_readback: Callable[[Callable[[], None]], None]) -> None:
+    def __init__(self, on_readback: Callable[[Callable[[], None]], None], *, application: bool = False) -> None:
         self._on_readback = on_readback
+        self._application = application
         self._issued = self._overview_at = self._clarification_at = 0
         self._offered: tuple[Choice, ...] = ()
         self._clarifying: tuple[Choice, ...] = ()
@@ -80,7 +114,7 @@ class Selection:
         for position, row in enumerate(shown["sessions"], start=1):
             ref = row["ref"]
             session = sessions[ref["host"], ref["session_id"]]
-            choices.append(Choice(row, row["label"], session.cwd.name, session.name or "", position))
+            choices.append(Choice(row, row["label"], session, position))
         offered = _spoken_choices(tuple(choices))
         for choice in offered:
             row = choice.row
@@ -101,7 +135,15 @@ class Selection:
 
         self._on_readback(remember)
         if not words:
-            words.append("No sessions are listed." if include_quiet else "No sessions are known to be waiting.")
+            if include_quiet:
+                words.append("No sessions are open. Open a new terminal in your project and run Claude.")
+                if self._application:
+                    words.append(
+                        "If you use a separate development installation, choose Project Terminal from the Hands menu."
+                    )
+                words.append("Review any folder trust prompt in that terminal.")
+            else:
+                words.append("No sessions are known to be waiting.")
         if not include_quiet and (other := shown["other_sessions"]):
             words.append(f"{other} other {'session' if other == 1 else 'sessions'}.")
         for offline in shown["offline"]:
@@ -132,17 +174,41 @@ class Selection:
             self._selected = replace(picked, observed=(membership, generation))
         return detail
 
-    def choose(self, which: Which, name: str, host: str, position: int) -> Picked | Result:
+    def changed(self, hosts: tuple[HostView, ...]) -> Result:
+        """Retire a stale reference. The new choices become usable only once heard."""
+        self._selected = None
+        self._overview_at = self._clarification_at = self._next()
+        self._clarifying = self._offered = ()
+        shown = self.present(overview(hosts, include_quiet=True), hosts, True)
+        return {**shown, "kind": "absent", "says": f"That session changed or closed. {shown['says']}"}
+
+    def choose(self, which: Which, name: str, host: str, position: int, hosts: tuple[HostView, ...]) -> Picked | Result:
+        if self._clarifying and any(not c.current(hosts) for c in self._clarifying):
+            return self.changed(hosts)
         if which == "selected":
             if name or host or position:
                 return {"error": "Use listed to choose by name, host or position."}
             if self._clarifying:
                 return self._question(self._clarifying)
+            if self._selected and self._selected.choice and not self._selected.choice.current(hosts):
+                return self.changed(hosts)
             return self._selected or {"error": "No session has been selected in this conversation."}
+        if (name and not _as_heard(name)) or (host and not _as_heard(host)):
+            return {"error": "Please repeat the project or session name."}
         name, host = _as_heard(name), _as_heard(host)
-        choices = tuple(c for c in (self._clarifying or self._offered) if c.matches(which, name, host))
+        available = self._clarifying or self._offered
+        choices = tuple(c for c in available if c.matches(which, name, host))
         if not choices and self._clarifying and (name or host or which != "listed"):
             choices = tuple(c for c in self._offered if c.matches(which, name, host))
+        if not choices and name:
+            # A fragment may invite clarification, but it never silently picks a session.
+            fragments = tuple(
+                c
+                for c in available
+                if c.matches(which, "", host) and any(f" {name} " in f" {alias} " for alias in c.names())
+            )
+            if len(fragments) > 1:
+                choices = fragments
         if position:
             if self._clarifying and len(self._clarifying) > 3:
                 choices = tuple(c for c in choices if c.position == position)
@@ -152,6 +218,8 @@ class Selection:
             if self._clarifying:
                 return self._question(self._clarifying)
             return {"error": "No session matches that reference in this conversation’s overview."}
+        if any(not c.current(hosts) for c in choices):
+            return self.changed(hosts)
         if len(choices) > 1:
             self._selected = None
             return self._question(choices)
@@ -185,11 +253,14 @@ class ConversationSelections:
         destination: Callable[[], ReplyTo | None],
         when_gone: Callable[[ClientCall], asyncio.Future[None]],
         on_readback: Callable[[Callable[[], None]], None],
+        *,
+        application: bool = False,
     ) -> None:
         self._destination = destination
         self._when_gone = when_gone
         self._on_readback = on_readback
-        self._desk = Selection(on_readback)
+        self._application = application
+        self._desk = Selection(on_readback, application=application)
         self._remote: tuple[asyncio.Future[None], Selection] | None = None
 
     def current(self) -> Selection | None:
@@ -204,7 +275,7 @@ class ConversationSelections:
         if gone.done():
             return None
         if self._remote is None or self._remote[0] is not gone:
-            self._remote = gone, Selection(self._on_readback)
+            self._remote = gone, Selection(self._on_readback, application=self._application)
             gone.add_done_callback(self._departed)
         return self._remote[1]
 
@@ -215,7 +286,8 @@ class ConversationSelections:
 
 def session_overview_tool(hosts: ReadHosts, current: Callable[[], Selection | None]) -> Tool[Result]:
     async def session_overview(include_quiet: bool = False) -> Result:
-        """Find sessions waiting for the user on the hub and its enrolled hosts. Read this for an attention overview.
+        """List open sessions by their spoken names. For “Which sessions are open?” set include_quiet to true.
+        For “What needs my attention?” leave it false. Hands speaks this list. Use follow_session for the next question.
 
         Lead with the sessions waiting now. For an offline host say when it was last heard from, and qualify any
         waiting session there as last seen waiting. Give a short count of other sessions. Keep the host and session ID together; a remote ID alone cannot address a local tool.
@@ -232,10 +304,11 @@ def session_overview_tool(hosts: ReadHosts, current: Callable[[], Selection | No
     return tool(body)
 
 
-def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None]) -> Tool[Result]:
+def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None], hosts: ReadHosts) -> Tool[Result]:
     async def follow_session(which: Which, name: str = "", host: str = "", position: int = 0) -> Result:
-        """Read the session the speaker referred to, or ask which they meant. Give only qualifiers the speaker supplied.
-        For a clarification use the user's answer. A list or question read aloud by Hands needs no additional words.
+        """Read a session from the spoken list without moving working focus. Give only the speaker's qualifiers.
+        For a clarification use the user's answer. When the session changed, Hands speaks the current choices.
+        Wait for the user to choose again. A list or question read aloud by Hands needs no additional words.
 
         Args:
             which: selected for “there” or “that session”, waiting for a current wait, last_seen_waiting for an offline wait, listed for a choice from the list or clarification.
@@ -246,10 +319,28 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
         selection = current()
         if selection is None:
             return {"error": "This request has no active desk or call conversation."}
-        choice = selection.choose(which, name, host, position)
-        if isinstance(choice, Picked):
-            return selection.observed(choice, await read(choice.ref))
-        return choice
+        snapshot = hosts()
+        picked = selection.choose(which, name, host, position, snapshot)
+        if not isinstance(picked, Picked):
+            return picked
+        offered = picked.choice
+        detail = await read(picked.ref)
+        if offered is not None:
+            now = hosts()
+            if (
+                not offered.current(now)
+                or detail.get("kind") in ("gone", "absent")
+                or (
+                    offered.session.generation is not None
+                    and detail.get("kind") in ("standing", "dialog", "update")
+                    and detail.get("host_membership") != offered.session.generation
+                )
+            ):
+                if selection.chosen is not picked:
+                    return {"kind": "absent", "error": "The previous session is no longer available."}
+                return selection.changed(now)
+            detail = {**detail, "project": offered.project, "label": offered.label}
+        return selection.observed(picked, detail)
 
     body: Body[Result] = follow_session
     return tool(body)
