@@ -7,7 +7,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from imports import imported, package, qualified
+from imports import annotations, imported, package, qualified
 from test_processes_boundary import EXCEPTION, marked
 
 import hands
@@ -40,20 +40,6 @@ def names(root: Path, adapter: str) -> dict[str, list[int]]:
         return sorted(use.lineno for use in uses if not marked(use, parents, source.splitlines()))
 
     return {path.relative_to(root).as_posix(): lines for path in sorted(root.rglob("*.py")) if (lines := found(path))}
-
-
-def annotations(tree: ast.Module) -> list[ast.expr]:
-    """Every annotation in `tree`: of a parameter, a return, or a variable."""
-    found: list[ast.expr] = []
-    for node in ast.walk(tree):
-        match node:
-            case ast.arg(annotation=ast.expr() as annotation) | ast.AnnAssign(annotation=annotation):
-                found.append(annotation)
-            case ast.FunctionDef(returns=ast.expr() as returns) | ast.AsyncFunctionDef(returns=ast.expr() as returns):
-                found.append(returns)
-            case _:
-                pass
-    return found
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)

@@ -15,7 +15,7 @@ from types import MappingProxyType
 
 import pytest
 from clockscan import WAITS, Deadline, resolved
-from clockwatch import UNPHASED, Checked, Permanent, Unchecked, Verdict, Watch, methods, unchecked, verdict
+from clockwatch import UNPHASED, Checked, Permanent, Unchecked, Watch, Whole, coverage, methods, verdict
 from conftest import beside_the_suite
 
 from hands.clock import Clock
@@ -287,37 +287,67 @@ def test_a_coroutine_function_the_watch_stands_in_for_is_still_one(
     assert all(inspect.iscoroutinefunction(resolved(f"asyncio.{name}")) for name in ("sleep", "wait_for", "wait"))
 
 
+# Every module under tests/ the verdicts below read.
+PRESENT = frozenset({"test_free.py", "test_held.py", "test_run.py", "test_quiet.py", "test_waits.py", "test_source.py"})
+
+
 def test_a_module_held_by_no_entry_is_charged_all_its_source_and_its_run_reach_and_a_held_one_only_its_source_beyond_its_entry() -> (
     None
 ):
     scanned = {"test_free.py": {"uuid"}, "test_held.py": {"time", "uuid"}}
     seen = {"test_free.py": {"time.sleep"}, "test_held.py": {"asyncio.sleep"}, "test_run.py": {"threading.Event.wait"}}
     held = {"test_held.py": {"time"}, "test_run.py": set[str]()}
-    assert verdict(scanned=scanned, seen=seen, held=held, why=()).unheld == {
-        "test_free.py": {"uuid", "time.sleep"},
-        "test_held.py": {"uuid"},
+    found = verdict(present=PRESENT, scanned=scanned, seen=seen, held=held, unmarked={}, ran=Whole())
+    assert found.unheld == {"test_free.py": {"uuid", "time.sleep"}, "test_held.py": {"uuid"}}
+
+
+@pytest.mark.parametrize("ran", [Whole(), Unchecked(("tests were deselected",))])
+def test_an_entry_holding_a_reach_its_source_no_longer_makes_or_whose_module_is_gone_fails_any_run(
+    ran: Whole | Unchecked,
+) -> None:
+    held = {
+        "test_held.py": {"time", "uuid"},
+        "test_source.py": {"time"},
+        "test_gone.py": {"time"},
+        "test_was.py": set[str](),
     }
-
-
-def test_an_entry_holding_a_reach_its_source_no_longer_makes_is_stale_in_any_run() -> None:
-    held = {"test_held.py": {"time", "uuid"}, "test_gone.py": {"time"}}
-    stale = {"test_held.py": {"uuid"}, "test_gone.py": {"time"}}
-    for why in ((), ("tests were deselected",)):
-        assert verdict(scanned={"test_held.py": {"time"}}, seen={}, held=held, why=why).stale_reaches == stale
+    found = verdict(present=PRESENT, scanned={"test_held.py": {"time"}}, seen={}, held=held, unmarked={}, ran=ran)
+    assert (found.stale_reaches, found.absent) == (
+        {"test_held.py": {"uuid"}, "test_source.py": {"time"}},
+        {"test_gone.py", "test_was.py"},
+    )
+    assert found.fails()
 
 
 def test_a_module_held_for_its_run_alone_that_reached_nothing_fails_only_a_run_that_can_tell_and_any_other_says_why_not() -> (
     None
 ):
     held = {"test_quiet.py": set[str](), "test_waits.py": set[str](), "test_source.py": {"time"}}
-    scanned, seen = {"test_source.py": {"time"}}, {"test_waits.py": {"time.sleep"}}
-    whole = verdict(scanned=scanned, seen=seen, held=held, why=())
-    assert whole == Verdict({}, {}, Checked({"test_quiet.py"}))
+    read = {"present": PRESENT, "scanned": {"test_source.py": {"time"}}, "seen": {"test_waits.py": {"time.sleep"}}}
+    whole = verdict(**read, held=held, unmarked={}, ran=Whole())
+    assert whole.stale == Checked({"test_quiet.py"})
     assert whole.fails()
-    part = verdict(scanned=scanned, seen=seen, held=held, why=("tests were deselected",))
-    assert part == Verdict({}, {}, Unchecked(("tests were deselected",)))
+    part = verdict(**read, held=held, unmarked={}, ran=Unchecked(("tests were deselected",)))
+    assert part.stale == Unchecked(("tests were deselected",))
     assert not part.fails()
-    assert not Verdict({}, {}, Checked(frozenset())).fails()
+    assert not verdict(
+        **read, held={"test_waits.py": set[str](), "test_source.py": {"time"}}, unmarked={}, ran=Whole()
+    ).fails()
+
+
+def test_a_test_of_a_module_held_for_good_that_the_unit_layer_would_run_fails_the_verdict() -> None:
+    unmarked = {"test_source.py": ["test_source.py::test_unit"]}
+    found = verdict(
+        present=PRESENT, scanned={}, seen={}, held={}, unmarked=unmarked, ran=Unchecked(("it did not pass",))
+    )
+    assert found.fails()
+
+
+def test_a_module_held_both_to_move_and_for_good_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(pytest.UsageError, match=r"held both to move and for good .*\['test_quiet.py'\]"):
+        _ = Watch(
+            tmp_path, monkeypatch, UNREACHED, {"test_quiet.py": Permanent("a party", frozenset())}, lambda _: False
+        )
 
 
 @pytest.mark.parametrize(
@@ -332,16 +362,13 @@ def test_a_module_held_for_its_run_alone_that_reached_nothing_fails_only_a_run_t
 def test_a_run_cannot_tell_for_each_fact_that_keeps_it_from_seeing_every_runs_reaches(
     passed: bool, skipped: bool, deselected: bool, unran: int, why: str
 ) -> None:
-    assert unchecked(passed=passed, skipped=skipped, deselected=deselected, unran=unran) == (why,)
+    assert coverage(passed=passed, skipped=skipped, deselected=deselected, unran=unran) == Unchecked((why,))
 
 
-def test_a_run_that_passed_with_every_module_run_and_nothing_skipped_or_deselected_can_tell() -> None:
-    assert unchecked(passed=True, skipped=False, deselected=False, unran=0) == ()
-    assert unchecked(passed=False, skipped=True, deselected=True, unran=2) == (
-        "it did not pass",
-        "a test was skipped",
-        "tests were deselected",
-        "2 test modules did not run",
+def test_a_run_that_passed_with_every_module_run_and_nothing_skipped_or_deselected_is_the_whole_suite() -> None:
+    assert coverage(passed=True, skipped=False, deselected=False, unran=0) == Whole()
+    assert coverage(passed=False, skipped=True, deselected=True, unran=2) == Unchecked(
+        ("it did not pass", "a test was skipped", "tests were deselected", "2 test modules did not run")
     )
 
 
@@ -371,7 +398,11 @@ def test_a_test_of_a_module_held_for_good_that_the_unit_layer_would_run_fails_th
         "test_module_marked": f"{reaching}pytestmark = pytest.mark.outside\n\ndef test_outside():\n    time.monotonic()\n",
         "test_each_marked": marked,
     }
-    assert run(pytester, monkeypatch, held, permanent={f"{name}.py": TIME for name in held}).ret == pytest.ExitCode.OK
+    clean = run(pytester, monkeypatch, held, permanent={f"{name}.py": TIME for name in held})
+    assert clean.ret == pytest.ExitCode.OK
+    # A run that could tell, and found no entry stale, says so: nothing printed would read as a run the watch never judged.
+    checked = next(at for at, line in enumerate(clean.outlines) if "checked by the whole suite's run" in line)
+    assert clean.outlines[checked + 1] == "none"
     modules = {**held, "test_mixed": f"{marked}\n\ndef test_unit():\n    time.monotonic()\n"}
     result = run(pytester, monkeypatch, modules, permanent={f"{name}.py": TIME for name in modules})
     assert result.ret == pytest.ExitCode.TESTS_FAILED

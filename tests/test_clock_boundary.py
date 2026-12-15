@@ -1,15 +1,21 @@
 """Only the Clock adapter reads the machine's time, sleeps on it, schedules on it, or mints ids and randomness from it."""
 
 import ast
+import importlib
+from collections.abc import Mapping
 from pathlib import Path
 
-import pytest
-from clockscan import METHODS, ROOTS, UNTYPED, WAITS, offenders, reached
+import clockscan
+from clockscan import ADAPTERS, METHODS, UNTYPED, WAITS, offenders, reached
 from imports import imported, package, qualified
 
 import hands
-from hands.clock import SYSTEM, SystemClock
-from hands.daemon import cli
+from hands import clock
+
+# The composition roots, each binding the machine's clock for its process where the process starts, and reaching nothing
+# else of the machine's time: the daemon commands, the standalone native client, the desktop app, and the speech check it
+# runs in a process of its own.
+ROOTS = ("daemon/cli.py", "client/app.py", "daemon/desktop.py", "daemon/speechcheck.py")
 
 
 def test_only_the_clock_adapter_reaches_real_time_and_randomness() -> None:
@@ -63,15 +69,34 @@ def test_a_name_read_is_a_reach_and_one_bound_is_none() -> None:
     )
 
 
-def test_the_machines_clock_is_reached_by_whatever_name_a_composition_root_binds_it_to(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(cli, "CLOCK", SYSTEM, raising=False)
-    monkeypatch.setattr(cli, "CLOCKS", SystemClock, raising=False)
-    assert reached("from hands.daemon.cli import SYSTEM, CLOCK\nSYSTEM.now()\nCLOCK.now()\n") == {"hands.clock.SYSTEM"}
-    assert reached("from hands.daemon import cli\ncli.CLOCKS()\n") == {"hands.clock.SystemClock"}
-    # A name a root binds to anything else, or that no root binds where its importers see it, is read as written.
-    assert reached("from hands.daemon.cli import main, unbound\nrun(main, unbound)\n") == set()
+def test_no_module_hands_on_the_machines_clock_by_a_name_but_its_own() -> None:
+    """[LAW:one-source-of-truth] the clock is reached by its own name or not at all: the scan charges every module but the
+    adapters and the roots that names or imports it, and none of those binds it where its importers see it under another."""
+    bound: set[str] = set()
+    for path in (*ADAPTERS, *ROOTS):
+        module = importlib.import_module(f"hands.{path.removesuffix('.py').replace('/', '.')}")
+        # What an importer of the module sees, by name.
+        names: Mapping[str, object] = vars(module)
+        bound |= {
+            f"{module.__name__}.{name}"
+            for name, value in names.items()
+            if value is clock.SYSTEM or value is clock.SystemClock
+        }
+    assert bound == clockscan.SYSTEM
+
+
+def test_importing_the_machines_clock_is_a_reach_used_or_not() -> None:
+    assert reached("from hands.clock import SYSTEM\n") == {"hands.clock.SYSTEM"}
+    assert reached("from .clock import SystemClock as Clocks\n") == {"hands.clock.SystemClock"}
+    assert reached("from hands.clock import Clock\nfrom hands import clock\n") == set()
+
+
+def test_a_wait_named_as_a_type_is_none_and_one_handed_on_is_a_reach() -> None:
+    typed = (
+        "import threading\ndef f(t: threading.Timer) -> threading.Timer:\n    x: threading.Timer = t\n    return x\n"
+    )
+    assert reached(typed) == set()
+    assert reached("import threading\nmake(threading.Timer)\n") == {"threading.Timer"}
 
 
 def test_the_check_passes_a_bare_yield_and_catches_a_lock_acquired_on_seconds() -> None:

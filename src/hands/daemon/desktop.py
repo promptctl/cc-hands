@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from hands.brain import pinned
-from hands.clock import SYSTEM, Clock
+from hands.clock import Clock
 from hands.daemon import terminal
 from hands.daemon.exits import Failed
 from hands.daemon.guidance import Page as Page
@@ -307,9 +307,10 @@ def main() -> int:
         os.environ.update(configured)
         login = len(sys.argv) == 3 and sys.argv[1] == "--setup-login"
         if gui or login or sys.argv[1:] == ["--setup-status"]:
+            from hands.clock import SYSTEM
             from hands.daemon.cli import audit_log_of, open_portaudio
 
-            # [LAW:effects-at-boundaries] the desktop app's process binds the machine's clock here, at its root.
+            # [LAW:effects-at-boundaries] the desktop app's process binds the machine's clock here, where it starts.
             clock = SYSTEM
 
             def check() -> str | Failed:

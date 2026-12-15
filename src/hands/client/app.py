@@ -16,15 +16,14 @@ from hands.client.controller import Recognize, Render
 from hands.client.media import Devices
 from hands.client.native import Native
 from hands.client.pairing import Pairing
-from hands.clock import SYSTEM, Clock
+from hands.clock import Clock
 from hands.sessions.audit import AuditLog
 from hands.tasks import cancel_and_wait
 from hands.threads import off_loop, tell
 from hands.voice import eventtap, talkkey
-from hands.voice.keys import tapped
 from hands.voice.callprotocol import Claim
+from hands.voice.keys import tapped
 from hands.voice.pushtotalk import KeyEvent
-
 
 type Command = tuple[Pairing | None, Claim] | Literal["diagnose"] | None
 
@@ -132,6 +131,9 @@ def main() -> None:
     _ = parser.add_argument("--check-connection", type=Path, help="check the HTTPS link in this private file without opening audio devices")
     args, _ = parser.parse_known_args(namespace=Arguments())
     native = Native()
+    # [LAW:effects-at-boundaries] the client's process binds the machine's clock here, where it starts.
+    from hands.clock import SYSTEM
+
     clock = SYSTEM
     output = args.diagnose
     link = args.check_connection

@@ -40,6 +40,23 @@ def imported(tree: ast.Module, package: str) -> dict[str, str]:
     return named
 
 
+def annotations(tree: ast.Module) -> list[ast.expr]:
+    """Every annotation in `tree`: of a parameter, a return, or a variable."""
+    found: list[ast.expr] = []
+    for node in ast.walk(tree):
+        match node:
+            case (
+                ast.arg(annotation=ast.expr() as annotation)
+                | ast.AnnAssign(annotation=ast.expr() as annotation)
+                | ast.FunctionDef(returns=ast.expr() as annotation)
+                | ast.AsyncFunctionDef(returns=ast.expr() as annotation)
+            ):
+                found.append(annotation)
+            case _:
+                pass
+    return found
+
+
 def qualified(node: ast.expr, named: dict[str, str]) -> str:
     """The dotted name `node` reads, with the import its first part was bound by written out."""
     match node:
