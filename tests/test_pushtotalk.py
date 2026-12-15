@@ -130,8 +130,8 @@ COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
         (eventtap.FLAGS_CHANGED, 56, LEFT_SHIFT_ONLY, OtherInput()),  # Left Shift
         (KEY_DOWN, 0, eventtap.RIGHT_SHIFT_DOWN, OtherInput()),  # A, as Shift+A
         # Right Shift pressed inside a chord, Cmd already down (Cmd+Shift+4), is Shift, not talk.
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x100000, OtherInput()),
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x2, OtherInput()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x100000, OtherInput(shift_chord=True)),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x2, OtherInput(shift_chord=True)),
         # A shift-click and a shift-scroll are Shift too.
         *((kind, 0, SHIFT | eventtap.RIGHT_SHIFT_DOWN, OtherInput()) for kind in eventtap.WATCHED_KINDS[2:]),
         # Right Command alone, down and up: its own bit and the Command mask, then neither.

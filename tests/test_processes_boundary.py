@@ -21,7 +21,7 @@ EXCEPTION = "[LAW:effects-at-boundaries] exception"
 
 
 def importers(root: Path, adapter: str = KERNEL) -> list[str]:
-    """Each module under the package `root` that reaches the module `adapter`, by its path from `root`: by an import of
+    """Each module under the package `root` that reaches the module `adapter`, by its qualified name: by an import of
     it, a relative one among them, or a use of it by the package it was imported under."""
 
     def reaches(path: Path) -> bool:
@@ -30,7 +30,7 @@ def importers(root: Path, adapter: str = KERNEL) -> list[str]:
         used = (qualified(node, named) for node in ast.walk(tree) if isinstance(node, ast.Attribute))
         return any(name == adapter or name.startswith(f"{adapter}.") for name in (*named.values(), *used))
 
-    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*.py") if reaches(path))
+    return sorted(f"{package(root, path)}.{path.stem}" for path in root.rglob("*.py") if reaches(path))
 
 
 def unmarked_reaches(root: Path) -> list[str]:
@@ -84,11 +84,11 @@ def comment_above(line: int, lines: list[str]) -> str:
 
 
 def test_only_a_composition_root_reaches_the_kernels_processes() -> None:
-    assert set(importers(Path(hands.__file__).parent)) <= {"daemon/cli.py"}
+    assert set(importers(Path(hands.__file__).parent)) <= {"hands.daemon.cli"}
 
 
 def test_only_the_root_that_builds_the_run_reaches_the_indicators_process() -> None:
-    assert set(importers(Path(hands.__file__).parent, "hands.daemon.indicatorprocess")) <= {"daemon/cli.py"}
+    assert set(importers(Path(hands.__file__).parent, "hands.daemon.indicatorprocess")) <= {"hands.daemon.cli"}
 
 
 def test_every_other_reach_of_another_process_is_in_an_adapter_or_marked_as_an_exception() -> None:
@@ -131,4 +131,4 @@ def test_the_check_finds_each_way_of_reaching_the_kernel(tmp_path: Path) -> None
         "unrelated.py": "from hands.sessions.processes import Processes\n",
     }.items():
         (root / "sessions" / name).write_text(source)
-    assert importers(root) == ["sessions/module.py", "sessions/named.py", "sessions/relative.py", "sessions/whole.py"]
+    assert importers(root) == ["hands.sessions.module", "hands.sessions.named", "hands.sessions.relative", "hands.sessions.whole"]

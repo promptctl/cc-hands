@@ -24,10 +24,18 @@ from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.screen import Box, typable
 from hands.core.session import Keystroke, PromptText, Submit
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.terminals import SubmitPrompt, Unconfirmed, Untyped
+from hands.sessions.terminals import PromptStatus, SubmitPrompt, Unconfirmed, Untyped
 
 # A draft also allows the helper five seconds to hear UserPromptSubmit after the write.
 ANSWER_TIMEOUT = 5.0
+
+
+class OldHelper(Untyped):
+    """The connection predates read-only prompt checks."""
+
+
+class Editing(Untyped):
+    """The keyboard or a visible draft has the input."""
 
 
 @dataclass(frozen=True)
@@ -96,7 +104,9 @@ class Typist:
             if not reply.flag("ok"):
                 reason = reply.text("reason")
                 if "no request kind" in reason:
-                    raise Untyped("Start claude in a new window connected by Hands setup.")
+                    raise OldHelper("Start claude in a new window connected by Hands setup.")
+                if reason.startswith("Finish the current input in Terminal."):
+                    raise Editing(reason)
                 raise Untyped(reason)
             box = typable(reply.text("screen"))
             token = reply.text("token")
@@ -105,7 +115,7 @@ class Typist:
         if not isinstance(box, Box) or not token:
             raise Untyped("Return to the regular Claude Code prompt in Terminal before sending.")
         if box.drafted:
-            raise Untyped("Finish or save what you’re typing in Terminal first.")
+            raise Editing("Finish or save what you’re typing in Terminal first.")
         return box, token
 
     def guarded(self, input: Input, token: str, *, draft: bool = False) -> None:
@@ -172,6 +182,22 @@ class FritterSockets:
     def __init__(self, answer: float = ANSWER_TIMEOUT, *, guard: Clock | None = None) -> None:
         self._answer = answer
         self._guard = guard
+
+    def inspect(self, fritter: Fritter, session: str) -> PromptStatus:
+        """One read-only snapshot for Check setup. A screen, token or raw refusal never leaves this adapter."""
+        try:
+            _ = Typist(fritter.socket, fritter.pid, self._answer, session).screen()
+        except OldHelper:
+            return "older"
+        except Editing:
+            return "editing"
+        except Untyped as error:
+            if isinstance(error.__cause__, (ConnectionRefusedError, FileNotFoundError)):
+                return "lost"
+            return "unknown"
+        except OSError:
+            return "unknown"
+        return "available"
 
     async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:
         typist = Typist(fritter.socket, fritter.pid, self._answer, session)

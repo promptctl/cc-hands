@@ -29,6 +29,7 @@ from conftest import (
 from fakechildren import NOT_THERE, Answer, FakeChildren, Programs, Refused, exited
 from fakeparties import main_on_fakes
 from fakeprocesses import PROC_PID, PROCARGS2, FakeProcesses, Running, processes
+from faketerminals import FakeFritters
 from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
 
@@ -419,9 +420,10 @@ def test_a_session_started_outside_fritter_in_front_of_its_tmux_pane_is_typed_in
 def test_the_app_can_see_an_older_session_without_treating_its_pane_as_a_safe_keyboard(root: Path) -> None:
     home = Home(root / "app", application=True)
     joined(home, "old", 4001, None)
-    result = readiness.sessions(processes(Running(4001)), home, installed(root), lambda _: [PANE])
+    [result] = readiness.app_sessions(processes(Running(4001)), home, installed(root), FakeFritters().inspect)
     assert isinstance(result, Missing)
-    assert "/code/old" in result.detail
+    assert "older terminal" in result.detail
+    assert "4001" in result.step
     assert "new window" in result.fix
 
 
@@ -519,9 +521,9 @@ def test_packaged_check_searches_the_ordinary_login_and_explains_an_old_pane(
     search = resolution(login, "\0".join(fields).encode())
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home.brain))
     table = processes(at_a_terminal(4001, root / "install/9.9.9", root))
-    found = readiness.sessions(table, home, search, lambda _: [PANE])
+    [found] = readiness.app_sessions(table, home, search, FakeFritters().inspect)
     assert isinstance(found, Missing)
-    assert "4001" in found.detail
+    assert "4001" in found.step
     assert "new window" in found.fix
 
 
@@ -1483,3 +1485,48 @@ def test_a_missing_step_names_its_fix_on_its_line_and_v_says_each_step_in_full_b
     )
     events = [each for each in map(json.loads, audit.tail(home.audit, 100)[0]) if each.get("event") == "hands.command"]
     assert [event["facts"]["arguments.verbose"] for event in events] == [False, True]
+
+
+def test_a_terminal_held_at_trust_is_distinct_from_a_terminal_that_never_used_the_connection(root: Path) -> None:
+    child_process = terminal(21, "/bin/claude", "/code/secret", 20, root)
+    parent = terminal(20, "/bin/fritter")
+    state = root / ".claude.json"
+    _ = state.write_text('{"hasCompletedOnboarding":true}')
+    unwrapped_process = readiness.before_join(readiness.Unjoined(child_process, None))
+    assert "new window" in unwrapped_process.said
+    waiting = readiness.Unjoined(child_process, parent)
+    trust = readiness.before_join(waiting)
+    assert isinstance(trust, Missing)
+    assert "trust" in trust.fix
+    assert "secret" not in trust.said
+    assert json.loads(state.read_text()) == {"hasCompletedOnboarding": True}
+    _ = state.write_text('{"hasCompletedOnboarding":true,"projects":{"/code":{"hasTrustDialogAccepted":true}}}')
+    assert "/reload-plugins" in readiness.before_join(waiting).said
+    _ = state.write_text("unreadable")
+    assert isinstance(readiness.before_join(waiting), Unknown)
+
+
+def test_an_app_session_can_recover_from_a_lost_or_occupied_prompt_without_typing(root: Path) -> None:
+    home = Home(root / "app", application=True)
+    socket_path = root / "terminal"
+    terminals = FakeFritters()
+    table = processes(Running(4001))
+    path = installed(root)
+
+    def inspect() -> readiness.Finding:
+        return readiness.first_problem(readiness.app_sessions(table, home, path, terminals.inspect))
+
+    assert inspect().step == "No sessions open"
+    member = joined(home, "shop", 4001, socket_path)
+    assert "lost" in inspect().detail
+    terminals.listening[socket_path] = 4001
+    terminals.prompts[member.id] = "older"
+    assert "older" in inspect().detail
+    terminals.prompts[member.id] = "editing"
+    assert "unfinished keyboard" in inspect().detail
+    terminals.prompts[member.id] = "unknown"
+    assert isinstance(inspect(), Unknown)
+    terminals.prompts[member.id] = "available"
+    assert isinstance(inspect(), Ready)
+    assert not terminals.read
+    assert not terminals.recipients

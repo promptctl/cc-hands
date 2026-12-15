@@ -16,8 +16,9 @@ import pytest
 from faketerminals import FakeFritters, FakeTerminals
 
 from hands.core.effects import Command, Fritter, Input, Key, Text, Type
-from hands.core.session import CommandName, PromptText, SessionId
+from hands.core.session import CommandName, Membership, PromptText, SessionId
 from hands.core.tmux import Pane
+from hands.daemon import readiness
 from hands.sessions.terminals import Fritters, Unconfirmed, Untyped, type_into
 from hands.sessions.typing import FritterSockets, Typist
 from hands.virtualclock import VirtualClock
@@ -270,3 +271,28 @@ def test_a_draft_requires_the_hook_receipt_on_its_own_socket(short_dir: Path) ->
         asked(short_dir / "lost", b"", submit)
     with pytest.raises(Untyped, match="occupied"):
         asked(short_dir / "held", b'{"ok":false,"reason":"occupied"}\n', submit)
+
+
+@pytest.mark.outside
+def test_setup_rechecks_one_session_without_sending_input(short_dir: Path) -> None:
+    address = short_dir / "check.sock"
+    member = Membership(SID, 4242, Path("/project"), Path("/transcript"), address)
+    request = {"pid": 4242, "kind": "screen", "session": SID}
+    sockets = FritterSockets(answer=0.5)
+    assert "lost" in readiness.prompt(member, sockets.inspect).detail
+
+    def check(answer: dict[str, object], expected: str) -> None:
+        def inspect(_client: Typist) -> None:
+            finding = readiness.prompt(member, sockets.inspect)
+            assert expected in finding.said
+            assert "private" not in finding.said
+
+        address.unlink(missing_ok=True)
+        assert asked(address, (json.dumps(answer) + "\n").encode(), inspect) == request
+
+    check({"ok": False, "reason": 'no request kind named "screen"'}, "older")
+    check({"ok": False, "reason": "Finish the current input in Terminal. private"}, "unfinished keyboard")
+    check({"ok": False, "reason": "private reason"}, "Can’t verify")
+    rule = "─" * 40
+    check({"ok": True, "screen": f"{rule}\n❯\u00a0private\n{rule}\n  ? for shortcuts", "token": "seen"}, "Finish")
+    check({"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "seen"}, "available")

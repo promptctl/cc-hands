@@ -27,7 +27,7 @@ void HandsAskMic(void) {
 
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
-    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit
+    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup
 };
 typedef bool (*HandsCheck)(void *, HandsAction);
 
@@ -127,6 +127,12 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     if (self.hand) [self perform:HandsShow];
 }
 
+- (void)checkSetup:(id)sender {
+    if (self.quitting) return;
+    [self front];
+    [self perform:HandsCheckSetup];
+}
+
 - (void)project:(id)sender {
     if (self.quitting) return;
     [self front];
@@ -156,6 +162,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         self.alternative.enabled = NO;
         self.title.stringValue = action == HandsOpen ? @"Checking this Mac…" :
             action == HandsTerminal ? @"Checking Terminal…" :
+            action == HandsCheckSetup ? @"Checking Hands…" :
             action == HandsOther ? self.alternative.title : self.action.title;
         self.detail.stringValue = @"You can close this window and reopen Hands later.";
         self.progress.indeterminate = YES;
@@ -205,6 +212,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         self.state.enabled = NO;
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Show Hands" action:@selector(showVoice:) keyEquivalent:@""].target = self;
+        [menu addItemWithTitle:@"Check setup" action:@selector(checkSetup:) keyEquivalent:@""].target = self;
         self.terminal = [menu addItemWithTitle:@"Project Terminal…" action:@selector(project:) keyEquivalent:@""];
         self.terminal.target = self;
         [menu addItem:NSMenuItem.separatorItem];
@@ -213,7 +221,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         self.window.title = @"Hands";
         self.welcome.stringValue = @"Hands";
         self.overview.stringValue = @"Talk to your Claude Code sessions from any app.";
-        self.hint.stringValue = @"Close this window to keep Hands running in the menu bar.";
+        self.hint.stringValue = @"Close this window to keep Hands in the menu bar.";
     }
     self.state.title = detail;
     self.hand.button.title = text;

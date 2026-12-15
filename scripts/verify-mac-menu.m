@@ -3,7 +3,7 @@
 #import "../mac-app/setup.m"
 #include <assert.h>
 
-typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Quitting };
+typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Quitting };
 
 @interface MenuCheck : HandsSetupWindow
 @property Scenario scenario;
@@ -21,7 +21,7 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 - (void)settle {
     [super settle];
     if (!self.busy && self.scenario != Quitting) {
-        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected ? 1 : 0));
+        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Setup ? 1 : 0));
         CFRunLoopStop(CFRunLoopGetMain());
     }
 }
@@ -33,7 +33,9 @@ static bool check(void *context, HandsAction action) {
     switch (action) {
         case HandsPoll: {
             dispatch_sync(dispatch_get_main_queue(), ^{
-                if (guide.scenario == StillConnected || guide.scenario == Disconnected) {
+                if (guide.scenario == Setup) {
+                    [guide perform:HandsCheckSetup];
+                } else if (guide.scenario == StillConnected || guide.scenario == Disconnected) {
                     [guide perform:HandsTerminal];
                     if (guide.scenario == Disconnected) [guide showMenu:nil detail:nil terminal:NO];
                 } else {
@@ -45,6 +47,10 @@ static bool check(void *context, HandsAction action) {
             if (guide.scenario == Quitting) dispatch_semaphore_wait(guide.quitEntered, DISPATCH_TIME_FOREVER);
             break;
         }
+        case HandsCheckSetup:
+            assert(guide.scenario == Setup && action == 7);
+            guide.clicks += 1;
+            break;
         case HandsTerminal:
             assert(guide.scenario == StillConnected);
             guide.clicks += 1;

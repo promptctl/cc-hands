@@ -35,7 +35,7 @@ from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
 from hands.daemon.shellcommands import Pair
 from hands.daemon.terminal import config_dir as config_dir
-from hands.sessions import child, heartbeat, liveness, marketplace, waitstatus, wrapper
+from hands.sessions import child, claudestate, heartbeat, liveness, marketplace, waitstatus, wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children
 from hands.sessions.files import Unread
@@ -43,6 +43,7 @@ from hands.sessions.home import Home
 from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes, TerminalProcess, TerminalProcesses, Undescribed, terminal_processes
+from hands.sessions.terminals import InspectPrompt
 from hands.voice import backends
 
 
@@ -110,30 +111,27 @@ def check(
     reached: Finding,
     running: Finding,
     keyboards: Keyboards,
-    machine: configdir.Machine,
 ) -> list[Finding]:
     """Every step, in the README's order. `path` is the PATH sessions are started from; `granted`, this terminal's grant;
     `reached`, whether the brain has its login; `running`, whether hands is up; `keyboards`, what
     reads the tmux pane in front of each running session."""
     # [LAW:dataflow-not-control-flow] every step is looked at every time: one that is missing hides none after it.
+    if home.application:
+        # Startup already has the effective backend and grants. Do not stall voice on terminal probes.
+        return [reached, running]
     if granted is None:
         return [tmux(path), installed(children, path), reached, running]
-    search: Search
-    if home.application:
-        connection, search = app_plugin(children, home, machine)
-    else:
-        connection, search = plugin(children, home, path), path
     return [
-        *([] if home.application else [claude(path)]),
+        claude(path),
         portaudio(),
         tmux(path),
         installed(children, path),
-        *([] if home.application else [shim(home, path)]),
-        connection,
+        shim(home, path),
+        plugin(children, home, path),
         reached,
         grant(granted),
         running,
-        sessions(processes, home, search, keyboards),
+        sessions(processes, home, path, keyboards),
     ]
 
 
@@ -338,32 +336,81 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def app_plugin(children: Children, home: Home, machine: configdir.Machine) -> tuple[Finding, Search]:
-    """The plugin and the search for older sessions share the actual Terminal login."""
+def app_plugin(
+    children: Children, login: terminal.Login, machine: configdir.Machine, catalog: marketplace.Catalog
+) -> tuple[Finding, Search]:
+    """[LAW:one-source-of-truth] Inspect the same login, command pair and plugin as Project Terminal."""
     search: Search = Unfindable("Check the ordinary Claude Code command in Hands setup.")
     try:
-        app = Path(sys.prefix).parents[1] / "MacOS/Hands"
-        catalog = marketplace.Catalog.bundled(home, app)
-        with terminal.commands(terminal.Login.of(os.environ, home), children) as client:
+        with terminal.commands(login, children) as client:
             search = client.found
-            mode = registration.Listing.read(client, search.config, machine).select(catalog, search)
-            if mode == registration.Action.CONNECTED and not Pair(catalog).selected(search):
-                return Missing(
-                    "Terminal commands", "New windows need this app’s commands", "Connect commands in Hands setup"
-                ), search
+            listing = registration.Listing.read(client, search.config, machine)
+            mode = listing.select(catalog, search)
+            pair = Pair(catalog)
+            if mode == registration.Action.CONNECTED and pair.selected(search):
+                return Ready("Terminal connected", "Run claude in a new terminal in your project."), search
+            if mode == registration.Action.SEPARATE:
+                if pair.current() and catalog.current():
+                    registration.check_release(client)
+                    return Ready(
+                        "Separate terminal",
+                        "Your usual terminal has its own commands or plugin. Choose Project Terminal… in Hands.",
+                    ), search
+                return Missing("Separate terminal", "Your usual terminal has its own commands or plugin.",
+                               "Review setup to connect a test terminal"), search
     except (terminal.Conflict, registration.Restricted) as error:
-        return Missing("plugin unavailable", str(error), "Review plugin access in Hands setup"), search
-    except (OSError, Rejected):
-        return Unknown("plugin", "Couldn’t verify the app’s plugin. Check access in Hands setup."), search
+        return Missing("Terminal unavailable", str(error), "Review setup in Hands"), search
+    except (OSError, Rejected, UnicodeError, wrapper.Unpackaged):
+        return Unknown("Terminal", "Couldn’t verify the app’s plugin. Review setup in Hands."), search
     if mode == registration.Action.CONNECTED:
-        return Ready("plugin installed", "The app’s plugin is enabled. Start a session or use /reload-plugins."), search
-    if mode == registration.Action.SEPARATE:
-        return Missing(
-            "separate plugin", "Ordinary terminals have their own commands or plugin", "Use Hands’ test terminal"
-        ), search
-    return Missing(
-        "plugin unavailable", "Terminal needs the app’s plugin", f"Open Hands setup and choose {mode}"
-    ), search
+        return Missing("Terminal commands", "New windows need this app’s commands.", "Connect commands in Hands setup"), search
+    return Missing("Plugin unavailable", "Terminal needs the app’s plugin.", f"Open Hands setup and choose {mode}"), search
+
+
+def reply(turn: heartbeat.DeskTurn | None) -> Finding:
+    """Only a right Shift request through the running brain can establish a recent spoken exchange."""
+    if turn is None:
+        return Unknown("Claude reply", "No right Shift question observed. Try Check setup in Hands.app.")
+    match turn.outcome:
+        case "captured":
+            return Unknown("Claude reply", "Hands detected right Shift. No complete reply yet. Check the mic if this persists.")
+        case "interrupted":
+            return Unknown("Claude reply", "That question was interrupted. Ask again when ready.")
+        case "offline":
+            return Missing("Claude unreachable", "The network request failed.", "Check your internet connection and ask again")
+        case "failed":
+            return Missing("No reply", "Claude didn’t answer that question.", "Check your connection and ask a fresh question")
+        case "answered":
+            return Ready("Claude answered", "Claude answered the last right Shift question. Only you can confirm hearing it.")
+
+
+def app_check(
+    children: Children, processes: Processes, home: Home, machine: configdir.Machine, running: heartbeat.Verdict,
+    inspect_prompt: InspectPrompt,
+) -> list[Finding]:
+    """The packaged CLI runs under Terminal. Its own privacy grants cannot speak for the app."""
+    findings: list[Finding] = []
+    if isinstance(running, heartbeat.Up) and isinstance(writer := running.status.writer, heartbeat.Run):
+        findings.append(Ready("Hands.app", "Voice is running." if running.status.lifecycle == "running" else "Voice is starting."))
+        if heartbeat.LOGIN_EXPIRED in writer.degraded:
+            findings.append(Missing("Sign-in expired", "Hands needs to reconnect to Claude.", "Choose Stop voice to sign in"))
+        else:
+            findings.append(reply(writer.desk_turn))
+        if heartbeat.HISTORY_GAP in writer.degraded:
+            findings.append(Missing("History incomplete", "Some requests couldn’t be saved.", "Check the intended terminal before retrying"))
+        if heartbeat.NO_MICROPHONE in writer.degraded:
+            findings.append(Missing("Microphone unavailable", "Hands lost the microphone.", "Reconnect it and choose Check setup"))
+    elif isinstance(running, heartbeat.Unreadable):
+        findings.append(Unknown("Hands.app", "Can’t read voice status. Check folder access and reopen Hands."))
+    else:
+        findings.append(Missing("Hands.app stopped", "The app isn’t responding.", "Open Hands in Applications and choose Check setup"))
+    findings.append(Unknown("App permissions and playback", "Choose Check setup in Hands.app to try Microphone, Input Monitoring and playback."))
+    try:
+        catalog = marketplace.Catalog.bundled(home, Path(sys.prefix).parents[1] / "MacOS/Hands")
+        connection, search = app_plugin(children, terminal.Login.of(os.environ, home), machine, catalog)
+    except (OSError, Rejected):
+        connection, search = Unknown("Terminal", "Check the Hands installation."), Unfindable("Installation unavailable")
+    return [*findings, connection, *app_sessions(processes, home, search, inspect_prompt)]
 
 
 def plugin(children: Children, home: Home, path: str) -> Finding:
@@ -499,8 +546,7 @@ def grant(granted: bool) -> Ready | Missing:
 
 
 def sessions(processes: Processes, home: Home, path: Search, keyboards: Keyboards) -> Finding:
-    """Whether every running session can be typed into, those hands knows of and those it does not, each by the fritter
-    that wrapped it or the tmux pane in front of it, as `keyboards` reads them. Nothing is removed or dialled."""
+    """In a development installation a tmux pane can also provide the keyboard."""
     try:
         running, unreadable = liveness.live(processes, home)
         # A socket that is gone is a fritter that is gone. It is never dialled here: fritter writes what it cannot read
@@ -518,7 +564,6 @@ def sessions(processes: Processes, home: Home, path: Search, keyboards: Keyboard
         unreadable,
         found,
         dict(zip(pids, keyboards(pids), strict=True)),
-        application=home.application,
     )
 
 
@@ -675,8 +720,6 @@ def sessions_found(
     unreadable: Sequence[liveness.Unreadable],
     unrecorded: Unrecorded | Unfindable,
     keyboards: Mapping[int, Keyboard],
-    *,
-    application: bool = False,
 ) -> Finding:
     """What the running sessions are to hands, given which fritter sockets are there, which files did not parse, which
     sessions at a terminal hands has no record of, and the tmux pane in front of each session, by its pid."""
@@ -692,7 +735,7 @@ def sessions_found(
             # nor does a process the kernel would not describe, which may be a session.
             counts = ", ".join(f"{why} {others[why]}" for why in get_args(wrapper.NotASession))
             unjoined, beside = (
-                [_unjoined(session, keyboards[session.process.pid], application=application) for session in sessions],
+                [_unjoined(session, keyboards[session.process.pid]) for session in sessions],
                 f", runs of claude at a terminal that are none: {counts}",
             )
             said = ", ".join(f"pid {each.pid} ({each.call}: {os.strerror(each.errno)})" for each in undescribed)
@@ -707,7 +750,7 @@ def sessions_found(
                 else []
             )
     reached = [
-        *(_typable(member, listening, keyboards[member.pid], application=application) for member in running),
+        *(_typable(member, listening, keyboards[member.pid]) for member in running),
         *unjoined,
     ]
     files = [
@@ -759,11 +802,9 @@ def _counted(count: int, noun: str) -> str:
 APP_REOPEN = "Open a new window connected by Hands setup and run claude in the project"
 
 
-def _unjoined(session: Unjoined, pane: Keyboard, *, application: bool) -> Missing:
+def _unjoined(session: Unjoined, pane: Keyboard) -> Missing:
     step = f"{session.process.cwd} (pid {session.process.pid})"
     where = f"{step} is a session hands has no record of"
-    if application and session.fritter is None:
-        return Missing(step, where, APP_REOPEN)
     # [LAW:single-enforcer] whether it can be typed into once it joins is decided as a joined session's writer is.
     match through(session.fritter, pane):
         case TerminalProcess() | Pane():
@@ -794,10 +835,8 @@ def _behind(pane: Pane) -> str:
     return f"and another program has the keyboard of the tmux pane it runs in, {pane.id} (window {pane.window} of {pane.session})"
 
 
-def _typable(member: Membership, listening: Collection[Path], pane: Keyboard, *, application: bool) -> Finding:
+def _typable(member: Membership, listening: Collection[Path], pane: Keyboard) -> Finding:
     where = f"{member.cwd} (pid {member.pid})"
-    if application and member.fritter not in listening:
-        return Missing(where, f"Hands sees {where} but can’t type there", APP_REOPEN)
     # [LAW:single-enforcer] a session's reach is judged by the writer that would type into it, and by no other test.
     match writer(member, pane):
         case Fritter(socket) if socket not in listening:
@@ -829,3 +868,71 @@ def _typable(member: Membership, listening: Collection[Path], pane: Keyboard, *,
                         where,
                         f"{where} was started outside fritter, and which tmux pane it runs in could not be read, so whether it can be typed into is unknown: {reason}",
                     )
+
+
+def first_problem(findings: Sequence[Finding]) -> Finding:
+    """Keep the guide short even with many open projects. The CLI can show the full list."""
+    for kind in (Missing, Unknown):
+        for item in findings:
+            if isinstance(item, kind):
+                return item
+    if len(findings) == 1:
+        return findings[0]
+    return Ready("Projects connected", f"{len(findings)} terminals have an available prompt.")
+
+
+def app_sessions(
+    processes: Processes, home: Home, search: Search, inspect_prompt: InspectPrompt,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> list[Finding]:
+    try:
+        running, unreadable = liveness.live(processes, home)
+    except OSError:
+        return [Unknown("Projects", "Can’t read this app’s sessions. Check folder access.")]
+    found = unrecorded(processes, home, search, {member.pid for member in running})
+    results: list[Finding] = []
+    if isinstance(found, Unrecorded):
+        results.extend(before_join(item) for item in found.sessions)
+    for member in running:
+        if cancelled():
+            return [Unknown("Projects", "Check cancelled.")]
+        results.append(prompt(member, inspect_prompt))
+    if unreadable or isinstance(found, Unfindable) or found.unread:
+        results.append(Unknown("Projects", "Couldn’t inspect every terminal. Check the project in Terminal."))
+    return results or [Ready("No sessions open", "Start claude in a new connected terminal, then check again.")]
+
+
+def before_join(item: Unjoined) -> Finding:
+    process = item.process
+    where = f"Terminal {process.pid}"
+    if item.fritter is None:
+        return Missing(where, "This terminal started without the app’s connection.", APP_REOPEN)
+    path = claudestate.state_file(process.environment, process.cwd)
+    state = path if isinstance(path, Unread) else claudestate.read(path, process.cwd)
+    match claudestate.first_screen(state):
+        case claudestate.FirstScreen.TRUST:
+            return Missing(where, "Claude hasn’t recorded trust for this folder.", "Review the trust question in Terminal")
+        case claudestate.FirstScreen.ONBOARDING:
+            return Missing(where, "Claude Code setup is incomplete.", "Finish setup in Terminal")
+        case Unread():
+            return Unknown(where, "Can’t check folder trust. Review any question in Terminal.")
+        case None:
+            return Missing(where, "The session hasn’t joined Hands.", "Check Terminal for prompts or run /reload-plugins")
+
+
+def prompt(member: Membership, inspect_prompt: InspectPrompt) -> Finding:
+    """Inspect the prompt once. Actual delivery still requires the writer's own settled screen and receipt."""
+    where = f"Terminal {member.pid}"
+    if member.fritter is None:
+        return Missing(where, "Hands sees an older terminal without a connection.", APP_REOPEN)
+    match inspect_prompt(Fritter(member.fritter, member.pid), member.id):
+        case "older":
+            return Missing(where, "This terminal uses an older connection.", APP_REOPEN)
+        case "editing":
+            return Missing(where, "There’s unfinished keyboard input.", "Finish or save it in Terminal before sending")
+        case "lost":
+            return Missing(where, "This session lost its connection.", APP_REOPEN)
+        case "unknown":
+            return Unknown(where, "Can’t verify the prompt. Check Terminal for a question or unfinished input.")
+        case "available":
+            return Ready(where, "The Claude Code prompt is available.")

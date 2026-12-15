@@ -47,6 +47,8 @@ class TapInterrupted:
 class OtherInput:
     """Anything else the hand did: another key or modifier, a click, a scroll; or Right Shift pressed in a chord."""
 
+    shift_chord: bool = False
+
 
 @dataclass(frozen=True)
 class LongPressed:

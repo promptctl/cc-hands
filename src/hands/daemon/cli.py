@@ -69,7 +69,7 @@ from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, Processes, parse_pid
 from hands.sessions.pseudoterminal import PseudoterminalsOn, SpawnedPseudoterminals
-from hands.sessions.terminals import Terminals, TerminalsOn
+from hands.sessions.terminals import InspectPrompt, Terminals, TerminalsOn
 from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
 from hands.visible import VISIBLE
@@ -281,6 +281,7 @@ class Parties:
     children_on: ChildrenOn
     pseudoterminals_on: PseudoterminalsOn
     terminals_on: TerminalsOn
+    inspect_prompt: InspectPrompt
     listen: Listen
     watchdog_timer: watchdog.WatchdogTimer
     probes: Probes | None = None
@@ -297,6 +298,8 @@ def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Part
         from hands.sessions.kernel import KERNEL
 
         processes = KERNEL
+    from hands.sessions.typing import FritterSockets
+
     return Parties(
         processes=processes,
         indicators=SpawnedIndicators(),
@@ -305,6 +308,7 @@ def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Part
         probes=probes,
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
+        inspect_prompt=FritterSockets(answer=0.5).inspect,
         listen=listen_on_loopback,
         watchdog_timer=watchdog.Faulthandler(),
     )
@@ -888,12 +892,13 @@ def dispatch(
             )
         case "check":
             granted = None
-            if sys.platform == "darwin":
+            if sys.platform == "darwin" and not home.application:
                 from hands.voice import eventtap
 
                 granted = eventtap.granted()
             return check(
-                children, processes, parties.terminals_on, home, pin, machine, granted, arguments.verbose
+                children, processes, parties.terminals_on, home, pin, machine, granted, arguments.verbose,
+                parties.inspect_prompt,
             )
         case "log":
             return tail_log(clock, home, arguments.lines)
@@ -1379,7 +1384,7 @@ def loaded(
                 reached = readiness.unstartable(str(error))
         survey(
             readiness.check(
-                children, processes, home, path, True if screen is not None else None, reached, running, partial(keyboards, terminals, processes), machine
+                children, processes, home, path, True if screen is not None else None, reached, running, partial(keyboards, terminals, processes)
             )
         )
 
@@ -1454,23 +1459,26 @@ def check(
     machine: configdir.Machine,
     granted: bool | None,
     verbose: bool,
+    inspect_prompt: InspectPrompt,
 ) -> exits.Exit:
     now = children.clock.wall()
     # [LAW:one-source-of-truth] one look at the heartbeat, for whether hands runs and what its brain said of its login.
     running = heartbeat.look(processes, home.status, now)
-    reached = readiness.configured(children, home, pin, machine, os.environ, running)
-    path = os.environ.get("PATH", "")
-    findings = readiness.check(
-        children,
-        processes,
-        home,
-        path,
-        granted,
-        reached,
-        readiness.daemon(running, now),
-        partial(keyboards, terminals_on(children, os.environ), processes),
-        machine,
-    )
+    if home.application:
+        findings = readiness.app_check(children, processes, home, machine, running, inspect_prompt)
+    else:
+        reached = readiness.configured(children, home, pin, machine, os.environ, running)
+        path = os.environ.get("PATH", "")
+        findings = readiness.check(
+            children,
+            processes,
+            home,
+            path,
+            granted,
+            reached,
+            readiness.daemon(running, now),
+            partial(keyboards, terminals_on(children, os.environ), processes),
+        )
     wide.annotate(findings=tuple(findings))
     print(checklist(findings, verbose))
     missing = [finding for finding in findings if isinstance(finding, readiness.Missing)]

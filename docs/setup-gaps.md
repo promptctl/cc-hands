@@ -370,16 +370,34 @@ loopback server. It sends a recorded question through the microphone
 callback, captures the speaker output and transcribes it after quitting
 during the reply. It cannot verify the physical devices or a live account.
 
-The app still needs **Check setup**. In a checkout, `hands devices` lists
-inputs and outputs. `hands check -v` can pass with zero sessions, and
-[`hands smoke`](../src/hands/daemon/smoke.py) uses a simulated phone call
-that bypasses the Mac’s microphone and talk key.
+In the development package, choose **Check setup** from the hand or
+the warning menu if voice has stopped. The menu names the first
+repair to try. A busy talk key and a missing Input Monitoring grant
+have different fixes.
 
-**Ready when** closing the installer leaves the app running. **Check setup**
-should distinguish a missing grant, a busy key, an unavailable audio device
-and a session that cannot receive text. **Quit Hands** should release the mic
-and key while Claude Code keeps working. Reopen Hands from Applications and
-repeat the first exchange in that same session.
+- **Check voice → Pause for local check** gives the microphone and
+  right Shift to setup. Try a phrase and confirm what you heard.
+  Close and reopen Hands to leave an optional check without finishing it.
+- **Check voice → Try Claude** uses the running voice service. Hold
+  right Shift and ask “Which sessions are open?” After releasing the
+  key, choose **Check result**. Hands reports whether Claude answered
+  a new question. Only you can tell whether you heard the answer.
+- **Check projects** inspects the plugin, commands and open prompts
+  without typing. Review any trust question in Terminal yourself.
+  An older terminal may need a fresh window. Finish or save an edit
+  before asking Hands to send anything. Check the intended terminal
+  before retrying a send, especially if history is incomplete.
+
+Use `hands check -v` in the app’s terminal for more detail. It can’t
+verify the app’s microphone and keyboard grants or confirm hearing.
+In a checkout, `hands devices` lists inputs and outputs.
+[`hands smoke`](../src/hands/daemon/smoke.py) uses a simulated phone
+call that bypasses the Mac’s microphone and talk key.
+
+**Still to verify on the signed build** · Exercise the Mac’s real grants,
+audio routes, conflicting shortcut, disconnected terminal and expired
+account. Quit, verify the microphone and key are free and ask a fresh
+question in the same project after reopening.
 
 ### 6. Connect a phone on Wi-Fi
 
