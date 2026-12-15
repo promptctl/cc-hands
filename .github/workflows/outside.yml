@@ -187,13 +187,17 @@ jobs:
         if: always() && steps.check.outcome != 'skipped'
         continue-on-error: true
         run: uv run --no-sync python tests/costs.py .pytest_cache/outside-job-log.jsonl
-      # The job's report log, for the verdict to hold the plan's tests to one outcome each (tests/agreement.py), which names
-      # the log by the job whose number its artifact's name ends in.
+      # The job's report log, and beside it the ids the job collected from its modules (tests/outsideplan.py), for the
+      # verdict to hold the plan's tests to one outcome each and the job's collection to the plan's (tests/agreement.py),
+      # which names them by the job whose number the artifact's name ends in. Their common directory, .pytest_cache, is the
+      # artifact's root.
       - uses: actions/upload-artifact@v4
         if: always() && steps.check.outcome != 'skipped'
         with:
           name: report-${{ matrix.job }}
-          path: .pytest_cache/outside-job-log.jsonl
+          path: |
+            .pytest_cache/outside-job-log.jsonl
+            .pytest_cache/v/outside/collected
           include-hidden-files: true
           if-no-files-found: error
 

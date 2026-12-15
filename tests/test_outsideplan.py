@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import timeouts
+from agreement import recorded
 from caches import PAIR, WHISPER, Model
 from outsideplan import LIMIT_MINUTES, RELEASE, Job, chosen, plan
 from planfile import Plan, Planned, Restore, outputs, read
@@ -246,6 +247,18 @@ def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytes
     result.stdout.fnmatch_lines(
         ["job 1, no model 1 of 2: 1 tests planned, packed at 1.0 s, ending 260.0 s after the job started"]
     )
+
+
+def test_a_job_records_every_test_of_its_modules_it_collected_where_the_run_s_verdict_reads_it(
+    pytester: pytest.Pytester,
+) -> None:
+    _ = pytester.makepyfile(test_mine=SUITE, test_theirs=SUITE)
+    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0), 1, 260.0, 0.0)
+
+    _ = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[job])
+
+    log = pytester.path / ".pytest_cache" / "outside-job-log.jsonl"
+    assert recorded({"no model 1 of 2": log}) == {"no model 1 of 2": {"test_mine.py::test_0", "test_mine.py::test_1"}}
 
 
 def test_a_job_s_tests_end_at_the_plan_s_deadline_after_the_job_started(

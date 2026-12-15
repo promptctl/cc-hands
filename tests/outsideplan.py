@@ -26,6 +26,7 @@ from pathlib import Path
 import planfile
 import pytest
 import timeouts
+from agreement import COLLECTED
 from caches import Cache, Model
 from costs import module
 from marks import models
@@ -216,8 +217,8 @@ class Planning:
 @dataclass
 class Job:
     """The plugin of a run that is one job of a plan (`--job=PLAN:K`): it collects only the modules of the Kth job's tests,
-    runs only those tests, and ends them at the plan's deadline after the job `started`, in seconds since the epoch, as
-    tests/timeouts.py ends them."""
+    records the ids it collected for the run's verdict, runs only the job's tests, and ends them at the plan's deadline
+    after the job `started`, in seconds since the epoch, as tests/timeouts.py ends them."""
 
     planned: Planned
     index: int
@@ -236,6 +237,10 @@ class Job:
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
+        # [LAW:single-enforcer] "every outside test collected runs in exactly one job" holds when no job collected a test the
+        # plan's collection lacks: each job records what it collected, and the run's verdict names any such test, which
+        # every job deselects (tests/agreement.py).
+        config.cache.set(COLLECTED, sorted(item.nodeid for item in items))
         kept = [item for item in items if item.nodeid in self.planned.tests]
         config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in self.planned.tests])
         items[:] = kept
