@@ -505,18 +505,23 @@ async def repeat_question(tmp_path: Path, *, withdrawn: bool) -> None:
     assert not desk.terminal.read
 
 
-async def test_resuming_a_withdrawn_question_cannot_redirect_a_bare_answer_to_the_next_project(tmp_path: Path) -> None:
+async def test_resuming_a_withdrawn_question_cannot_redirect_the_answer_to_a_different_operation(tmp_path: Path) -> None:
+    await stale_question(tmp_path / "other", BILL, "Billing", "Allow it.")
+    await stale_question(tmp_path / "same", SHOP, "Shop", "Allow Shop.")
+
+
+async def stale_question(tmp_path: Path, previous: SessionId, label: str, answer: str) -> None:
     desk = Conversation(tmp_path)
     await start(desk)
     edit = Permission("Edit", {"file_path": "sample.db"})
-    old = "Billing wants to edit the sample. Allow that?"
-    waiting, original = present(desk, BILL, "old", edit, old, played=False)
-    interrupted = spoken_line(Labelled(old, "the question from Billing", original))
+    old = f"{label} wants to list files. Allow that?"
+    waiting, original = present(desk, previous, "old", Permission("Bash", {"command": "ls"}), old, played=False)
+    interrupted = spoken_line(Labelled(old, f"the question from {label}", original))
     interrupted.reply_to = "desk"
     desk.player.handed(interrupted)
     desk.player.played(InterruptionFrame())
     assert waiting.cancel()
-    await desk.sessions.apply(Abandoned(BILL, RequestId("old"), 2))
+    await desk.sessions.apply(Abandoned(previous, RequestId("old"), 2))
 
     current = "Shop wants to edit the sample. Allow that?"
     shop, heard = present(desk, SHOP, "new", edit, current)
@@ -531,7 +536,7 @@ async def test_resuming_a_withdrawn_question_cannot_redirect_a_bare_answer_to_th
     _ = await call(desk, "resume")
     [recording] = output.held
     assert recording.text == old
-    _ = await call(desk, "answer_permission", request="new", decision="allow", response=response(desk, "Allow it."))
+    _ = await call(desk, "answer_permission", request="new", decision="allow", response=response(desk, answer))
     assert not shop.done()
     _ = await call(desk, "repeat_decision", request="new", response=response(desk, "Repeat Shop."))
     _ = await call(desk, "answer_permission", request="new", decision="allow", response=response(desk, "Allow it."))

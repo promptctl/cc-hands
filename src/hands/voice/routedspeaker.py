@@ -174,7 +174,7 @@ class RoutedSpeaker(BaseOutputTransport):
                     # The final chunk may contain silence added by the chunker.
                     and round(self._written_seconds * 1_000_000) >= round(end.how.made * 1_000_000)
                 )
-                call, self._readback_call = self._readback_call, None
+                call = self._readback_call
                 if call is not None:
                     # Older calls can receive sound but cannot report playback.
                     complete = complete and pcm is not None
@@ -191,13 +191,14 @@ class RoutedSpeaker(BaseOutputTransport):
                         self.sounded_at = self._clock.now()
                     # Cancellation can take a segment out of the buffer without
                     # the device ever acknowledging it.
-                    complete = complete and round(self._readback_played * self.sample_rate) == round(
+                    complete = complete and not self._readback_failed and round(self._readback_played * self.sample_rate) == round(
                         self._written_seconds * self.sample_rate
                     )
                     if not complete:
                         made = end.how.made if isinstance(end.how, Made) else self._readback_played
                         self.syntheses.undelivered(end.synthesis, max(0.0, made - self._readback_played))
                         self._delivered_to = "undelivered"
+                self._readback_call = None
                 receipt, self._receipt = self._receipt, None
                 sound, self._last_sound = self._last_sound, None
                 self._writing = None
@@ -223,6 +224,11 @@ class RoutedSpeaker(BaseOutputTransport):
         was = self.hands_speaking
         match frame:
             case InterruptionFrame():
+                # Ended survives a cut to account for the audio already sent. Never let it
+                # start a buffered segment or wait on a phone still playing the previous one.
+                if self._readback_call is not None:
+                    self._readback_failed = True
+                    self._phone.stop_playback(self._readback_call)
                 # [LAW:no-ambient-temporal-coupling] An interruption and the DAC callback can be
                 # due on the same loop step. Settle the known device position before reporting the cut.
                 tail = self._tail

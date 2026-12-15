@@ -1765,3 +1765,29 @@ async def test_a_cut_uses_the_device_position_even_with_the_sender_still_waiting
     again = player.next_barge_in()
     player.played(InterruptionFrame())
     assert (await again)["desk"] == Bookmark((side.line,), 0)
+
+
+async def test_a_cut_discards_buffered_phone_audio_before_its_end_marker(devices: Rig) -> None:
+    call = ClientCall("phone", "first")
+    speaker = devices.speaker
+    speaker._sample_rate = 16000
+    devices.phone.drains_readback = lambda destination: destination == call
+    segments: list[bytes] = []
+
+    async def send(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert (destination, rate) == (call, 16000)
+        segments.append(pcm)
+        return True
+
+    devices.phone.play_readback = send
+    for turn in (1, 2):
+        synthesis = replace(_synthesis("alba"), reply_to=call)
+        receipt = PlaybackReceipt()
+        speaker.syntheses.opened(synthesis)
+        await speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+        await devices.tts(LOUD * turn, at=turn)
+        if turn == 1:
+            await speaker.push_frame(InterruptionFrame())
+        await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02 * turn, None)))
+        assert receipt.played == (turn == 2)
+    assert segments == [LOUD * 2]

@@ -172,7 +172,7 @@ class DirectedActions:
 
     def replaying(self, destination: ReplyTo | None) -> None:
         if client := self._client(destination):
-            client.questions.unselect()
+            client.questions.replaying()
 
     def question(self, question: Asking, words: str) -> tuple[ReplyTo, Labelled] | None:
         destination = self._listener()
