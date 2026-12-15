@@ -12,6 +12,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -92,8 +93,8 @@ from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Body, Result, Tool, read_back, tool
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
-from hands.voice.voicechoice import VOICES, parse_voice, spoken
-from hands.voice.voices import Voices
+from hands.voice.voicechoice import DEFAULT, VOICES, Voice, parse_voice
+from hands.voice.voices import InterruptedPreview, Voices
 from hands.voice.wakeword import Word
 
 # How much of a session one reading hands over. A session that has run for an hour has hundreds of steps, and
@@ -913,48 +914,56 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
     so the call's event holds what was heard and what was kept.
     """
 
-    async def voices_on_offer() -> Result:
-        """The voices hands can speak in, and the one it speaks in now.
+    first = (DEFAULT, Voice("alba"), Voice("mary"))
+    groups = tuple(batched((*first, *(v for v in VOICES if v not in first)), 3))
 
-        Call this when the user asks what voice hands speaks in, or which voices there are. Say a voice's name as a person
-        would: bill_boerst is Bill Boerst. Voices in Kyutai's voice library are not listed here; find_voices searches them.
-        """
+    def refused(error: Exception) -> Result:
+        return {"error": str(error), "speaking_in": str(voices.speaking_in()), "alternatives": first}
+
+    async def voices_on_offer() -> Result:
+        """Look up Hands' current voice and the available names. To play samples call hear_voices."""
         return {"speaking_in": str(voices.speaking_in()), "voices": VOICES}
 
-    async def hear_voices(names: list[str]) -> Result:
-        """Hands says a line in each voice named, one after another, each saying the line the user set for it or, where
-        they set none, its own name, then speaks on in the voice it was using.
-
-        Call this when the user wants to hear what voices sound like: a few at a time, at most five unless they ask for
-        more, since each takes a few seconds. Hearing a voice does not choose it; use_voice does. To hear voices again,
-        call this again.
+    async def hear_voices(names: list[str], group: int = 1) -> Result:
+        """Play named samples without changing the selected voice. For "Let me hear the available voices"
+        call with names=[] and group=1. For more use next_group. Repeat the same call to hear them again.
 
         Args:
-            names: the voices to hear, as voices_on_offer lists them.
+            names: Specific voices in order, or [] for a group.
+            group: Group number for an empty names list. Starts at 1.
         """
+        if not names and not 1 <= group <= len(groups):
+            return refused(Rejected("That's the end of the voices. Ask for the first group again."))
         try:
-            heard = tuple(parse_voice(name) for name in names)
-            return {"heard": [str(voice) for voice in heard], "speaking_in": str(await voices.hear(heard))}
+            samples = tuple(parse_voice(name) for name in names) if names else groups[group - 1]
+            current = await voices.hear(samples)
+        except InterruptedPreview:
+            return {"interrupted": True, "speaking_in": str(voices.speaking_in())}
         except (Rejected, OSError) as error:
-            return {"error": str(error)}
+            return refused(error)
+        heard = {"heard": [str(voice) for voice in samples], "speaking_in": str(current)}
+        if names:
+            return heard
+        more = group < len(groups)
+        ask = "Say a name to choose it, ask for a repeat" + (", or ask for more." if more else ", or start over.")
+        return {
+            **heard, "group": group, "next_group": group + 1 if more else None,
+            **read_back(ask, "how to choose or hear more voices"),
+        }
 
     async def use_voice(name: str) -> Result:
-        """Hands speaks in this voice from now on. It lasts until the user chooses another, across restarts.
-
-        Call this when the user picks a voice. Say the returned readback.
+        """Choose a voice for this and future runs. Hands confirms in that voice.
+        If the choice is unclear, ask which name they meant before calling.
 
         Args:
-            name: the voice, as voices_on_offer lists it.
+            name: The exact name they picked.
         """
         try:
             voice = parse_voice(name)
-            await voices.use(voice)
+            await voices.use(voice, confirm=True)
         except (Rejected, OSError) as error:
-            return {"error": str(error)}
-        return {
-            "speaking_in": str(voice),
-            "readback": f"This is {spoken(voice)}, and I'll speak in this voice from now on.",
-        }
+            return refused(error)
+        return {"speaking_in": str(voice)}
 
     async def find_voices(query: str, limit: int = 10) -> Result:
         """Search Kyutai's voice library for voices whose paths contain the words given. Each name it returns is a voice
@@ -973,7 +982,11 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
             return {"error": str(error)}
         return {"voices": list(found.names), "listed_at": found.listed_at, "from_cache": found.from_cache}
 
-    return [tool(voices_on_offer), tool(hear_voices), tool(use_voice), tool(find_voices)]
+    choices: tuple[Body[Result], ...] = (voices_on_offer, hear_voices, use_voice)
+    offered = [tool(choice) for choice in choices]
+    if voices.has_library:
+        offered.append(tool(find_voices))
+    return offered
 
 
 def model_tools(own: OwnModel) -> list[Tool[Answer]]:

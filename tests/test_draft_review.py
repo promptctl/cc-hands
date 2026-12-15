@@ -156,6 +156,7 @@ class Conversation:
             current_selection=choices.current,
             local_host=DESK,
             directed=self.actions,
+            player=self.player,
         )
         self.tools = {served.tool.name: served.tool for served in door.serve(acts)}
         self.calls = 0

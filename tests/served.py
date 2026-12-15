@@ -52,12 +52,13 @@ def every_act(
     local_sessions: bool = True,
     local_host: HostName = DESK,
     directed: ActionTools | None = None,
+    player: Player | None = None,
 ) -> list[Tool[Answer]]:
     """Every act a voice turn is served, as the daemon builds them, on `home` and with no Spotify credentials."""
     settings = Settings(None, Config())
     given = acts(
         sessions, hosts, read_detail, current_selection, FakeTerminals(), processes(), children or FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, held_summaries or HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off") if local_sessions else None, lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
-        Voices(home, Player(lambda _entry: None).lines, lambda _voice: None, Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
+        Voices(home, player or Player(lambda _entry: None), lambda _voice: sessions.clock.sleep(0), Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
         lambda _entry: None, directed, local_host=local_host, local_sessions=local_sessions,
     )  # fmt: skip
     return [*given, usage_tool(Usage(lambda: SessionId("brain")))]

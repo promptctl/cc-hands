@@ -8,6 +8,7 @@ to have failed. A file edited by hand changes only the first, until the next sta
 """
 
 import asyncio
+from asyncio import to_thread
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from typing import Any, Protocol, cast, override
 
@@ -32,15 +33,16 @@ from pocket_tts.utils.utils import download_if_necessary, get_predefined_voice
 
 from hands.clock import Clock
 from hands.core.place import ClientCall, ClientPlayback, PlaybackReceipt, ReplyTo
-from hands.core.playback import Own, hands_says
+from hands.core.playback import InterruptedReadings, Labelled, Own, hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
+from hands.tasks import cancel_and_wait
 from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted
 from hands.voice.echo import seconds
 from hands.voice.library import Found, Library, address
-from hands.voice.player import LineFrame, Lines, LineText, SkippedLine, line_frame
+from hands.voice.player import LineFrame, LineText, SkippedLine, line_frame
 from hands.voice.spoken import SpokenForm
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
 from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken
@@ -104,14 +106,18 @@ def fetched(voice: Chosen) -> None:
             download_if_necessary(get_predefined_voice(language=language_to_pocket_tts_language(LANGUAGE), name=voice))
 
 
+def prepare(voice: Chosen) -> Awaitable[None]:
+    """Development's Hub resolver may load an audio prompt or cloning weights."""
+    return to_thread(fetched, voice)
+
+
 async def speak_in(push: Push, voice: Chosen) -> None:
     """From the next thing said on, the speaker is in `voice`: a frame in order with the speech around it."""
     await push(TTSUpdateSettingsFrame(delta=PocketTTSSettings(voice=source(voice))))
 
 
 async def say(push: Push, voice: Chosen, text: str) -> None:
-    """`voice` says `text`: a change of voice, then the line, in order. [LAW:single-enforcer] the one way a voice is made to
-    say a line, whether it is heard by the user (`Voices`) or rendered to be recorded (`hands.voice.render`)."""
+    """Set the render pipeline's voice before submitting the line to be recorded."""
     await speak_in(push, voice)
     await push(line_frame(hands_says(text), append_to_context=False))
 
@@ -119,9 +125,7 @@ async def say(push: Push, voice: Chosen, text: str) -> None:
 def sample(voice: Chosen) -> str:
     """What a voice says when the user hears it and has given it no line: its name, and a line of hands' own that reports
     nothing, so said again after a barge-in it cannot pass for a session's news."""
-    return (
-        f"This is {spoken(voice)}. This is how I would tell you a session has finished its turn and is waiting for you."
-    )
+    return f"This is {spoken(voice)}. Here's how I'll sound when we work together."
 
 
 def said(voice: Chosen, written: str) -> str:
@@ -139,8 +143,25 @@ class SampleLines(Protocol):
     def keep(self, voice: Chosen, line: str) -> SampleLine: ...
 
 
+class VoiceLines(Protocol):
+    def push_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+
+class Audition(Protocol):
+    def next_barge_in(self) -> asyncio.Future[InterruptedReadings]: ...
+
+    @property
+    def lines(self) -> VoiceLines: ...
+
+    def heard(self, line: Labelled, *, sample_voice: str) -> Awaitable[bool]: ...
+
+
+class InterruptedPreview(Rejected):
+    """A new turn took the floor. A delayed download must not speak over it."""
+
+
 class Voices:
-    """The voices hands can speak in, heard and chosen through `lines`, the processor standing ahead of the TTS service, and
+    """The voices hands can speak in, heard and chosen through the player, and
     found in `library`. `speaking` is the voice the TTS service was built in, and from then on the voice is what this owner
     last handed it. What each voice says when it is heard is its line in `samples`, read again each time.
 
@@ -150,10 +171,11 @@ class Voices:
     """
 
     def __init__(
-        self, home: Home, lines: Lines, fetch: Fetch, library: Library, speaking: Chosen, samples: SampleLines
+        self, home: Home, player: Audition, fetch: Callable[[Chosen], Awaitable[None]],
+        library: Library | None, speaking: Chosen, samples: SampleLines
     ) -> None:
         self._home = home
-        self._lines = lines
+        self._player = player
         self._fetch = fetch
         self._library = library
         self._samples = samples
@@ -168,8 +190,14 @@ class Voices:
     def speaking_in(self) -> Chosen:
         return self._speaking
 
+    @property
+    def has_library(self) -> bool:
+        return self._library is not None
+
     async def search(self, query: str, limit: int) -> Found:
         """The library voices whose paths contain `query`, and when the listing searched was made."""
+        if self._library is None:
+            raise OSError("Choose a built-in voice. Ask to hear the available voices.")
         return await self._library.search(query, limit)
 
     async def said_by(self, voices: tuple[Chosen, ...]) -> tuple[str, ...]:
@@ -180,11 +208,11 @@ class Voices:
     async def hear(self, voices: tuple[Chosen, ...]) -> Chosen:
         """Each voice says its line, in order, and then hands goes back to the voice it speaks in, which it returns.
         A voice that cannot be fetched is refused before any is heard."""
-        return await self._hear(tuple(zip(voices, await self.said_by(voices), strict=True)))
+        return await self._hear(voices)
 
     async def preview(self, voice: Chosen, line: str) -> Chosen:
         """`voice` says `line`, a line not yet kept, as it would say it once kept; returns the voice hands speaks in."""
-        return await self._hear(((voice, said(voice, line)),))
+        return await self._hear((voice,), (said(voice, line),))
 
     async def keep_line(self, voice: Chosen, line: str) -> Saved:
         """From its next hearing on, `voice` says `line`, or hands' own where it is blank; returns what it will say, and the
@@ -192,27 +220,55 @@ class Voices:
         kept = await asyncio.to_thread(self._samples.keep, voice, line)
         return Saved(kept.key, said(voice, kept.line))
 
-    async def _hear(self, lines: tuple[tuple[Chosen, str], ...]) -> Chosen:
-        async with self._changing:
-            now = self._speaking
-            await asyncio.gather(*(asyncio.to_thread(self._fetch, voice) for voice, _ in lines))
-            try:
-                for voice, line in lines:
-                    await say(self._lines.push_frame, voice, line)
-            finally:
-                # A hearing cancelled or failed partway still hands the speaker back the voice it speaks in.
-                await speak_in(self._lines.push_frame, now)
-            return now
+    async def _hear(self, voices: tuple[Chosen, ...], preview: tuple[str, ...] | None = None) -> Chosen:
+        cut = self._player.next_barge_in()
 
-    async def use(self, voice: Chosen) -> None:
-        """From the next thing hands says on, and across restarts, it speaks in `voice`; a voice whose prompt cannot be
-        fetched is refused before it is kept. Whether the prompt decodes is not checked here: a file that downloads but
-        does not encode fails the start, not the choice."""
+        def still_listening() -> None:
+            if cut.done():
+                raise InterruptedPreview("Voice preview stopped.")
+
+        try:
+            lines = await self.said_by(voices) if preview is None else preview
+            async with self._changing:
+                still_listening()
+                # [LAW:no-ambient-temporal-coupling] A stalled connection must not hold the
+                # chooser after a cut. Stop all outstanding transfers when one fails or the user speaks.
+                transfers = [asyncio.ensure_future(self._fetch(voice)) for voice in dict.fromkeys(voices)]
+                try:
+                    pending = set(transfers)
+                    while pending:
+                        _ = await asyncio.wait([cut, *pending], return_when=asyncio.FIRST_COMPLETED)
+                        still_listening()
+                        for task in tuple(pending):
+                            if task.done():
+                                task.result()
+                                pending.remove(task)
+                finally:
+                    if transfers:
+                        await cancel_and_wait(transfers[0], *transfers[1:])
+                for voice, line in zip(voices, lines, strict=True):
+                    still_listening()
+                    played = await self._player.heard(hands_says(line), sample_voice=source(voice))
+                    still_listening()
+                    if not played:
+                        raise Rejected(f"I couldn't play {spoken(voice)}. Try again or ask for another voice.")
+                return self._speaking
+        finally:
+            _ = cut.cancel()
+
+    async def use(self, voice: Chosen, *, confirm: bool = False) -> None:
+        """Keep the choice, then enqueue any spoken confirmation before another choice can take its place."""
         async with self._changing:
-            await asyncio.to_thread(self._fetch, voice)
-            await asyncio.to_thread(keep, self._home, voice)
-            await speak_in(self._lines.push_frame, voice)
+            await self._fetch(voice)
+            try:
+                await asyncio.to_thread(keep, self._home, voice)
+            except OSError as error:
+                raise Rejected(f"I couldn't save {spoken(voice)}. Try again.") from error
+            await speak_in(self._player.lines.push_frame, voice)
             self._speaking = voice
+            if confirm:
+                line = hands_says(f"This is {spoken(voice)}. I'll use this voice from now on.")
+                _ = await self._player.heard(line, sample_voice=source(voice))
 
 
 class ClientVoice(Protocol):
@@ -253,11 +309,18 @@ class SaidInTTS(PocketTTSService):
                 previous = self._reply_to, self._turn_id, self._clip
                 self._reply_to, self._turn_id, self._clip = reply_to, turn_id, frame.clip
                 self._making = frame
+                # [LAW:no-ambient-temporal-coupling] Only this line uses the preview voice. An unrelated
+                # announcement already in the queue cannot slip between a settings change and its restoration.
+                selected = require_given(self._settings.voice, "Pocket TTS voice")
                 try:
+                    if frame.sample_voice is not None:
+                        _ = await self._update_settings(PocketTTSSettings(voice=frame.sample_voice))
                     await super().process_frame(frame, direction)
                 finally:
                     self._making = None
                     self._reply_to, self._turn_id, self._clip = previous
+                    if frame.sample_voice is not None:
+                        _ = await self._update_settings(PocketTTSSettings(voice=selected))
             case TTSSpeakFrame():
                 # [LAW:no-silent-failure] [LAW:single-enforcer] every line of hands' is a LineFrame, queued as it passes the
                 # player's `lines`: one that is not would be told the brain as its own words.
@@ -303,7 +366,8 @@ class SaidInTTS(PocketTTSService):
         # [LAW:no-ambient-temporal-coupling] yielded, never pushed, so each keeps its place among the audio in Pipecat's
         # audio context; a barge-in may drop either, and the speaker ends what it opened (`hands.voice.synthesis`).
         receipt = self._sentence_receipt
-        if isinstance(self._reply_to, ClientCall) and self._client is not None:
+        preview = self._making is not None and self._making.sample_voice is not None
+        if isinstance(self._reply_to, ClientCall) and self._client is not None and not preview:
             match await self._client.speak_on_client(self._reply_to, text, self._turn_id):
                 case "played":
                     if receipt is not None:

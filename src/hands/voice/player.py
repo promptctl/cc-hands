@@ -61,6 +61,7 @@ class LineFrame(TTSSpeakFrame):
     """A line for the speaker, and whose it is: the one way anything of hands' reaches it, queued as it passes `lines`."""
 
     line: Line = field(kw_only=True)
+    sample_voice: str | None = field(default=None, kw_only=True)
     reply_to: ReplyTo | None = field(default=None, kw_only=True)
     turn_id: str | None = field(default=None, kw_only=True)
     receipt: PlaybackReceipt | None = field(default=None, kw_only=True)
@@ -163,7 +164,7 @@ class Player:
         # passing the marker on, or by the next barge-in, whichever the output pushes first.
         self._hearing: dict[asyncio.Future[bool], Marker] = {}
         # [LAW:no-shared-mutable-globals] each `next_barge_in` waiting on the next barge-in to reach the output, which settles it.
-        self._barge_ins_waiting: list[asyncio.Future[InterruptedReadings]] = []
+        self._barge_ins_waiting: set[asyncio.Future[InterruptedReadings]] = set()
 
     @property
     def waiting(self) -> int:
@@ -246,7 +247,7 @@ class Player:
                     self._finished()
                 for hearing in self._hearing:
                     _settle(hearing, False)
-                waiting, self._barge_ins_waiting = self._barge_ins_waiting, []
+                waiting, self._barge_ins_waiting = self._barge_ins_waiting, set()
                 if waiting:
                     # The output knows what was cut, even after the originating brain turn has finished.
                     originals = {None: self._shared, **{who: own for who, (own, _) in self._listeners.items()}}
@@ -301,7 +302,8 @@ class Player:
         """The reading on the speaker when the next barge-in reaches it, and how many of its sentences had played to their
         end: all of them when it was cut off in none. Asked for before that barge-in is passed down, so it is the one."""
         barge_in = asyncio.get_running_loop().create_future()
-        self._barge_ins_waiting.append(barge_in)
+        self._barge_ins_waiting.add(barge_in)
+        barge_in.add_done_callback(self._barge_ins_waiting.discard)
         return barge_in
 
     async def act(self, act: Act) -> tuple[Line, ...]:
@@ -332,7 +334,7 @@ class Player:
         )
         return lines
 
-    async def heard(self, line: Labelled) -> bool:
+    async def heard(self, line: Labelled, *, sample_voice: str | None = None) -> bool:
         """Says `line`, and returns once the speaker has played it to its end, True, or a barge-in has cut it off, False.
 
         [LAW:no-ambient-temporal-coupling] what follows a line only once the user has heard it waits on this, never on how
@@ -347,7 +349,8 @@ class Player:
             frame = line_frame(
                 line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id, clip=address.clip
             )
-            if isinstance(address.destination, ClientCall):
+            frame.sample_voice = sample_voice
+            if sample_voice is not None or isinstance(address.destination, ClientCall):
                 frame.receipt = PlaybackReceipt()
             await self.lines.push_frame(frame)
             await self.lines.push_frame(marker)
