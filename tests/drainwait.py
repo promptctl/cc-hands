@@ -52,8 +52,10 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, object, object
         def acting() -> None:
             # sys documents it, the one view of another thread's frame.
             frame = sys._current_frames()[watched]
-            landed.append(any(in_a_drain(each.f_code) for each, _ in traceback.walk_stack(frame)))
+            inside = any(in_a_drain(each.f_code) for each, _ in traceback.walk_stack(frame))
             _ = act()
+            # Counted once done: an act that raised was not done.
+            landed.append(inside)
 
         return acting
 

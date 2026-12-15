@@ -42,7 +42,7 @@ def test_a_signal_sent_at_a_loops_select_lands_in_it_once_the_loop_waits_there()
     assert any(in_select(frame.f_code) for frame, _ in traceback.walk_tb(raised.value.__traceback__))
 
 
-def test_an_act_at_a_conditions_wait_for_is_done_while_the_thread_waits_there_and_not_as_it_starts_a_thread() -> None:
+def test_an_act_at_a_conditions_wait_for_is_done_while_the_thread_waits_there() -> None:
     changed, waiting, seen = threading.Condition(), threading.get_ident(), list[bool]()
 
     def release() -> None:
@@ -53,7 +53,6 @@ def test_an_act_at_a_conditions_wait_for_is_done_while_the_thread_waits_there_an
             changed.notify_all()
 
     with acting_inside(in_a_condition_wait_for) as act_inside:
-        # Started inside the watch: a thread's start waits on an event, which is not the step.
         threading.Thread(target=act_inside, args=(release,), daemon=True).start()
         with changed:
             # Ended by nothing but the act, so the wait ends only once the act is done.
