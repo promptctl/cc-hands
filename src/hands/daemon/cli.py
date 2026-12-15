@@ -238,10 +238,15 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     return 0
 
 
+def spawned_children(clock: Clock, emit: Callable[[wide.WideEvent], None]) -> SpawnedChildren:
+    """The process adapter at the root, also used for supervised children that outlive a single command."""
+    return SpawnedChildren(clock, emit)
+
+
 def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]) -> SpawnedPseudoterminals:
     """The pseudo-terminals hands runs a program on, each on a process SpawnedChildren starts, on the unit's clock and
     with its events leaving through the unit's emit."""
-    return SpawnedPseudoterminals(SpawnedChildren(clock, emit))
+    return SpawnedPseudoterminals(spawned_children(clock, emit))
 
 
 @dataclass(frozen=True)
@@ -278,7 +283,7 @@ def parties_on(machine: configdir.Machine) -> Parties:
         processes=processes,
         indicators=SpawnedIndicators(),
         machine=machine,
-        children_on=SpawnedChildren,
+        children_on=spawned_children,
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
         listen=listen_on_loopback,

@@ -3,7 +3,7 @@
 import asyncio
 import os
 import threading
-from collections.abc import Callable, Coroutine, Generator, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,6 +15,7 @@ from hands.daemon.starting import Remedy, invocation
 from hands.sessions import child, heartbeat
 from hands.sessions.home import Home
 from hands.sessions.waitstatus import Exited
+from hands.threads import tell
 
 
 class Voice(Protocol):
@@ -28,6 +29,27 @@ class Process(Protocol):
     @property
     def pid(self) -> int: ...
     def stopped(self, grace: float) -> Coroutine[object, object, child.Ending | child.Lost | child.Unreaped]: ...
+
+
+def on_supervisor[T](loop: asyncio.AbstractEventLoop, work: Callable[[], Awaitable[T]]) -> T:
+    """The guide waits off the main thread. The supervisor lives until every caller has returned."""
+    result = Future[T]()
+
+    def completed(done: asyncio.Future[T]) -> None:
+        try:
+            result.set_result(done.result())
+        except BaseException as error:
+            result.set_exception(error)
+
+    def schedule() -> None:
+        try:
+            asyncio.ensure_future(work()).add_done_callback(completed)
+        except BaseException as error:
+            result.set_exception(error)
+
+    if not tell(loop, schedule):
+        raise RuntimeError("The Hands supervisor is closed.")
+    return result.result()
 
 
 @dataclass(frozen=True)
@@ -44,8 +66,7 @@ class Owned:
         return self.result.result() if self.result.done() else None
 
     def stop(self) -> bool:
-        stopping: Coroutine[object, object, child.Ending | child.Lost | child.Unreaped] = self.running.stopped(12)
-        outcome = asyncio.run_coroutine_threadsafe(stopping, self.loop).result()
+        outcome = on_supervisor(self.loop, lambda: self.running.stopped(12))
         return not isinstance(outcome, (child.Unreaped, child.Lost))
 
 
@@ -68,14 +89,17 @@ def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[s
         running.ended.add_done_callback(lambda done: result.set_result(done.result()))
         return Owned(loop, running, result)
 
+    def launching() -> Awaitable[Voice | child.NeverStarted]:
+        return start()
+
     def launch() -> Voice | child.NeverStarted:
-        work: Coroutine[object, object, Voice | child.NeverStarted] = start()
-        return asyncio.run_coroutine_threadsafe(work, loop).result()
+        return on_supervisor(loop, launching)
 
     try:
         yield launch
     finally:
-        _ = loop.call_soon_threadsafe(loop.stop)
+        if not tell(loop, loop.stop):
+            raise RuntimeError("The Hands supervisor closed unexpectedly.")
         thread.join()
         loop.close()
 

@@ -1,5 +1,8 @@
 """Operate the installed guide's controls with a disposable login, audio callbacks and a supervised voice process."""
 
+import asyncio
+import threading
+from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
@@ -9,6 +12,7 @@ from claudelogin import auth_status
 from fakechildren import exited
 from test_account_setup import Mac
 from test_audio_setup import Desk, click
+from test_threads import Untimed
 
 from hands.brain import process
 from hands.daemon import audiosetup, service
@@ -18,6 +22,30 @@ from hands.daemon.run import Startup
 from hands.daemon.starting import Remedy
 from hands.sessions import heartbeat
 from hands.sessions.waitstatus import Exited
+from hands.threads import tell
+
+
+def test_the_guide_gets_the_supervisors_error_and_cannot_submit_work_after_shutdown() -> None:
+    loop = Untimed()
+    worker = threading.Thread(target=loop.run_forever)
+    worker.start()
+
+    async def blocked() -> None:
+        assert asyncio.get_running_loop() is loop
+        raise OSError("could not launch")
+
+    def fails() -> Awaitable[None]:
+        return blocked()
+
+    try:
+        with pytest.raises(OSError, match="could not launch"):
+            service.on_supervisor(loop, fails)
+    finally:
+        assert tell(loop, loop.stop)
+        worker.join()
+        loop.close()
+    with pytest.raises(RuntimeError, match="supervisor is closed"):
+        service.on_supervisor(loop, fails)
 
 
 @dataclass

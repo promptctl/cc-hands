@@ -315,9 +315,8 @@ def main() -> int:
                 from hands.brain.configdir import this_machine
                 from hands.daemon import account, audiosetup, discovery, service, speech
                 from hands.daemon.application import Application
-                from hands.daemon.cli import parties_on
+                from hands.daemon.cli import parties_on, spawned_children
                 from hands.sessions import heartbeat
-                from hands.sessions.child import SpawnedChildren
                 from hands.sessions.marketplace import Catalog
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
@@ -356,7 +355,7 @@ def main() -> int:
                 connection = discovery.Setup(
                     Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
                 )
-                with service.launcher(SpawnedChildren(PROCESS_CLOCK, record), home, configured) as launch:
+                with service.launcher(spawned_children(PROCESS_CLOCK, record), home, configured) as launch:
                     managed = service.Service(
                         launch,
                         lambda: service.owner(home.lock),
