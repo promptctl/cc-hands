@@ -12,7 +12,11 @@ from subprocess import PIPE
 
 from doorbell import Doorbell
 
-from hands.sessions.tmux import says_no_session
+from hands.sessions.tmux import says_no_server, says_no_session
+
+# What tmux's client says when the server it asks exits before it answers, as a server does once its last session has
+# ended (tmux 3.8): "server exited", or "server exited unexpectedly" where the server goes without a word.
+_SERVER_EXITED = "server exited"
 
 # The notifications that move what a test asks tmux for: sessions made or ended, and clients attached to a session or detached
 # from one. Pane output and layout, which a control client is sent as well, move none of it.
@@ -25,13 +29,22 @@ def tmux_at(*arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["tmux", *arguments], capture_output=True, text=True)
 
 
+def server_gone(err: str) -> bool:
+    """Whether tmux's answer says the server it asked holds nothing any more: none listens there, or it exited as it was
+    asked. Where a test made the server, a session of its own being the last to end is what ends it."""
+    return says_no_server(err.encode()) or err.startswith(_SERVER_EXITED)
+
+
 def session_gone(session: str) -> bool:
-    """Whether the test's tmux server holds no session named `session`, by tmux's own word for it. Any other answer fails
-    the test, saying it, so a session is never taken for gone when tmux could not be asked."""
+    """Whether the test's tmux server holds no session named `session`, by tmux's own word for it: none by that name, or
+    no server, which no session outlives. Any other answer fails the test, saying it, so a session is never taken for
+    gone when tmux could not be asked."""
     asked = tmux_at("has-session", "-t", f"={session}")
-    if asked.returncode != 0 and not says_no_session(asked.stderr.encode()):
-        raise AssertionError(f"tmux could not say whether {session} is gone: {asked.stderr!r}")
-    return asked.returncode != 0
+    if asked.returncode == 0:
+        return False
+    if says_no_session(asked.stderr.encode()) or server_gone(asked.stderr):
+        return True
+    raise AssertionError(f"tmux could not say whether {session} is gone: {asked.stderr!r}")
 
 
 @asynccontextmanager

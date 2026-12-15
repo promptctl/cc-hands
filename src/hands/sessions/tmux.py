@@ -96,10 +96,15 @@ def _making(command: str, *arguments: str) -> tuple[str, ...]:
     return (command, "-d", "-P", "-F", PRINTED, *arguments)
 
 
+def says_no_server(err: bytes) -> bool:
+    """[LAW:one-source-of-truth] Whether tmux says, on its stderr, that no server listens where it was asked."""
+    return _NO_SERVER.match(err) is not None
+
+
 def says_no_session(err: bytes) -> bool:
     """[LAW:one-source-of-truth] Whether tmux says, on its stderr, that it holds no session by the name it was given: none by
     that name, or no server for one to be on."""
-    return _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None
+    return _NO_SESSION.match(err) is not None or says_no_server(err)
 
 
 def _ending(session: str) -> tuple[str, ...]:

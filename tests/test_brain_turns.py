@@ -2284,6 +2284,10 @@ async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_it
             "lifeline_unstopped": "unreaped after 2s",
         },
     )
+    assert (shutdown.outcome, shutdown.error) == (
+        "failed",
+        "the brain's stop left undone: stop_untold, claim_untaken, session_unended, lifeline_unstopped",
+    )
 
 
 async def test_the_brains_run_says_its_stderr_could_not_be_read_and_still_ends_its_turns() -> None:

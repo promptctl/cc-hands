@@ -22,6 +22,7 @@ from typing import Self
 import pytest
 from doorbell import Watch
 from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract, TmuxConf
+from tmuxevents import server_gone
 
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Writer
@@ -349,7 +350,7 @@ class Tmux:
             capture_output=True,
             text=True,
         )
-        if asked.returncode != 0 and ("no server running" in asked.stderr or "error connecting" in asked.stderr):
+        if asked.returncode != 0 and server_gone(asked.stderr):
             return {}
         # [LAW:no-silent-failure] refused with what tmux said of it.
         assert asked.returncode == 0, f"tmux list-panes exited {asked.returncode}: {asked.stderr.strip()}"

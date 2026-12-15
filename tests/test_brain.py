@@ -19,7 +19,7 @@ import tempfile
 import termios
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast, override
 
@@ -45,7 +45,7 @@ from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
 from loguru import logger
 from posts import client_without_timeouts
-from tmuxevents import session_gone, tmux_at, tmux_events
+from tmuxevents import server_gone, session_gone, tmux_at, tmux_events
 from turns import RECORDINGS, prompts, stops
 
 from hands.brain import configdir, lifeline, mcp, pane, pinned, process
@@ -2037,7 +2037,7 @@ class OwnTmux:
             os.close(primary)
         # The server ends with whatever the test left on it, the sessions a person was switched between among them.
         ended = tmux_at("kill-server")
-        assert ended.returncode == 0 or ended.stderr.startswith("no server running on "), ended.stderr
+        assert ended.returncode == 0 or server_gone(ended.stderr), ended.stderr
 
 
 @asynccontextmanager
@@ -3479,13 +3479,16 @@ class Held(SystemClock):
 
 
 class OnlyTheStartRunsOut(Held):
-    """[LAW:no-ambient-temporal-coupling] The machine's clock held at its first read, on which no wait the launch or its
-    stop makes on the loop runs out but the brain's start's, at once as its launch waits on it: each other ends on what it
-    waits for, however long the machine takes. No Clock says what a wait is for, so this one tells them by length: held,
-    the start's wait is a sleep of its whole bound (`Brain.started`); a pace is a sleep under a second, run in real time
-    so a poll goes on polling; every other sleep and every timeout is a bound. A wait told wrong hangs where it waits,
-    until the suite's timeout. Waits off the loop (`take`, `sleep_blocking`) and `call_at` keep the machine's time, and
-    nothing this test asserts waits on them."""
+    """The machine's clock held at its first read, on which no wait the launch or its stop makes on the loop runs out but
+    the brain's start's, at once as its launch waits on it: each other ends on what it waits for, however long the
+    machine takes. Held, the start's wait is a sleep of its whole bound (`Brain.started`); a pace is a sleep under a
+    second, run in real time so a poll goes on polling; every other sleep and every timeout is a bound. A wait told wrong
+    hangs where it waits, until the suite's timeout. Waits off the loop (`take`, `sleep_blocking`) and `call_at` keep the
+    machine's time, and nothing this test asserts waits on them.
+
+    [LAW:no-ambient-temporal-coupling] exception: no Clock says what a wait is for, so this one tells a wait by its length,
+    as the file's other stand-in rigs do; the brain's launch on a fake terminal and the test's VirtualClock retires them
+    (promptctl-testing-c3u.fhu)."""
 
     def __init__(self) -> None:
         super().__init__(lambda: False)
@@ -3565,8 +3568,9 @@ async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
 ) -> None:
     # A start hands never hears is a brain whose conversation hands does not know it is in. Its Claude Code refuses its
     # start before it turns its input on, so by the time hands waits on the start none will come: the bound runs out
-    # then, and every wait before it ends on what it waits for. So the verdict is the same however long the machine takes,
-    # one whose Claude Code starts past the bound on the machine's clock among them.
+    # then, and every wait before it ends on what it waits for. So the verdict is the same however long the machine takes.
+    # The bound is shorter than the 2s case's late start, so that case fails if anything of the launch reads the
+    # machine's time: its bound would run out first, naming an earlier wait.
     monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.5)
     monkeypatch.setenv("STARTS_AFTER", starts_after)
     monkeypatch.setenv("FAILING_HOOK", "SessionStart")
@@ -3580,9 +3584,7 @@ async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
     # Apart from the refusal, what its launch left: nothing its stop could not do, by its own account; no session on the
     # server tmux picks from a terminal's environment; and no Claude Code still running.
     [shutdown] = events(recorded, "brain.shutdown")
-    # Each fact a stop's event can say it left something undone by, every one given a reason (`Unfinished.facts`).
-    undone = process.Unfinished(**{field.name: field.name for field in fields(process.Unfinished)}).facts()
-    assert {name: why for name, why in shutdown.facts.items() if name in undone} == {}
+    assert shutdown.outcome == "ok", shutdown.facts
     session = brain_session(tmp_path / "brain")
     assert session_gone(session), f"{session} was left on the terminal's server"
     await none_running(watch, tmp_path)
