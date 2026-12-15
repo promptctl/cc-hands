@@ -160,6 +160,7 @@ from hands.voice.tools import acts, usage_tool
 from hands.voice.utterance import Utterances
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word
+from hands.voice.wifi import ZONE, Wifi
 from hands.voice.working import Playing, keep_playing
 
 
@@ -1031,6 +1032,7 @@ async def converse(
                             wake_models,
                             runtime,
                             read_detail=read_detail,
+                            wifi=Wifi(clock, home.phone, zone) if (zone := environment.get(ZONE)) else None,
                         ),
                         home,
                         partial(tailnet, children, home),

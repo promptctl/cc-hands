@@ -1518,9 +1518,9 @@ async def _served(
     with pytest.raises(asyncio.CancelledError):
         await serving
     await phone.stop()
-    renewed = events(recorded, "phone.renewed")
+    renewed = events(recorded, "phone.tailnet")
     # Each renewal is the root of a trace of its own, whatever was open where the page was served.
-    assert len(renewed) == len(answers) - 1
+    assert len(renewed) == len(answers)
     assert all(event.parent_id is None for event in renewed)
     assert len({event.trace_id for event in renewed}) == len(renewed)
     return recorded, shown
@@ -1536,13 +1536,12 @@ async def test_the_page_served_under_the_tailnet_name_is_one_event_naming_it_and
     home = Home(tmp_path)
     issued = own_certificate(SYSTEM, Home(tmp_path / "issued"))
     recorded, shown = await _served(home, [_tailnet(issued)], [DAY], monkeypatch)
-    [event] = events(recorded, "phone.served")
-    assert event.outcome == "ok"
-    # The port the system bound, not the 0 it was asked for; and the end of the certificate a phone is shown.
-    port = event.facts["port"]
+    [served] = events(recorded, "phone.served")
+    [event] = events(recorded, "phone.tailnet")
+    assert served.outcome == event.outcome == "ok"
+    port = served.facts["port"]
     ends = x509.load_der_x509_certificate(shown[TAILNET]).not_valid_after_utc
     assert dict(event.facts) == {
-        "port": port,
         "tailnet": TAILNET,
         "tailnet_not_after": ends,
         "asked_again_in": datetime.timedelta(days=1),
@@ -1563,7 +1562,7 @@ async def test_each_renewal_of_the_tailnet_certificate_is_one_event_and_one_tail
         [DAY, DAY, DAY],
         monkeypatch,
     )
-    ok, failed = events(recorded, "phone.renewed")
+    _, ok, failed = events(recorded, "phone.tailnet")
     served = {
         "tailnet": TAILNET,
         "tailnet_not_after": x509.load_der_x509_certificate(shown[TAILNET]).not_valid_after_utc,
@@ -1587,13 +1586,12 @@ async def test_a_page_tailscale_refused_at_the_start_is_served_under_the_tailnet
     refused = "Tailscale is not connected to the tailnet: its state is Starting"
     recorded, shown = await _served(Home(tmp_path), [Untailed(refused), _tailnet(issued)], [60.0, DAY], monkeypatch)
     [served] = events(recorded, "phone.served")
-    port = served.facts["port"]
-    assert (served.outcome, served.error, dict(served.facts)) == (
-        "failed",
-        refused,
-        {"port": port, "asked_again_in": datetime.timedelta(minutes=1)},
+    assert served.outcome == "ok"
+    assert isinstance(served.facts["port"], int)
+    failure, renewed = events(recorded, "phone.tailnet")
+    assert (failure.outcome, failure.error, dict(failure.facts)) == (
+        "failed", refused, {"asked_again_in": datetime.timedelta(minutes=1)},
     )
-    [renewed] = events(recorded, "phone.renewed")
     assert (renewed.outcome, dict(renewed.facts)) == (
         "ok",
         {
@@ -1614,7 +1612,7 @@ async def test_a_tailscale_that_goes_on_refusing_is_asked_again_ever_less_often_
     recorded, shown = await _served(
         Home(tmp_path), [Untailed("the tailscale command is not on the PATH")] * len(waits), waits, monkeypatch
     )
-    asked = events(recorded, "phone.served") + events(recorded, "phone.renewed")
+    asked = events(recorded, "phone.tailnet")
     assert [(event.outcome, event.error) for event in asked] == [
         ("failed", "the tailscale command is not on the PATH")
     ] * len(waits)
@@ -1673,8 +1671,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
         )
     )
     await patiently(lambda: len(recorded) > 0, lambda: len(recorded))
-    [served] = recorded
-    assert isinstance(served, WideEvent)
+    [served] = events(recorded, "phone.served")
     unverified = ssl.create_default_context()
     unverified.check_hostname, unverified.verify_mode = False, ssl.CERT_NONE
     async with (

@@ -180,6 +180,8 @@ def assemble(app: Path) -> None:
     runtime = resources / "runtime"
     site = runtime / "lib/python3.12/site-packages"
     marketplace(resources)
+    if zone := os.environ.get("HANDS_PHONE_ZONE"):
+        _ = (resources / "phone-zone").write_text(zone.strip().lower())
     minimum = native_inventory(app, runtime, site, resources / "Notices")
     release = version("hands")
     info = {

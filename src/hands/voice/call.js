@@ -673,12 +673,13 @@ function hangUp() {
 // The call `made` dropped: made again, after exponential backoff, while the page means to be on one.
 function dropped(made, why) {
   if (made !== call || made.ended) return;
-  if (!wanted) { end(`Could not connect: ${why}`); return; }
+  const help = "Wake your Mac and use the same Wi-Fi. If you changed networks, scan a new code. Guest Wi-Fi may block calls.";
+  if (!wanted) { end(`Could not connect: ${why} ${help}`); return; }
   hangUp();
   const wait = Math.min(FIRST_RETRY_MS * 2 ** tries, LAST_RETRY_MS);
   tries += 1;
   talk.disabled = true; talk.textContent = "Reconnecting";
-  say(`${why} Calling again in ${Math.round(wait / 1000)} s…`, true);
+  say(`${why} Calling again in ${Math.round(wait / 1000)} s… ${help}`, true);
   retry = setTimeout(() => { retry = null; place("resume"); }, wait);
 }
 

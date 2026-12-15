@@ -409,13 +409,21 @@ question in the same project after reopening.
 
 ### 6. Connect a phone on Wi-Fi
 
-`hands phone` prints a QR code and private URLs. The
-[address selection](../src/hands/voice/phoneaddress.py) prefers a Tailscale
-name when available. A phone on Wi-Fi alone may not reach it. A local
-address uses a self-signed certificate, which can prevent browser microphone
-access. The [call page](../src/hands/voice/app.html) already has the talk
-button. The missing parts are discovery from the Mac menu and a trusted
-connection on an ordinary network.
+In a build configured for the [phone address service](phone-service.md),
+`hands phone` asks the running Mac to verify a browser-trusted Wi-Fi name
+before it shows the code. Wake the Mac, keep it on the same Wi-Fi and
+ask for a new code if the network changes. Guest networks can keep the
+devices apart. If the browser shows a certificate warning, close the page.
+
+The page, wake files, session controls and audio come directly from the
+Mac. The operator receives the Mac’s LAN addresses and certificate request.
+The issuer and browser behavior have been rehearsed separately. A deployed
+domain, a production chain, the menu and live phone checks are still needed.
+
+An unconfigured development build keeps the existing
+[tailnet and local addresses](../src/hands/voice/phoneaddress.py). The
+tailnet name needs a reachable tailnet. The self-signed address alone
+cannot establish normal browser trust.
 
 **Ready when** a phone with no Tailscale setup can scan **Connect phone**,
 open the page without a certificate warning, grant mic access and hear a

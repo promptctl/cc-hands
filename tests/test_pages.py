@@ -21,6 +21,7 @@ from playwright.async_api import (
     FloatRect,
     Locator,
     Page,
+    Route,
     ViewportSize,
     expect,
 )
@@ -1083,6 +1084,7 @@ async def test_call_acknowledges_a_readback_at_the_speaker_and_arms_before_the_m
         window.drained = false;
         const start = AudioBufferSourceNode.prototype.start;
         AudioBufferSourceNode.prototype.start = function (...args) {
+            window.samples = Array.from(this.buffer.getChannelData(0), sample => sample * 32768);
             this.addEventListener("ended", () => { rendered = true; });
             return start.apply(this, args);
         };
@@ -1096,8 +1098,10 @@ async def test_call_acknowledges_a_readback_at_the_speaker_and_arms_before_the_m
     assert destination is not None
     assert hands.phone.drains_readback(destination)
     speaker: ReadbackPlayer = hands.phone
-    played = asyncio.ensure_future(speaker.play_readback(destination, bytes(9000), 24000))
+    samples = np.tile(np.array([0, 2048, 0, -2048], dtype="<i2"), 1125)
+    played = asyncio.ensure_future(speaker.play_readback(destination, samples.tobytes(), 24000))
     await page.wait_for_function("rendered")
+    assert await page.evaluate("samples") == samples.tolist()
     await until_sent(page, "silence", 1)
     assert not played.done()
     talk = (await page.locator("#talk").bounding_box()) or {}
@@ -1110,3 +1114,20 @@ async def test_call_acknowledges_a_readback_at_the_speaker_and_arms_before_the_m
     assert await played
     await page.evaluate("drain()")
     await page.mouse.up()
+
+
+async def test_unreachable_mac_leaves_a_way_to_call_again(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(WAKE_OFF)
+    page = await browser.open(hands.address("/"))
+    def isolated(route: Route) -> Awaitable[None]:
+        return route.abort("addressunreachable")
+
+    await page.route("**/offer", isolated)
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#state")).to_contain_text("same Wi-Fi")
+    await expect(page.locator("#state")).to_contain_text("scan a new code")
+    await expect(page.locator("#talk")).to_have_text("Connect")
+    assert "/offer" not in hands.requests
+    await page.unroute("**/offer")
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#talk")).to_have_text("Hold to talk")
