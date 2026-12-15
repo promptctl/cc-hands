@@ -45,7 +45,7 @@ from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
 from loguru import logger
 from posts import client_without_timeouts
-from tmuxevents import server_gone, session_gone, tmux_at, tmux_events
+from tmuxevents import session_gone, tmux_at, tmux_events
 from turns import RECORDINGS, prompts, stops
 
 from hands.brain import configdir, lifeline, mcp, pane, pinned, process
@@ -139,7 +139,7 @@ from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
 from hands.sessions.terminals import Terminals
-from hands.sessions.tmux import found_in
+from hands.sessions.tmux import found_in, says_no_server
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
 from hands.sessions.wrapper import MARK
@@ -2037,7 +2037,7 @@ class OwnTmux:
             os.close(primary)
         # The server ends with whatever the test left on it, the sessions a person was switched between among them.
         ended = tmux_at("kill-server")
-        assert ended.returncode == 0 or server_gone(ended.stderr), ended.stderr
+        assert ended.returncode == 0 or says_no_server(ended.stderr.encode()), ended.stderr
 
 
 @asynccontextmanager
@@ -3583,8 +3583,10 @@ async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
     assert "let_go" in launched.facts
     # Apart from the refusal, what its launch left: nothing its stop could not do, by its own account; no session on the
     # server tmux picks from a terminal's environment; and no Claude Code still running.
+    # A stop that did all it does says only how it waited, so any other fact its event carries is a step it left
+    # undone, named with its reason.
     [shutdown] = events(recorded, "brain.shutdown")
-    assert shutdown.outcome == "ok", shutdown.facts
+    assert shutdown.facts.keys() <= {"interrupted", "waited_on", "waited_after_exit"}, shutdown.facts
     session = brain_session(tmp_path / "brain")
     assert session_gone(session), f"{session} was left on the terminal's server"
     await none_running(watch, tmp_path)

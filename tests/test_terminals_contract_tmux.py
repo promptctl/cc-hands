@@ -22,7 +22,6 @@ from typing import Self
 import pytest
 from doorbell import Watch
 from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract, TmuxConf
-from tmuxevents import server_gone
 
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Writer
@@ -30,7 +29,7 @@ from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Opened, Unkept, Unopened, Untyped
-from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at
+from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at, says_no_server
 from hands.sessions.typing import FritterSockets, Typist
 
 pytestmark = pytest.mark.outside
@@ -350,7 +349,7 @@ class Tmux:
             capture_output=True,
             text=True,
         )
-        if asked.returncode != 0 and server_gone(asked.stderr):
+        if asked.returncode != 0 and says_no_server(asked.stderr.encode()):
             return {}
         # [LAW:no-silent-failure] refused with what tmux said of it.
         assert asked.returncode == 0, f"tmux list-panes exited {asked.returncode}: {asked.stderr.strip()}"

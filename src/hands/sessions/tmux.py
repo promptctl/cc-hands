@@ -39,8 +39,11 @@ from hands.sessions.terminals import (
 from hands.sessions.waitstatus import Exited, Signalled
 
 # What tmux says, on stderr, for a socket no server listens on any more, as a server that exited leaves behind, and
-# for one that is gone; never "error connecting to" for any other reason, as a path too long for a socket.
-_NO_SERVER = re.compile(rb"no server running on |error connecting to .* \(No such file or directory\)$")
+# for one that is gone; never "error connecting to" for any other reason, as a path too long for a socket. And what its
+# client says of a server that exits as it is asked, as one does once its last session has ended (tmux 3.8): "server
+# exited" where the server says it is going, "server exited unexpectedly" where it goes without a word. A session does
+# not outlive its server, so each says the server holds none.
+_NO_SERVER = re.compile(rb"no server running on |error connecting to .* \(No such file or directory\)$|server exited")
 # What tmux says for a pane it holds none of, as one closed with its window (tmux 3.8).
 _NO_PANE = re.compile(rb"can't find pane: ")
 # What tmux says for a session it holds none of by the name it was given (tmux 3.6).

@@ -2389,12 +2389,7 @@ class Brain:
                     # [LAW:no-silent-failure] the terminal is ended however the wait for its work went, a loop's end
                     # cancelling it among them: its pane would otherwise run on in a session nothing else ends.
                     async with self._input:
-                        unfinished = await self._claude.stop()
-                        annotate(**unfinished.facts())
-                        # [LAW:nothing-unseen] a stop that left any step undone failed, whatever else it did: its event
-                        # says so by its outcome, not only by the facts a reader would have to know to look for.
-                        if unfinished != Unfinished():
-                            fail(f"the brain's stop left undone: {', '.join(unfinished.facts())}")
+                        annotate(**(await self._claude.stop()).facts())
                         await asyncio.shield(self._exit)
                 annotate(waited_after_exit=await self.drained())
 
