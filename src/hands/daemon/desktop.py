@@ -88,10 +88,10 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
     }
 
 
-def setup(home: Home, clock: Clock, portaudio: Callable[[], Lists]) -> str | Failed:
-    from hands.daemon.cli import audit_log_of
-
-    with wide.unit("hands.command", audit_log_of(clock, home).record, wide.begun(clock)):
+def setup(
+    home: Home, clock: Clock, portaudio: Callable[[], Lists], record: Callable[[wide.WideEvent], None]
+) -> str | Failed:
+    with wide.unit("hands.command", record, wide.begun(clock)):
         release = version("hands")
         wide.annotate(command="setup", build=release, stage="audio_devices")
         try:
@@ -130,9 +130,9 @@ def main() -> int:
         os.environ.clear()
         os.environ.update(configured)
         if gui or sys.argv[1:] == ["--setup-status"]:
-            from hands.daemon.cli import PROCESS_CLOCK, open_portaudio
+            from hands.daemon.cli import PROCESS_CLOCK, audit_log_of, open_portaudio
 
-            report = setup(home, PROCESS_CLOCK, open_portaudio)
+            report = setup(home, PROCESS_CLOCK, open_portaudio, audit_log_of(PROCESS_CLOCK, home).record)
             if isinstance(report, Failed):
                 if gui:
                     show("Hands couldn’t check your audio", report.why)

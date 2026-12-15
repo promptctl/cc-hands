@@ -27,8 +27,8 @@ source_archive() {
     tar -xf "$file" -C "$stage"
 }
 
-source_archive https://github.com/astral-sh/python-build-standalone/releases/download/20260623/cpython-3.12.13%2B20260623-aarch64-apple-darwin-install_only_stripped.tar.gz \
-    41df7d3ae4757e84b97874f76d634268456aaa271740d33f968d826374998fb7
+source_archive https://github.com/astral-sh/python-build-standalone/releases/download/20260623/cpython-3.12.13%2B20260623-aarch64-apple-darwin-pgo%2Blto-full.tar.zst \
+    ce5a2d552077d869f69dc25d834c2fe4d036f9d78e770fb5d916273db802cabc
 source_archive https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz \
     92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb
 source_archive https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz \
@@ -43,10 +43,14 @@ source_archive https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz \
 
 runtime="$resources/runtime"
 mkdir -p "$runtime/bin" "$runtime/lib"
-cp "$stage/python/bin/python3.12" "$runtime/bin/"
-cp "$stage/python/lib/libpython3.12.dylib" "$runtime/lib/"
-mv "$stage/python/lib/python3.12" "$runtime/lib/"
-mv "$stage/python/include" "$runtime/"
+# The full distribution identifies the libraries statically linked into libpython.
+mkdir "$notices/python"
+mv "$stage/python/PYTHON.json" "$stage/python/licenses" "$notices/python/"
+python="$stage/python/install"
+cp "$python/bin/python3.12" "$runtime/bin/"
+cp "$python/lib/libpython3.12.dylib" "$runtime/lib/"
+mv "$python/lib/python3.12" "$runtime/lib/"
+mv "$python/include" "$runtime/"
 stdlib="$runtime/lib/python3.12"
 rm -rf "$stdlib/site-packages" "$stdlib/lib-dynload/"_tkinter.* "$stdlib/idlelib" "$stdlib/tkinter"
 cp "$stdlib/LICENSE.txt" "$notices/python.txt"
@@ -80,7 +84,11 @@ SH
     make -s -j 3 install
     cp COPYING "$notices/opus.txt"
     cd "$stage/ffmpeg-8.1.1"
-    export PKG_CONFIG_LIBDIR="$stage/audio/lib/pkgconfig"
+    export PKG_CONFIG_PATH="" PKG_CONFIG_LIBDIR="$stage/audio/lib/pkgconfig"
+    [[ "$(pkg-config --variable=prefix opus)" == "$stage/audio" ]] || {
+        echo 'FFmpeg needs the Opus library built from the pinned source.' >&2
+        exit 1
+    }
     ./configure --prefix="$stage/media" --disable-autodetect --disable-static --enable-shared \
         --install-name-dir=@loader_path --disable-programs --disable-doc --disable-debug \
         --disable-everything --enable-libopus --enable-protocol=file,pipe \
@@ -110,7 +118,7 @@ cat "$stage/av.txt" >> "$notices/sources.txt"
 PKG_CONFIG_LIBDIR="$stage/media/lib/pkgconfig" PKG_CONFIG_PATH="" \
     uv pip install --no-cache --no-deps --require-hashes --python "$UV_PROJECT_ENVIRONMENT/bin/python" -r "$stage/av.txt"
 uv pip install --quiet --no-deps --link-mode copy --python "$UV_PROJECT_ENVIRONMENT/bin/python" "$stage"/wheel/*.whl
-mv "$runtime/include" "$stage/python/"
+mv "$runtime/include" "$python/"
 mv "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages" "$stdlib/"
 site="$stdlib/site-packages"
 rm "$site"/hands-*.dist-info/direct_url.json "$site"/_sounddevice_data/portaudio-binaries/*.dll

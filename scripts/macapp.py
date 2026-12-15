@@ -148,7 +148,7 @@ def native_inventory(app: Path, runtime: Path, site: Path, notices: Path) -> tup
             elif file == runtime / "bin/tmux-server":
                 source = "tmux + libevent (sources.txt, tmux.txt, libevent.txt)"
             elif file.is_relative_to(runtime):
-                source = "CPython (sources.txt, python.txt)"
+                source = "CPython (sources.txt, python/PYTHON.json, python/licenses)"
             elif file == app / "Contents/MacOS/Hands":
                 source = f"hands=={version('hands')}"
             else:
