@@ -74,7 +74,7 @@ class Playing:
 
     def __init__(self, echo: Echo) -> None:
         self._device = Device()
-        self._playout = Playout(self._device.open, echo, REFERENCE_RATE, 1, unfailing, unreported)
+        self._playout = Playout(self._device.open, echo, REFERENCE_RATE, 1, unfailing, unreported, VirtualClock())
 
     def write(self, audio: bytes, synthesis: Synthesis) -> None:
         self._playout.write(audio, synthesis)

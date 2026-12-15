@@ -14,7 +14,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice.clientrecognition import ClientRecognition
 from hands.voice.phone import ClientWords, parse_said
 from hands.voice.phonepage import parse_offer
-from hands.voice.pushtotalk import LongPressed, OtherInput, Pressed, Released
+from hands.voice.pushtotalk import LongPressed, OtherInput, Pressed, Released, TapInterrupted
 from hands.voice.talkkey import ownership, when_available
 from hands.voice.voiceturn import TurnId
 
@@ -187,6 +187,15 @@ async def exercise_engines(local_recognition: bool, local_speech: bool) -> None:
             assert parse_said(sent[-1], 16000) == ClientWords(1, 31, "send it")
         else:
             assert sent == ["arm", "press", audio.pcm, audio.pcm, "release"]
+        sent.clear()
+        desk.key_event(Pressed(2))
+        desk.key_event(LongPressed(2))
+        desk.microphone(audio.pcm)
+        desk.key_event(TapInterrupted())
+        desk.key_event(Released())
+        desk.message({"kind": "opened", "press": 2, "clip": 32})
+        assert sent == ["arm", "press", *([] if local_recognition else [audio.pcm]), "cancel"]
+        assert desk.live
         desk.message({"kind": "speak", "utterance": "u", "text": "Reply here"})
         if local_speech:
             await playing

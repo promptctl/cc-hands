@@ -14,12 +14,13 @@ from speech import silence, spoken
 
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
+from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, begun, unit
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
 from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, STOP_SECS, drive
 from hands.voice.deskdriver import loaded as models_loaded
 from hands.voice.floorcontrol import Move
-from hands.voice.handsvoice import HandsVoice
+from hands.voice.handsvoice import HandsVoice, RoomAudio
 from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnMetrics, Verdict
@@ -86,11 +87,13 @@ async def test_the_wake_word_opens_turns_with_no_push_to_talk_and_off_stops_the_
     events: list[WideEvent] = []
 
     @asynccontextmanager
-    async def overheard() -> AsyncGenerator[AsyncIterator[bytes]]:
-        async def buffers() -> AsyncIterator[bytes]:
+    async def overheard() -> AsyncGenerator[AsyncIterator[RoomAudio]]:
+        async def buffers() -> AsyncIterator[RoomAudio]:
             await served.reached.wait()
+            microphone: Incoming[bytes] = audio
             while True:
-                yield await audio.get()
+                samples = await microphone.get()
+                yield RoomAudio(samples, SYSTEM.now())
 
         yield buffers()
 
@@ -280,11 +283,11 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
     events: list[WideEvent] = []
 
     @asynccontextmanager
-    async def overheard() -> AsyncGenerator[AsyncIterator[bytes]]:
-        async def buffers() -> AsyncIterator[bytes]:
+    async def overheard() -> AsyncGenerator[AsyncIterator[RoomAudio]]:
+        async def buffers() -> AsyncIterator[RoomAudio]:
             await served.reached.wait()
             for start in range(0, len(audio), 640):
-                yield audio[start : start + 640]
+                yield RoomAudio(audio[start : start + 640], SYSTEM.now())
             await asyncio.Event().wait()
 
         yield buffers()

@@ -30,6 +30,7 @@ from hands.voice.pushtotalk import (
     Pressed,
     PushToTalk,
     Released,
+    TapInterrupted,
     TimedOut,
     step,
 )
@@ -93,6 +94,18 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
 )
 def test_push_to_talk_moves_the_turn(events: list[KeyEvent], made: list[Move]) -> None:
     assert moves(events) == made
+
+
+@pytest.mark.parametrize("reason", eventtap.SWITCHED_OFF)
+def test_monitoring_breaks_before_or_after_the_real_release(reason: int) -> None:
+    lost = eventtap.event_of(reason, 0, 0, 2)
+    assert lost == TapInterrupted()
+    hold = [Pressed(1), LongPressed(1)]
+    assert moves([Pressed(1), lost, LongPressed(1), Released()]) == ["arm", "disarm"]
+    assert moves([*hold, Released(), lost]) == ["arm", "start", "stop"]
+    assert moves([*hold, lost, TimedOut(1), Released(), Pressed(3), LongPressed(3), Released()]) == [
+        "arm", "start", "drop", "arm", "start", "stop"
+    ]
 
 
 KEY_DOWN = eventtap.WATCHED_KINDS[0]

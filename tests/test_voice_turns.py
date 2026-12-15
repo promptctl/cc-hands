@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal, override
 
 import pytest
-from conftest import captured_under, events, model_facts, patiently, running, unprompted
+from conftest import captured_under, consuming, events, model_facts, patiently, running, unprompted
 from fakedtln import PASS_THROUGH, pass_through
 from pipecat.frames.frames import (
     Frame,
@@ -36,6 +36,9 @@ from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from speech import spoken as recording
+from test_deskdriver import Rig as Desktop
+from test_deskdriver import stopped as stop_desk
 from test_narrator import heard
 from test_playback import ended, spoken
 
@@ -70,6 +73,7 @@ from hands.voice.desk import Act
 from hands.voice.dtln import Model, Stages
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import Arming, FloorControl, Gate, GatedAudio, GateState, GateWritten, Move, Open, Resting
+from hands.voice.handsvoice import DeskQuiet, HandsStoppedSpeaking
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipMilestone, ClipOpened, ClipReleased, Told
 from hands.voice.mlxthread import OnMLX
@@ -538,6 +542,106 @@ async def test_a_turn_is_received_once_its_words_are_written_and_a_turn_with_non
     await rig.until(lambda: len(rig.received) == 2)  # the closing clip's
     await asyncio.sleep(0.05)
     assert len(rig.received) == 2
+
+
+@pytest.mark.parametrize("release_first", [False, True])
+async def test_the_real_desk_gate_delivers_only_finished_speech_to_one_brain(rig: Rig, release_first: bool) -> None:
+    driver = Desktop([True])
+    floor = FloorControl(driver.clock, rig.recorded.append)
+    first = "Hey Hands, what is the status of the build?"
+    last = "create a ticket to read session history."
+    question, request = recording(first), recording(last)
+    partial = bytes([71, 17]) * 320
+
+    def capture(audio: bytes) -> None:
+        for offset in range(0, len(audio), 640):
+            frame = audio[offset : offset + 640]
+            _ = floor.captured("desk", frame, frame, None, 16000, 1)
+
+    async def receive(frame: GateWritten | GatedAudio) -> None:
+        await rig.worker.queue_frame(frame)
+
+    forward: Callable[[GateWritten | GatedAudio], Awaitable[None]] = receive
+    async with consuming(floor, forward):
+        driving = driver.start(floor=floor)
+        try:
+            await driver.choose("conversation")
+            key = driver.keys[0]
+            key(Pressed(0))
+            capture(partial)
+            key(pushtotalk.TapInterrupted())
+            key(Released())
+            key(Pressed(1))
+            key(pushtotalk.LongPressed(1))
+            capture(question)
+            if release_first:
+                rig.texts.put_nowait(first)
+                key(Released())
+            key(pushtotalk.TapInterrupted())
+            key(Released())
+            await rig.until(lambda: len(rig.out.resolved) == 1)
+            expected = [first] if release_first else []
+            assert rig.heard == ([question] if release_first else [])
+            if release_first:
+                await rig.until(lambda: bool(rig.out.sent))
+            assert rig.out.sent == expected
+
+            await driver.choose("off")
+            key(Pressed(2))
+            key(pushtotalk.LongPressed(2))
+            capture(partial)
+            key(desk.InputChanged(False))
+            key(desk.InputChanged(True))
+            key(Released())
+            await rig.until(lambda: len(rig.out.resolved) == 2)
+            assert len(rig.heard) == len(expected)
+
+            rig.texts.put_nowait(first)
+            key(Pressed(3))
+            key(pushtotalk.LongPressed(3))
+            capture(question)
+            key(Released())
+            await rig.until(lambda: len(rig.out.sent) == len(expected) + 1)
+            assert rig.heard[-1] == question
+
+            # The desk falls quiet before the sender reports the response boundary. The opening
+            # words are already in the microphone. Shift takes over the rest of the same answer.
+            driver.clock.advance_to(4)
+            await driver.say(DeskQuiet())
+            await driver.until(lambda: floor.gate.state == "listening")
+            capture(request[:640])
+            await driver.hear(b"s", b"S")
+            await driver.drained()
+            driver.clock.advance_to(4.25)
+            await driver.say(HandsStoppedSpeaking(4, "desk"))
+            await driver.until(lambda: floor.gate.turn_open)
+            rig.texts.put_nowait(last)
+            capture(request[640:1280])
+            key(Pressed(5))
+            key(pushtotalk.LongPressed(5))
+            capture(request[1280:])
+            key(Released())
+            await rig.until(lambda: len(rig.out.sent) == len(expected) + 2)
+            assert rig.heard[-1] == request
+
+            await driver.say(HandsStoppedSpeaking(6, "desk"))
+            await driver.until(lambda: len(driver.windows) == 2)
+            driver.clock.advance_to(12)
+            await driver.hear(b"s", b"S", b"q")
+            await driver.drained()
+            await driver.choose("off")
+            assert not floor.gate.turn_open
+            rig.texts.put_nowait(first)
+            key(Pressed(12))
+            key(pushtotalk.LongPressed(12))
+            capture(question)
+            key(Released())
+            await rig.until(lambda: len(rig.out.sent) == len(expected) + 3)
+            assert rig.out.sent == [*expected, first, last, first]
+            assert rig.heard[-3:] == [question, request, question]
+            assert floor.gate.state == "up"
+        finally:
+            await stop_desk(driving)
 
 
 async def test_a_clip_hears_from_its_press_and_nothing_before_it(rig: Rig) -> None:

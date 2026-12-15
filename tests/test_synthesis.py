@@ -170,7 +170,7 @@ def test_a_cue_inside_a_synthesis_does_not_hide_the_underrun_after_it() -> None:
     events: list[WideEvent] = []
     syntheses, alba = Syntheses(events.append), _synthesis()
     device = Device()
-    playout = Playout(device.open, Room(), 16_000, 1, unfailing, syntheses.took)
+    playout = Playout(device.open, Room(), 16_000, 1, unfailing, syntheses.took, CLOCK)
     syntheses.opened(alba)
     playout.write(b"\x01" * 640, alba)
     device.take()
@@ -224,7 +224,7 @@ def test_a_synthesis_whose_end_never_came_out_is_still_one_event_as_the_speaker_
 def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_out_behind_its_last_byte() -> None:
     reports: list[Taken] = []
     device = Device()
-    playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append)
+    playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append, CLOCK)
     alba, mary = _synthesis("alba"), _synthesis("mary")
     ended = Ended(alba, "stopped")
     device.take()  # nothing written yet: the device plays silence, and nothing is said of it
@@ -244,7 +244,7 @@ def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_ou
 def test_a_playout_closed_with_ends_still_waiting_lets_each_out() -> None:
     reports: list[Taken] = []
     device = Device()
-    playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append)
+    playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append, CLOCK)
     alba = _synthesis()
     ended = Ended(alba, "stopped")
     playout.write(b"\x01" * 400, alba)

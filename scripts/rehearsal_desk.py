@@ -63,7 +63,8 @@ class Stream:
                     replace_whole(root / "release", "yes", 0o600)
                 captured = incoming[:size].ljust(size, b"\0")
                 incoming = incoming[size:]
-                played, code = self.callback(captured if self.input else None, self.frames, {}, 0)
+                timing = {"current_time": 0.0, "output_buffer_dac_time": 0.0, "input_buffer_adc_time": -self.frames / self.rate}
+                played, code = self.callback(captured if self.input else None, self.frames, timing, 0)
                 assert code == 0
                 if played and (root / "release").exists():
                     _ = out.write(played)

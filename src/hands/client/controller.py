@@ -92,7 +92,13 @@ class Controller:
                             for i in range(0, len(self.before), 640):
                                 self.send(bytes(self.before[i : i + 640]))
                     self.before = None
-                case "stop" | "timeout":
+                case "drop" if self.arms:
+                    if self.current is not None:
+                        self.send("cancel")
+                        _ = self._presses.pop(self.current.press, None)
+                        self.current = None
+                # An older hub has only press and release. It cannot cancel a press.
+                case "stop" | "timeout" | "drop":
                     if self.current is not None:
                         self.send("release")
                         recording, self.current = self.current, None

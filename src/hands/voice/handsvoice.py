@@ -1,14 +1,22 @@
 """Hands' own voice, as the speaker plays it: each time it starts speaking, and each time it stops.
 
-Pipecat's output transport says hands stopped, for a TTS's audio, only on the stop frame the TTS sends behind the last
-audio of a response, or once it has had nothing more to say for its `stop_frame_timeout_s`: stopping is the end of
-what hands said, played, and not a pause between its sentences.
+The sender knows which sentence ends a reply. The device knows when its last sample plays.
+Either can report first. A quiet desk can retain the beginning of an answer while the sender finishes.
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
 from hands.voice.pushtotalk import Instant
+
+
+@dataclass(frozen=True)
+class RoomAudio:
+    """One echo-cancelled microphone buffer, timed at its first sample on the desk clock."""
+
+    audio: bytes
+    at: Instant
+
 
 # Where hands spoke: at the desk, with a microphone there to hear an answer or with none, or at the phone.
 Spoken = Literal["desk", "deaf desk", "phone", "undelivered"]
@@ -27,4 +35,9 @@ class HandsStoppedSpeaking:
     to: Spoken
 
 
-HandsVoice = HandsStartedSpeaking | HandsStoppedSpeaking
+@dataclass(frozen=True)
+class DeskQuiet:
+    """Desk speech has played out. The sender may still have another sentence."""
+
+
+HandsVoice = HandsStartedSpeaking | DeskQuiet | HandsStoppedSpeaking

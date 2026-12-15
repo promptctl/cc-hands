@@ -15,7 +15,16 @@ import Quartz
 from loguru import logger
 
 from hands.clock import Clock
-from hands.voice.pushtotalk import CommandPressed, CommandReleased, Instant, KeyEvent, OtherInput, Pressed, Released
+from hands.voice.pushtotalk import (
+    CommandPressed,
+    CommandReleased,
+    Instant,
+    KeyEvent,
+    OtherInput,
+    Pressed,
+    Released,
+    TapInterrupted,
+)
 
 # kVK_RightShift. Its presses and releases arrive as flag changes, not key downs, as every modifier's do.
 RIGHT_SHIFT = 60
@@ -68,6 +77,8 @@ def ask() -> None:
 
 def event_of(kind: int, keycode: int, flags: int, at: Instant) -> KeyEvent:
     """What one tapped event is: Right Shift or Right Command going down alone or coming up, or anything else."""
+    if kind in SWITCHED_OFF:
+        return TapInterrupted()
     if kind == FLAGS_CHANGED and keycode == RIGHT_SHIFT:
         if not flags & RIGHT_SHIFT_DOWN:
             return Released()
@@ -89,11 +100,10 @@ def tap(
             # A local voice check needs a real release. Its owner will close the invalid tap.
             interrupted()
         elif kind in SWITCHED_OFF:
-            # [LAW:no-silent-failure] a release may have gone by unseen, so it is taken as one: a turn in progress is sent,
-            # not left open, and the tap is switched back on. Nothing in hands switches the tap off, so this is always macOS.
-            logger.warning("macOS switched the event tap off; a turn in progress is sent, and the tap is back on")
+            # [LAW:no-silent-failure] the missed edge cannot authorize sending a partial turn.
+            logger.warning("Keyboard monitoring was interrupted. Hold Right Shift again to retry.")
+            heard(event_of(kind, 0, 0, clock.now()))
             Quartz.CGEventTapEnable(port, True)
-            heard(Released())
         elif kind == FLAGS_CHANGED:
             keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
             heard(event_of(kind, keycode, Quartz.CGEventGetFlags(event), clock.now()))
