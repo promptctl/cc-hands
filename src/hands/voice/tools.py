@@ -1374,7 +1374,7 @@ def permission_tools(sessions: Sessions, directed: ActionTools | None = None) ->
         return await _decide(sessions, request, lambda: parse_plan_decision(decision, message), directed)
 
     async def repeat_decision(request: str) -> Result:
-        """Replay the pending question this listener heard. Wait for the user to answer in another turn.
+        """Read a pending question, including one the listener missed. Wait for an answer in another turn.
 
         Args:
             request: The request id given with the permission, question or plan.

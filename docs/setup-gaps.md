@@ -293,6 +293,12 @@ read the draft again. The [local confirmation](../src/hands/voice/directed.py)
 applies to the version you heard. You can change projects on screen
 without redirecting the send.
 
+If Billing interrupts with a permission request, ask **“Repeat the
+question from Billing.”** Listen to the end, then answer. **“Deny
+that. Ask me before changing the database.”** goes straight to Billing.
+Your Shop draft is still there. Ask Hands to read it again before
+you say **“Send it.”**
+
 To hear the result, ask **“What did Shop say?”** Hands uses Shop’s
 [last finished turn](../src/hands/voice/answers.py), even if another
 turn is underway. If the details are still loading, ask again in a
@@ -338,8 +344,10 @@ If the connection is broken, choose **Stop voice and review setup**.
 Hands checks for `claude` before it checks the plugin. You can leave
 this repair and reopen Hands to use voice with your existing sign-in.
 
-**Quit Hands** stops the app and leaves project terminals open. Open
-Hands in Applications to start again.
+**Stopping voice clears unsent drafts.** This includes the local
+microphone check, Terminal repair, signing in again and **Quit Hands**.
+Finish editing or keep a copy first. Your project terminals stay open.
+Open Hands in Applications to start again.
 
 If another installation is using audio or the network port, quit it
 normally. If [Hands Client](../src/hands/voice/talkkey.py) has right Shift,
@@ -375,7 +383,7 @@ the warning menu if voice has stopped. The menu names the first
 repair to try. A busy talk key and a missing Input Monitoring grant
 have different fixes.
 
-- **Check voice → Pause for local check** gives the microphone and
+- **Check voice → Stop for local check** gives the microphone and
   right Shift to setup. Try a phrase and confirm what you heard.
   Close and reopen Hands to leave an optional check without finishing it.
 - **Check voice → Try Claude** uses the running voice service. Hold

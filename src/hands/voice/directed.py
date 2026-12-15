@@ -199,8 +199,8 @@ class DirectedActions:
         return captured[1] if captured is not None and captured[0] == turn else QuestionsAtStart()
 
     def _at(self, client: _Conversation, at: float) -> QuestionsAtStart:
-        if self._sessions is not None:
-            client.questions.pending(self._sessions.live_sessions())
+        if (sessions := self._sessions) is not None:
+            client.questions.recover(sessions.live_sessions(), at, lambda session: spoken_name(sessions, session))
         return client.questions.at(at)
 
     def resolve_decision(self, request: RequestId, decision: Decision | None) -> Result | None:

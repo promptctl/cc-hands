@@ -3863,3 +3863,71 @@ async def test_only_the_current_right_shift_clip_reports_a_claude_response(rig: 
         assert result.outcome == ("captured" if case == "later press" else case)
         assert "private" not in repr(result)
         assert "Shop" not in repr(result)
+
+
+async def test_repeat_a_live_permission_interrupted_before_its_first_reading(tmp_path: Path) -> None:
+    desks: list[Conversation] = []
+    tools: list[ServedTool] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
+        desk = Conversation(tmp_path, spans)
+        for name in ("repeat_decision", "answer_permission"):
+            tools.append(ServedTool(desk.tools[name], "reply"))
+        floor.on_desk_capture(desk.actions.desk_capture)
+        desks.append(desk)
+        return desk.actions
+
+    async with stage_on(connected, tools) as rig:
+        [desk] = desks
+        await start_conversation(desk)
+        _ = await draft_call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+        user: InputQueue = rig.worker
+        control: StageControl = rig
+        sessions: SessionSpeech = desk.sessions
+        waiting = desk.sessions.hold(PermissionRequested(
+            BILL, desk.clock.now(), RequestId("edit"), Permission("Edit", {"file_path": "sample.db"}), None,
+        ))
+        request = await sessions.heard()
+        assert isinstance(request, Narrate)
+        notice = Unprompted(request, (unasked(),))
+        await user.queue_frame(AnnouncementsReady((notice,), lambda _: "Billing", desk.sessions.live_sessions))
+        await control.until(lambda: len(rig.brain.asked) == 1)
+        exchange, _ = rig.request()
+        rig.stream(exchange, "Billing wants")
+        clip = Clip(1, "push-to-talk")
+        desk.actions.desk_capture(1, desk.clock.now())
+        await user.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(1)))
+        await control.interrupt()
+        rig.close(exchange)
+        rig.brain.end()
+        await control.stop()
+        await user.queue_frame(UserWords("Repeat that.", "desk", clip))
+        await control.until(lambda: len(rig.brain.asked) == 2)
+        assert "Billing (id edit)" in rig.brain.asked[-1]
+        exchange, _ = rig.request()
+        name = "mcp__hands__repeat_decision"
+        rig.calls(exchange, ("repeat", name))
+        with rig.call_spans.running("repeat"):
+            result = result_of(await desk.tools["repeat_decision"].body(request="edit"))
+        _ = rig.request(answering(name, result, "repeat"))
+        rig.brain.end()
+        question = "Billing wants to use Edit on sample.db. Allow it?"
+        assert result["says"] == question
+        await control.until(lambda: question in rig.out.said())
+        assert not waiting.done()
+        assert desk.actions.offered("desk") is None
+
+        reason = "Ask me before changing the database."
+        await control.say(f"Deny that. {reason}")
+        exchange, _ = rig.request()
+        name = "mcp__hands__answer_permission"
+        rig.calls(exchange, ("deny", name))
+        with rig.call_spans.running("deny"):
+            result = result_of(await desk.tools["answer_permission"].body(request="edit", decision="deny", message=reason))
+        _ = rig.request(answering(name, result, "deny"))
+        rig.brain.end()
+        await control.until(lambda: "Denied Edit for Billing." in rig.out.said())
+        assert waiting.result() == Deny(reason)
+        assert rig.out.said() == [question, "Denied Edit for Billing."]
+        assert desk.sessions.pending_drafts[SHOP].words.text == QUESTION
+        assert not desk.writes

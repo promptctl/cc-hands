@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
+STOP_VOICE = "Stopping voice clears unsent drafts. Your project terminals stay open."
+
 
 @dataclass(frozen=True)
 class Page:

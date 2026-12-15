@@ -9,7 +9,7 @@ from typing import TypeGuard
 
 from hands.daemon import account, audiosetup, cli, indicator, readiness, service
 from hands.daemon.diagnostics import Inspection
-from hands.daemon.guidance import Page
+from hands.daemon.guidance import STOP_VOICE, Page
 from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
 from hands.sessions.files import replace_whole
@@ -166,10 +166,9 @@ class Application:
             f"Input Monitoring · {'allowed' if key else 'needs access'}"
         )
         if not mic or not key:
-            return Inspection(
-                "Check permissions · Hands.app", f"{access}\n\nPause voice to restore access and try a local recording.",
-                "Pause for local check", lambda: self.playback(state),
-                ("Check projects", self.check_projects), owner=state,
+            return self.offer_playback(
+                state, "Check permissions · Hands.app", f"{access}\n\nRestore access and try a local recording.",
+                ("Check projects", self.check_projects),
             )
         if state.history_gap:
             access += f"\n\nHistory incomplete. {audit.RECOVERY}"
@@ -193,14 +192,21 @@ class Application:
         )
 
     def sound(self, owner: service.Observed, access: str) -> Page:
-        return Inspection(
-            "Check voice · Hands.app",
-            f"{access}\n\nPause voice to check right Shift and play your words back locally. "
-            "Nothing goes to Claude during local playback. Your projects stay open. "
+        return self.offer_playback(
+            owner, "Check voice · Hands.app",
+            f"{access}\n\nCheck right Shift and play your words back locally. "
+            "Nothing goes to Claude during local playback. "
             "Confirm what you heard or reopen Hands to resume voice.\n\n"
             "To test Claude separately, ask a new question by voice. Your words and session context go to Claude.",
-            "Pause for local check", lambda: self.playback(owner),
-            ("Try Claude", lambda: self.ask(owner)), owner=owner,
+            ("Try Claude", lambda: self.ask(owner)),
+        )
+
+    def offer_playback(
+        self, owner: service.Observed, title: str, detail: str, alternative: tuple[str, Callable[[], Page]],
+    ) -> Inspection:
+        return Inspection(
+            title, f"{detail}\n\n{STOP_VOICE}", "Stop for local check", lambda: self.playback(owner),
+            alternative, owner=owner,
         )
 
     def playback(self, owner: service.Observed) -> Page:
@@ -228,11 +234,10 @@ class Application:
         turn = writer.desk_turn if isinstance(writer, heartbeat.Run) else None
         finding = readiness.reply(turn if turn and turn.opened > since else None)
         if isinstance(finding, readiness.Ready):
-            return Inspection(
-                "Did you hear Claude’s answer?",
+            return self.offer_playback(
+                state, "Did you hear Claude’s answer?",
                 "Claude answered a new right Shift question. If it was silent or cut short, try the local playback check.",
-                "Check local audio", lambda: self.playback(state),
-                ("I heard the answer", self.status), owner=state,
+                ("I heard the answer", self.status),
             )
         return Inspection(
             finding.step, f"{finding.said}\n\nHold right Shift to ask a fresh question, then check again.",
@@ -341,7 +346,7 @@ class Application:
             self.show(Menu("⚠︎ Sign in", "Your Claude sign-in expired"))
             return Page(
                 "Your Claude sign-in expired",
-                "Stop voice to sign in again. Your project sessions will stay open. Your last request won’t be repeated.",
+                f"Stop voice to sign in again. {STOP_VOICE} Your last request won’t be repeated.",
                 "Check again",
                 self.status,
                 ("Stop voice to sign in", lambda: self.renew(state)),

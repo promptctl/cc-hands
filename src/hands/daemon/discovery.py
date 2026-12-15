@@ -8,7 +8,7 @@ from pathlib import Path
 
 from hands.brain import configdir
 from hands.daemon import cli, terminal
-from hands.daemon.guidance import Page
+from hands.daemon.guidance import STOP_VOICE, Page
 from hands.daemon.registration import Action, Client, Listing, Restricted, check_release
 from hands.daemon.shellcommands import Pair
 from hands.sessions import wide, wrapper
@@ -243,11 +243,13 @@ class Setup:
                     return Page(result.title, result.detail, "Back to Hands", back)
             except (terminal.Conflict, Restricted, OSError, Rejected, UnicodeError, wrapper.Unpackaged) as error:
                 wide.fail(type(error).__name__)
+                detail = (
+                    str(error) if isinstance(error, (Restricted, terminal.Conflict))
+                    else "Check access to your Terminal settings."
+                )
                 return Page(
                     "Check your Terminal connection",
-                    str(error)
-                    if isinstance(error, (Restricted, terminal.Conflict))
-                    else "Check access to your Terminal settings.",
+                    f"{detail}\n\n{STOP_VOICE}" if review else detail,
                     "Back to Hands",
                     back,
                     ("Stop voice and review setup", review) if review else None,

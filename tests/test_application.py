@@ -278,7 +278,7 @@ def test_a_missing_history_record_reaches_the_hand_even_after_the_next_write_wor
     assert "History incomplete" in inspection.detail
     assert "project terminal" in inspection.detail
     assert len(fixture.started) == 1
-    local = click(click(inspection, "Check voice"), "Pause for local check")
+    local = click(click(inspection, "Check voice"), "Stop for local check")
     fixture.holder = None
     _ = click(click(local, "Start check"), "I heard myself")
     fixture.report()
@@ -328,6 +328,7 @@ def test_renewal_is_bound_to_the_expired_run_and_to_the_newly_offered_console_id
     [original] = fixture.started
     offered = app.open()
     assert offered.title == "Your Claude sign-in expired"
+    assert "unsent drafts" in offered.detail
     fixture.mac.clock.advance(3)
     fixture.report(expired=True)
     new_offer = click(offered, "Stop voice to sign in")
@@ -493,7 +494,9 @@ def test_check_setup_hands_the_desk_back_to_one_service_after_repair(tmp_path: P
     if fault in ("mic", "key"):
         assert "needs access" in voice.detail
     assert not fixture.started[0].stops
-    local = click(voice, "Pause for local check")
+    assert "clears unsent drafts" in voice.detail
+    assert "terminals stay open" in voice.detail
+    local = click(voice, "Stop for local check")
     assert not app.menu
     assert fixture.started[0].stops == 1
     assert app.signed.checkpoint.read_bytes() == b"ready"
@@ -531,16 +534,17 @@ def test_an_optional_playback_check_can_be_closed_and_cannot_stop_a_replacement_
     old = click(app.visit(None, Action.CHECK), "Check voice")
     fixture.mac.clock.advance(1)
     fixture.report()
-    assert click(old, "Pause for local check").title == "Hands is ready"
+    assert click(old, "Stop for local check").title == "Hands is ready"
     assert not fixture.started[0].stops
     fresh = click(app.visit(None, Action.CHECK), "Check voice")
-    assert click(fresh, "Pause for local check").action == "Start check"
+    assert click(fresh, "Stop for local check").action == "Start check"
     fixture.holder = None
     assert fixture.launch().open().title == "Starting voice"
     assert len(fixture.started) == 2
 
 
-def test_check_setup_needs_a_new_model_reply_and_explicit_hearing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("heard", [True, False])
+def test_check_setup_needs_a_new_model_reply_and_explicit_hearing(tmp_path: Path, heard: bool) -> None:
     fixture = MacApp(tmp_path)
     fixture.finish()
     app = fixture.app
@@ -575,7 +579,14 @@ def test_check_setup_needs_a_new_model_reply_and_explicit_hearing(tmp_path: Path
     report(heartbeat.DeskTurn(4, fixture.mac.clock.now(), "answered"))
     answer = click(failure, "Check again")
     assert answer.title == "Did you hear Claude’s answer?"
-    assert click(answer, "I heard the answer").title == "Hands is ready"
+    assert "clears unsent drafts" in answer.detail
+    assert not fixture.started[0].stops
+    if heard:
+        assert click(answer, "I heard the answer").title == "Hands is ready"
+        assert not fixture.started[0].stops
+    else:
+        assert click(answer, "Stop for local check").action == "Start check"
+        assert fixture.started[0].stops == 1
     assert not fixture.mac.requests
     assert len(fixture.started) == 1
 
@@ -653,6 +664,7 @@ def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_clai
     disabled = report()
     assert "disabled" in disabled.detail
     assert "disabled" in verbose()
+    assert "unsent drafts" in disabled.detail
     assert disabled.alternative
     assert disabled.alternative[0] == "Stop voice and review setup"
     settings.unlink()
