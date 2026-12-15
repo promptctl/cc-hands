@@ -44,8 +44,10 @@ typedef void (*HandsCheck)(void *);
     if (self.busy) return;
     self.busy = YES;
     self.action.enabled = NO;
-    self.title.stringValue = @"Checking this Mac…";
-    self.detail.stringValue = @"Looking for your microphone and speakers. Hands won’t record anything during this check.";
+    self.title.stringValue = sender ? self.action.title : @"Checking this Mac…";
+    self.detail.stringValue = sender
+        ? @"Setting up Hands. A download can take a few minutes. You can close this window and reopen Hands later."
+        : @"Looking for your microphone and speakers. Hands won’t record anything during this check.";
     self.progress.indeterminate = YES;
     [self.progress startAnimation:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

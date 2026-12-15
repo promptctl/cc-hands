@@ -2,6 +2,7 @@
 # Exercise the artifact in isolation, including a move away from the directory in which it was built.
 set -euo pipefail
 [[ $# == 1 ]] || { echo "usage: $0 Hands.app" >&2; exit 2; }
+terminal_check="$(cd "$(dirname "$0")" && pwd)/verify-mac-terminal.py"
 fresh=$(mktemp -d /tmp/hands.XXXXXXXX)
 trap 'rm -rf "$fresh"' EXIT
 app="$fresh/Local Applications/Hands.app"
@@ -28,6 +29,7 @@ stranger "$bin/hands" devices >devices
 grep -q 'To hear on:' devices
 grep -q 'To play on:' devices
 stranger "$bin/hands-attention" | grep 'Finished turns'
+stranger "$bin/python3.12" -IB "$terminal_check"
 
 # Resolve modules the way the restarted process does and require real native computation.
 stranger "$bin/python3.12" -IB - <<'PY'
