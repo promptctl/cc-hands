@@ -1318,7 +1318,13 @@ def _account(config_dir: Path, asked: Ran, out: bytes) -> Account:
             raise NotLoggedIn(
                 f"the brain reaches Claude through {provider}, not the Anthropic API hands' proxy forwards to: {config_dir / 'settings.json'} or the machine's managed settings choose {provider}"
             )
-        return Account(status.text("authMethod"), status.optional_text("email") or status.optional_text("apiKeySource"))
+        return Account(
+            status.text("authMethod"),
+            status.optional_text("email"),
+            status.optional_text("apiKeySource"),
+            status.optional_text("orgId"),
+            status.optional_text("orgName"),
+        )
     except Rejected:
         raise NotLoggedIn("Claude Code did not return a readable sign-in status.") from None
 

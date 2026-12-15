@@ -59,7 +59,8 @@ def rehearse(root: Path, executable: Path, mock: Path) -> None:
         run_check(root, scenarios, settings, events, app, mock, home, name == "expired")
     assert (ordinary / "settings.json").read_text() == '{"env":{"ORDINARY":"yes"}}'
     assert (development / "keep").read_text() == "original history"
-    assert all(private not in repr(events) for private in ("user@example.com", "foreign", "127.0.0.1", "https://"))
+    private = ("user@mock-anthropic.invalid", "Mock Organization", "foreign", "127.0.0.1", "https://")
+    assert all(value not in repr(events) for value in private)
 
 
 def run_check(
@@ -108,6 +109,17 @@ def run_check(
                 return
             new = guide.page()
             assert new.action == "Open sign-in", new.title
+            assert new.alternative
+            assert new.alternative[0] == "Use API billing"
+            console = new.alternative[1]()
+            assert "API billing" in console.detail
+            assert process.selected_billing(home.brain) == "console"
+            assert console.alternative
+            assert console.alternative[0] == "Use Claude plan"
+            plan = console.alternative[1]()
+            assert "Claude plan" in plan.detail
+            assert process.selected_billing(home.brain) == "claudeai"
+            print("The guide saved and reversed an explicit billing choice before sign-in.", flush=True)
             # Only the mock's disposable account trusts the mock's own empty working directory.
             _ = subprocess.run(
                 [mock, "login", home.brain, "--trust", process.workdir(home.brain).resolve()],
@@ -121,6 +133,8 @@ def run_check(
             assert consent.action == "Ask Claude", consent.title
             assert consent.advance
             assert "Claude plan" in consent.detail
+            assert "user@mock-anthropic.invalid" in consent.detail
+            assert "Mock Organization" in consent.detail
             answer = consent.advance()
             assert answer.title == "Claude answered", (answer.title, answer.detail)
             assert process.held(home.brain).read_text().strip() == "previous"

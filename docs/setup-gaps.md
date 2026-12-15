@@ -211,10 +211,14 @@ Terminal window and browser. Review the request to trust the empty
 Hands workspace. When you see Claude’s prompt, close that window and
 choose **Check sign-in** in Hands.
 
-[The guide](../src/hands/daemon/account.py) shows the model and billing
-method before **Ask Claude** sends one short question. It defaults to
-your Claude plan and preserves an existing Console selection. A different
-login stops the check before it can incur an unexpected charge.
+[The guide](../src/hands/daemon/account.py) defaults to your Claude plan.
+For an Anthropic Console account, choose **Use API billing** and select
+Console in Claude’s window. Hands remembers your choice. You can switch
+back with **Use Claude plan**.
+
+Review the billing method, model and account details Claude reports before
+choosing **Ask Claude**. This sends one short question. If the reported
+account changes before you click, Hands shows the new choice for review.
 
 [The packaged rehearsal](../scripts/verify-mac-account.py) uses the real
 Claude Code release with a local test account and a simulated service.
