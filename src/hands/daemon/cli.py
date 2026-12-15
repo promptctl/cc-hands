@@ -268,11 +268,11 @@ def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]
 class Parties:
     """[LAW:effects-at-boundaries] what every command reaches the world through, bound once by `entry`: the processes it
     reads and signals, what shows a run's indicator, the Mac whose Claude Code policy the brain runs under, what makes
-    the children each command runs, what makes the pseudo-terminals a command runs a program on, and what the brain's
-    hooks are heard through.
+    the children each command runs, what makes the pseudo-terminals a command runs a program on, what the brain's
+    hooks are heard through, and the countdown a run's watchdog ends it on.
 
-    [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `entry`, and
-    only what reaches it changes."""
+    [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `parties_on`,
+    and only what reaches it changes."""
 
     processes: Processes
     indicators: Indicators
@@ -281,6 +281,7 @@ class Parties:
     pseudoterminals_on: PseudoterminalsOn
     terminals_on: TerminalsOn
     listen: Listen
+    watchdog_timer: watchdog.WatchdogTimer
     probes: Probes | None = None
 
 
@@ -304,6 +305,7 @@ def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Part
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
         listen=listen_on_loopback,
+        watchdog_timer=watchdog.Faulthandler(),
     )
 
 
@@ -721,8 +723,11 @@ def run_daemon(
     # beat starting under this pid, which it keeps. Before the settings are read there is no collector: the start ends
     # on the log alone. [LAW:nothing-unseen] so does a start anything else ends before the run's launch could end it.
     held: heartbeat.Heart | None = None
-    with run_start.ending(audit_log.record), watchdog.watching(home.hang, watchdog.HUNG) as watched:
-        heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, watched.kick, clock)
+    with (
+        run_start.ending(audit_log.record),
+        watchdog.watching(home.hang, parties.watchdog_timer) as kick_watchdog,
+    ):
+        heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, kick_watchdog, clock)
         try:
             held = None if handover is None else heart
             # Read once the home is this run's, before its first heartbeat replaces it. A restart's run before it was

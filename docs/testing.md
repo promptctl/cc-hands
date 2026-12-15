@@ -83,7 +83,10 @@ started through `Pseudoterminals` (hands.sessions.pseudoterminal), whose real ad
 SpawnedChildren is: tests give `main_on_fakes` tests/fakepseudoterminals.py, and tests/pseudoterminalcontract.py holds it
 to `SpawnedPseudoterminals`, on real terminals, `outside`. The menu-bar indicator each run shows is started
 and ended through `Indicators` (hands.daemon.indicatorprocess), apart from Children since it outlives the restart's exec;
-tests hand `cli.main` tests/fakeindicators.py, and test_restart.py holds the real one to real processes.
+tests hand `cli.main` tests/fakeindicators.py, and test_restart.py holds the real one to real processes. The countdown a
+run's watchdog ends it on is a `WatchdogTimer` (hands.daemon.watchdog), faulthandler's, bound by `parties_on`: tests hand
+`cli.main` tests/fakewatchdogtimer.py, which keeps what the run did with its countdown and never ends anything, and
+test_watchdog_faulthandler.py holds the real one to a process whose worker holds the GIL, `outside`.
 
 ## The user's terminals and the Mac's screen
 
