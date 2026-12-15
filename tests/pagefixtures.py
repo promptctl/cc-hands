@@ -3,9 +3,10 @@ Google Chrome, and the pages a test opens, which fail the test for any error the
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from aiohttp import web
@@ -20,7 +21,7 @@ from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 from yarl import URL
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import AuditLog, Entry
+from hands.sessions.audit import AuditLog, Entry, unstamped
 from hands.sessions.connect import host_port
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
@@ -47,6 +48,10 @@ PLAYWRIGHTS_OWN_SECONDS = 5.0
 # How long a page has to say what it shows as its test ends: a read of the page's own, for the report alone.
 SHOWN_SECONDS = 1.0
 
+# What a page shows, then what a test's own script on it kept for the report (`Opened.shown`): the `testReport()` the script
+# defines, which says what the page did where what it shows cannot, and nothing on a page whose script defines none.
+SHOWN = "body => [body.innerText, typeof testReport === 'function' ? testReport() : ''].join('\\n')"
+
 
 def pytest_configure() -> None:
     """[LAW:single-enforcer] a page wait has no deadline of its own: pytest-timeout ends one that never ends
@@ -67,6 +72,13 @@ FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-medi
 # says its own lines, a failed fetch's among them, on the same console.
 ERROR_MARK = "page error:"
 MARKED = f"const said = console.error; console.error = (...args) => said({ERROR_MARK!r}, ...args);"
+
+
+class Evaluating(Protocol):
+    """A page as a test asks it what an expression comes to, which is unknown until the test narrows it: Playwright types
+    the answer Any (docs/typechecking.md). A Page is one."""
+
+    def evaluate(self, expression: str, arg: object = None) -> Awaitable[object]: ...
 
 
 @dataclass
@@ -125,7 +137,9 @@ def wake_word(request: pytest.FixtureRequest) -> Word:
 
 
 @pytest.fixture
-async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_runtime: Path) -> AsyncGenerator[Hands]:
+async def hands(
+    tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_runtime: Path, request: pytest.FixtureRequest
+) -> AsyncGenerator[Hands]:
     home = Home(tmp_path / "hands")
     token = phone_token(SYSTEM, home)
     bell, recorded = Doorbell(), list[Entry]()
@@ -215,6 +229,10 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
             # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
             # fixture that opens pages takes `hands`, so they have closed by now and hold no read.
             await runner.cleanup()
+            # [LAW:nothing-unseen] everything hands recorded, as its log writes it, on the test's report beside what the
+            # pages showed: a wait that never ends is ended by the suite's timeout, whose report says where the test waited
+            # and not what hands did meanwhile, such as a wake it refused or a call that ended.
+            request.node.add_report_section("teardown", "hands", "\n".join(map(unstamped, recorded)))
 
 
 @dataclass
@@ -260,13 +278,14 @@ class Opened:
         return await popup.value
 
     async def shown(self) -> str:
-        """[LAW:nothing-unseen] what each open page shows, by its address: a wait that never ends is ended by the suite's
-        timeout, whose report says where the test waited and not what the page showed. A page that cannot say, its own
-        code wedged or its document gone, is said as such, never raised: the read is for the report, not the verdict."""
+        """[LAW:nothing-unseen] what each open page shows, by its address, and what a test's own script on it kept for the
+        report (SHOWN): a wait that never ends is ended by the suite's timeout, whose report says where the test
+        waited and not what the page showed or did. A page that cannot say, its own code wedged or its document gone, is
+        said as such, never raised: the read is for the report, not the verdict."""
         said = list[str]()
         for page in self.context.pages:
             try:
-                said.append(f"{page.url}\n{await page.locator('body').inner_text(timeout=SHOWN_SECONDS * 1000)}")
+                said.append(f"{page.url}\n{await page.locator('body').evaluate(SHOWN, timeout=SHOWN_SECONDS * 1000)}")
             except PlaywrightError as error:
                 said.append(f"{page.url}\ncould not be read: {error.message}")
         return "\n\n".join(said)

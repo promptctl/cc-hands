@@ -248,11 +248,24 @@ def layered(config: pytest.Config, items: list[pytest.Item], layer: str) -> None
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
-    """[LAW:nothing-unseen] what a quarantined test said as it failed, which an expected failure's line does not carry: CI
-    keeps no report log, and a flake's cause is found only from the text it left."""
-    for report in terminalreporter.stats.get("xfailed", []):
+    """[LAW:nothing-unseen] what a quarantined test said as it failed, said as pytest says a failure: its traceback, each
+    section of its report (where its timeout found it, what it wrote), then the sections its fixtures added as they tore
+    down (what its pages showed, what hands recorded). An expected failure's line carries none of it, CI keeps no report
+    log, and a flake's cause is found only from the text it left. The audit layer's expected failures are no quarantine."""
+    # (untyped in pytest: each list holds the reports pytest logged in that category, and a test's are TestReports)
+    xfailed = cast(list[pytest.TestReport], terminalreporter.stats.get("xfailed", []))
+    passed_phases = cast(list[pytest.TestReport], terminalreporter.getreports(""))
+    quarantined = [report for report in xfailed if "quarantined" in report.keywords]
+    teardowns = [report for report in passed_phases if report.when == "teardown"]
+    for report in quarantined:
         terminalreporter.section(f"quarantined failure: {report.nodeid}", sep="-")
         terminalreporter.line(str(report.longrepr))
+        for name, content in report.sections:
+            terminalreporter.write_sep("-", name)
+            terminalreporter.line(content.rstrip("\n"))
+        for teardown in teardowns:
+            if teardown.nodeid == report.nodeid:
+                terminalreporter.print_teardown_sections(teardown)
 
 
 @pytest.hookimpl(wrapper=True)
