@@ -1085,9 +1085,12 @@ def holder(descriptor: int) -> int | None:
 
 def recording_health(log: audit.AuditLog, exports: Exports) -> tuple[heartbeat.Degradation, ...]:
     """The menu service has no terminal. Its heartbeat carries the same recovery advice."""
+    issues = list(exports.degraded())
     if log.incomplete:
-        return (heartbeat.HISTORY_GAP, *exports.degraded())
-    return exports.degraded()
+        issues.append(heartbeat.HISTORY_GAP)
+    if log.cleanup_pending:
+        issues.append(heartbeat.HISTORY_CLEANUP)
+    return tuple(issues)
 
 
 def run_here(
@@ -1865,16 +1868,16 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
             matched=found.matched,
             printed=len(found.moments),
         )
-        if not found.found:
-            print(
-                "No readable exchanges. Check the project terminal for any missing sends."
-                if found.unreadable else
-                "No conversations yet. Hold right Shift and ask a question, then run hands recall again."
-            )
-        elif found.since is not None:
+        if found.found and found.since is not None:
             print(f"History since {found.since.astimezone():%a %d %b %H:%M}")
             if not found.matched:
                 print("No matches. Try fewer words or run hands recall to see recent exchanges.")
+        elif not found.unmatched_receipt:
+            print(
+                "No readable exchanges. Check the project terminal for any missing sends."
+                if found.unreadable
+                else "No conversations yet. Hold right Shift and ask a question, then run hands recall again."
+            )
         for moment in found.moments:
             heading = " ".join(moment.heading.split())
             text = " ".join(moment.text.split())
@@ -1882,7 +1885,9 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
         if found.unreadable:
             noun = "record" if found.unreadable == 1 else "records"
             print(f"Skipped {found.unreadable} unreadable history {noun}. Some exchanges may be missing.")
-        if any(moment.uncertain for moment in found.moments):
+        if found.unmatched_receipt:
+            print("A receipt has no matching send in this history. Check the project terminal before sending again.")
+        elif any(moment.uncertain for moment in found.moments):
             print("Delivery is uncertain. Check that project’s terminal before sending again.")
     return 0
 

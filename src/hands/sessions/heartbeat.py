@@ -67,6 +67,7 @@ class Degradation:
 
 
 NO_MICROPHONE = Degradation("no-microphone", "can't hear", "cannot hear, as there is no microphone")
+HISTORY_CLEANUP = Degradation(None, "history cleanup", "couldn’t remove older history. Check folder access")
 HISTORY_GAP = Degradation("history-gap", "history incomplete", "couldn’t save some recent history")
 LOGIN_EXPIRED = Degradation("login-expired", "brain's login expired", LOGIN_EXPIRED_SAID)
 # What a host's agent that reaches no hub is degraded by: never written, but read from where its delivery stands.

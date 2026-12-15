@@ -542,8 +542,22 @@ def test_a_receipt_in_the_next_segment_needs_the_exact_reviewed_attempt(tmp_path
     assert sent.heading == "sent to Shop, draft 2"
     log.record(Typing(reviewed_send("lost"), SPAN))
     log.record(TypingConfirmed(send))
-    [missing] = recall(tmp_path, [], 20).moments
+    rotated = recall(tmp_path, [], 20)
+    [missing] = rotated.moments
     assert missing.uncertain
+    assert rotated.unmatched_receipt
+
+
+def test_a_receipt_alone_explains_the_gap_even_after_restart(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ = written(Home(tmp_path), [TypingConfirmed(reviewed_send("without opening"))])
+    assert main_on_fakes(["--home", str(tmp_path), "recall"], clock=SYSTEM) == 0
+    output = capsys.readouterr().out
+    assert "no matching send" in output
+    assert "Check the project terminal" in output
+    assert "No conversations yet" not in output
+    assert "sent to Shop" not in output
 
 
 def test_recall_keeps_good_neighbors_of_damaged_records_and_marks_the_gap(

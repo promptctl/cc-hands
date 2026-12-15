@@ -242,11 +242,10 @@ class Exported:
 
 @dataclass(frozen=True)
 class Rolled:
-    """The first line of a segment: the log rolled to it at log offset `base`, and retention deleted the segments whose
-    base offsets are `deleted`."""
+    """The new segment starts at `base`. Only once it is saved can the writer remove the listed older segments."""
 
     base: int
-    deleted: tuple[int, ...]
+    to_remove: tuple[int, ...]
 
 
 # How bad a logged record is: loguru's WARNING, or its ERROR and above.
@@ -386,6 +385,11 @@ class AuditLog:
         # [LAW:no-ambient-temporal-coupling] A later successful append cannot
         # recover a lost receipt. Every writer can report a gap to this run.
         self._loss = threading.Event()
+        self._cleanup = threading.Event()
+
+    @property
+    def cleanup_pending(self) -> bool:
+        return self._cleanup.is_set()
 
     @property
     def incomplete(self) -> bool:
@@ -424,15 +428,8 @@ class AuditLog:
                 # Opened for each line, so a line is on disk when record returns.
                 with open(segment(self._directory, active), "a+b", opener=_private) as log:
                     log.write(_ending(log) + line)
-                # Retention deletes after the Rolled line naming what it deletes is on disk: a roll that failed deleted nothing.
-                for base in () if rolled is None else rolled.deleted:
-                    try:
-                        segment(self._directory, base).unlink(missing_ok=True)
-                    except OSError as error:
-                        logger.bind(**{_UNLOGGED: True}).warning(
-                            f"Hands saved the record but couldn’t remove older history in {self._directory} "
-                            f"({error.strerror or error}). Check folder access."
-                        )
+                if rolled is not None:
+                    self._prune(rolled)
         except OSError as error:
             # [LAW:no-silent-failure] said on the terminal alone: written to the log, it would go back to the log that
             # just failed, and the sink writing it would be logging from inside itself.
@@ -441,6 +438,21 @@ class AuditLog:
                 f"Hands couldn’t save a {type(entry).__name__} record in {self._directory} "
                 f"({error.strerror or error}). {RECOVERY}"
             )
+
+    def _prune(self, rolled: Rolled) -> None:
+        # [LAW:no-ambient-temporal-coupling] The new segment is on disk.
+        # A failed prune costs no receipt and the next roll retries it.
+        try:
+            for base in rolled.to_remove:
+                segment(self._directory, base).unlink(missing_ok=True)
+        except OSError as error:
+            self._cleanup.set()
+            logger.bind(**{_UNLOGGED: True}).warning(
+                f"Hands saved the record but couldn’t remove older history in {self._directory} "
+                f"({error.strerror or error}). Check folder access."
+            )
+        else:
+            self._cleanup.clear()
 
 
 @contextmanager

@@ -296,11 +296,11 @@ def test_the_log_never_holds_more_than_two_segments_of_the_bound(tmp_path: Path)
     assert segment(log, closed).stat().st_mode & 0o777 == 0o600
     # A segment is named by its base offset: where the one before it ended.
     assert active == closed + segment(log, closed).stat().st_size
-    # The active segment opens with the roll that began it, and which segments retention deleted.
+    # The new segment records which older segments will be removed after the append.
     first, second = [json.loads(line) for line in segment(log, active).read_text().splitlines()][:2]
     assert first["type"] == "Rolled"
     assert first["base"] == active
-    assert first["deleted"] == [max(base for base in seen if base < closed)]
+    assert first["to_remove"] == [max(base for base in seen if base < closed)]
     assert second["type"] == "Transcribed"
     assert lines(log)[-1]["text"] == "line 199"
 
@@ -404,7 +404,12 @@ def test_a_failed_prune_keeps_the_saved_receipt_and_reports_only_the_retention_p
     [warning] = warnings
     assert "remove older history" in warning
     assert not writer.incomplete
+    assert writer.cleanup_pending
     assert json.loads(tail(tmp_path, 1)[0][0])["text"] == "new"
+    oldest.rmdir()
+    writer.record(Transcribed("after recovery"))
+    assert not writer.cleanup_pending
+    assert len(segments(tmp_path)) == 2
 
 
 def test_a_roll_whose_line_is_not_written_deletes_nothing_and_the_next_line_rolls(
@@ -432,7 +437,7 @@ def test_a_roll_whose_line_is_not_written_deletes_nothing_and_the_next_line_roll
     writer.record(Transcribed("kept"))
     assert segments(log) == [before[-1], before[-1] + segment(log, before[-1]).stat().st_size]
     newest = [json.loads(line) for line in segment(log, segments(log)[-1]).read_text().splitlines()]
-    assert newest[0] == {**newest[0], "type": "Rolled", "deleted": [before[0]]}
+    assert newest[0] == {**newest[0], "type": "Rolled", "to_remove": [before[0]]}
     assert [line["type"] for line in newest] == ["Rolled", "Transcribed"]
     assert newest[1]["text"] == "kept"
 

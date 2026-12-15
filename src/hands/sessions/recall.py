@@ -53,6 +53,7 @@ class Recalled:
     since: datetime | None
     found: int
     matched: int
+    unmatched_receipt: bool
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ def recall(directory: Path, words: Iterable[str], most: int) -> Recalled:
         reading.since,
         len(found),
         len(matched),
+        folded.unmatched_receipt,
     )
 
 
@@ -140,6 +142,7 @@ class Moments:
         self._sending: dict[str, int] = {}
         # The same spoken receipt can be replayed after its send has settled.
         self._attempts: set[str] = set()
+        self.unmatched_receipt = False
         self.changes = 0
 
     def take(self, entry: Mapping[str, object]) -> datetime:
@@ -274,6 +277,12 @@ class Moments:
             if after != before:
                 self._said[index] = after
                 self.changes += 1
+        elif isinstance(effect, dict):
+            # [LAW:no-silent-failure] Rotation or a failed append can leave a
+            # receipt without its attempt. A duplicate for a known attempt is harmless.
+            attempt, _ = _reviewed(cast(Mapping[str, object], effect))
+            if attempt is not None and attempt not in self._attempts:
+                self.unmatched_receipt = True
 
     def moments(self) -> list[Moment]:
         """The moments kept, oldest first."""
