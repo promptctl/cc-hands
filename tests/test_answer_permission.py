@@ -297,8 +297,9 @@ async def test_a_request_nobody_answers_waits_past_any_clock_and_a_voice_answer_
     """No answer is timed. Ticks well past where the old deadline stood, and past a day of them,
     neither deny it nor say anything of it, and the user's answer then is the one the hook prints."""
     shim, moment = await asked(heard)
-    for clock.at in (85.0, 90.0, 3600.0, LATE):
-        await sessions.apply(Tick(clock.at))
+    for at in (85.0, 90.0, 3600.0, LATE):
+        clock.advance_to(at)
+        await sessions.apply(Tick(at))
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(sessions.heard(), 0.1)
     assert shim.unanswered()
@@ -325,7 +326,7 @@ async def test_a_hook_that_went_away_is_neither_answered_nor_spoken_of(
     try:
         shim, moment = await asked(heard)
         await heard.kill(shim)
-        clock.at = LATE
+        clock.advance_to(LATE)
         await sessions.apply(Tick(clock.at))
     finally:
         logger.remove(sink)

@@ -2,7 +2,8 @@
 outside, since it starts processes."""
 
 import asyncio
-import queue
+import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -43,13 +44,12 @@ class AfterWriting(SystemClock):
         await super().sleep(seconds)
 
     @override
-    def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
+    def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
         while not all(marker.exists() for marker in self.written):
-            try:
-                return source.get(timeout=LOOK)
-            except queue.Empty:
-                pass
-        return super().take(source, seconds)
+            if predicate():
+                return True
+            _ = condition.wait(LOOK)
+        return super().wait_on(condition, predicate, seconds)
 
 
 class Real:

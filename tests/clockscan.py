@@ -72,6 +72,7 @@ WAITS = {
     "threading.Timer": Place(0, "interval"),
     "threading.Event.wait": Place(0, "timeout"),
     "threading.Condition.wait": Place(0, "timeout"),
+    "threading.Condition.wait_for": Place(1, "timeout"),
     "threading.Semaphore.acquire": Place(1, "timeout"),
     "threading.Thread.join": Place(0, "timeout"),
     "queue.Queue.get": Place(1, "timeout"),
@@ -79,7 +80,7 @@ WAITS = {
     "concurrent.futures.wait": Place(1, "timeout"),
     "hands.clock.SystemClock.sleep": Place(0, "seconds"),
     "hands.clock.SystemClock.sleep_blocking": Place(0, "seconds"),
-    "hands.clock.SystemClock.take": Place(1, "seconds"),
+    "hands.clock.SystemClock.wait_on": Place(2, "seconds"),
     "hands.clock.SystemClock.timeout": Place(0, "seconds"),
 }  # fmt: skip
 

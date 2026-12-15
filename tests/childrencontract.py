@@ -13,6 +13,7 @@ import pytest
 from hands.sessions import wide
 from hands.sessions.child import Captured, Children, Kill, Killed, Limit, NeverStarted, Ran, Traced
 from hands.sessions.waitstatus import Exited
+from hands.threads import settles_off_loop
 
 # The variable a program is handed, and what it is set to.
 VARIABLE, VALUE = "HANDS_CONTRACT_CHILD", "the child's own"
@@ -106,11 +107,11 @@ class ChildrenContract:
         await world.past(LIMIT)
         assert await running == Ran(Killed(Kill(Limit(LIMIT))), Captured(b"out\n"), Captured(b"err\n"))
 
-    def test_a_blocking_run_past_its_limit_is_killed_for_it_with_what_it_wrote(self, world: World) -> None:
+    async def test_a_blocking_run_past_its_limit_is_killed_for_it_with_what_it_wrote(self, world: World) -> None:
         program = world.hung("hangs", b"out\n", b"err\n")
-        assert world.children.run_blocking(program, limit=LIMIT) == Ran(
-            Killed(Kill(Limit(LIMIT))), Captured(b"out\n"), Captured(b"err\n")
-        )
+        running = settles_off_loop(lambda: world.children.run_blocking(program, limit=LIMIT), "the blocking run")
+        await world.past(LIMIT)
+        assert await running == Ran(Killed(Kill(Limit(LIMIT))), Captured(b"out\n"), Captured(b"err\n"))
 
     @pytest.mark.parametrize(
         ("argv", "limit", "refused"),

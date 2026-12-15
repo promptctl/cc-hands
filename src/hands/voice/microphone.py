@@ -25,7 +25,6 @@ where the user is.
 """
 
 import asyncio
-import queue
 import threading
 from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
@@ -354,20 +353,19 @@ class NoOutput:
         self._rate = sample_rate
         self._channels = channels
         self._plays_until = clock.now()
+        # [LAW:one-source-of-truth] whether the stream is stopped, which a write waiting out its time waits on.
         self._stopped = False
-        self._stop = queue.SimpleQueue[None]()
+        self._stopping = threading.Condition()
 
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
-        """Take `audio`; a stopped stream refuses it, as PortAudio's does, and releases a write waiting out its time."""
-        if self._stopped:
-            raise OSError("the speaker stream is stopped")
-        now = self._clock.now()
-        self._plays_until = max(self._plays_until, now) + seconds(len(audio), self._rate, self._channels)
-        try:
-            self._clock.take(self._stop, max(0.0, self._plays_until - WRITE_AHEAD_SECS - now))
-        except queue.Empty:
-            return
-        raise OSError("the speaker stream is stopped")
+        """Take `audio`; a stopped stream refuses it, as PortAudio's does, and releases every write waiting out its time."""
+        with self._stopping:
+            now = self._clock.now()
+            self._plays_until = max(self._plays_until, now) + seconds(len(audio), self._rate, self._channels)
+            if self._clock.wait_on(
+                self._stopping, lambda: self._stopped, max(0.0, self._plays_until - WRITE_AHEAD_SECS - now)
+            ):
+                raise OSError("the speaker stream is stopped")
 
     def when_played(self, _played: Callable[[Instant], None]) -> None:
         raise RuntimeError("disabled output cannot play a reply")
@@ -383,8 +381,9 @@ class NoOutput:
         pass
 
     def stop_stream(self) -> None:
-        self._stopped = True
-        self._stop.put(None)
+        with self._stopping:
+            self._stopped = True
+            self._stopping.notify_all()
 
     def close(self) -> None:
         pass

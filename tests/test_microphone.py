@@ -3,7 +3,6 @@
 import asyncio
 import contextlib
 import threading
-import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import replace
 from types import SimpleNamespace
@@ -46,6 +45,7 @@ from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
 from hands.core.playback import Bookmark, Own
 from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
+from hands.threads import settles_off_loop
 from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames, Synthesis
@@ -179,12 +179,12 @@ class Rig:
         self.forwarding = asyncio.create_task(self.microphone._forward())
 
     async def play(self, audio: bytes, at: float) -> None:
-        self.clock.at = at
+        self.clock.advance_to(at)
         await self.speaker.write_audio_frame(OutputAudioRawFrame(audio=audio, sample_rate=16000, num_channels=1))
 
     async def tts(self, audio: bytes, at: float) -> None:
         """A chunk of hands' TTS, as Pipecat's sender writes it."""
-        self.clock.at = at
+        self.clock.advance_to(at)
         await self.speaker.write_audio_frame(
             TTSAudioRawFrame(audio=audio, sample_rate=16000, num_channels=1, context_id="reply")
         )
@@ -194,7 +194,7 @@ class Rig:
         await cast(Attached, self.speaker.opened).writes.settles(lambda: None)
 
     async def capture(self, at: float) -> None:
-        self.clock.at = at
+        self.clock.advance_to(at)
         self.microphone._captured(self.room, LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0)
         await asyncio.sleep(0.01)
 
@@ -773,7 +773,7 @@ async def test_a_reopen_whose_canceller_cannot_be_made_ends_no_portaudio_and_sta
 
 async def test_a_frame_given_while_the_transport_reopens_waits_and_plays_on_the_new_stream(devices: Rig) -> None:
     old = devices.speaker.detach()
-    devices.clock.at = 1.0
+    devices.clock.advance_to(1.0)
     writing = asyncio.create_task(
         devices.speaker.write_audio_frame(OutputAudioRawFrame(audio=LOUD, sample_rate=16000, num_channels=1))
     )
@@ -962,7 +962,7 @@ async def test_a_daemon_started_with_no_microphone_runs_rather_than_failing_its_
 async def test_a_turns_cue_is_played_at_once_and_a_word_over_it_is_heard(devices: Rig) -> None:
     devices.speaker._sample_rate = 16000  # as setup sets it
     devices.floor_control.move("start", "push-to-talk")
-    devices.clock.at = 1.0
+    devices.clock.advance_to(1.0)
     devices.speaker.cue(OPENED)
     await devices.capture(at=1.0)  # a word said over the cue
     await devices.written()
@@ -1314,7 +1314,7 @@ async def test_only_the_last_spoken_sample_starts_the_window_in_either_order(dev
         if sender_first:
             await speaker.push_frame(BotStoppedSpeakingFrame())
         assert device.take(latency=0.125)[0] == LOUD
-        clock.at = 1.02
+        clock.advance_to(1.02)
         assert device.take(latency=0.125)[0] == LOUD[:320] * 2
         # 20 ms in the first callback, then 10 ms in the second, then just the cue.
         last_word = 1.02 + 0.125 + 0.010
@@ -1385,30 +1385,40 @@ def test_stopping_the_stream_releases_a_waiting_write_and_refuses_it() -> None:
     assert device.log == ["stop"]
 
 
-def test_writes_to_no_output_run_no_further_ahead_of_the_sound_than_a_device_lets_them_and_stopping_it_releases_and_refuses_one() -> (
+async def test_a_write_to_no_output_runs_no_further_ahead_of_the_sound_than_a_device_lets_it_on_the_output_s_clock() -> (
     None
 ):
     """The pipeline's hearing of its own speech is paced by the write, as a device's playout paces it."""
-    nothing = NoOutput(SYSTEM, 1000, 1, unreported)
-    began = time.monotonic()
-    nothing.write(bytes(2 * 300), None)  # 300 ms of 16-bit mono at 1 kHz, of which WRITE_AHEAD_SECS is let go ahead
-    nothing.write(bytes(2 * 300), None)
-    assert time.monotonic() - began >= 0.6 - WRITE_AHEAD_SECS
-    refused: list[OSError] = []
+    clock = VirtualClock()
+    nothing = NoOutput(clock, 1000, 1, unreported)
+    # 300 ms of 16-bit mono at 1 kHz, of which WRITE_AHEAD_SECS is let go ahead: the write ends at the move that brings
+    # what is yet to play down to it, and not before.
+    writing = settles_off_loop(lambda: nothing.write(bytes(2 * 300), None), "the write")
+    await clock.sleeping(0.3 - WRITE_AHEAD_SECS)
+    clock.advance(0.3 - WRITE_AHEAD_SECS)
+    await writing
+    # The next is paced from where the first is still playing, not from now.
+    writing = settles_off_loop(lambda: nothing.write(bytes(2 * 300), None), "the next write")
+    await clock.sleeping(0.6 - WRITE_AHEAD_SECS)
+    assert clock.waking == (0.6 - WRITE_AHEAD_SECS,)
+    clock.advance_to(0.6 - WRITE_AHEAD_SECS)
+    await writing
 
-    def write() -> None:
-        try:
-            nothing.write(bytes(2 * 60_000), None)  # a minute of it
-        except OSError as error:
-            refused.append(error)
 
-    writing = threading.Thread(target=write)
-    writing.start()
-    writing.join(0.05)
+async def test_stopping_no_output_refuses_every_write_waiting_out_its_time_and_each_after() -> None:
+    clock = VirtualClock()
+    nothing = NoOutput(clock, 1000, 1, unreported)
+    first = settles_off_loop(lambda: nothing.write(bytes(2 * 300), None), "the first write")
+    await clock.sleeping(0.3 - WRITE_AHEAD_SECS)
+    second = settles_off_loop(lambda: nothing.write(bytes(2 * 300), None), "the second write")
+    await clock.sleeping(0.6 - WRITE_AHEAD_SECS)
     nothing.stop_stream()
-    writing.join(1)
-    assert not writing.is_alive()
-    assert [str(error) for error in refused] == ["the speaker stream is stopped"]
+    for waiting in (first, second):
+        with pytest.raises(OSError, match="the speaker stream is stopped"):
+            await waiting
+    with pytest.raises(OSError, match="the speaker stream is stopped"):
+        nothing.write(bytes(2), None)
+    assert clock.now() == 0.0
 
 
 class Deafened(Room):
@@ -1589,7 +1599,7 @@ async def test_a_desk_readback_is_confirmable_only_after_the_last_sample_plays(d
     await devices.tts(LOUD, at=1)
     await devices.tts(LOUD, at=1)
     assert device.take(latency=0.125)[0] == LOUD
-    clock.at = 1.02
+    clock.advance_to(1.02)
     assert device.take(latency=0.125)[0] == LOUD
     last_word = clock.at + 0.125 + 0.020
     await devices.clock.scheduled(last_word)

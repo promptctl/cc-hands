@@ -5,7 +5,9 @@ import ctypes
 import hashlib
 import json
 import os
+import queue
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -25,17 +27,20 @@ from test_status import beat
 
 from hands.clock import SYSTEM, Clock
 from hands.core.session import Membership, SessionId
-from hands.daemon import cli, sharedmemory
+from hands.daemon import cli, indicatorprocess, sharedmemory
 from hands.daemon.cli import launch
 from hands.daemon.indicatorprocess import Retired, SpawnedIndicators
 from hands.daemon.restart import RESTART_SIGNAL, NotRunning, restart
 from hands.daemon.sharedmemory import Descriptor
 from hands.daemon.starting import Ended, QuitKey, Start, Stop, execv
 from hands.sessions import audit, heartbeat
+from hands.sessions.child import KILL_GRACE_SECONDS
 from hands.sessions.home import Home
 from hands.sessions.membership import write_membership
 from hands.sessions.processes import Pid, parse_pid
 from hands.sessions.wide import WideEvent
+from hands.threads import settles_off_loop
+from hands.virtualclock import VirtualClock
 from hands.voice.listening import ListeningModes
 
 NOW = datetime(2026, 10, 3, 12, 0, 0, tzinfo=UTC)
@@ -503,6 +508,72 @@ def test_an_indicator_that_exited_before_the_restart_is_reaped_and_said() -> Non
     assert logged == ["the menu-bar indicator exited (1) while hands runs; hands is not shown in the menu bar"]
     # Reaped by the run before, as its reap thread does with an indicator that exits, and said there.
     assert SpawnedIndicators().retire(exited, SYSTEM) == "reaped"
+
+
+class IndicatorKernel:
+    """The indicator's process as the kernel tells of it: running until the test says how it exited, or that another
+    wait reaped it, and each signal sent to a group, with the group, sent nowhere."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, signal.Signals]] = []
+        self.exits: queue.SimpleQueue[int | ChildProcessError] = queue.SimpleQueue()
+
+    def waitpid(self, pid: int, options: int) -> tuple[int, int]:
+        # Still running when looked at; a wait on it ends once the test says how it exited.
+        if options == os.WNOHANG:
+            return (0, 0)
+        match self.exits.get():
+            case ChildProcessError() as reaped:
+                raise reaped
+            case int(status):
+                return (pid, status)
+
+    def killpg(self, group: int, signum: int) -> None:
+        self.sent.append((group, signal.Signals(signum)))
+
+
+@pytest.fixture
+def indicator_kernel(monkeypatch: pytest.MonkeyPatch) -> IndicatorKernel:
+    kernel = IndicatorKernel()
+    monkeypatch.setattr(indicatorprocess.os, "waitpid", kernel.waitpid)
+    monkeypatch.setattr(indicatorprocess.os, "killpg", kernel.killpg)
+    return kernel
+
+
+async def test_an_indicator_that_ends_as_asked_before_its_grace_passed_on_the_run_s_clock_is_never_killed(
+    indicator_kernel: IndicatorKernel,
+) -> None:
+    clock = VirtualClock()
+    retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
+    await clock.sleeping(1.0)
+    indicator_kernel.exits.put(signal.SIGTERM)
+    assert await retiring == "ended"
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
+
+
+async def test_an_indicator_another_wait_reaps_while_it_is_retired_is_said_reaped_and_never_killed(
+    indicator_kernel: IndicatorKernel,
+) -> None:
+    clock = VirtualClock()
+    retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
+    await clock.sleeping(1.0)
+    indicator_kernel.exits.put(ChildProcessError())
+    assert await retiring == "reaped"
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
+
+
+async def test_an_indicator_still_running_once_its_grace_passed_on_the_run_s_clock_is_killed_with_its_group(
+    indicator_kernel: IndicatorKernel,
+) -> None:
+    clock = VirtualClock()
+    retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
+    await clock.sleeping(1.0)
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
+    clock.advance(1.0)
+    await clock.sleeping(1.0 + KILL_GRACE_SECONDS)
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    indicator_kernel.exits.put(signal.SIGKILL)
+    assert await retiring == "killed"
 
 
 @pytest.mark.outside

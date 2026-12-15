@@ -3483,7 +3483,7 @@ class OnlyTheStartRunsOut(Held):
     the brain's start's, at once as its launch waits on it: each other ends on what it waits for, however long the
     machine takes. Held, the start's wait is a sleep of its whole bound (`Brain.started`); a pace is a sleep under a
     second, run in real time so a poll goes on polling; every other sleep and every timeout is a bound. A wait told wrong
-    hangs where it waits, until the suite's timeout. Waits off the loop (`take`, `sleep_blocking`) and `call_at` keep the
+    hangs where it waits, until the suite's timeout. Waits off the loop (`wait_on`, `sleep_blocking`) and `call_at` keep the
     machine's time, and nothing this test asserts waits on them.
 
     [LAW:no-ambient-temporal-coupling] exception: no Clock says what a wait is for, so this one tells a wait by its length,

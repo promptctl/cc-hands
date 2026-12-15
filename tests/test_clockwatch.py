@@ -63,6 +63,11 @@ def condition(seconds):
         held.wait(seconds)
 
 
+def condition_holds(seconds):
+    with (held := threading.Condition()):
+        held.wait_for(lambda: False, seconds)
+
+
 def joined(seconds):
     released = threading.Event()
     thread = threading.Thread(target=released.wait)
@@ -86,9 +91,9 @@ def waited(seconds):
     concurrent.futures.wait((concurrent.futures.Future(),), seconds)
 
 
-def taken(seconds):
-    with contextlib.suppress(queue.Empty):
-        SYSTEM.take(queue.Queue(), seconds)
+def held(seconds):
+    with (condition := threading.Condition()):
+        SYSTEM.wait_on(condition, lambda: False, seconds)
 
 
 async def slept(seconds):
@@ -116,6 +121,7 @@ CALLS = {
     "threading.Timer": lambda seconds: threading.Timer(seconds, lambda: None).cancel(),
     "threading.Event.wait": lambda seconds: threading.Event().wait(seconds),
     "threading.Condition.wait": condition,
+    "threading.Condition.wait_for": condition_holds,
     "threading.Semaphore.acquire": lambda seconds: threading.Semaphore(0).acquire(True, seconds),
     "threading.Thread.join": joined,
     "queue.Queue.get": got,
@@ -123,7 +129,7 @@ CALLS = {
     "concurrent.futures.wait": waited,
     "hands.clock.SystemClock.sleep": looped(slept),
     "hands.clock.SystemClock.sleep_blocking": lambda seconds: SYSTEM.sleep_blocking(seconds),
-    "hands.clock.SystemClock.take": taken,
+    "hands.clock.SystemClock.wait_on": held,
     "hands.clock.SystemClock.timeout": looped(bounded),
     "hands.clock.SystemClock.now": lambda _seconds: SYSTEM.now(),
     "hands.clock.SystemClock.wall": lambda _seconds: SYSTEM.wall(),

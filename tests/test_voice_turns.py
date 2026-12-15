@@ -1416,7 +1416,7 @@ CLIPS: list[tuple[Trigger, list[Captured], list[Captured]]] = [
 async def test_a_session_waiting_while_push_to_talk_is_held_is_said_after_the_users_turn_is_sent_and_not_before(
     rig: Rig, by: Trigger, opened: list[Captured], let_go_of: list[Captured], order: list[str]
 ) -> None:
-    rig.clock.at = 10.0
+    rig.clock.advance_to(10.0)
     # A turn the voice opens holds the floor from its opening, though it takes nothing over until its words are heard.
     await rig.clip(opened, by=by)
     await rig.until(lambda: rig.out.clips == [1])
@@ -1424,7 +1424,7 @@ async def test_a_session_waiting_while_push_to_talk_is_held_is_said_after_the_us
     await rig.worker.queue_frames([gone, TextFrame("marker")])
     # Frames keep their order, so the marker past the floor with the announcement not is the announcement held.
     await rig.until(lambda: "marker" in rig.out.order)
-    rig.clock.at = 13.5
+    rig.clock.advance_to(13.5)
     await rig.clip(let_go_of, by=by)
     await rig.texts.put("what time is it")
     await rig.until(lambda: "said: The session api is gone." in rig.out.order)
@@ -1488,11 +1488,11 @@ async def test_two_sessions_finishing_during_one_push_to_talk_turn_are_told_asks
     await rig.until(lambda: rig.out.started == 1)
     # web's first request was answered at the keyboard while push-to-talk was down; its second still waits.
     held = [finished(API, "Fixed the parser."), asking(WEB, "w1"), finished(API, "Pushed it."), asking(WEB, "w2")]
-    rig.clock.at = 2.0
+    rig.clock.advance_to(2.0)
     await rig.worker.queue_frames([*held, TextFrame("marker")])
     await rig.until(lambda: "marker" in rig.out.order)
     # Each is held from when it came, not from the press.
-    rig.clock.at = 5.0
+    rig.clock.advance_to(5.0)
     await rig.clip(["up"])
     await rig.texts.put("what time is it")
     await rig.until(lambda: len(rig.out.told) == 2)

@@ -138,11 +138,14 @@ def test_a_wait_handed_none_or_no_seconds_is_none_and_one_handed_what_the_scan_c
         "asyncio.timeout_at(None)\nthreading.Timer(0, f)\nt.join(0)\nev.wait(timeout=None)\nd.get(k, 1)\n', '.join(parts)\n"
         # Through its class, a method is handed its instance first.
         "threading.Event.wait(ev)\nthreading.Thread.join(t, 0)\nthreading.Semaphore.acquire(s, True)\n"
+        # A condition waited on until a predicate holds, with no seconds; and hands' clock's own wait, by its own name.
+        "held.wait_for(ready)\nheld.wait_for(ready, None)\nclock.wait_on(held, ready, 5)\n"
     )
     assert reached(none) == set()
     may = (
         "import asyncio, threading\nasyncio.timeout(seconds)\nasyncio.sleep(**delay)\nasyncio.wait_for(*waited)\n"
         "asyncio.timeout_at(0)\nthreading.Event.wait(ev, 5)\nev.wait(t)\nfut.result(**o)\nt.join(*a)\n"
+        "held.wait_for(ready, 5)\n"
     )
     assert reached(may) == {
         "asyncio.timeout",
@@ -153,6 +156,7 @@ def test_a_wait_handed_none_or_no_seconds_is_none_and_one_handed_what_the_scan_c
         ".wait",
         ".result",
         ".join",
+        ".wait_for",
     }
 
 

@@ -22,9 +22,10 @@ from fixtures.clocks import Interrupting
 from imports import imported, package, qualified, written
 
 import hands
-from hands.clock import SYSTEM
+from hands.clock import SYSTEM, Queue
 from hands.sessions import child, wide
 from hands.sessions.child import (
+    DRAIN_SECONDS,
     KILL_GRACE_SECONDS,
     Cancelled,
     Captured,
@@ -48,6 +49,7 @@ from hands.sessions.child import (
 )
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import WideEvent
+from hands.threads import settles_off_loop
 
 KILL = signal.SIGKILL
 TERM = signal.SIGTERM
@@ -379,11 +381,64 @@ def test_a_blocking_caller_interrupted_while_it_waits_kills_its_child_and_goes_o
     kernel: list[tuple[str, int, signal.Signals]],
 ) -> None:
     held, _ = supervised()
-    ended: child.queue.SimpleQueue[str] = child.queue.SimpleQueue()
+    ended: Queue[str] = Queue(Interrupting(VirtualClock()))
     ended.put("reaped")
     with pytest.raises(KeyboardInterrupt):
-        child._waited(child._bounded(Limit(5)), held, ended, Interrupting(VirtualClock()))
+        child._waited(child._bounded(Limit(5)), held, ended)
     assert held.sent() == (Kill(Cancelled()),)
+
+
+def test_a_blocking_caller_whose_child_ended_before_its_wait_began_is_told_how_it_ended_with_nothing_sent(
+    kernel: list[tuple[str, int, signal.Signals]],
+) -> None:
+    held, _ = supervised()
+    ended: Queue[str] = Queue(VirtualClock())
+    ended.put("reaped")
+    assert child._waited(child._bounded(Limit(5)), held, ended) == "reaped"
+    assert held.sent() == ()
+
+
+async def test_a_blocking_caller_whose_child_ends_while_it_waits_is_told_how_it_ended_with_nothing_sent(
+    kernel: list[tuple[str, int, signal.Signals]],
+) -> None:
+    clock = VirtualClock()
+    held, _ = supervised()
+    ended: Queue[str] = Queue(clock)
+    waiting = settles_off_loop(lambda: child._waited(child._bounded(Limit(5)), held, ended), "the blocking caller")
+    await clock.sleeping(5)
+    ended.put("reaped")
+    assert await waiting == "reaped"
+    assert held.sent() == ()
+
+
+async def test_a_blocking_caller_s_child_past_its_limit_on_its_clock_is_killed_and_its_reap_awaited(
+    kernel: list[tuple[str, int, signal.Signals]],
+) -> None:
+    clock = VirtualClock()
+    held, _ = supervised()
+    ended: Queue[str] = Queue(clock)
+    waiting = settles_off_loop(lambda: child._waited(child._bounded(Limit(5)), held, ended), "the blocking caller")
+    await clock.sleeping(5)
+    assert held.sent() == ()
+    clock.advance(5)
+    await clock.sleeping(5 + KILL_GRACE_SECONDS)
+    assert held.sent() == (Kill(Limit(5)),)
+    ended.put("reaped")
+    assert await waiting == "reaped"
+
+
+async def test_a_blocking_caller_s_killed_child_whose_reap_does_not_come_ends_its_wait_without_it(
+    kernel: list[tuple[str, int, signal.Signals]],
+) -> None:
+    clock = VirtualClock()
+    held, _ = supervised()
+    ended: Queue[str] = Queue(clock)
+    waiting = settles_off_loop(lambda: child._waited(child._bounded(Limit(5)), held, ended), "the blocking caller")
+    await clock.sleeping(5)
+    clock.advance(5)
+    await clock.sleeping(5 + KILL_GRACE_SECONDS)
+    clock.advance(KILL_GRACE_SECONDS)
+    assert await waiting == Unreaped((Kill(Limit(5)),), 4242)
 
 
 async def test_a_stop_not_reaped_within_its_grace_and_the_kill_s_is_told_unreaped(
@@ -576,15 +631,21 @@ def test_a_child_s_event_is_written_and_its_caller_told_where_it_exited(
     ]
 
 
-def test_a_child_s_terminal_read_to_its_end_or_not_is_on_its_event_with_the_error_that_ended_a_read_first() -> None:
-    children = SpawnedChildren(VirtualClock(), lambda _: None)
-    closed: child.queue.SimpleQueue[OSError | None] = child.queue.SimpleQueue()
-    assert children._after(Terminal(0, closed)) == {"drained": False}
+async def test_a_child_s_terminal_read_to_its_end_or_not_is_on_its_event_with_the_error_that_ended_a_read_first() -> (
+    None
+):
+    clock = VirtualClock()
+    closed: Queue[OSError | None] = Queue(clock)
+    # Not read to its end only once the drain's time has passed on the clock its end is waited on.
+    unread = settles_off_loop(lambda: child._after(Terminal(0, closed)), "the drain")
+    await clock.sleeping(DRAIN_SECONDS)
+    clock.advance(DRAIN_SECONDS)
+    assert await unread == {"drained": False}
     closed.put(None)
-    assert children._after(Terminal(0, closed)) == {"drained": True}
+    assert child._after(Terminal(0, closed)) == {"drained": True}
     closed.put(OSError(errno.EBADF, "Bad file descriptor"))
-    assert children._after(Terminal(0, closed)) == {"drained": False, "drain_failed": "[Errno 9] Bad file descriptor"}
-    assert children._after(Null()) == {}
+    assert child._after(Terminal(0, closed)) == {"drained": False, "drain_failed": "[Errno 9] Bad file descriptor"}
+    assert child._after(Null()) == {}
 
 
 async def test_no_thread_to_follow_a_child_starts_no_child_and_hands_failure_goes_on(

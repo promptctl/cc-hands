@@ -35,7 +35,7 @@ from functools import partial
 from pathlib import Path
 from typing import IO, Literal, Protocol
 
-from hands.clock import Clock, wait_all
+from hands.clock import Clock, Queue, wait_all
 from hands.kqueue import exited_unreaped
 from hands.sessions import wide
 from hands.sessions.waitstatus import Exited, Signalled, ended
@@ -335,13 +335,28 @@ class Null:
 class Terminal:
     """A child run on the slave side of a pseudo-terminal whose master hands reads: `closed` is put to once that read
     has ended, None where it reached the terminal's end, which comes once no process holds the slave open, or the
-    error that ended it first."""
+    error that ended it first. It is a queue on the clock of the children that start the child, which bounds the wait
+    on it."""
 
     slave: int
-    closed: queue.SimpleQueue[OSError | None]
+    closed: Queue[OSError | None]
 
 
 type Stdio = Null | Terminal
+
+
+def _after(stdio: Stdio) -> dict[str, wide.Fact]:
+    """What a child's stdio says once it is reaped: whether its terminal was read to its end, within DRAIN_SECONDS on the
+    clock its `closed` waits on, and what ended the read where something else did."""
+    match stdio:
+        case Terminal(closed=closed):
+            try:
+                failed = closed.get(DRAIN_SECONDS)
+            except queue.Empty:
+                return {"drained": False}
+            return {"drained": True} if failed is None else {"drained": False, "drain_failed": str(failed)}
+        case Null():
+            return {}
 
 
 class _Process(Protocol):
@@ -502,8 +517,9 @@ async def _awaited[T](policy: _Policy, child: _Supervised, ended: asyncio.Future
         return await asyncio.shield(ended) if returned.value else Unreaped(child.sent(), child.pid)
 
 
-def _waited[T](policy: _Policy, child: _Supervised, ended: queue.SimpleQueue[T], clock: Clock) -> T | Unreaped:
-    """`_awaited`, on this thread, waiting on `ended`, which the child's thread puts to once it has followed it to its end."""
+def _waited[T](policy: _Policy, child: _Supervised, ended: Queue[T]) -> T | Unreaped:
+    """`_awaited`, on this thread, waiting on `ended`, which the child's thread puts to once it has followed it to its end:
+    on the clock `ended` waits on, as `_awaited` waits on the one it is given."""
     taken: list[T] = []
     step = next(policy)
     try:
@@ -513,7 +529,7 @@ def _waited[T](policy: _Policy, child: _Supervised, ended: queue.SimpleQueue[T],
                     child.signal(step)
                 case _Wait(seconds=seconds):
                     try:
-                        taken.append(clock.take(ended, seconds))
+                        taken.append(ended.get(seconds))
                     except queue.Empty:
                         pass
                     except BaseException as stopped:
@@ -680,7 +696,7 @@ class SpawnedChildren:
         self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None
     ) -> Outcome:
         bound = Limit(limit)
-        ended: queue.SimpleQueue[Ran | Lost] = queue.SimpleQueue()
+        ended: Queue[Ran | Lost] = Queue(self.clock)
 
         def start() -> _Supervised | NeverStarted:
             return self._captured(wide.begun(self.clock), Command(argv, cwd, env), limit, ended.put)
@@ -689,7 +705,7 @@ class SpawnedChildren:
         with scope.starting(start) as started:
             if isinstance(started, NeverStarted):
                 return started
-            return _waited(_bounded(bound), started, ended, self.clock)
+            return _waited(_bounded(bound), started, ended)
 
     def start(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], stdio: Stdio) -> Running | NeverStarted:
         """Start `argv` to run until it ends or is stopped, from a coroutine."""
@@ -697,7 +713,7 @@ class SpawnedChildren:
         ended: asyncio.Future[Ending | Lost] = loop.create_future()
 
         def finish(ended_as: Ending) -> tuple[Ending, dict[str, wide.Fact]]:
-            return ended_as, self._after(stdio)
+            return ended_as, _after(stdio)
 
         started = self._spawned(
             Command(tuple(argv), cwd, env),
@@ -804,19 +820,6 @@ class SpawnedChildren:
         never = NeverStarted(error)
         self._event(began, parsed, limit, *_how(never), ending="never_started", errno=error.errno)
         return never
-
-    def _after(self, stdio: Stdio) -> dict[str, wide.Fact]:
-        """What a child's stdio says once it is reaped: whether its terminal was read to its end, and what ended the read
-        where something else did."""
-        match stdio:
-            case Terminal(closed=closed):
-                try:
-                    failed = self.clock.take(closed, DRAIN_SECONDS)
-                except queue.Empty:
-                    return {"drained": False}
-                return {"drained": True} if failed is None else {"drained": False, "drain_failed": str(failed)}
-            case Null():
-                return {}
 
     def _event(
         self,

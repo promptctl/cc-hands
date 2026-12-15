@@ -58,6 +58,7 @@ from hands.sessions.otlp import (
     traced,
 )
 from hands.sessions.wide import WideEvent, annotate, begun, count, root, unit
+from hands.threads import settles_off_loop
 from hands.virtualclock import VirtualClock
 
 STARTED = datetime(2026, 10, 3, 12, 0, 0, 250_000, tzinfo=UTC)
@@ -504,14 +505,15 @@ class _DarkCollector(VirtualClock):
         super().__init__()
         self.requests = 0
         self.answering = threading.Event()
-        self._read = threading.local()
+        # When each thread last read the clock, by its id.
+        self._read: dict[int, float] = {}
         self._moving = threading.Lock()
         self._stopper = threading.current_thread()
 
     @override
     def now(self) -> float:
         with self._moving:
-            self._read.at = now = self.at
+            self._read[threading.get_ident()] = now = self.at
         # [LAW:no-ambient-temporal-coupling] opened only after the stop's read, so no wait moves the clock it reads.
         if threading.current_thread() is self._stopper:
             self.answering.set()
@@ -522,7 +524,7 @@ class _DarkCollector(VirtualClock):
             self.requests += 1
         self.answering.wait()
         with self._moving:
-            self.at = max(self.at, cast(float, self._read.at) + timeout)
+            self.advance_to(max(self.at, self._read[threading.get_ident()] + timeout))
         raise TimeoutError("timed out")
 
 
@@ -684,6 +686,53 @@ def test_a_send_still_waiting_as_the_stop_gives_up_is_said_with_every_event_queu
     ]
 
 
+async def test_a_batch_lingers_on_the_exporter_s_clock_for_what_is_sent_after_its_first_and_goes_once_the_linger_is_over() -> (
+    None
+):
+    clock = VirtualClock()
+    posted: list[str] = []
+
+    def post(request: Request, _timeout: float) -> bytes:
+        posted.append(request.full_url)
+        return b"{}"
+
+    recorded: list[Exported] = []
+    exporter = Exporter("http://otel.example:4318", recorded.append, linger=1.0, timeout=0.5, post=post, clock=clock)
+    first, second = _event(span_id="0000000000000001"), _event(span_id="0000000000000002")
+    exporter.send(first)
+    # Each signal's lane holds its first event a linger long on the clock, and nothing goes before the clock is moved.
+    await clock.sleeping(1.0, count=2)
+    exporter.send(second)
+    assert posted == []
+    clock.advance(1.0)
+    await settles_off_loop(exporter.close, "the stop")
+    assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded) == [
+        (signal, (first.span_id, second.span_id), None) for signal in ("logs", "traces")
+    ]
+
+
+async def test_a_stop_says_a_send_still_waiting_only_once_its_time_has_passed_on_the_exporter_s_clock() -> None:
+    clock = VirtualClock()
+    stuck_on = _Stuck("/v1/traces", "/v1/logs")
+    recorded: list[Exported] = []
+    exporter = Exporter(
+        "http://otel.example:4318", recorded.append, linger=0, timeout=0.5, post=stuck_on.post, clock=clock
+    )
+    first = _event(span_id="0000000000000001")
+    exporter.send(first)
+    stopping = settles_off_loop(exporter.close, "the stop")
+    # The stop waits out its timeout and a second past it, on the clock, for the first lane; nothing is said before.
+    await clock.sleeping(0.5 + 1)
+    assert recorded == []
+    clock.advance(0.5 + 1)
+    await stopping
+    stuck_on.released.set()
+    stuck = f"{STOPPED}: a send was still waiting on the collector"
+    assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded[:2]) == [
+        (signal, (first.span_id,), stuck) for signal in ("logs", "traces")
+    ]
+
+
 def test_a_send_stuck_on_the_log_records_holds_up_none_of_the_spans() -> None:
     stuck_on = _Stuck("/v1/logs")
     recorded: list[Exported] = []
@@ -809,9 +858,8 @@ def test_a_collector_that_keeps_refusing_one_signal_is_said_by_the_heartbeat_the
 def test_a_batch_to_a_collector_that_never_answers_waits_one_timeout_for_both_signals() -> None:
     dark = _DarkCollector()
     recorded: list[Exported] = []
-    exporter = Exporter(
-        "http://dark.example:4318", recorded.append, linger=0.01, timeout=0.4, clock=dark, post=dark.post
-    )
+    # No linger, so the event is a batch of its own at once: a linger on the dark clock ends only as its time is moved.
+    exporter = Exporter("http://dark.example:4318", recorded.append, linger=0, timeout=0.4, clock=dark, post=dark.post)
     exporter.send(_event())
     deadline = time.monotonic() + TIMEOUT_SECONDS * 2
     # The two signals' requests are both out before the network answers either.

@@ -29,7 +29,7 @@ from typing import Literal, cast
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-from hands.clock import Clock
+from hands.clock import Clock, Queue
 from hands.core.wire import (
     Answered,
     Body,
@@ -241,15 +241,34 @@ class _Lane:
     """One signal's share of an Exporter: the events still to be sent as it, and the thread that sends them, so each
     signal waits on the collector beside the other, never behind it."""
 
-    def __init__(self, encoding: "Encoding", run: Callable[["_Lane"], None]) -> None:
+    def __init__(self, encoding: "Encoding", run: Callable[["_Lane"], None], clock: Clock) -> None:
         self.encoding = encoding
-        # [LAW:no-shared-mutable-globals] send puts and the thread takes; close takes what is left once the thread has
-        # outlived the timeout.
-        self.queue: queue.SimpleQueue[WideEvent | _Closed] = queue.SimpleQueue()
+        self._clock = clock
+        # [LAW:no-shared-mutable-globals] send puts and the thread takes, lingering on the exporter's clock; close puts
+        # the end, and once the thread has outlived the timeout takes what is left and puts the end again.
+        self.queue: Queue[WideEvent | _Closed] = Queue(clock)
         # [LAW:no-shared-mutable-globals] the thread alone writes it, as each send begins; close reads it once the thread
         # has outlived the timeout.
         self.sending: tuple[str, ...] = ()
-        self.thread = threading.Thread(target=run, args=(self,), name=f"otlp export {encoding.signal}", daemon=True)
+        # [LAW:one-source-of-truth] whether the thread has ended, set as it ends: what close waits on.
+        self._over = False
+        self._ending = threading.Condition()
+        self.thread = threading.Thread(
+            target=self._ran, args=(run,), name=f"otlp export {encoding.signal}", daemon=True
+        )
+
+    def ended(self, seconds: float) -> bool:
+        """Whether the thread has ended, waited for at most `seconds` on the exporter's clock."""
+        with self._ending:
+            return self._clock.wait_on(self._ending, lambda: self._over, seconds)
+
+    def _ran(self, run: Callable[["_Lane"], None]) -> None:
+        try:
+            run(self)
+        finally:
+            with self._ending:
+                self._over = True
+                self._ending.notify_all()
 
 
 class Exporter:
@@ -270,8 +289,8 @@ class Exporter:
         self._linger = linger
         self._timeout = timeout
         # [LAW:effects-at-boundaries] the clock every deadline and duration is reckoned on, and the one network call. The
-        # linger on a lane's queue is this clock's; the wait on a lane's thread at close is real seconds, as the socket
-        # timeout bounding the send it waits out is.
+        # linger on a lane's queue and the wait at close on a lane's end are this clock's, and the socket timeout bounding
+        # a send is that send's, in real seconds.
         self._clock = clock
         self._post = post
         # [LAW:no-shared-mutable-globals] close alone writes it, once, finite from then on; each lane's thread reads it
@@ -279,7 +298,7 @@ class Exporter:
         self._deadline = math.inf
         # [LAW:no-ambient-temporal-coupling] held by send and close alike, so no event is put behind the end's mark.
         self._marking = threading.Lock()
-        self._lanes = tuple(_Lane(encoding, self._run) for encoding in ENCODINGS)
+        self._lanes = tuple(_Lane(encoding, self._run, clock) for encoding in ENCODINGS)
         for lane in self._lanes:
             lane.thread.start()
 
@@ -304,20 +323,17 @@ class Exporter:
             self._deadline = self._clock.now() + self._timeout
             for lane in self._lanes:
                 lane.queue.put(_CLOSED)
-        for lane in self._lanes:
-            lane.thread.join(max(0.0, self._deadline + 1 - self._clock.now()))
-        for lane in self._lanes:
-            if lane.thread.is_alive():
-                # [LAW:nothing-unseen] a send that outlived the timeout, which bounds each socket operation and not a
-                # name's resolution: what it holds and what is queued behind it are said here, as the process may end
-                # before it.
-                unsent = tuple(taken.span_id for taken in _drained(lane.queue) if isinstance(taken, WideEvent))
-                # The end marked again, so the thread ends once its send does rather than waiting on the queue forever.
-                lane.queue.put(_CLOSED)
-                stuck = f"{STOPPED}: a send was still waiting on the collector"
-                self._record(
-                    Exported(self._collector, lane.encoding.signal, (*lane.sending, *unsent), 0.0, stuck, None)
-                )
+        # [LAW:one-source-of-truth] waited on the clock the deadline is reckoned on, so a lane is said stuck only once
+        # that much time has passed on it.
+        waiting = [lane for lane in self._lanes if not lane.ended(max(0.0, self._deadline + 1 - self._clock.now()))]
+        for lane in waiting:
+            # [LAW:nothing-unseen] a send that outlived the timeout, which bounds each socket operation and not a name's
+            # resolution: what it holds and what is queued behind it are said here, as the process may end before it.
+            unsent = tuple(taken.span_id for taken in lane.queue.drained() if isinstance(taken, WideEvent))
+            # The end marked again, so the thread ends once its send does rather than waiting on the queue forever.
+            lane.queue.put(_CLOSED)
+            stuck = f"{STOPPED}: a send was still waiting on the collector"
+            self._record(Exported(self._collector, lane.encoding.signal, (*lane.sending, *unsent), 0.0, stuck, None))
 
     def _run(self, lane: _Lane) -> None:
         closed = False
@@ -335,7 +351,7 @@ class Exporter:
         deadline = self._clock.now() + self._linger
         while len(batch) < BATCH_SPANS and (left := deadline - self._clock.now()) > 0:
             try:
-                taken = self._clock.take(lane.queue, left)
+                taken = lane.queue.get(left)
             except queue.Empty:
                 break
             if isinstance(taken, _Closed):
@@ -378,15 +394,6 @@ class Exporter:
             # Unreachable, an HTTP error status, or an event that would not encode: the batch is lost to the collector
             # alike, and said alike.
             return _why(error), None
-
-
-def _drained(queued: "queue.SimpleQueue[WideEvent | _Closed]") -> list[WideEvent | _Closed]:
-    taken: list[WideEvent | _Closed] = []
-    while True:
-        try:
-            taken.append(queued.get_nowait())
-        except queue.Empty:
-            return taken
 
 
 def _why(error: Exception) -> str:
