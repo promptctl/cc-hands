@@ -182,6 +182,16 @@ def test_a_queue_on_a_virtual_clock_gives_what_is_queued_and_a_wait_of_no_second
     assert waiting.get(5.0) == "queued"
     with pytest.raises(queue.Empty):
         waiting.get(0)
+    # Each wait begun as it was asked, as a sleep is, whether or not it had to wait.
+    assert (clock.now(), clock.waking, clock.begun) == (0.0, (), (5.0, 0))
+
+
+def test_a_queue_drained_gives_every_item_queued_in_order_and_leaves_it_empty_moving_no_time() -> None:
+    clock = VirtualClock()
+    waiting: Queue[str] = Queue(clock)
+    waiting.put("first")
+    waiting.put("second")
+    assert (waiting.drained(), waiting.drained()) == (["first", "second"], [])
     assert (clock.now(), clock.begun) == (0.0, ())
 
 
@@ -204,11 +214,14 @@ async def test_a_blocking_wait_on_a_virtual_clock_runs_out_at_the_move_that_reac
     short = settles_off_loop(lambda: waiting.get(5.0), "the blocking wait")
     await clock.sleeping(5.0)
     clock.advance(4.0)
+    # A move takes each wait it reaches out of `waking` as it moves, so this reads what the move decided.
+    assert clock.waking == (5.0,)
     waiting.put("arrived")
     assert await short == "arrived"
     bounded = settles_off_loop(lambda: waiting.get(5.0), "the blocking wait")
     await clock.sleeping(9.0)
     clock.advance(5.0)
+    assert clock.waking == ()
     with pytest.raises(queue.Empty):
         await bounded
 
@@ -224,13 +237,26 @@ async def test_a_blocking_wait_and_a_sleep_of_the_same_length_on_a_virtual_clock
         await blocking
 
 
-async def test_a_blocking_sleep_ends_a_threads_wait_whose_bound_it_moves_the_time_past() -> None:
+async def test_a_blocking_sleep_while_a_thread_waits_on_the_clock_is_refused_and_moves_nothing() -> None:
     clock = VirtualClock()
-    getting = settles_off_loop(lambda: Queue[str](clock).get(5.0), "the blocking wait")
+    waiting: Queue[str] = Queue(clock)
+    getting = settles_off_loop(lambda: waiting.get(5.0), "the blocking wait")
     await clock.sleeping(5.0)
-    clock.sleep_blocking(5.0)
-    with pytest.raises(queue.Empty):
-        await getting
+    with pytest.raises(RuntimeError, match="something else waits on"):
+        clock.sleep_blocking(5.0)
+    assert clock.now() == 0.0
+    waiting.put("arrived")
+    assert await getting == "arrived"
+
+
+async def test_a_virtual_clock_a_loop_sleeps_on_is_moved_only_on_that_loop_and_a_move_off_it_moves_nothing() -> None:
+    clock = VirtualClock()
+    asleep = clock.sleep(5.0)
+    with pytest.raises(RuntimeError, match="moved on that loop"):
+        await settles_off_loop(lambda: clock.advance(5.0), "a move off the loop")
+    assert (clock.now(), asleep.done()) == (0.0, False)
+    clock.advance(5.0)
+    await asleep
 
 
 def test_a_queue_on_the_system_clock_waits_for_what_is_queued() -> None:
@@ -277,8 +303,8 @@ def test_a_virtual_clock_moves_only_forward() -> None:
 
 async def test_a_deadline_is_waited_on_as_many_times_as_it_is_scheduled_and_never_stands_in_for_a_sleep() -> None:
     clock = VirtualClock()
-    sleeping = asyncio.create_task(clock.sleeping(3.0))
-    scheduled = asyncio.create_task(clock.scheduled(3.0, count=2))
+    sleeping = clock.sleeping(3.0)
+    scheduled = clock.scheduled(3.0, count=2)
     clock.call_at(3.0, lambda: None)
     await asyncio.sleep(0)
     assert not scheduled.done()
@@ -295,7 +321,7 @@ async def test_a_clock_is_down_to_a_count_once_the_sleeps_that_began_together_ha
     None
 ):
     clock = VirtualClock()
-    down = asyncio.create_task(clock.down_to(3.0, count=1, of=3))
+    down = clock.down_to(3.0, count=1, of=3)
     # Two waiting is below the three it waits to see begin: it is not yet the others having ended.
     first, second = clock.sleep(3.0), clock.sleep(3.0)
     await _turns(3)
@@ -334,7 +360,7 @@ WAITS: dict[str, Callable[[Clock], object]] = {
     "call_at": lambda clock: clock.call_at(1, lambda: None),
     "timeout": lambda clock: clock.timeout(1),
     "sleep_blocking": lambda clock: clock.sleep_blocking(1),
-    "wait_for": lambda clock: Queue[str](clock).get(1),
+    "wait_on": lambda clock: Queue[str](clock).get(1),
 }
 
 

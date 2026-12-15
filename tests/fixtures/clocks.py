@@ -51,6 +51,6 @@ class Interrupting:
         self._wait()
         self._clock.sleep_blocking(seconds)
 
-    def wait_for(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
+    def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
         self._wait()
-        return self._clock.wait_for(condition, predicate, seconds)
+        return self._clock.wait_on(condition, predicate, seconds)

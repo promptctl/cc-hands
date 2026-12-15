@@ -44,12 +44,12 @@ class AfterWriting(SystemClock):
         await super().sleep(seconds)
 
     @override
-    def wait_for(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
+    def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
         while not all(marker.exists() for marker in self.written):
             if predicate():
                 return True
             _ = condition.wait(LOOK)
-        return super().wait_for(condition, predicate, seconds)
+        return super().wait_on(condition, predicate, seconds)
 
 
 class Real:

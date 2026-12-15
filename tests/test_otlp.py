@@ -58,6 +58,7 @@ from hands.sessions.otlp import (
     traced,
 )
 from hands.sessions.wide import WideEvent, annotate, begun, count, root, unit
+from hands.threads import settles_off_loop
 from hands.virtualclock import VirtualClock
 
 STARTED = datetime(2026, 10, 3, 12, 0, 0, 250_000, tzinfo=UTC)
@@ -682,6 +683,28 @@ def test_a_send_still_waiting_as_the_stop_gives_up_is_said_with_every_event_queu
     stuck = f"{STOPPED}: a send was still waiting on the collector"
     assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded) == [
         (signal, (first.span_id, behind.span_id), stuck) for signal in ("logs", "traces")
+    ]
+
+
+async def test_a_stop_says_a_send_still_waiting_only_once_its_time_has_passed_on_the_exporter_s_clock() -> None:
+    clock = VirtualClock()
+    stuck_on = _Stuck("/v1/traces", "/v1/logs")
+    recorded: list[Exported] = []
+    exporter = Exporter(
+        "http://otel.example:4318", recorded.append, linger=0, timeout=0.5, post=stuck_on.post, clock=clock
+    )
+    first = _event(span_id="0000000000000001")
+    exporter.send(first)
+    stopping = settles_off_loop(exporter.close, "the stop")
+    # The stop waits out its timeout and a second past it, on the clock, for the first lane; nothing is said before.
+    await clock.sleeping(0.5 + 1)
+    assert recorded == []
+    clock.advance(0.5 + 1)
+    await stopping
+    stuck_on.released.set()
+    stuck = f"{STOPPED}: a send was still waiting on the collector"
+    assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded[:2]) == [
+        (signal, (first.span_id,), stuck) for signal in ("logs", "traces")
     ]
 
 
