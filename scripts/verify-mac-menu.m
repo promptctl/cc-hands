@@ -78,6 +78,12 @@ static bool check(void *context, HandsAction action) {
 int main(void) {
     @autoreleasepool {
         alarm(10);
+        assert(waitForSetup(^BOOL(NSString *receipt) { return NO; }, 0) == 1);
+        assert(waitForSetup(^BOOL(NSString *receipt) { return YES; }, 0) == 1);
+        assert(waitForSetup(^BOOL(NSString *receipt) {
+            acknowledgeSetup(@[@"Hands", @"--finish-install", receipt]);
+            return YES;
+        }, 1000) == 0);
         for (Scenario scenario = Unchanged; scenario <= Quitting; scenario++) {
             MenuCheck *guide = [[MenuCheck alloc] init];
             guide.scenario = scenario;

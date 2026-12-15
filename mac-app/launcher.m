@@ -4,6 +4,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+int HandsOpenInstalled(void);
+
 static BOOL alerted = NO;
 
 void HandsMessage(const char *title, const char *detail) {
@@ -34,6 +36,7 @@ int main(int argc, char **argv) {
         NSString *metadata = [bundle.bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"];
         if (open(metadata.fileSystemRepresentation, O_RDONLY | O_SHLOCK | O_NONBLOCK | O_CLOEXEC) < 0)
             return failed(gui, @"Hands is being replaced or its version information is missing. Finish installation and reopen Hands.");
+        if (argc == 2 && !strcmp(argv[1], "--open-install")) return HandsOpenInstalled();
         NSString *minimum = [bundle objectForInfoDictionaryKey:@"LSMinimumSystemVersion"];
         NSString *current = [[NSProcessInfo processInfo] operatingSystemVersionString];
         NSArray<NSString *> *parts = [minimum componentsSeparatedByString:@"."];

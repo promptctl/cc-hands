@@ -265,6 +265,24 @@ def test_removal_resumes_after_an_interrupted_marketplace_change(tmp_path: Path)
     assert account.edits == ["add", "install", "uninstall", "remove", "remove"]
 
 
+def test_development_commands_revealed_after_disconnect_do_not_strand_an_app_registration(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    _ = click(account.setup.page(), "Connect sessions")
+    profile = account.login.profile(str(tmp_path))
+    discovery.Pair(account.catalog).connect(account.login, profile)
+    account.hands = ("command", str(tmp_path / "development/hands"))
+    setup = account.setup.page()
+    assert setup.alternative
+    assert setup.alternative[0] == "Remove commands"
+    review = click(setup.alternative[1](), "Review plugin")
+    assert review.action == "Use a test terminal"
+    assert review.alternative
+    assert review.alternative[0] == "Remove session plugin"
+    assert review.alternative[1]().title == "Session plugin removed"
+    assert account.edits == ["add", "install", "uninstall", "remove"]
+    assert account.setup.page().action == "Use a test terminal"
+
+
 def test_an_old_removal_button_cannot_unregister_a_new_development_source(tmp_path: Path) -> None:
     account = Account(tmp_path)
     connected = click(account.setup.page(), "Connect sessions")

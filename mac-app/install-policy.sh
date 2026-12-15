@@ -37,7 +37,7 @@ install_release() {
         fi
         return 1
     fi
-    # Once Launch Services accepts the handoff, there is no second launchable app to keep.
+    # Only a presented setup window retires the prior version.
     if [ "$replacing" = yes ]; then /bin/rm -rf "$incoming"; fi
 }
 
@@ -47,5 +47,5 @@ open_setup() {
         ''|0|*[!0-9]*) echo 'Sign in and open Hands in Applications to continue setup.' >&2; return 1 ;;
     esac
     # [LAW:effects-at-boundaries] asuser selects the GUI session. sudo drops installer credentials.
-    join_session asuser "$uid" /usr/bin/sudo -n -H -u "#$uid" /usr/bin/open "$app"
+    join_session asuser "$uid" /usr/bin/sudo -n -H -u "#$uid" "$app/Contents/MacOS/Hands" --open-install
 }

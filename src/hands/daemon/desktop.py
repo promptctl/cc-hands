@@ -325,7 +325,8 @@ def check_install(runtime: Path, build: str) -> None:
 
 
 def main() -> int:
-    gui = len(sys.argv) == 1
+    installing = len(sys.argv) == 3 and sys.argv[1] == "--finish-install"
+    gui = len(sys.argv) == 1 or installing
     if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
         check_install(Path(sys.prefix), sys.argv[2])
         return 0
@@ -499,7 +500,7 @@ def main() -> int:
             return 0
     except (OSError, ImportError) as error:
         print(f"Hands couldn’t open: {error}", file=sys.stderr)
-        if gui:
+        if gui and not installing:
             show("Hands couldn’t open", str(error))
         return 1
     if sys.argv[1] == "hands-attention":

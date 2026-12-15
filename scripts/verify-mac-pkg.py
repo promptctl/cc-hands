@@ -64,8 +64,8 @@ join_session() {
     [ "$uid" != 0 ] && [ "$1" = asuser ] && [ "$2" = "$uid" ] &&
         [ "$3" = /usr/bin/sudo ] && [ "$4" = -n ] && [ "$5" = -H ] && [ "$6" = -u ] &&
         [ "$7" = "#$uid" ] || exit 2
-    if [ "$8" = /usr/bin/open ]; then
-        [ "$#" = 9 ] && [ "$9" = "$APP" ] || exit 3
+    if [ "$8" = "$APP/Contents/MacOS/Hands" ]; then
+        [ "$#" = 9 ] && [ "$9" = --open-install ] || exit 3
         [ "$FAULT" != open ]
     else
         [ "$#" = 10 ] && [ "$8" = "$STAGE/Contents/MacOS/Hands" ] && [ "$9" = --check-install ] || exit 4

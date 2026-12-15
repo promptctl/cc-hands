@@ -119,7 +119,9 @@ class Setup:
                         action = listing.select(self.catalog, client.found)
                         offer = Offer(client.found, client.original, listing, action)
                         wide.annotate(connection=action.name, consent=offer == consent)
-                        if remove == offer and listing.owned(self.catalog) and action != Action.SEPARATE:
+                        # Shell selection and registration ownership are independent. Removing the
+                        # command block can reveal development's hands while our plugin is still active.
+                        if remove == offer and listing.owned(self.catalog):
                             unregister(client, self.catalog, offer, self.machine)
                             wide.annotate(plugin_removed=True)
                             return Page(
@@ -132,7 +134,7 @@ class Setup:
                             return self.commands(offer, consent)
                         if consent != offer:
                             page = self.ask(offer)
-                            if action == Action.REPAIR:
+                            if listing.owned(self.catalog):
                                 page = replace(page, alternative=self.removal(offer))
                             return self.with_removal(page, profile)
                         if action == Action.SEPARATE:

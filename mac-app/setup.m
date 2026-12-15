@@ -2,6 +2,37 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #include <stdatomic.h>
+#include <notify.h>
+#include <poll.h>
+
+// Launch Services can accept an app whose controller never reaches its first window.
+// Register before opening, so even a fast presentation is observed by the installer.
+static int waitForSetup(BOOL (^openApp)(NSString *receipt), int timeoutMS) {
+    NSString *receipt = [@"com.promptctl.hands.setup." stringByAppendingString:NSUUID.UUID.UUIDString];
+    int descriptor, token;
+    if (notify_register_file_descriptor(receipt.UTF8String, &descriptor, 0, &token) != NOTIFY_STATUS_OK)
+        return 1;
+    struct pollfd wait = {.fd = descriptor, .events = POLLIN};
+    BOOL presented = openApp(receipt) && poll(&wait, 1, timeoutMS) == 1 && (wait.revents & POLLIN);
+    notify_cancel(token);
+    return presented ? 0 : 1;
+}
+
+int HandsOpenInstalled(void) {
+    return waitForSetup(^BOOL(NSString *receipt) {
+        NSTask *open = [NSTask new];
+        open.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+        open.arguments = @[@"-n", NSBundle.mainBundle.bundlePath, @"--args", @"--finish-install", receipt];
+        if (![open launchAndReturnError:NULL]) return NO;
+        [open waitUntilExit];
+        return open.terminationStatus == 0;
+    }, 45000);
+}
+
+static void acknowledgeSetup(NSArray<NSString *> *arguments) {
+    if (arguments.count == 3 && [arguments[1] isEqual:@"--finish-install"])
+        notify_post(arguments[2].UTF8String);
+}
 
 // One serialized guide. The CoreAudio thread needs to reject a buffer after Close
 // without entering AppKit, even if the window has been brought forward again.
@@ -307,6 +338,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     self.hint = resume;
     [window center];
     [self front];
+    acknowledgeSetup(NSProcessInfo.processInfo.arguments);
     [self perform:HandsOpen];
     self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(poll:) userInfo:nil repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];

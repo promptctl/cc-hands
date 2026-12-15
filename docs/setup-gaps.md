@@ -80,8 +80,8 @@ Finish your draft and end any call. Choose **Quit Hands** from the hand
 menu. Closing the window leaves voice running. Keep project terminals open.
 Reopen Hands.pkg to update or repair, or open an earlier compatible package
 to go back. The installer checks the staged runtime before switching apps.
-If macOS refuses the request to open the replacement, the installer switches
-back. A crash after macOS accepts that request still needs a manual retry.
+The installer waits for the setup window to appear. If startup fails and
+the new app exits before showing that window, the installer switches back.
 
 Setup rechecks the Terminal connection. Choose **Review setup** if it
 changed. A different plugin version may need **Repair connection**.
