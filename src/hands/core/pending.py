@@ -34,6 +34,7 @@ class News:
     # The subagents whose reports it carries, and with them their work.
     reported: frozenset[AgentId]
     source: Summarise | None = None
+    missing_reports: bool = False
 
 
 def went_on(before: News, after: News) -> bool:

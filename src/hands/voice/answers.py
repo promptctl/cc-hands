@@ -12,7 +12,7 @@ from hands.core.turn import Interruption, Ran
 from hands.sessions.registry import Sessions
 from hands.voice.narrator import HeldSummaries, TurnSummaries
 from hands.voice.readback import spoken_name
-from hands.voice.speech import REPLY_SHOWN, told
+from hands.voice.speech import MISSING_REPORTS, REPLY_SHOWN, told
 from hands.voice.tool import Result
 
 
@@ -77,7 +77,10 @@ class CompletedAnswer:
                 return {"error": limit, "now": spoken_state(live), **self.reference}
             turn = f"{self.name} replied:\n{bounded(closing, REPLY_SHOWN)}\n{limit}"
         elif self.held and (self.held.summaries or self.held.unread):
-            turn = told(self.session, self.name, self.held.summaries, "full") if self.held.summaries else ""
+            turn = ""
+            if self.held.summaries:
+                answer_id = self.completion.answer_id if self.completion else ""
+                turn = told(self.session, self.name, self.held.summaries, "full", answer_id=answer_id)
             if self.held.unread:
                 rest = "the rest of " if turn else ""
                 turn = (
@@ -102,8 +105,12 @@ class CompletedAnswer:
                 gap = "The turn was interrupted. "
             if any(isinstance(step, Ran) and step.failed is None for step in steps):
                 gap += "A command was requested but its result is missing."
+            if any(summary.missing_reports for summary in held.summaries):
+                gap = f"{gap.strip()} {MISSING_REPORTS}".strip()
             if not any(segment.topic == THE_TESTS for segment in held.parts):
                 reason = f"No test result was recorded for this turn in {self.name}."
+                if gap:
+                    reason = f"Hands found no test result in the available records for {self.name}."
                 return {"error": f"{reason} {gap}".strip(), **self.reference}
         if held is None or not held.parts:
             return {

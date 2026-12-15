@@ -223,6 +223,7 @@ async def summarise_turn(
         tree.parts,
         frozenset(task.id for task in reporting(told.turn)),
         source,
+        missing_reports=bool(unread),
     )
     # [LAW:nothing-unseen] what the model is handed to say of the turn: the last thing the session said and what hands adds
     # from its record. `topics` is every part of the summary tree built and not played, which makes this the one place a

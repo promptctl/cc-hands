@@ -308,3 +308,19 @@ async def test_a_replaced_reader_cannot_consume_the_next_sessions_steps(tmp_path
     after = await tails.tell(SHOP, prompt, None)
     assert after is not None
     assert not after.turn.steps
+
+
+async def test_repeated_stop_with_no_new_steps_gives_one_usable_reference(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    async with listening(desk) as notices:
+        await finish_how_to(desk, notices)
+        first = await call(desk, "tell_turn", session=SHOP)
+        await desk.sessions.apply(stop(SHOP, "p1", HOW, again=True))
+        await quiet(notices, SHOP)
+        again = await call(desk, "tell_turn", session=SHOP)
+        assert HOW in str(again["turn"])
+        assert str(again["answer_id"]) in str(again["turn"])
+        assert str(first["answer_id"]) not in str(again["turn"])
+        detail = await call(desk, "expand", session=SHOP, part="the tests", answer_id=again["answer_id"])
+        assert "No test result" in str(detail["error"])
