@@ -222,3 +222,16 @@ async def test_disconnect_before_the_last_byte_stops_a_control_from_acting() -> 
     gate.released.set_result(None)
     assert (await waiting).status == 401
     assert actions == []
+
+
+def test_stopping_the_listener_ends_the_tab_and_any_unspent_invitation(tmp_path: Path) -> None:
+    for connected in (False, True):
+        service = NetworkAtDesk(tmp_path).service
+        scan = issued(service.pairing)
+        grant = service.pairing.redeem(bearer(scan.code)) if connected else None
+        service.stop()
+        assert service.pairing.current is None
+        assert service.pairing.redeem(bearer(scan.code)) is None
+        if connected:
+            assert grant is not None
+            assert not grant.active

@@ -6,6 +6,7 @@
 loop here waits on any version.
 """
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
@@ -39,9 +40,13 @@ def version_of(shown: object) -> str:
     return hashlib.sha256(json.dumps(shown, sort_keys=True).encode()).hexdigest()[:16]
 
 
+STOPPING = web.AppKey("phone listener stopping", asyncio.Event)
+
+
 def page_left(request: web.Request) -> bool:
     """Whether the connection `request` came on has closed: the page it was for has gone, a view left or the phone away."""
-    return request.transport is None or request.transport.is_closing()
+    stopping = request.app.get(STOPPING)
+    return (stopping is not None and stopping.is_set()) or request.transport is None or request.transport.is_closing()
 
 
 async def waited[V: Fact, T](

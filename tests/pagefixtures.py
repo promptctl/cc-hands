@@ -3,7 +3,7 @@ Google Chrome, and the pages a test opens, which fail the test for any error the
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -98,6 +98,7 @@ class Hands:
     received: asyncio.Queue[GateWritten | GatedAudio]
     # Rung by everything a test waits on: what hands records and types, and what the pipeline receives.
     bell: Doorbell
+    quit: Callable[[], Awaitable[None]]
 
     async def until(self, check: Callable[[], bool]) -> None:
         """Until `check` holds of hands, looked at again as hands records, types or receives: one that never does is
@@ -198,6 +199,10 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
     async with consuming(gate, kept):
         runner = phone_runner(pages)
         host, port = await on_loopback(runner)
+
+        def quit_service() -> Awaitable[None]:
+            return runner.cleanup()
+
         try:
             yield Hands(
                 URL(f"http://{host_port(host, port)}/"),
@@ -214,8 +219,8 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
                 gate,
                 received,
                 bell,
+                quit_service,
             )
-            await phone.stop()
         finally:
             # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
             # fixture that opens pages takes `hands`, so they have closed by now and hold no read.

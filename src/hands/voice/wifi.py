@@ -165,6 +165,8 @@ class Wifi:
     def stop(self) -> None:
         # Quit must not wait out a DNS challenge. The server still drains ordinary page work.
         self.closed = True
+        if current := self.pairing.current:
+            _ = self.pairing.revoke(current.reference)
         for checking in self.pending:
             _ = checking.cancel()
 
