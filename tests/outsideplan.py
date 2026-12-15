@@ -19,7 +19,7 @@ follows a change that makes it cheaper measures it, and the next recomputation o
 """
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,7 +29,7 @@ import timeouts
 from caches import Cache, Model
 from costs import module
 from marks import models
-from planfile import Plan, Planned, Restore
+from planfile import UNPLANNED, Plan, Planned, Restore
 from prices import Phases, PriceList, Prices
 
 # [LAW:one-source-of-truth] the limit of the plan's jobs, which the plan gives their `timeout-minutes` and reckons their
@@ -39,6 +39,8 @@ from prices import Phases, PriceList, Prices
 LIMIT_MINUTES = 5
 # What a test still running at a job's deadline is given to tear down before the job's own steps after its tests.
 RELEASE = 20.0
+# Why a job skips a test it collected that is in no job's share.
+REASON = "the plan was made from a collection without it"
 
 
 @dataclass(frozen=True)
@@ -213,10 +215,6 @@ class Planning:
             terminalreporter.line(f"no run has priced restoring {model}: counted as nothing until one does")
 
 
-# Why a job skips a test it collected that is in no job's share: the plan's collection lacks it.
-UNPLANNED = "in no job's plan: the plan was made from a collection without it"
-
-
 @dataclass
 class Job:
     """The plugin of a run that is the Kth job of `plan` (`--job=PLAN:K`): it collects only the modules of the job's tests,
@@ -230,7 +228,7 @@ class Job:
 
     @property
     def planned(self) -> Planned:
-        return self.plan.jobs[self.index - 1]
+        return self.plan.numbered[self.index]
 
     def pytest_configure(self, config: pytest.Config) -> None:
         """[LAW:one-source-of-truth] the run's deadline, on the job's own clock: the job's start, which a step before any of
@@ -244,22 +242,31 @@ class Job:
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
-        # [LAW:single-enforcer] "every outside test collected runs in exactly one job" holds when no job collected a test the
-        # plan's collection lacks. Deselected, such a test would run in no job and fail none: the job reports it instead,
-        # first, since a skip costs nothing, and the run's verdict names it with every job that reported it. On CI the
-        # skip is a failure, as every skip there is (conftest's hold).
-        collection = self.plan.collection
-        unplanned = [item for item in items if item.nodeid not in collection]
+        # Each test collected is the job's own, another job's, or in no job's share: the plan's collection lacked it.
+        # Deselected, a test of no job's share would run in no job and fail none: the job reports it instead, and the
+        # run's verdict names it with every job that reported it (tests/agreement.py). On CI its skip is a failure, as
+        # every skip there is (conftest's hold).
+        tests, collection = frozenset(self.planned.tests), self.plan.collection
+        own: list[pytest.Item] = []
+        others: list[pytest.Item] = []
+        unplanned: list[pytest.Item] = []
+        for item in items:
+            (own if item.nodeid in tests else others if item.nodeid in collection else unplanned).append(item)
+        # pytest reads skipif marks before skip marks and skips for the first true one, so a skipif first among the
+        # test's marks is the reason it reports, whatever marks of its own it carries.
         for item in unplanned:
-            item.add_marker(pytest.mark.skip(reason=UNPLANNED))
-        others = collection.difference(self.planned.tests)
-        config.hook.pytest_deselected(items=[item for item in items if item.nodeid in others])
-        items[:] = unplanned + [item for item in items if item.nodeid in self.planned.tests]
+            item.add_marker(pytest.mark.skipif(True, reason=f"{UNPLANNED}: {REASON}"), append=False)
+        config.hook.pytest_deselected(items=others)
+        # [LAW:nothing-unseen] first: no test starts after the deadline stops one, and a skip costs nothing, so the job
+        # reports each test of no job's share whatever stops it.
+        items[:] = unplanned + own
 
-    def pytest_report_collectionfinish(self) -> str:
+    def pytest_report_collectionfinish(self, items: Sequence[pytest.Item]) -> str:
+        unplanned = sum(item.nodeid not in self.plan.collection for item in items)
         return (
             f"job {self.index}, {self.planned.name}: {len(self.planned.tests)} tests planned, packed at"
-            f" {self.planned.packed:.1f} s, ending {self.plan.deadline:.1f} s after the job started"
+            f" {self.planned.packed:.1f} s, ending {self.plan.deadline:.1f} s after the job started; {unplanned} collected"
+            f" {UNPLANNED}, reported first as skipped"
         )
 
 
@@ -276,6 +283,6 @@ def chosen(text: str, started: float) -> Job:
     plan with no Kth job is refused, naming how many it has."""
     path, index = job(text)
     planned = planfile.read(path.read_text())
-    if index > len(planned.jobs):
+    if index not in planned.numbered:
         raise pytest.UsageError(f"{path} plans {len(planned.jobs)} jobs, so it has no job {index}")
     return Job(planned, index, started)

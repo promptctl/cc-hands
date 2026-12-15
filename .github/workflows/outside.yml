@@ -25,7 +25,9 @@ permissions:
 jobs:
   # The plan of the outside tests on this tree (tests/outsideplan.py), from what each typically costs (tests/prices.json).
   plan:
-    runs-on: macos-15
+    # [LAW:one-source-of-truth] the image the plan's jobs run on, which the plan collects on too: so what it collects of a
+    # module is what a job collects (tests/agreement.py).
+    runs-on: &mac macos-15
     timeout-minutes: 5
     # [LAW:one-source-of-truth] the Hugging Face hub's cache: the fill job fetches each speech model into it, each test job
     # restores the models its tests load into it, and the tests read them from it (huggingface_hub reads HF_HUB_CACHE). A
@@ -69,7 +71,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.missing != '[]'
     name: fill ${{ matrix.model.model }}
-    runs-on: macos-15
+    runs-on: *mac
     timeout-minutes: 5
     env: *hub
     strategy:
@@ -92,7 +94,7 @@ jobs:
     needs: [plan, fill]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.fill.result) }}
     name: ${{ matrix.name }}
-    runs-on: macos-15
+    runs-on: *mac
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.limit) }}
     env: *hub
     strategy:
@@ -291,8 +293,8 @@ jobs:
           MOCK: ${{ steps.mock.outputs.executable }}
         run: PATH="$PWD/.venv/bin:$PATH" scripts/verify-linux-hub.sh "$CACHE" "$MOCK"
 
-  # The verdict: every job passed, and the plan's tests each passed in exactly one of them. On ubuntu for the same reason as
-  # test.yml's.
+  # The verdict: every job passed, the plan's tests each passed in exactly one of them, and no job collected a test the plan
+  # lacks. On ubuntu for the same reason as test.yml's.
   outside:
     needs: [plan, fill, tests, subprojects, linux-fill, linux]
     if: ${{ !cancelled() }}

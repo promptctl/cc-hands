@@ -7,12 +7,12 @@ collected, and the verdict holds what they recorded to one.
 outside.yml's jobs each run the tests a plan gave them (tests/outsideplan.py), so a test the plan gave no job, or one whose
 job never reached it, is a test no job failed: each job keeps its report log, and the verdict holds every test of the plan to
 exactly one outcome among them (tests/reportlogs.py), naming each test with none, each with two, each that failed, each
-its job's deadline stopped (tests/timeouts.py) and each its log ends inside. A job reports too each test it collected
-from its modules that is in no job's share, as the plan's collection lacked it, and the verdict names each such test once,
-with every job that reported it. A module the plan holds no test of no job collects: the plan job collects on the jobs'
-runner image and locked environment, and on CI a module skipped as it is collected fails the collection (conftest's hold),
-so the plan job's collection fails rather than plans without it. It names too each test the plan gave a job of its own for
-being more than half a job's test window (tests/planfile.py).
+its job's deadline stopped (tests/timeouts.py) and each its log ends inside. A job collects only the modules that hold
+its tests, and reports each test it collected that no job's share holds, as the plan was made from a collection without
+it: the verdict names each such test once, with every job that reported it. A module that holds no test of the plan no job
+collects. The plan job collects on the runner image the jobs run on and in their locked environment, and on CI a module
+skipped as it is collected fails the collection (conftest's hold), so the plan job fails rather than plans without it. It
+names too each test the plan gave a job of its own for being more than half a job's test window (tests/planfile.py).
 
     python3 tests/agreement.py shards RECORD...
     python3 tests/agreement.py outside PLAN REPORTLOG...
@@ -35,7 +35,7 @@ from typing import Any, assert_never
 
 import planfile
 import reportlogs
-from planfile import Plan
+from planfile import UNPLANNED, Plan
 
 # The directory of the report log the Kth job of a plan kept: outside.yml's artifact of it, `report-K`.
 REPORT = re.compile(r"report-(\d+)")
@@ -69,8 +69,8 @@ def logged(plan: Plan, paths: Sequence[Path]) -> dict[str, Path]:
     named: dict[str, Path] = {}
     for path in paths:
         match REPORT.fullmatch(path.parent.name):
-            case re.Match() as found if 1 <= int(found[1]) <= len(plan.jobs):
-                named[plan.jobs[int(found[1]) - 1].name] = path
+            case re.Match() as found if int(found[1]) in plan.numbered:
+                named[plan.numbered[int(found[1])].name] = path
             case _:
                 raise ValueError(f"{path} is the report log of no job of the plan's {len(plan.jobs)}")
     return named
@@ -105,7 +105,11 @@ def ran_as_planned(plan: Plan, logs: Mapping[str, str]) -> list[str]:
         for test, tested in reportlogs.read(log).tests.items():
             where[test].append((name, tested))
     collection = plan.collection
-    planned = {test: each for test, each in sorted(where.items()) if test in collection}
+    # Each test reported is the plan's or in no job's share.
+    planned: dict[str, list[tuple[str, reportlogs.Tested]]] = {}
+    unplanned: dict[str, list[tuple[str, reportlogs.Tested]]] = {}
+    for test, each in sorted(where.items()):
+        (planned if test in collection else unplanned)[test] = each
     jobs = {test: job.name for job in plan.jobs for test in job.tests}
     # The jobs the deadline stopped, whatever the test it stopped came to: none after it started.
     stopped = {name for each in where.values() for name, tested in each if tested.unfinished}
@@ -129,9 +133,8 @@ def ran_as_planned(plan: Plan, logs: Mapping[str, str]) -> list[str]:
             if (line := said(tested.came, name)) is not None
         ),
         *(
-            f"{test}: in no job's plan, reported by {', '.join(name for name, _ in each)}"
-            for test, each in sorted(where.items())
-            if test not in collection
+            f"{test}: {UNPLANNED}, reported by {', '.join(name for name, _ in each)}"
+            for test, each in unplanned.items()
         ),
         *(
             f"{test}: {job.packed:.1f} s with its module's setup, more than the half window of {job.capacity:.1f} s a"

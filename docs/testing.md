@@ -167,10 +167,10 @@ suite run in a job of their own, and the installed Linux hub in another, its mod
 too (scripts/fill-linux-hub-cache.sh). The check `outside` passes when no job failed and
 every test of the plan passed in exactly one of them (tests/agreement.py), which names each test that did not, by the job
 the plan gave it: with no outcome, not started because its job stopped at its deadline before it, with two, failed,
-unfinished at its job's deadline, or cut off where its job's report log ends. A job collects only the modules the plan gave
-it tests of, and reports first, as in no job's plan, each test it collected that the plan's collection lacks, which the
-check names with every job that reported it. It is not on the path a merge waits on: its jobs are many times the five
-runners.
+unfinished at its job's deadline, or cut off where its job's report log ends. A job collects only the modules that hold its
+tests. A test it collects that no job's share holds, since the plan was made from a collection without it, it reports
+first as in no job's plan, and the check names that test with every job that reported it. It is not on the path a merge
+waits on: its jobs are many times the five runners.
 
 ## Placing a new test
 

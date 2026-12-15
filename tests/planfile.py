@@ -12,12 +12,17 @@ It reads only the standard library, since the verdict job runs on a runner with 
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import cast
 
 from costs import module
+
+# [LAW:one-source-of-truth] what a test a job collected is when no job's share holds it: the job's report of it
+# (tests/outsideplan.py) and the run's verdict (tests/agreement.py) say it in these words.
+UNPLANNED = "in no job's plan"
 
 
 @dataclass(frozen=True)
@@ -63,10 +68,29 @@ class Plan:
     jobs: tuple[Planned, ...]
     unpriced: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        """[LAW:types-are-the-program] a plan is of at least one job, each of at least one test, and each test in exactly
+        one job's share, however it is made: so its collection is every test it was made from, each run by one job, and a
+        run of it cannot call nothing run green."""
+        empty = [job.name for job in self.jobs if not job.tests]
+        twice = sorted(
+            test for test, jobs in Counter(test for job in self.jobs for test in job.tests).items() if jobs > 1
+        )
+        if not self.jobs or empty or twice:
+            raise ValueError(
+                f"a plan is at least one job, each of at least one test, each test in one job's share: not"
+                f" {len(self.jobs)} jobs, these of no test {empty}, and these tests in two shares {twice}"
+            )
+
     @property
     def collection(self) -> frozenset[str]:
         """[LAW:one-source-of-truth] every test the plan was made from: each is in exactly one job's share."""
         return frozenset(test for job in self.jobs for test in job.tests)
+
+    @property
+    def numbered(self) -> dict[int, Planned]:
+        """[LAW:one-source-of-truth] each job by its number, from 1, as `--job=PLAN:K` and its `report-K` artifact name it."""
+        return dict(enumerate(self.jobs, start=1))
 
     def written(self) -> str:
         return json.dumps(asdict(self), indent=1)
@@ -102,21 +126,16 @@ def restore(written: Mapping[str, object]) -> Restore:
 
 
 def read(text: str) -> Plan:
-    """[LAW:parse-dont-validate] the plan `text` holds, or an error naming what of it is not as `Plan.written` writes it.
-    A plan of no jobs is refused: a run of it would call nothing run green."""
+    """[LAW:parse-dont-validate] the plan `text` holds, or an error naming what of it is not as `Plan.written` writes it,
+    or not a plan (`Plan`)."""
     # Each a mapping as the plan's writer writes it, which the patterns below hold it to.
     written: dict[str, object] = json.loads(text)
     match written:
-        case {
-            "limit_minutes": int(limit),
-            "deadline": float(deadline),
-            "jobs": [_, *_] as jobs,
-            "unpriced": [*unpriced],
-        }:
+        case {"limit_minutes": int(limit), "deadline": float(deadline), "jobs": [*jobs], "unpriced": [*unpriced]}:
             each = cast(list[Mapping[str, object]], jobs)
             return Plan(limit, deadline, tuple(planned(job) for job in each), strings(unpriced))
         case _:
-            raise ValueError("a plan is its limit, deadline, at least one job, and unpriced models")
+            raise ValueError("a plan is its limit, deadline, jobs, and unpriced models")
 
 
 def outputs(plan: Plan, kept: frozenset[str]) -> str:
@@ -127,7 +146,7 @@ def outputs(plan: Plan, kept: frozenset[str]) -> str:
     matrix = {
         "include": [
             {"job": index, "name": job.name, "restores": [asdict(each) for each in job.restores]}
-            for index, job in enumerate(plan.jobs, start=1)
+            for index, job in plan.numbered.items()
         ]
     }
     restored = {each.model: each for job in plan.jobs for each in job.restores}

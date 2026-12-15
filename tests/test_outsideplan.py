@@ -14,8 +14,8 @@ import reportlogs
 import timeouts
 from agreement import ran_as_planned
 from caches import PAIR, WHISPER, Model
-from outsideplan import LIMIT_MINUTES, RELEASE, UNPLANNED, Job, chosen, plan
-from planfile import Plan, Planned, Restore, outputs, read
+from outsideplan import LIMIT_MINUTES, REASON, RELEASE, Job, chosen, plan
+from planfile import UNPLANNED, Plan, Planned, Restore, outputs, read
 from prices import Phases, PriceList, Prices
 
 # A job of 300 s; GitHub's set-up before its first step and what it spends after its tests, 5 s each, reserved twice; and
@@ -50,7 +50,6 @@ def test_every_test_is_in_exactly_one_job_and_the_plan_holds_the_whole_collectio
     planned = plan(tests, prices, "/hub")
 
     assert Counter(test for job in planned.jobs for test in job.tests) == Counter(list(tests))
-    assert planned.collection == set(tests)
 
 
 def test_each_job_is_packed_to_at_most_half_the_test_window_its_models_leave() -> None:
@@ -210,6 +209,28 @@ def test_the_plan_job_writes_what_the_workflow_reads_of_the_plan_from_the_keys_r
     assert step.read_text() == outputs(planned, frozenset({PAIR.cache("/hub").key, "another-key"}))
 
 
+@pytest.mark.parametrize(
+    ("jobs", "said"),
+    [
+        ((), r"not 0 jobs"),
+        ((Planned("one", (), (), 1.0, 80.0),), r"of no test \['one'\]"),
+        (
+            (Planned("one", (), ("tests/a.py::t",), 1.0, 80.0), Planned("two", (), ("tests/a.py::t",), 1.0, 80.0)),
+            r"in two shares \['tests/a.py::t'\]",
+        ),
+    ],
+)
+def test_a_plan_of_no_job_a_job_of_no_test_or_a_test_in_two_shares_is_refused_however_it_is_made(
+    jobs: tuple[Planned, ...], said: str
+) -> None:
+    with pytest.raises(ValueError, match=said):
+        _ = Plan(5, 260.0, jobs, ())
+    with pytest.raises(ValueError, match=said):
+        _ = read(
+            json.dumps({"limit_minutes": 5, "deadline": 260.0, "jobs": [asdict(job) for job in jobs], "unpriced": []})
+        )
+
+
 def written(tmp_path: Path, *jobs: Planned) -> Path:
     path = tmp_path / "plan.json"
     _ = path.write_text(Plan(5, 260.0, jobs, ()).written())
@@ -249,14 +270,19 @@ def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytes
 
     result.assert_outcomes(passed=1, deselected=1)
     result.stdout.fnmatch_lines(
-        ["job 1, no model 1 of 2: 1 tests planned, packed at 1.0 s, ending 260.0 s after the job started"]
+        [
+            "job 1, no model 1 of 2: 1 tests planned, packed at 1.0 s, ending 260.0 s after the job started; 0 collected in"
+            " no job's plan, reported first as skipped"
+        ]
     )
 
 
 def test_a_job_reports_first_each_test_it_collected_in_no_job_s_plan_so_the_run_s_verdict_names_it(
     pytester: pytest.Pytester,
 ) -> None:
-    _ = pytester.makepyfile(test_mine=SUITE + "\ndef test_2():\n    pass\n")
+    # Its own skip, which the job's report of it as in no job's plan is not to be masked by.
+    unplanned = "\n@pytest.mark.skipif(True, reason='no jq on this machine')\ndef test_2():\n    pass\n"
+    _ = pytester.makepyfile(test_mine="import pytest\n" + SUITE + unplanned)
     mine = Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0)
     planned = Plan(5, 260.0, (mine, Planned("no model 2 of 2", (), ("test_mine.py::test_0",), 1.0, 100.0)), ())
 
@@ -265,7 +291,9 @@ def test_a_job_reports_first_each_test_it_collected_in_no_job_s_plan_so_the_run_
     )
 
     result.assert_outcomes(passed=1, skipped=1, deselected=1)
-    result.stdout.fnmatch_lines([f"SKIPPED [[]1[]] test_mine.py: {UNPLANNED}"])
+    result.stdout.fnmatch_lines(
+        [f"*1 collected {UNPLANNED}*", f"SKIPPED [[]1[]] test_mine.py:*: {UNPLANNED}: {REASON}"]
+    )
     log = (pytester.path / "log.jsonl").read_text()
     assert list(reportlogs.read(log).tests) == ["test_mine.py::test_2", "test_mine.py::test_1"]
     theirs = reportlogs.STARTED + reportlogs.spent("test_mine.py::test_0", 0, 0, 0) + reportlogs.FINISHED
