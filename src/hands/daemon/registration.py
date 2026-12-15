@@ -91,8 +91,10 @@ class Listing:
         )
 
     def select(self, catalog: Catalog, found: Resolution) -> Action:
-        action = self.action(catalog)
-        if found.separate(catalog.home):
+        return self.route(self.action(catalog), catalog, found)
+
+    def route(self, action: Action, catalog: Catalog, found: Resolution) -> Action:
+        if action == Action.SEPARATE or found.separate(catalog.home):
             if self.inline_disabled:
                 raise Restricted("This account limits session-only Hands plugins.")
             return Action.SEPARATE
@@ -104,8 +106,6 @@ class Listing:
         if not self.owned(catalog):
             if not self.plugin:
                 raise Restricted("Another cc-hands marketplace is registered without an enabled Hands plugin.")
-            if self.inline_disabled:
-                raise Restricted("This account limits session-only Hands plugins.")
             return Action.SEPARATE
         if self.plugin and self.plugin.optional_text("readFromFolder") != str(catalog.folder):
             raise Restricted("The plugin and marketplace have different sources. Review them in Claude Code.")

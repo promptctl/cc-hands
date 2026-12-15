@@ -116,13 +116,12 @@ class Setup:
                         profile = client.found.profile
                         config = client.found.config
                         listing = Listing.read(client, config, self.machine)
-                        action = listing.select(self.catalog, client.found)
-                        offer = Offer(client.found, client.original, listing, action)
-                        wide.annotate(connection=action.name, consent=offer == consent)
+                        registration = Offer(client.found, client.original, listing, listing.action(self.catalog))
                         # Shell selection and registration ownership are independent. Removing the
                         # command block can reveal development's hands while our plugin is still active.
-                        if remove == offer and listing.owned(self.catalog):
-                            unregister(client, self.catalog, offer, self.machine)
+                        owned = listing.owned(self.catalog)
+                        if remove == registration and owned:
+                            unregister(client, self.catalog, registration, self.machine)
                             wide.annotate(plugin_removed=True)
                             return Page(
                                 "Session plugin removed",
@@ -130,12 +129,21 @@ class Setup:
                                 "Your settings, history and sign-in stay on this Mac.",
                                 "Set up again", self.page,
                             )
+                        try:
+                            action = listing.route(registration.action, self.catalog, client.found)
+                        except Restricted as error:
+                            if not owned:
+                                raise
+                            page = self.retry("Check plugin access", str(error))
+                            return self.with_removal(replace(page, alternative=self.removal(registration)), profile)
+                        offer = replace(registration, action=action)
+                        wide.annotate(connection=action.name, consent=offer == consent)
                         if action == Action.CONNECTED:
                             return self.commands(offer, consent)
                         if consent != offer:
                             page = self.ask(offer)
-                            if listing.owned(self.catalog):
-                                page = replace(page, alternative=self.removal(offer))
+                            if owned:
+                                page = replace(page, alternative=self.removal(registration))
                             return self.with_removal(page, profile)
                         if action == Action.SEPARATE:
                             check_release(client)
