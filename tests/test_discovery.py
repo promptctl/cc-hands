@@ -1,0 +1,245 @@
+"""Setup consent, interruption and ownership through the ordinary user's plugin commands."""
+
+import json
+from collections.abc import Awaitable, Mapping
+from pathlib import Path
+from typing import Protocol, override
+
+import pytest
+from conftest import executable, new_sessions
+from fakechildren import FakeChildren, exited
+from fakeprocesses import Running, processes
+from fixtures.fakemachine import managed
+from spooled import Waiting, listening, spool
+
+from hands.core.session import Opened, PromptId, Told
+from hands.daemon import desktop, discovery, terminal
+from hands.daemon.guidance import Page
+from hands.sessions import hookconfig
+from hands.sessions.child import Outcome
+from hands.sessions.liveness import sweep
+from hands.sessions.marketplace import Catalog
+from hands.sessions.payload import Payload
+from hands.virtualclock import VirtualClock
+
+
+class Account(FakeChildren):
+    def __init__(self, root: Path) -> None:
+        super().__init__(VirtualClock(), {"/usr/bin/codesign": exited(0), "/usr/bin/open": exited(0)})
+        self.config = root / "ordinary"
+        self.config.mkdir()
+        self.home = desktop.application_home(root)
+        self.login = terminal.Login.of({"HOME": str(root)}, self.home)
+        self.command = executable(self.login.command, "verified")
+        self.sources: list[dict[str, str]] = []
+        self.plugins: list[dict[str, object]] = []
+        self.edits: list[str] = []
+        self.interrupt = False
+        self.stale = False
+        self.catalog = Catalog.prepare(
+            self.home,
+            root / "Hands",
+            "1.2.3",
+            Payload(
+                {
+                    "marketplace": '{"name":"cc-hands"}',
+                    "plugin": '{"name":"hands"}',
+                    "attention": "fixture",
+                    "restart": "fixture",
+                }
+            ),
+        )
+        self.machine = managed(root / "policies")
+        self.setup = discovery.Setup(self.catalog, self.login, self, lambda _: None, self.machine)
+
+    def plugin(self) -> dict[str, object]:
+        return {
+            "id": hookconfig.PLUGIN_ID,
+            "scope": "user",
+            "enabled": True,
+            "version": self.catalog.release,
+            "folderVersion": self.catalog.release,
+            "readFromFolder": str(self.catalog.folder),
+        }
+
+    def reply(self, script: str) -> bytes:
+        if script == terminal.PROBE:
+            return "\0".join(
+                ("command", str(self.command), str(self.command.parent), str(self.config), str(self.login.account), "")
+            ).encode()
+        if "plugin marketplace list" in script:
+            return json.dumps(self.sources).encode()
+        if "plugin list" in script:
+            return json.dumps(self.plugins).encode()
+        if "--version" in script:
+            return b"2.1.308 (Claude Code)"
+        if "plugin marketplace add" in script:
+            self.edits.append("add")
+            self.sources.append({"name": "cc-hands", "source": "directory", "path": str(self.home.marketplace)})
+        elif "plugin install" in script or "plugin update" in script:
+            self.edits.append("install" if "plugin install" in script else "update")
+            if not self.interrupt and not self.stale:
+                self.plugins = [self.plugin()]
+        else:
+            raise AssertionError(script)
+        return b'{"success":true}'
+
+    @override
+    def run_blocking(
+        self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None
+    ) -> Outcome:
+        if argv[0] == "/usr/bin/script":
+            body = self.reply(argv[-1])
+            failed = self.interrupt and "plugin install" in argv[-1]
+            self.programs[argv[0]] = exited(int(failed), b"\0Hands\0" + body)
+        return super().run_blocking(*argv, limit=limit, cwd=cwd, env=env)
+
+
+def click(page: Page, action: str) -> Page:
+    assert page.action == action, page
+    assert page.advance
+    return page.advance()
+
+
+def test_interruption_resumes_at_install_and_a_second_setup_is_read_only(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    prompt = account.setup.page()
+    assert "requests for decisions" in prompt.detail
+    assert account.edits == []
+    account.interrupt = True
+    retry = click(prompt, "Connect sessions")
+    assert "plugin install (exit 1)" in retry.detail
+    assert account.edits == ["add", "install"]
+    account.interrupt = False
+    repair = click(retry, "Try again")
+    ready = click(repair, "Repair connection")
+    assert "/reload-plugins" in ready.detail
+    assert account.setup.page().title == ready.title
+    assert account.edits == ["add", "install", "install"]
+
+
+def test_recheck_account_and_registration_before_a_click_can_mutate_either(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    offer = account.setup.page()
+    account.config = tmp_path / "different"
+    recheck = click(offer, "Connect sessions")
+    assert str(account.config) in recheck.detail
+    account.sources = [{"name": "cc-hands", "source": "github", "repo": "previous/cc-hands"}]
+    account.plugins = [account.plugin()]
+    different = click(recheck, "Connect sessions")
+    assert different.action == "Use a test terminal"
+    assert account.edits == []
+
+
+@pytest.mark.parametrize("choice", ["disabled", "uninstalled", "managed", "duplicate", "policy", "missing source"])
+def test_no_mutation_without_an_unambiguous_enabled_owner(tmp_path: Path, choice: str) -> None:
+    account = Account(tmp_path)
+    plugin = account.plugin()
+    account.sources = [{"name": "cc-hands", "source": "directory", "path": "/development"}]
+    account.plugins = [plugin]
+    match choice:
+        case "disabled":
+            plugin["enabled"] = False
+        case "uninstalled":
+            account.sources.clear()
+            account.plugins.clear()
+            _ = (account.config / "settings.json").write_text('{"enabledPlugins":{"hands@cc-hands":false}}')
+        case "managed":
+            plugin["scope"] = "managed"
+        case "duplicate":
+            account.plugins.append(account.plugin())
+        case "policy":
+            folder = account.machine.folder / "managed-settings.d"
+            folder.mkdir(parents=True)
+            _ = (folder / "access.json").write_text('{"allowManagedHooksOnly":true}')
+        case "missing source":
+            account.sources.clear()
+        case _:
+            raise AssertionError(choice)
+    problem = account.setup.page()
+    assert problem.title == "Check plugin access"
+    assert account.edits == []
+
+
+def test_plugin_diagnostics_keep_account_output_private() -> None:
+    issue = terminal.PluginFailure(("plugin", "marketplace", "add", "/private"), 1, b"blocked by policy on private")
+    assert "private" not in str(issue)
+    assert issue.reason == "policy"
+    unsupported = terminal.PluginFailure(("plugin", "list", "--json"), 1, b"unknown option --json")
+    assert unsupported.reason == "unsupported"
+
+
+def test_contradictory_source_paths_cannot_authorize_an_update(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    _ = click(account.setup.page(), "Connect sessions")
+    account.plugins[0]["readFromFolder"] = "/other/development"
+    assert "different sources" in account.setup.page().detail
+    assert account.edits == ["add", "install"]
+
+
+def test_organization_restrictions_also_apply_to_an_enabled_plugin(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    _ = click(account.setup.page(), "Connect sessions")
+    account.machine.folder.mkdir(parents=True)
+    _ = (account.machine.folder / "managed-settings.json").write_text('{"disableAllHooks":true}')
+    assert "organization" in account.setup.page().detail
+    assert account.edits == ["add", "install"]
+
+
+def test_repair_verifies_the_version_and_the_hook_loaded_by_the_session(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    ready = click(account.setup.page(), "Connect sessions")
+    account.plugins[0]["version"] = "0.1"
+    account.stale = True
+    problem = click(account.setup.page(), "Repair connection")
+    assert "expected plugin version" in problem.detail
+    account.stale = False
+    assert click(account.setup.page(), "Repair connection").title == ready.title
+    hook = account.catalog.folder / hookconfig.HOOK_SCRIPT
+    _ = hook.write_text("stale hook")
+    assert click(account.setup.page(), "Repair connection").title == ready.title
+    assert hook.read_text() == hookconfig.installed(account.home)
+    other = executable(tmp_path / "development hook", "keep")
+    hook.unlink()
+    hook.symlink_to(other)
+    assert account.setup.page().action == "Try again"
+    assert other.read_text() == "keep"
+
+
+class Hooks(Protocol):
+    def hook(self, payload: Mapping[str, object], *, pid: int) -> Awaitable[Waiting | None]: ...
+
+
+async def emit(heard: Hooks, event: Mapping[str, object], *, pid: int) -> None:
+    assert await heard.hook(event, pid=pid) is None
+
+
+async def test_two_projects_join_once_and_only_the_survivor_returns_quietly(tmp_path: Path) -> None:
+    home = desktop.application_home(tmp_path)
+    table = processes(Running(401), Running(402))
+    shop = {"session_id": "shop", "cwd": "/work/Shop", "transcript_path": "/logs/Shop.jsonl"}
+    billing = {"session_id": "billing", "cwd": "/work/Billing", "transcript_path": "/logs/Billing.jsonl"}
+    start = {"hook_event_name": "SessionStart", "source": "startup"}
+    end = {"hook_event_name": "SessionEnd", "reason": "other"}
+    _ = spool(home, {**shop, **start}, pid=401)
+    sessions = new_sessions(clock=VirtualClock())
+    async with listening(home, sessions, processes=table) as heard:
+        _ = await sweep(table, home, sessions, frozenset())
+        assert [m.cwd.name for m in sessions.live_members()] == ["Shop"]
+        await emit(heard, {**billing, **start}, pid=402)
+        await emit(
+            heard, {**billing, "hook_event_name": "UserPromptSubmit", "prompt_id": "p1", "prompt": "hi"}, pid=402
+        )
+        assert sorted(m.cwd.name for m in sessions.live_members()) == ["Billing", "Shop"]
+        assert all(m.fritter is None for m in sessions.live_members())
+        turns = {item.session.membership.cwd.name: item.session.turn for item in sessions.live()}
+        assert turns == {"Billing": Opened(PromptId("p1")), "Shop": Told()}
+        await emit(heard, {**billing, **end}, pid=402)
+        assert [m.cwd.name for m in sessions.live_members()] == ["Shop"]
+    again = new_sessions(clock=VirtualClock())
+    async with listening(home, again, processes=table) as heard:
+        _ = await sweep(table, home, again, frozenset())
+        assert [m.cwd.name for m in again.live_members()] == ["Shop"]
+        assert heard.heard() == 0
+        await emit(heard, {**shop, **end}, pid=401)
+        assert again.live_members() == []

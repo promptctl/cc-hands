@@ -347,6 +347,7 @@ def setup(
     record: Callable[[wide.WideEvent], None],
     progress: Progress,
     sign_in: Callable[[], Page] | None = None,
+    proceed: Callable[[], Page] | None = None,
 ) -> Setup:
     return Setup(
         home,
@@ -358,4 +359,5 @@ def setup(
         partial(probe, children, python, environment, home),
         progress,
         sign_in=sign_in,
+        proceed=proceed,
     )

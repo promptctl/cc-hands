@@ -28,8 +28,10 @@ the terminal. Review those changes before enabling them.
 
    Repeat the `source` and `export` lines from the checkout in each new
    shell below, before changing to your own project.
-3. Add the plugin. Skip the first command if the marketplace is already
-   registered. Check that the plugin is enabled for your user.
+3. Add the plugin for development. If a `cc-hands` marketplace is already
+   registered, check its source in Claude Code first. Keep an app-owned
+   registration in place. Skip the first command for an existing development
+   marketplace. Check that the plugin is enabled for your user.
 
    ```sh
    claude plugin marketplace add promptctl/cc-hands
@@ -187,13 +189,23 @@ and review the trust question there. The
 shells with controlled accounts. The real first sign-in and prompt
 still need a clean Mac.
 
-Discovery and typing are separate. The [plugin](../plugin/hooks/hooks.json)
-reports sessions. The [wrapper](../src/hands/sessions/wrapper.py) puts
-interactive sessions under a program called fritter so Hands can type into
-them. A plugin reload can restore discovery, but a session started without
-the wrapper may still need a restart outside tmux. The
-[setup check](../src/hands/daemon/readiness.py) also suggests an old
-marketplace owner, `brandon-fryslie`, while the project lives under `promptctl`.
+After the speech check, [Connect sessions](../src/hands/daemon/discovery.py)
+asks permission to register the plugin bundled with this app. It uses the
+ordinary Terminal account. No checkout is needed. Start a new session or use
+`/reload-plugins` to pick it up. The plugin can report activity while Hands
+is closed. If a development plugin is already enabled, **Use a test terminal**
+opens a separate window for the app. Other windows keep using development.
+
+In the [packaged rehearsal](../scripts/verify-mac-discovery.py), Claude Code
+sent each event and request for a decision once to the selected installation.
+The rehearsal ran the window command inside a disposable account. Opening it
+from Finder and starting an interactive session still need a live check.
+
+Discovery and typing are separate. The [wrapper](../src/hands/sessions/wrapper.py)
+puts interactive sessions under a program called fritter so Hands can type into
+them. Setup still needs to connect those commands. A plugin reload can restore
+discovery, but a session started without the wrapper may need a restart
+outside tmux.
 
 **Ready when** an ordinary new terminal finds the correct `claude` and
 `hands` without activation or PATH edits. Open two projects. Leave one

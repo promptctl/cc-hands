@@ -8,6 +8,7 @@ from macapp import load_commands
 from hands.daemon.desktop import application_home, checked, environment
 from hands.daemon.exits import Failed
 from hands.daemon.run import echo_cache
+from hands.daemon.starting import invocation
 from hands.sessions.home import default_home
 from hands.voice import dtln
 
@@ -66,7 +67,7 @@ def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) 
     )
     inherited["HOME"] = str(tmp_path)
     child = environment(inherited, app, runtime)
-    assert default_home(child) == app
+    assert default_home(child).root == app.root
     assert child["HOME"] == str(tmp_path)
     assert child["PATH"].split(":")[0] == str(runtime / "bin")
     assert Path(child["HF_HOME"]).is_relative_to(app.root)
@@ -74,6 +75,16 @@ def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) 
     assert echo_cache(default_home(inherited)) == dtln.CACHE
     assert all(str(development) not in value for value in child.values())
     assert default_home(inherited).root == development
+
+
+def test_an_explicit_development_home_survives_restart_beside_the_app(tmp_path: Path) -> None:
+    app = application_home(tmp_path)
+    dev = default_home({"HANDS_HOME": str(app.root)})
+    assert dev.spool != app.spool
+    assert dev.memberships != app.memberships
+    assert dev.root == app.root
+    assert invocation(dev, "run")[1:] == ["-P", "-m", "hands.daemon", "--home", str(dev.root), "run"]
+    assert invocation(app, "run")[1:] == ["hands", "--home", str(app.root), "run"]
 
 
 def test_minimum_macos_and_dependencies_come_from_load_commands() -> None:

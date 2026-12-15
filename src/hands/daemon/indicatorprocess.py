@@ -5,7 +5,6 @@ import contextlib
 import os
 import queue
 import signal
-import sys
 import threading
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -56,7 +55,7 @@ class SpawnedIndicators:
         # does and ends itself once the run that started it is gone (menubar.show), however the run ended; a session of
         # its own keeps the terminal's Ctrl-C and hangup from ending it first, before it has said so. Its output shares this terminal, so an indicator that fails is seen where the daemon's own are.
         shown = os.posix_spawn(
-            sys.executable,
+            argv[0],
             argv,
             os.environ,
             file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)],

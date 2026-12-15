@@ -25,7 +25,8 @@ not restarted, so the running hands goes on as it was and never restarts onto a 
    is not restarted, while what starts from the environment from then on, its hooks and its own next start, is
    master's (Unfinished). install-fritter finding the claude it installed not first on the caller's PATH is no failure:
    it is the caller's shell, the brain's never has hands' bin first, so the update says it and goes on (Advised).
-7. plugin-list, marketplace, plugin: the plugin Claude Code loads is a plain directory of this repository
+7. plugin-list, plugin-source, marketplace, plugin: only an enabled user plugin from this upstream GitHub
+   marketplace follows master. Leave local, disabled and other registrations in place. The plugin is a directory
    (.claude-plugin/marketplace.json), so it is current only once Claude Code takes master's copy: the marketplace
    first, since an install from before the plugin was a plain directory holds an entry whose source is the removed
    command `hands plugin`, which `claude plugin update` would run and fail; then the plugin. A user who never
@@ -46,20 +47,18 @@ from typing import cast
 
 from hands.daemon import readiness
 from hands.daemon.starting import invocation
-from hands.sessions import child, waitstatus
+from hands.sessions import child, marketplace, waitstatus
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.payload import Rejected
 from hands.sessions.wrapper import Installing
 
-REPOSITORY = "https://github.com/promptctl/cc-hands.git"
+REPOSITORY = f"https://github.com/{marketplace.REPOSITORY}.git"
 BRANCH = "master"
 # The name `uv tool install` gives hands' environment in its tool directory: the package's.
 TOOL = "hands"
 COMMIT = re.compile(r"[0-9a-f]{40}")
-# The marketplace hands' plugin comes from, named by the plugin's own id.
-MARKETPLACE = PLUGIN_ID.partition("@")[2]
 # What `hands plugin` rendered its digest directories under, in the home: nothing writes or reads it any more, so its
 # step goes with the ticket that removes it, hands-install-dye.uk8.
 RENDERED = "plugins"
@@ -126,6 +125,7 @@ class Step(StrEnum):
     INSTALL_FRITTER = "install-fritter", 900
     INSTALL_BRAIN = "install-brain", 1800
     PLUGIN_LIST = "plugin-list", 120
+    PLUGIN_SOURCE = "plugin-source", 120
     MARKETPLACE = "marketplace", 600
     PLUGIN = "plugin", 600
     RENDERED_PLUGINS = "rendered-plugins", 120
@@ -219,6 +219,8 @@ def install(
     for the uv tool environment; or the step that failed. `runs_from` is the environment the running hands runs from,
     and its restart starts it again on, by its own word: None with none running, or one from before its heartbeat said. `caller` is the caller's
     environment, whose Claude Code config the plugin steps run under."""
+    if home.application_marker.is_file():
+        return Failed(Step.WHERE, "Update the installed app by opening the latest Hands.pkg.", ())
     ran: list[Taken] = []
     advised: list[Advised] = []
     # The target and commit installed, once the install step has put it in hands' environment, or the pull has put the
@@ -357,17 +359,21 @@ def install(
                 held = False
             case listing:
                 try:
-                    held = bool(
-                        readiness.installed_everywhere(
-                            judged(Step.PLUGIN_LIST, readiness.PLUGIN_LIST, listing).out.text()
-                        )
-                    )
+                    held = marketplace.remote_install(judged(Step.PLUGIN_LIST, readiness.PLUGIN_LIST, listing).out.data)
                 except Rejected as error:
                     raise ending(
                         Step.PLUGIN_LIST, f"`claude plugin list --json` printed what hands cannot read: {error}"
                     ) from None
         if held:
-            step(Step.MARKETPLACE, ("claude", "plugin", "marketplace", "update", MARKETPLACE), work, env=under)
+            sources = step(Step.PLUGIN_SOURCE, ("claude", *marketplace.LIST), work, env=under)
+            try:
+                held = marketplace.upstream(sources.out.data)
+            except Rejected as error:
+                raise ending(Step.PLUGIN_SOURCE, f"Cannot read the plugin marketplace source: {error}") from None
+            if not held:
+                advised.append(Advised(Step.PLUGIN_SOURCE, "Left the other plugin source in place."))
+        if held:
+            step(Step.MARKETPLACE, ("claude", "plugin", "marketplace", "update", marketplace.NAME), work, env=under)
             step(Step.PLUGIN, ("claude", "plugin", "update", PLUGIN_ID, "--scope", "user"), work, env=under)
         tried(Step.RENDERED_PLUGINS, ("rm", "-rf", str(home.root / RENDERED)), work, failed_any_way)
     except _Stopped as stopped:

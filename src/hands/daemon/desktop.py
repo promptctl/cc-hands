@@ -41,14 +41,14 @@ def application_home(account: Path) -> Home:
                 root.mkdir(mode=0o700)
             except FileExistsError:
                 root = Path(tempfile.mkdtemp(dir=support, prefix="Data-"))
-            home = Home(root)
+            home = Home(root, application=True)
             home.application_marker.touch(mode=0o600, exist_ok=False)
             replace_whole(location, root.name, 0o600)
             return home
         if selected == DEFAULT_HOME:
-            home = Home(account / DEFAULT_HOME)
+            home = Home(account / DEFAULT_HOME, application=True)
         elif selected.startswith("Data-") and selected == Path(selected).name:
-            home = Home(support / selected)
+            home = Home(support / selected, application=True)
         else:
             raise OSError(f"Hands cannot read its data location in {location}. Restore it before reopening Hands.")
         marker = home.application_marker
@@ -270,26 +270,34 @@ def main() -> int:
 
             if gui or login:
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, speech
+                from hands.daemon import account, discovery, speech
                 from hands.daemon.cli import parties_on
+                from hands.sessions.marketplace import Catalog
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
                 parties = parties_on(this_machine())
                 app = Path(sys.prefix).parents[1] / "MacOS/Hands"
+                shell = terminal.Login.of(configured, home)
+                private = parties.children_on(PROCESS_CLOCK, lambda _: None)
+
+                def sessions() -> Page:
+                    return discovery.Setup(Catalog.bundled(home, app), shell, private, record, parties.machine).page()
+
                 local = speech.setup(
                     home,
-                    parties.children_on(PROCESS_CLOCK, lambda _: None),
+                    private,
                     configured,
                     Path(sys.executable),
                     record,
                     progress,
                     lambda: signed.page(),
+                    sessions,
                 )
                 signed = account.setup(home, configured, app, parties, PROCESS_CLOCK, record, local.page)
                 if login:
                     return signed.login(sys.argv[2])
                 ordinary = TerminalSetup(
-                    terminal.Login.of(configured, home),
+                    shell,
                     parties.children_on(PROCESS_CLOCK, record),
                     record,
                     pinned.PIN,
@@ -317,7 +325,7 @@ def main() -> int:
         del sys.argv[1]
     from hands.daemon.cli import entry
 
-    return entry()
+    return entry(home)
 
 
 if __name__ == "__main__":

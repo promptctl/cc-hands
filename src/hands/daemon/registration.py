@@ -1,0 +1,103 @@
+"""Inspect the ordinary Claude plugin, including machine policy, before offering any change."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Protocol
+
+from hands.brain import configdir
+from hands.sessions import marketplace
+from hands.sessions.files import Unread
+from hands.sessions.hookconfig import PLUGIN_ID
+from hands.sessions.marketplace import Catalog
+from hands.sessions.payload import Payload
+
+
+class Client(Protocol):
+    def run(self, *arguments: str) -> bytes: ...
+
+
+class Restricted(Exception):
+    """A choice or policy in Claude Code that Hands cannot change."""
+
+
+class Action(StrEnum):
+    INSTALL = "Connect sessions"
+    REPAIR = "Repair connection"
+    SEPARATE = "Use a test terminal"
+    CONNECTED = "Connected"
+
+
+@dataclass(frozen=True)
+class Listing:
+    source: Payload | None
+    plugin: Payload | None
+    inline_disabled: bool
+
+    @classmethod
+    def read(cls, client: Client, config: Path, machine: configdir.Machine) -> "Listing":
+        for policy in configdir.policies(machine):
+            rules = policy.settings
+            if isinstance(rules, Unread):
+                raise Restricted("Can’t verify your organization’s hook settings.")
+            if rules.optional_flag("disableAllHooks") or rules.optional_flag("allowManagedHooksOnly"):
+                raise Restricted("Your organization restricts session hooks. Check with your administrator.")
+            if "enabledPlugins" in rules.fields:
+                managed = rules.mapping("enabledPlugins")
+                if PLUGIN_ID in managed or "hands@inline" in managed:
+                    raise Restricted("Your organization manages the Hands plugin. Check with your administrator.")
+        # An uninstalled plugin can still have an explicit false in user settings. Installing it
+        # would overwrite that choice. Claude Code enforces managed policy during registration.
+        try:
+            settings = Payload.parse((config / "settings.json").read_bytes())
+        except FileNotFoundError:
+            settings = Payload({})
+        if settings.optional_flag("disableAllHooks"):
+            raise Restricted("Claude Code settings restrict session hooks.")
+        if "enabledPlugins" in settings.fields:
+            enabled = settings.mapping("enabledPlugins")
+            if enabled.get(PLUGIN_ID) is False:
+                raise Restricted("The Hands plugin is disabled in Claude Code.")
+        sources = marketplace.sources(client.run(*marketplace.LIST))
+        installs = marketplace.registrations(client.run("plugin", "list", "--json"))
+        if any(item.text("scope") != "user" for item in installs):
+            raise Restricted("This Hands plugin is managed or specific to a project. Review it in Claude Code.")
+        if len(sources) > 1 or len(installs) > 1:
+            raise Restricted("More than one Hands registration is present. Review them in Claude Code.")
+        source = sources[0] if sources else None
+        installed = installs[0] if installs else None
+        if installed and not installed.flag("enabled"):
+            raise Restricted("The Hands plugin is disabled or restricted in Claude Code.")
+        if installed and source is None:
+            raise Restricted("The installed plugin no longer has a marketplace. Review its source in Claude Code.")
+        limited = (
+            "enabledPlugins" in settings.fields and settings.mapping("enabledPlugins").get("hands@inline") is False
+        )
+        return cls(source, installed, limited)
+
+    def owned(self, catalog: Catalog) -> bool:
+        return bool(
+            self.source
+            and self.source.text("source") == "directory"
+            and self.source.text("path") == str(catalog.home.marketplace)
+        )
+
+    def action(self, catalog: Catalog) -> Action:
+        if not self.source:
+            return Action.INSTALL
+        if not self.owned(catalog):
+            if not self.plugin:
+                raise Restricted("Another cc-hands marketplace is registered without an enabled Hands plugin.")
+            if self.inline_disabled:
+                raise Restricted("This account limits session-only Hands plugins.")
+            return Action.SEPARATE
+        if self.plugin and self.plugin.optional_text("readFromFolder") != str(catalog.folder):
+            raise Restricted("The plugin and marketplace have different sources. Review them in Claude Code.")
+        if (
+            self.plugin
+            and self.plugin.optional_text("folderVersion") == catalog.release
+            and self.plugin.text("version") == catalog.release
+            and catalog.current()
+        ):
+            return Action.CONNECTED
+        return Action.REPAIR

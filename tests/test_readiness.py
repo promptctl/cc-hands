@@ -89,8 +89,11 @@ def test_an_enabled_plugin_is_ready(root: Path) -> None:
     assert "/reload-plugins" in found.said
 
 
-def test_a_plugin_enabled_at_any_scope_is_ready() -> None:
-    assert isinstance(readiness.plugin_listed(json.dumps([listed(PLUGIN_ID, False), listed(PLUGIN_ID, True)])), Ready)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_duplicate_user_registrations_need_a_source_check(enabled: bool) -> None:
+    result = readiness.plugin_listed(json.dumps([listed(PLUGIN_ID, enabled), listed(PLUGIN_ID, True)]))
+    assert isinstance(result, Unknown)
+    assert "sources" in result.said
 
 
 def test_a_disabled_plugin_is_missing_and_says_how_to_enable_it() -> None:
