@@ -9,7 +9,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
-from prices import Phases, Prices
+from prices import Prices
 from shards import DIGEST, Shard, ShardError, Sharding, partition
 
 
@@ -18,8 +18,8 @@ def numbered(module: str, count: int) -> list[str]:
 
 
 def listed(tests: dict[str, float], setups: dict[str, float], fallback: float) -> Prices:
-    """A price list of these tests and setups, with no outside job's phases, which a shard does not read."""
-    return Prices(tests, setups, fallback, Phases(0.0, 0.0, {}))
+    """The unit layer's prices: these tests and setups."""
+    return Prices(tests, setups, fallback)
 
 
 def cheap(**tests: float) -> Prices:

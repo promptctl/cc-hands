@@ -8,16 +8,13 @@ LOG is the report log to read: a bare pytest writes the one pyproject's addopts 
 the Makefile's targets writes its own, which CI's cost report is given.
 """
 
-import json
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
-from timeouts import UNFINISHED
+import reportlogs
 
 # Default report path for a plain pytest run. Make targets pass their own log paths.
 REPORT_LOG = Path(".pytest_cache/report-log.jsonl")
@@ -55,61 +52,37 @@ def seconds(costs: list[Cost]) -> float:
     return sum(cost.total for cost in costs)
 
 
-def span(record: Mapping[str, object]) -> tuple[float, float] | None:
-    """When the test phase a record reports started and stopped, in seconds since the epoch; none for any other record."""
-    match record:
-        case {"$report_type": "TestReport", "start": float(start), "stop": float(stop)}:
-            return start, stop
-        case _:
-            return None
-
-
 def report(log: str) -> str:
-    """The report of a report log's text, which a cancelled run's pytest may still be writing: only a line its writer
-    finished is a record, so a partial last line is one more way for the log to stop short. A test is finished once its
-    teardown is reported, which pytest reports of every test it ends, whatever its outcome, unless the run's deadline
-    stopped it (tests/timeouts.py). [LAW:one-source-of-truth] a test the run stopped inside, or the deadline stopped, is
-    named apart, in a line no row reader takes: what it spent before the stop is less than what it costs, so it is never
-    read as its price."""
-    records: list[dict[str, Any]] = [json.loads(line) for line in log.split("\n")[:-1]]
-    phases: dict[str, dict[str, float]] = defaultdict(dict)
-    unfinished: set[str] = set()
-    for record in records:
-        match record:
-            case {
-                "$report_type": "TestReport",
-                "nodeid": str(test),
-                "when": str(when),
-                "duration": float(duration),
-                "user_properties": [*properties],
-            }:
-                phases[test][when] = duration
-                if [UNFINISHED, True] in properties:
-                    unfinished.add(test)
-            case _:
-                pass
+    """The report of a report log's text (reportlogs.read). [LAW:one-source-of-truth] a test the run stopped inside, or the
+    deadline stopped, is named apart, in a line no row reader takes: what it spent before the stop is less than what it
+    costs, so it is never read as its price."""
+    read = reportlogs.read(log)
     costs = sorted(
         (
-            Cost(test, **finished)
-            for test, finished in phases.items()
-            if "teardown" in finished and test not in unfinished
+            Cost(tested.test, **{when: phase.duration for when, phase in tested.phases.items()})
+            for tested in read.tests.values()
+            if tested.finished
         ),
         key=lambda cost: cost.total,
         reverse=True,
     )
     stopped = [
-        f"stopped {'by the deadline ' if test in unfinished else ''}inside {test}, after"
-        f" {', '.join(f'{when} {seconds:.3f} s' for when, seconds in spent.items())}"
-        for test, spent in phases.items()
-        if "teardown" not in spent or test in unfinished
+        f"stopped {'by the deadline ' if tested.unfinished else ''}inside {tested.test}, after"
+        f" {', '.join(f'{when} {phase.duration:.3f} s' for when, phase in tested.phases.items())}"
+        for tested in read.tests.values()
+        if not tested.finished
     ]
     modules: dict[str, list[Cost]] = defaultdict(list)
     for cost in costs:
         modules[cost.module].append(cost)
-    status = next((record["exitstatus"] for record in records if record["$report_type"] == "SessionFinish"), None)
+    status = read.exitstatus
     ended = "the log stops before the run ended" if status is None else f"the run ended with exit status {status}"
-    spans = [each for record in cast(list[Mapping[str, object]], records) if (each := span(record)) is not None]
-    ran = [f"tests ran from {min(spans)[0]:.3f} to {max(stop for _, stop in spans):.3f}"] if spans else []
+    phases = [phase for tested in read.tests.values() for phase in tested.phases.values()]
+    ran = (
+        [f"tests ran from {min(each.start for each in phases):.3f} to {max(each.stop for each in phases):.3f}"]
+        if phases
+        else []
+    )
     lines = [
         f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}",
         *ran,

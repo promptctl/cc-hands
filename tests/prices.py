@@ -9,12 +9,14 @@ exists leaves the list.
 reads, with gh, the last N complete runs of test.yml and of outside.yml, each on its branch, master unless --branch names
 another: each job's log, where tests/costs.py printed what each of its tests cost and when its tests ran, and each job's
 steps, where it restored each speech model (a step named `Restore <model>`). So a branch that changes one workflow's tests
-is priced from its own runs of that workflow and master's of the other. A test's price is its call and teardown; a module's setup is priced once to
-each job that holds any of its tests, since a fixture shared by a module is set up once in each job that runs it.
+is priced from its own runs of that workflow and master's of the other. A test's price is its call and teardown; a module's
+setup is priced once to each job that holds any of its tests, since a fixture shared by a module is set up once in each job
+that runs it; and each layer is priced from its own jobs, test.yml's the unit layer and outside.yml's the outside layer.
 """
 
 import argparse
 import json
+import math
 import statistics
 import subprocess
 import sys
@@ -49,43 +51,81 @@ class Phases:
 
 @dataclass(frozen=True)
 class Prices:
-    """Each test's call and teardown, each module's setup in a job that holds it, what a test the list does not name costs
-    (`fallback`), and an outside job's phases."""
+    """What a layer's tests typically cost on CI: each test's call and teardown, each module's setup in a job that holds
+    any of its tests, and what a test the list does not name costs (`fallback`)."""
 
     tests: Mapping[str, float]
     setups: Mapping[str, float]
     fallback: float
-    phases: Phases
-
-    @classmethod
-    def load(cls, path: Path) -> Self:
-        """[LAW:parse-dont-validate] the list at `path`, every price a number of seconds from 0, or an error naming the
-        file."""
-        try:
-            data = cast(dict[str, object], json.loads(path.read_text()))
-            phases = cast(dict[str, object], data["phases"])
-            tests, setups = cast(dict[str, object], data["tests"]), cast(dict[str, object], data["setups"])
-            restores = cast(dict[str, object], phases["restores"])
-            if set(data) != {"tests", "setups", "fallback", "phases"} or set(phases) != {"before", "after", "restores"}:
-                raise ValueError("a price list is its tests, setups, fallback and phases, and nothing else")
-            values = [data["fallback"], phases["before"], phases["after"], *tests.values(), *setups.values()]
-            values += restores.values()
-            if not all(isinstance(each, int | float) and not isinstance(each, bool) and each >= 0 for each in values):
-                raise ValueError("every price is a number of seconds from 0, and nothing else")
-            return cls(
-                cast(dict[str, float], tests),
-                cast(dict[str, float], setups),
-                cast(float, data["fallback"]),
-                Phases(cast(float, phases["before"]), cast(float, phases["after"]), cast(dict[str, float], restores)),
-            )
-        except (ValueError, KeyError, TypeError, AttributeError) as error:
-            raise ValueError(f"{path}: {type(error).__name__}: {error}") from error
 
     def of(self, test: str) -> float:
         return self.tests.get(test, self.fallback)
 
     def setup(self, module: str) -> float:
         return self.setups.get(module, 0.0)
+
+
+@dataclass(frozen=True)
+class PriceList:
+    """The price list: the unit layer's prices, which test.yml's shards are cut by; the outside layer's, which outside.yml's
+    jobs are planned by; and an outside job's phases. [LAW:one-source-of-truth] a module that holds tests of both layers is
+    set up for each in the jobs of its own, a unit job setting up what its unit tests ask for and an outside job what its
+    outside tests do, so each layer's setups are priced from its own jobs alone."""
+
+    unit: Prices
+    outside: Prices
+    phases: Phases
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        """[LAW:parse-dont-validate] the list at `path`, every price a finite number of seconds from 0, or an error naming
+        the file."""
+        try:
+            # Each a mapping as the list's writer writes it, which the patterns below hold it to.
+            written: dict[str, dict[str, object]] = json.loads(path.read_text())
+            match written:
+                case {"unit": unit, "outside": outside, "phases": phases} if len(written) == 3:
+                    return cls(layer(unit), layer(outside), phased(phases))
+                case _:
+                    raise ValueError(
+                        "a price list is the unit layer's prices, the outside layer's and an outside job's phases"
+                    )
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
+
+
+def seconds(value: object) -> float:
+    match value:
+        case bool():
+            raise ValueError(f"a price is a number of seconds, not {value!r}")
+        case int() | float() as number if math.isfinite(number) and number >= 0:
+            return float(number)
+        case _:
+            raise ValueError(f"a price is a finite number of seconds from 0, not {value!r}")
+
+
+def each(written: object) -> dict[str, float]:
+    match written:
+        case dict():
+            return {str(name): seconds(value) for name, value in cast(dict[object, object], written).items()}
+        case _:
+            raise ValueError(f"prices are seconds by name, not {written!r}")
+
+
+def layer(written: Mapping[str, object]) -> Prices:
+    match written:
+        case {"tests": tests, "setups": setups, "fallback": fallback} if len(written) == 3:
+            return Prices(each(tests), each(setups), seconds(fallback))
+        case _:
+            raise ValueError("a layer's prices are its tests, its setups and its fallback, and nothing else")
+
+
+def phased(written: Mapping[str, object]) -> Phases:
+    match written:
+        case {"before": before, "after": after, "restores": restores} if len(written) == 3:
+            return Phases(seconds(before), seconds(after), each(restores))
+        case _:
+            raise ValueError("an outside job's phases are before, after and its restores, and nothing else")
 
 
 @dataclass(frozen=True)
@@ -107,41 +147,65 @@ def median(samples: Sequence[float]) -> float:
     return round(statistics.median(samples), 2)
 
 
-def priced(jobs: Sequence[Job]) -> Prices:
-    """The median of what `jobs` measured of each price. [LAW:no-silent-failure] no job with a test in its log, or no
-    outside job that says when its tests ran, is an error naming what is missing: from nothing, every price is a guess."""
+def priced(jobs: Sequence[Job]) -> PriceList:
+    """The median of what `jobs` measured of each price, each layer's from its own jobs. [LAW:no-silent-failure] a layer
+    with no job with a test in its log, or no outside job that says when its tests ran, is an error naming what is
+    missing: from nothing, every price is a guess."""
+    outside = [job for job in jobs if job.outside]
+    return PriceList(
+        layer_priced("unit", [job for job in jobs if not job.outside]),
+        layer_priced("outside", outside),
+        phases_of(outside),
+    )
+
+
+def layer_priced(name: str, jobs: Sequence[Job]) -> Prices:
+    """The median of what `jobs`, the jobs of one layer, measured of each test and each module's setup."""
     tests: dict[str, list[float]] = defaultdict(list)
     setups: dict[str, list[float]] = defaultdict(list)
-    before: list[float] = []
-    after: list[float] = []
-    restores: dict[str, list[float]] = defaultdict(list)
     for job in jobs:
-        found = rows(job.log)
         by_module: dict[str, float] = defaultdict(float)
-        for cost in found:
+        for cost in rows(job.log):
             tests[cost.test].append(cost.call + cost.teardown)
             by_module[cost.module] += cost.setup
         for module, seconds in by_module.items():
             setups[module].append(seconds)
-        if job.outside and (spans := ran(job.log)):
-            [(first, last)] = spans
-            before.append(first - job.started - sum(job.restores.values()))
-            after += [] if job.ended is None else [job.ended - last]
-            for model, seconds in job.restores.items():
-                restores[model].append(seconds)
     if not tests:
-        raise ValueError("no job's log holds a row of tests/costs.py's report")
-    if not before:
-        raise ValueError("no outside job's log says when its tests ran (tests/costs.py's report)")
-    if not after:
-        raise ValueError("every outside job that ran its tests was cancelled: none says what a job spends after them")
+        raise ValueError(f"no {name} job's log holds a row of tests/costs.py's report")
     prices = {test: median(samples) for test, samples in sorted(tests.items())}
     quick = [seconds for seconds in prices.values() if seconds < LISTED]
     return Prices(
         {test: seconds for test, seconds in prices.items() if seconds >= LISTED},
         {module: median(samples) for module, samples in sorted(setups.items()) if median(samples) >= LISTED},
         round(statistics.median(quick), 4) if quick else 0.0,
-        Phases(median(before), median(after), {model: median(samples) for model, samples in sorted(restores.items())}),
+    )
+
+
+def phases_of(jobs: Sequence[Job]) -> Phases:
+    """The median of what `jobs`, outside jobs, spent around their tests: a job whose log says nothing of when its tests
+    ran ran none, and one cancelled at its limit spent what came after them on the cancel."""
+    before: list[float] = []
+    after: list[float] = []
+    restores: dict[str, list[float]] = defaultdict(list)
+    for job in jobs:
+        match ran(job.log):
+            case []:
+                continue
+            case [(first, last)]:
+                before.append(first - job.started - sum(job.restores.values()))
+                after += [] if job.ended is None else [job.ended - last]
+                for model, seconds in job.restores.items():
+                    restores[model].append(seconds)
+            case spans:
+                raise ValueError(
+                    f"{job.name}'s log says its tests ran {len(spans)} times: an outside job runs them once"
+                )
+    if not before:
+        raise ValueError("no outside job's log says when its tests ran (tests/costs.py's report)")
+    if not after:
+        raise ValueError("every outside job that ran its tests was cancelled: none says what a job spends after them")
+    return Phases(
+        median(before), median(after), {model: median(samples) for model, samples in sorted(restores.items())}
     )
 
 

@@ -731,9 +731,10 @@ def test_never_begun():
 """
 
 
-# A run whose deadline is a minute off, as one of CI's outside jobs has one (tests/outsideplan.py), and a test running as the
-# wall clock reads past it, its bound fired by hand there: its firing is the deadline's, which stops it unfinished, and the
-# test after it never starts. Read past the deadline by less than the release, so the bound armed after the stop has some.
+# A run whose deadline is a minute off, as one of CI's outside jobs has one (tests/outsideplan.py), and a test bound for
+# longer than that, its bound fired by hand: armed to the deadline, the nearer end, its firing is the deadline's, which stops
+# it unfinished; the test after it never starts; and what the two share is torn down in its teardown, under its bound, as
+# pytest tears down a test the run stops after, never as the session ends, past every bound.
 DEADLINED = """
 import time
 
@@ -742,17 +743,24 @@ import timeouts
 def pytest_configure(config):
     config.stash[timeouts.DEADLINE] = timeouts.Deadline(time.time() + 60, 30.0)
 """
+PAST_DEADLINED = 120.0
 
 PAST_ITS_DEADLINE = """
+import os
+import pathlib
 import signal
-import time
 
-def test_running_at_its_job_s_deadline(monkeypatch):
-    read = time.time()
-    monkeypatch.setattr(time, "time", lambda: read + 70)
+import pytest
+
+@pytest.fixture(scope="module")
+def shared_by_both():
+    yield
+    pathlib.Path("torn_down_in").write_text(os.environ.get("PYTEST_CURRENT_TEST", "no test"))
+
+def test_running_at_its_job_s_deadline(shared_by_both):
     signal.raise_signal(signal.SIGALRM)
 
-def test_after_it():
+def test_after_it(shared_by_both):
     pass
 """
 
@@ -1149,7 +1157,7 @@ def test_under_a_signal_a_test_running_at_its_job_s_deadline_is_stopped_unfinish
     suite: pytest.Pytester,
 ) -> None:
     _ = suite.makeconftest(DEADLINED)
-    ran = run(suite, "signal", "test_past_its_deadline.py")
+    ran = run(suite, "signal", "test_past_its_deadline.py", bound=PAST_DEADLINED)
 
     assert ran.ret == pytest.ExitCode.INTERRUPTED
     assert ran.parseoutcomes() == {"unfinished": 1}
@@ -1164,3 +1172,6 @@ def test_under_a_signal_a_test_running_at_its_job_s_deadline_is_stopped_unfinish
         ]
     )
     assert "test_after_it" not in said
+    assert (suite.path / "torn_down_in").read_text() == (
+        "test_past_its_deadline.py::test_running_at_its_job_s_deadline (teardown)"
+    )

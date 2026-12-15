@@ -98,4 +98,4 @@ jobs:
           pattern: collected-*
           path: collected
       - name: Every shard collected the same tests
-        run: python3 -I tests/agreement.py shards collected/*/collected
+        run: python3 tests/agreement.py shards collected/*/collected

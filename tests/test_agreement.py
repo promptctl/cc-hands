@@ -1,12 +1,10 @@
 """tests/agreement.py holds the shards of a run to one collection: every shard of the run, each once, and one digest among
 them; and the outside jobs of a run to their plan: every test of it passed in exactly one of them."""
 
-import json
-
 import pytest
-import timeouts
-from agreement import digest, held_to_one, outcomes, over_half, ran_as_planned
-from reportlogs import FINISHED, STARTED, phase, spent
+from agreement import digest, held_to_one, ran_as_planned
+from planfile import Plan, Planned
+from reportlogs import FINISHED, STARTED, UNFINISHED, When, phase, spent
 
 
 def recorded(shard: int, total: int, collected: str) -> dict[str, object]:
@@ -43,7 +41,7 @@ def test_anything_but_every_shard_once_with_one_digest_is_refused_naming_what_ea
         held_to_one(records)
 
 
-def failed_in(test: str, when: str) -> str:
+def failed_in(test: str, when: When) -> str:
     return phase(test, when, 0.1, outcome="failed")
 
 
@@ -51,62 +49,62 @@ def passed(*tests: str) -> str:
     return STARTED + "".join(spent(test, 0, 0, 0) for test in tests) + FINISHED
 
 
-def test_a_test_s_outcome_is_failed_when_any_of_its_phases_failed() -> None:
-    log = passed("tests/a.py::t") + failed_in("tests/b.py::t", "teardown")
+def job(name: str, *tests: str, packed: float = 1.0, capacity: float = 80.0) -> Planned:
+    return Planned(name, (), tests, packed, capacity, over_half=packed > capacity)
 
-    assert outcomes(log) == {"tests/a.py::t": "passed", "tests/b.py::t": "failed"}
+
+def plan(*jobs: Planned) -> Plan:
+    return Plan(5, 245.0, tuple(sorted(test for job in jobs for test in job.tests)), jobs, ())
 
 
 def test_jobs_that_passed_every_test_of_the_plan_once_between_them_ran_it_as_planned() -> None:
     logs = {"report-1": passed("tests/a.py::t", "tests/b.py::t"), "report-2": passed("tests/c.py::t")}
 
-    assert ran_as_planned(["tests/a.py::t", "tests/b.py::t", "tests/c.py::t"], logs) == []
+    assert ran_as_planned(plan(job("one", "tests/a.py::t", "tests/b.py::t"), job("two", "tests/c.py::t")), logs) == []
 
 
-def test_every_test_no_job_reports_two_report_or_that_failed_is_named() -> None:
+def test_a_test_quarantined_as_an_expected_failure_or_skipped_fails_nothing() -> None:
+    log = STARTED + phase("tests/a.py::t", "setup", 0) + phase("tests/a.py::t", "call", 0, outcome="skipped")
+    log += phase("tests/a.py::t", "teardown", 0) + passed("tests/b.py::t")
+
+    assert ran_as_planned(plan(job("one", "tests/a.py::t", "tests/b.py::t")), {"report-1": log}) == []
+
+
+def test_every_test_no_job_reports_two_report_or_that_failed_is_named_by_its_job() -> None:
     logs = {
-        "report-1": passed("tests/a.py::t", "tests/b.py::t") + failed_in("tests/d.py::t", "call"),
+        "report-1": passed("tests/a.py::t", "tests/b.py::t") + failed_in("tests/d.py::t", "teardown"),
         "report-2": passed("tests/b.py::t", "tests/e.py::t"),
     }
+    planned = plan(job("one", "tests/a.py::t", "tests/b.py::t", "tests/d.py::t"), job("two", "tests/c.py::t"))
 
-    assert ran_as_planned(["tests/a.py::t", "tests/b.py::t", "tests/c.py::t", "tests/d.py::t"], logs) == [
-        "tests/c.py::t: no job reports it",
+    assert ran_as_planned(planned, logs) == [
+        "tests/c.py::t: no outcome: two reports none",
         "tests/b.py::t: reported by report-1, report-2",
-        "tests/d.py::t: failed in report-1",
+        "tests/d.py::t: failed in one",
         "tests/e.py::t: in no job's plan, reported by report-2",
     ]
 
 
-def test_a_log_a_cancelled_job_left_short_is_read_to_its_last_whole_line() -> None:
-    whole = passed("tests/a.py::t")
+def test_a_test_its_log_ends_inside_is_cut_off_and_a_partial_last_line_is_no_record() -> None:
+    log = passed("tests/a.py::t") + phase("tests/b.py::t", "setup", 0.1) + '{"$report_type": "TestRep'
 
-    assert outcomes(whole + json.dumps({"$report_type": "TestReport"})[:12]) == {"tests/a.py::t": "passed"}
-
-
-def job(tests: list[str], packed: float, capacity: float) -> dict[str, object]:
-    return {"name": "a job", "restores": [], "tests": tests, "packed": packed, "capacity": capacity}
+    assert ran_as_planned(plan(job("one", "tests/a.py::t", "tests/b.py::t")), {"report-1": log}) == [
+        "tests/b.py::t: cut off in one: its report log ends inside it"
+    ]
 
 
 def test_a_test_the_plan_gave_a_job_of_its_own_for_being_over_half_a_window_is_named_though_it_ran() -> None:
-    plan = {
-        "collection": ["tests/a.py::t", "tests/s.py::t"],
-        "jobs": [job(["tests/a.py::t"], 40.0, 80.0), job(["tests/s.py::t"], 90.0, 80.0)],
-    }
+    logs = {"report-1": passed("tests/a.py::t"), "report-2": passed("tests/s.py::t")}
+    planned = plan(job("one", "tests/a.py::t", packed=40.0), job("alone", "tests/s.py::t", packed=90.0))
 
-    assert over_half(json.dumps(plan)) == [
+    assert ran_as_planned(planned, logs) == [
         "tests/s.py::t: 90.0 s with its module's setup, more than the half window of 80.0 s a job is packed to: it ran in"
         " a job of its own, and is to be made cheaper"
     ]
 
 
-@pytest.mark.parametrize("plan", [{"collection": []}, {"jobs": [{"tests": ["tests/a.py::t"], "packed": 1.0}]}])
-def test_a_plan_whose_jobs_do_not_say_what_they_were_packed_at_is_refused(plan: dict[str, object]) -> None:
-    with pytest.raises(ValueError, match="a plan"):
-        _ = over_half(json.dumps(plan))
-
-
-def test_a_test_its_job_s_deadline_stopped_is_named_unfinished_not_failed() -> None:
-    stopped = (timeouts.UNFINISHED, True)
+def test_a_test_its_job_s_deadline_stopped_is_named_unfinished_and_the_ones_after_it_not_started() -> None:
+    stopped = (UNFINISHED, True)
     log = (
         STARTED
         + phase("tests/a.py::t", "setup", 0.1)
@@ -114,8 +112,14 @@ def test_a_test_its_job_s_deadline_stopped_is_named_unfinished_not_failed() -> N
         + phase("tests/a.py::t", "teardown", 0.1, properties=(stopped,))
         + passed("tests/b.py::t")
     )
+    planned = plan(job("one", "tests/a.py::t", "tests/b.py::t", "tests/c.py::t"))
 
-    assert outcomes(log) == {"tests/a.py::t": "unfinished", "tests/b.py::t": "passed"}
-    assert ran_as_planned(["tests/a.py::t", "tests/b.py::t"], {"report-1": log}) == [
-        "tests/a.py::t: not finished on its runner by the deadline of report-1"
+    assert ran_as_planned(planned, {"report-1": log}) == [
+        "tests/c.py::t: not started: one stopped at its deadline before it",
+        "tests/a.py::t: not finished on its runner by the deadline of one",
     ]
+
+
+def test_a_test_s_report_of_a_shape_pytest_reportlog_does_not_write_is_refused() -> None:
+    with pytest.raises(ValueError, match="a test's report pytest-reportlog does not write"):
+        _ = ran_as_planned(plan(job("one", "tests/a.py::t")), {"report-1": '{"$report_type": "TestReport"}\n'})

@@ -7,16 +7,21 @@ from pathlib import Path
 import pytest
 import timeouts
 from caches import PAIR, WHISPER, Model
-from outsideplan import LIMIT_MINUTES, RELEASE, Job, Plan, Planned, Restore, chosen, plan
-from prices import Phases, Prices
+from outsideplan import LIMIT_MINUTES, RELEASE, Job, chosen, plan
+from planfile import Plan, Planned, Restore, read
+from prices import Phases, PriceList, Prices
 
 # A job of 300 s, 10 s after its tests reserved twice, and 20 s of release: its tests end 260 s after it starts. Before
 # them, 60 s and each model's restore; so a job that restores nothing has 200 s of tests, and packs to 100 s.
 PHASES = Phases(before=60.0, after=10.0, restores={PAIR.name: 40.0, WHISPER.name: 20.0})
 
 
-def priced(tests: dict[str, float], setups: dict[str, float] | None = None) -> Prices:
-    return Prices(tests, setups or {}, 0.0, PHASES)
+# The unit layer's prices, which no plan of the outside layer reads.
+UNIT = Prices({}, {}, 0.0)
+
+
+def priced(tests: dict[str, float], setups: dict[str, float] | None = None) -> PriceList:
+    return PriceList(UNIT, Prices(tests, setups or {}, 0.0), PHASES)
 
 
 def tests_of(*modules: tuple[str, int, frozenset[Model]]) -> dict[str, frozenset[Model]]:
@@ -62,7 +67,7 @@ def test_a_job_restores_the_models_its_tests_load_and_no_other() -> None:
         loaded = {model.name for test in job.tests for model in tests[test]}
         assert {each.model for each in job.restores} == loaded, job.name
     [pair] = next(job for job in planned.jobs if job.restores and len(job.restores) == 1).restores
-    assert pair == Restore(PAIR.name, PAIR.cache("/hub").key, "\n".join(PAIR.cache("/hub").directories))
+    assert pair == Restore(PAIR.name, PAIR.cache("/hub").key, PAIR.cache("/hub").path)
 
 
 def test_a_job_whose_tests_load_no_model_restores_none() -> None:
@@ -115,8 +120,21 @@ def test_a_test_more_than_half_a_window_with_its_module_s_setup_is_planned_alone
     assert Counter(test for job in planned.jobs for test in job.tests) == Counter(list(tests))
 
 
+def test_a_test_over_half_a_window_by_less_than_its_rounding_is_planned_alone_and_said_to_be() -> None:
+    planned = plan(tests_of(("a", 1, frozenset())), priced({"tests/a.py::test_0": 100.04}), "/hub")
+
+    assert [(job.packed, job.capacity, job.over_half) for job in planned.jobs] == [(100.0, 100.0, True)]
+
+
+def test_a_job_that_typically_reaches_its_deadline_before_its_first_test_stops_the_plan_naming_it() -> None:
+    late = PriceList(UNIT, Prices({}, {}, 0.0), Phases(before=270.0, after=10.0, restores={}))
+
+    with pytest.raises(pytest.UsageError, match=r"no model typically spends 270.0 s before its first test"):
+        _ = plan(tests_of(("a", 1, frozenset())), late, "/hub")
+
+
 def test_a_model_no_run_has_priced_restoring_is_counted_as_nothing_and_named() -> None:
-    unpriced = Prices({}, {}, 0.0, Phases(60.0, 10.0, {}))
+    unpriced = PriceList(UNIT, Prices({}, {}, 0.0), Phases(60.0, 10.0, {}))
 
     planned = plan(tests_of(("b", 1, frozenset({PAIR}))), unpriced, "/hub")
 
@@ -128,7 +146,7 @@ def test_a_plan_is_read_back_as_it_was_written() -> None:
     tests = tests_of(("a", 3, frozenset()), ("b", 2, frozenset({PAIR})))
     planned = plan(tests, priced({}), "/hub")
 
-    assert Plan.read(planned.written()) == planned
+    assert read(planned.written()) == planned
 
 
 def written(tmp_path: Path, *jobs: Planned) -> Path:
@@ -144,7 +162,7 @@ def test_a_job_is_a_plan_and_a_number_from_one(text: str) -> None:
 
 
 def test_a_job_a_plan_does_not_have_is_refused_naming_how_many_it_has(tmp_path: Path) -> None:
-    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0))
+    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0, over_half=False))
 
     with pytest.raises(pytest.UsageError, match=r"plans 1 jobs, so it has no job 2"):
         _ = chosen(f"{path}:2", 0.0)
@@ -161,7 +179,7 @@ def test_1():
 
 def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytest.Pytester) -> None:
     _ = pytester.makepyfile(test_mine=SUITE, test_theirs="raise SystemExit('a module of another job is collected')")
-    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0), 1, 260.0, 0.0)
+    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0, over_half=False), 1, 260.0, 0.0)
 
     result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[job])
 
@@ -174,7 +192,7 @@ def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytes
 def test_a_job_s_tests_end_at_the_plan_s_deadline_after_the_job_started(
     tmp_path: Path, pytester: pytest.Pytester
 ) -> None:
-    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0))
+    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0, over_half=False))
     pytester.plugins.append(chosen(f"{path}:1", 1_000_000.0))
 
     config = pytester.parseconfigure("-p", "timeouts")

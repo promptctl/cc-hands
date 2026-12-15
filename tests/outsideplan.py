@@ -16,93 +16,26 @@ into a job of its own, named, and the run's verdict fails for it (tests/agreemen
 follows a change that makes it cheaper measures it, and the next recomputation of the prices packs it with the rest.
 """
 
-import json
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Self, cast
 
+import planfile
 import pytest
 import timeouts
 from caches import Cache, Model
 from costs import module
 from marks import models
-from prices import Prices
+from planfile import Plan, Planned, Restore
+from prices import Phases, PriceList, Prices
 
-# [LAW:one-source-of-truth] every outside job's limit, which the plan gives the workflow's `timeout-minutes`: the budget
-# Brandon set on 2026-11-29, a job that does not fit it being a slow job to make faster.
+# [LAW:one-source-of-truth] every outside job's limit, which the plan gives the workflow's `timeout-minutes`: the 5 minutes
+# every CI job is held to (test.yml's too), so a hung or slowed job is heard in minutes and holds a runner no longer; a job
+# that does not fit it is a slow job to make faster, never a limit to raise.
 LIMIT_MINUTES = 5
 # What a test still running at a job's deadline is given to tear down before the job's own steps after its tests.
 RELEASE = 20.0
-
-
-@dataclass(frozen=True)
-class Restore:
-    """A model's cache a job restores: the model's name, the key it is kept under, and its directories, one a line."""
-
-    model: str
-    key: str
-    path: str
-
-
-@dataclass(frozen=True)
-class Planned:
-    """One job of the plan: its name, the models it restores, its tests, their typical seconds with their modules' setups
-    (`packed`), and the most it was packed to (`capacity`), half its typical test window."""
-
-    name: str
-    restores: tuple[Restore, ...]
-    tests: tuple[str, ...]
-    packed: float
-    capacity: float
-
-    @property
-    def modules(self) -> frozenset[str]:
-        return frozenset(module(test) for test in self.tests)
-
-    @property
-    def over_half(self) -> bool:
-        """Whether the job is a test more than half a window with its module's setup, alone: packed past its capacity,
-        which only such a test is, since nothing joins one."""
-        return self.packed > self.capacity
-
-
-@dataclass(frozen=True)
-class Plan:
-    """The outside layer as CI's jobs run it: the limit each job is held to, when on its own clock each job's tests end
-    (`deadline`, seconds from its start), every test collected (`collection`), and the jobs, each test in exactly one."""
-
-    limit_minutes: int
-    deadline: float
-    collection: tuple[str, ...]
-    jobs: tuple[Planned, ...]
-    # The models a job restores whose restore no run has priced yet: counted as nothing, and named.
-    unpriced: tuple[str, ...]
-
-    def written(self) -> str:
-        return json.dumps(asdict(self), indent=1)
-
-    @classmethod
-    def read(cls, text: str) -> Self:
-        data = cast(dict[str, object], json.loads(text))
-        jobs = cast(list[dict[str, object]], data["jobs"])
-        return cls(
-            cast(int, data["limit_minutes"]),
-            cast(float, data["deadline"]),
-            tuple(cast(list[str], data["collection"])),
-            tuple(
-                Planned(
-                    cast(str, job["name"]),
-                    tuple(Restore(**each) for each in cast(list[dict[str, str]], job["restores"])),
-                    tuple(cast(list[str], job["tests"])),
-                    cast(float, job["packed"]),
-                    cast(float, job["capacity"]),
-                )
-                for job in jobs
-            ),
-            tuple(cast(list[str], data["unpriced"])),
-        )
 
 
 @dataclass(frozen=True)
@@ -118,18 +51,27 @@ class Packing:
 
 @dataclass(frozen=True)
 class Windows:
-    """What a job's tests typically get of its window, priced by `prices`: the time from what a job spends before its first
-    test, its models' restores among it, to the deadline its tests end at."""
+    """What a job's tests typically get of its window, priced by `prices` and `phases`: the time from what a job spends
+    before its first test, its models' restores among it, to the deadline its tests end at."""
 
     prices: Prices
+    phases: Phases
     deadline: float
 
     def restored(self, models: frozenset[Model]) -> float:
-        return sum(self.prices.phases.restores.get(each.name, 0.0) for each in models)
+        return sum(self.phases.restores.get(each.name, 0.0) for each in models)
 
     def capacity(self, models: frozenset[Model]) -> float:
-        """Half the window a job that restores `models` typically leaves its tests: what it is packed to."""
-        return round((self.deadline - self.prices.phases.before - self.restored(models)) / 2, 1)
+        """Half the window a job that restores `models` typically leaves its tests: what it is packed to.
+        [LAW:no-silent-failure] a job that typically reaches its deadline before its first test has no window, and the
+        plan stops naming it: every test alone in a job past it would read as a test to make cheaper."""
+        window = self.deadline - self.phases.before - self.restored(models)
+        if window <= 0:
+            raise pytest.UsageError(
+                f"a job that restores {label(models)} typically spends {self.phases.before + self.restored(models):.1f} s"
+                f" before its first test, past its tests' deadline {self.deadline:.1f} s after it starts: it has no window"
+            )
+        return round(window / 2, 1)
 
     def holds(self, job: Packing) -> bool:
         return job.load <= self.capacity(job.models)
@@ -144,18 +86,20 @@ class Windows:
         )
 
 
-def plan(tests: Mapping[str, frozenset[Model]], prices: Prices, hub: str) -> Plan:
+def plan(tests: Mapping[str, frozenset[Model]], prices: PriceList, hub: str) -> Plan:
     """The plan of `tests`, each with the models it loads, from `prices`, its restores in the hub cache `hub`.
     [LAW:dataflow-not-control-flow] what a job restores is the models its tests load, and its window what those restores
     leave: so a job whose tests load no model restores none."""
-    windows = Windows(prices, LIMIT_MINUTES * 60 - 2 * prices.phases.after - RELEASE)
+    windows = Windows(prices.outside, prices.phases, LIMIT_MINUTES * 60 - 2 * prices.phases.after - RELEASE)
     by_module: dict[str, list[str]] = defaultdict(list)
     for test in sorted(tests):
         by_module[module(test)].append(test)
     units: list[Packing] = []
     for name, held in by_module.items():
-        whole = packing(name, held, frozenset[Model]().union(*(tests[test] for test in held)), prices)
-        units += [whole] if windows.holds(whole) else [packing(name, [test], tests[test], prices) for test in held]
+        whole = packing(name, held, frozenset[Model]().union(*(tests[test] for test in held)), prices.outside)
+        units += (
+            [whole] if windows.holds(whole) else [packing(name, [test], tests[test], prices.outside) for test in held]
+        )
     # A unit more than half a window, a test alone with its module's setup, holds nothing more, and nothing holds it: it is
     # packed into a job of its own, packed past its capacity, which is how the verdict names it.
     groups: dict[frozenset[Model], list[Packing]] = defaultdict(list)
@@ -168,12 +112,13 @@ def plan(tests: Mapping[str, frozenset[Model]], prices: Prices, hub: str) -> Pla
     planned = [
         Planned(
             f"{name} {index} of {len(held)}",
-            tuple(
-                Restore(each.name, cache.key, "\n".join(cache.directories)) for each, cache in caches(job.models, hub)
-            ),
+            tuple(Restore(each.name, cache.key, cache.path) for each, cache in caches(job.models, hub)),
             tuple(sorted(job.tests)),
             round(job.load, 1),
             windows.capacity(job.models),
+            # [LAW:one-source-of-truth] whether the job is a test over half a window is the packing's own verdict on it,
+            # written down, never worked out again from the rounded numbers beside it.
+            not windows.holds(job),
         )
         for name, held in sorted(named.items())
         for index, job in enumerate(held, start=1)
@@ -231,7 +176,7 @@ class Planning:
     It runs after every other hook that drops tests, so the plan is of the tests a run would have run whole."""
 
     to: Path
-    prices: Prices
+    prices: PriceList
     hub: str
     planned: Plan | None = None
 
@@ -312,7 +257,7 @@ def chosen(text: str, started: float) -> Job:
     """The plugin of the job `--job` names, which `started` at that many seconds since the epoch. [LAW:no-silent-failure] a
     plan with no Kth job is refused, naming how many it has."""
     path, index = job(text)
-    planned = Plan.read(path.read_text())
+    planned = planfile.read(path.read_text())
     if index > len(planned.jobs):
         raise pytest.UsageError(f"{path} plans {len(planned.jobs)} jobs, so it has no job {index}")
     return Job(planned.jobs[index - 1], index, planned.deadline, started)

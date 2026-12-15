@@ -70,12 +70,17 @@ SHARED_OUTSIDE = frozenset(cache.name for cache in IN_PYTEST_CACHE if cache != N
 
 def outputs(caches: Iterable[Cache]) -> str:
     """CI's caches of what the run fetches into pytest's cache, as GITHUB_ENV takes them: for each of `caches`,
-    `CACHE_<NAME>_PATH` and `CACHE_<NAME>_KEY`, its name upper-cased with `-` as `_`."""
+    `CACHE_<NAME>_PATH`, its path whole in GITHUB_ENV's form for a value of many lines, and `CACHE_<NAME>_KEY`, its name
+    upper-cased with `-` as `_`."""
     return "".join(
-        f"CACHE_{cache.name.upper().replace('-', '_')}_PATH={os.pathsep.join(cache.directories)}\n"
+        f"CACHE_{cache.name.upper().replace('-', '_')}_PATH<<{PATH_ENDS}\n{cache.path}\n{PATH_ENDS}\n"
         f"CACHE_{cache.name.upper().replace('-', '_')}_KEY={cache.key}\n"
         for cache in caches
     )
+
+
+# The line GITHUB_ENV's form for a value of many lines ends a cache's path with: one no directory is named.
+PATH_ENDS = "END_OF_CACHE_PATH"
 
 
 def needs(item: pytest.Item) -> frozenset[str]:
@@ -245,16 +250,24 @@ class Fetching:
             text=True,
             env={**os.environ, "HF_HUB_OFFLINE": "0", "HF_XET_CACHE": huggingface_hub.constants.HF_XET_CACHE},
         )
+        # [LAW:no-ambient-temporal-coupling] whether the process has been told what to fetch: it is told once.
+        self._told = False
 
     def fetched(self, fetches: Fetches) -> None:
-        """What `fetches` says the run needs, fetched, unless the process was told once already. One that fails stops the
-        run. [LAW:no-ambient-temporal-coupling] the process is told once, whoever tells it first: the run as its tests
-        start, or its end, with nothing needed, for a run that started none."""
-        if self._process.stdin is None or self._process.stdin.closed:
-            return
+        """What `fetches` says the run needs, fetched. One that fails stops the run. [LAW:no-silent-failure] the process
+        is told once, and a second telling, which it would never read, is refused."""
+        if self._told:
+            raise RuntimeError("the run's fetch process was told what to fetch already, and reads it once")
+        self._told = True
         _ = self._process.communicate(fetches.written())
         if self._process.returncode:
             raise pytest.UsageError(failed(self._process.returncode))
+
+    def ended(self, fetches: Fetches) -> None:
+        """The process ended as the run does: told `fetches`, which needs nothing, if the run started no test to tell it
+        what they need (`fetched`), as a run that only collects, or stops in its collection, starts none."""
+        if not self._told:
+            self.fetched(fetches)
 
 
 def failed(returncode: int) -> str:

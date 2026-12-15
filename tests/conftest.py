@@ -54,7 +54,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.workers.runner import WorkerRunner
-from prices import PRICES, Prices
+from prices import PRICES, PriceList
 from sentences import PUNKT_TAB
 
 from hands.brain import pinned
@@ -243,8 +243,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if stops:
         # pytest prints each argument of a UsageError as its own ERROR line.
         raise pytest.UsageError(*(stop.line for stop in stops))
-    # [LAW:parse-dont-validate] each test's `loads` marks read as it is collected, so a mark that names no model stops a
-    # collection, a CI job's plan among them, not only a run.
+    # [LAW:no-silent-failure] each test's `loads` marks read as it is collected, before a layer drops any test, so a mark
+    # that names no model fails `make check`, which runs no outside test, and not only CI's plan of them.
     for item in items:
         _ = marks.models(item)
     if (layer := config.getoption("layer", None)) is not None:
@@ -787,28 +787,35 @@ def pytest_configure(config: pytest.Config) -> None:
     # The unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a price list it never read would be one only CI's jobs find broken.
     if config.getoption("layer", None) == "unit":
         config.pluginmanager.register(
-            shards.Sharding(cast(shards.Shard, config.getoption("shard", shards.WHOLE)), Prices.load(PRICES)),
+            shards.Sharding(cast(shards.Shard, config.getoption("shard", shards.WHOLE)), PriceList.load(PRICES).unit),
             "shards",
         )
     elif config.getoption("shard", shards.WHOLE) != shards.WHOLE:
         raise pytest.UsageError("--shard cuts the unit layer: run it with --layer=unit")
     # [LAW:one-source-of-truth] the outside layer's cut into CI's jobs is planned from what a run collects, and each job
     # runs the tests the plan gave it (tests/outsideplan.py).
+    # [LAW:no-mode-explosion] a run plans the outside layer, runs one job of a plan, or neither: --job-started is when the
+    # job --job runs started, and a run that plans runs none.
     plan_to: object = config.getoption("plan_to")
-    if isinstance(plan_to, Path):
-        if config.getoption("collectonly") is not True:
-            raise pytest.UsageError("--plan-to plans what a run collects: run it with --collect-only")
-        config.pluginmanager.register(
-            outsideplan.Planning(plan_to, Prices.load(PRICES), huggingface_hub.constants.HF_HUB_CACHE), "outsideplan"
-        )
     job: object = config.getoption("job")
-    if isinstance(job, str):
-        started: object = config.getoption("job_started")
-        if not isinstance(started, float):
-            raise pytest.UsageError(
-                "--job runs one job of a plan, ending at its deadline: give when it started, --job-started"
+    started: object = config.getoption("job_started")
+    match plan_to, job, started:
+        case Path() as to, None, None:
+            if config.getoption("collectonly") is not True:
+                raise pytest.UsageError("--plan-to plans what a run collects: run it with --collect-only")
+            config.pluginmanager.register(
+                outsideplan.Planning(to, PriceList.load(PRICES), huggingface_hub.constants.HF_HUB_CACHE),
+                "outsideplan",
             )
-        config.pluginmanager.register(outsideplan.chosen(job, started), "outsidejob")
+        case None, str() as chosen, float() as at:
+            config.pluginmanager.register(outsideplan.chosen(chosen, at), "outsidejob")
+        case None, None, None:
+            pass
+        case _:
+            raise pytest.UsageError(
+                "a run plans the outside layer (--plan-to), or runs one job of a plan from when the job started"
+                " (--job and --job-started), not both, nor --job-started alone"
+            )
     clockwatch.register(config, clockwatch.TO_MOVE, clockwatch.PERMANENT, marks.needs_the_outside)
     if not config.pluginmanager.has_plugin("cacheprovider"):
         raise pytest.UsageError(
@@ -960,7 +967,7 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     terminal.flush()
     fetching = Fetching()
     # A run that starts no test, one that only collects or stops in its collection, tells the process it needs nothing.
-    stack.callback(fetching.fetched, fetches)
+    stack.callback(fetching.ended, fetches)
     if not held(config):
         write(f"offline: nothing past loopback and no Claude Code policy from here ({offline.hold()})\n")
     else:

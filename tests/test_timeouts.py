@@ -16,6 +16,7 @@ from _pytest.outcomes import Failed
 from _pytest.runner import get_reraise_exceptions
 from landing import InMainTask, Landing, NoLoop, NoMainTask, OffMainTask
 from pytest_timeout import Settings  # (untyped in pytest-timeout)
+from reportlogs import UNFINISHED
 from timeouts import Looked, Timer, Watch
 
 from hands.threads import SerialThread, Serving
@@ -292,23 +293,23 @@ def test_a_bound_counts_down_to_its_own_end_or_the_run_s_deadline_whichever_come
     assert real.history == [Started(counts)]
 
 
-# What a firing ends its test in, what the test's reports say, and whether the run stops: before the deadline, the bound's
-# own timeout; at or past it, the deadline's stop, said on the test's reports.
+# What a firing ends its test in, what the test's reports say, and whether the run stops: the bound's own timeout where it
+# was armed to its own end, the deadline's stop where it was armed to the deadline, whatever the clocks read as it fires.
 type Ended = tuple[type[Failed], list[tuple[str, object]], bool]
 TIMED_OUT: Ended = (Failed, [], False)
-STOPPED: Ended = (timeouts.Unfinished, [(timeouts.UNFINISHED, True)], True)
+STOPPED: Ended = (timeouts.Unfinished, [(UNFINISHED, True)], True)
 
 
 @pytest.mark.parametrize(
-    ("after", "ended"), [(DEADLINE - CALL, TIMED_OUT), (DEADLINE, STOPPED), (DEADLINE + RELEASE, STOPPED)]
+    ("deadline", "ended"), [(OWN + DEADLINE, TIMED_OUT), (DEADLINE, STOPPED), (-DEADLINE, STOPPED)]
 )
-def test_a_firing_at_or_past_the_run_s_deadline_leaves_its_test_unfinished_and_no_later_test_to_start(
-    pytester: pytest.Pytester, after: float, ended: Ended
+def test_a_firing_of_a_bound_armed_to_the_run_s_deadline_leaves_its_test_unfinished_and_no_later_test_to_start(
+    pytester: pytest.Pytester, deadline: float, ended: Ended
 ) -> None:
     clock = VirtualClock()
     real = SteppedTime(clock)
-    item = configured(pytester, Stepping(real, timeouts.Deadline(real.wall() + DEADLINE, RELEASE)))
-    clock.advance(after)
+    item = configured(pytester, Stepping(real, timeouts.Deadline(real.wall() + deadline, RELEASE)))
+    timeouts.arm(item, Timer(OWN, "signal", False, False), spent=False)
 
     firing = timeouts.stopping(item, Failed("Timeout"))
 
@@ -321,8 +322,8 @@ def reported(outcome: Literal["passed", "failed"], *properties: tuple[str, objec
 
 def test_a_test_the_deadline_stopped_is_said_to_be_unfinished_and_any_other_as_pytest_says() -> None:
     assert [
-        timeouts.pytest_report_teststatus(reported("failed", (timeouts.UNFINISHED, True))),
+        timeouts.pytest_report_teststatus(reported("failed", (UNFINISHED, True))),
         timeouts.pytest_report_teststatus(reported("failed")),
         # Its teardown after the stop, which passed, is said as pytest says it.
-        timeouts.pytest_report_teststatus(reported("passed", (timeouts.UNFINISHED, True))),
+        timeouts.pytest_report_teststatus(reported("passed", (UNFINISHED, True))),
     ] == [("unfinished", "U", "UNFINISHED"), None, None]

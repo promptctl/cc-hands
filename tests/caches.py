@@ -10,12 +10,13 @@ import json
 import sys
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, fields, is_dataclass
-from pathlib import Path, PurePath
+from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
 
 from huggingface_hub.file_download import repo_folder_name
 
+from hands.sessions.audit import jsonable
 from hands.voice import speechfiles, voiceprints
 
 LOCK = Path(__file__).resolve().parent.parent / "uv.lock"
@@ -29,31 +30,29 @@ class Cache:
     directories: tuple[str, ...]
     key: str
 
-
-def encoded(value: object) -> object:
-    """A pin as JSON holds it, every field of a dataclass, for `json.dumps` to call on what it cannot write itself.
-    [LAW:no-silent-failure] anything else, a function among them, raises: a key a pin cannot be written into is no key."""
-    match value:
-        case PurePath():
-            return str(value)
-        case _ if is_dataclass(value) and not isinstance(value, type):
-            return {field.name: getattr(value, field.name) for field in fields(value)}
-        case _:
-            raise TypeError(f"a cache cannot be keyed on a {type(value).__name__}: {value!r}")
+    @property
+    def path(self) -> str:
+        """[LAW:one-source-of-truth] its directories as actions/cache takes a path: one a line."""
+        return "\n".join(self.directories)
 
 
 def keyed(name: str, directories: tuple[str, ...], *pins: object) -> Cache:
-    """The cache `name` of `directories`, keyed on a digest of the pins of what it holds, each whole, every field of it: a
-    pin that moves, or gains a field, is a new key, and the same pins are the same key in every process."""
-    digest = hashlib.sha256(json.dumps(pins, default=encoded).encode()).hexdigest()[:16]
+    """The cache `name` of `directories`, keyed on a digest of the pins of what it holds, each whole, every field of it, as
+    the audit log encodes a value (jsonable): a pin that moves, or gains a field, is a new key, and the same pins are the
+    same key in every process. One that is not a value, a function among them, raises here, as the module is imported."""
+    digest = hashlib.sha256(json.dumps(jsonable(pins)).encode()).hexdigest()[:16]
     return Cache(name, directories, f"{name}-{digest}")
 
 
 def locked(package: str) -> str:
-    """`package` at the version uv.lock locks."""
+    """`package` at the version uv.lock locks. [LAW:no-silent-failure] a lock that holds it other than once, as one that
+    locks a version per platform does, is refused naming it: which version a key is of would be a guess."""
     packages = cast(list[dict[str, object]], tomllib.loads(LOCK.read_text())["package"])
-    [version] = [str(each["version"]) for each in packages if each["name"] == package]
-    return f"{package}=={version}"
+    match [str(each["version"]) for each in packages if each["name"] == package]:
+        case [version]:
+            return f"{package}=={version}"
+        case versions:
+            raise ValueError(f"uv.lock locks {package} at {versions}, not at one version a cache can be keyed on")
 
 
 # The hub client every model is fetched with, and mlx-audio, whose allow patterns name what an MLX port's fetch takes

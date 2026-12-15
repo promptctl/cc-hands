@@ -140,7 +140,8 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 Every job of either workflow ends inside 5 minutes, and a Free plan runs 5 macOS jobs at once, shared by every PR, the
 merge queue and master. So the suite is on two paths, and each cuts its tests across jobs from one price list,
 tests/prices.json: each test's call and teardown, each module's setup in a job that holds any of its tests, and what an
-outside job spends around its tests, each the median of what recent complete runs measured (tests/prices.py).
+outside job spends around its tests, each the median of what recent complete runs measured (tests/prices.py), and each
+layer's from its own jobs: a module of unit and outside tests sets up for each only what that layer's tests ask for.
 `uv run python tests/prices.py > tests/prices.json` recomputes it from the runs' jobs: their logs, where tests/costs.py
 prints what each test cost and when the job's tests ran, and their steps. It is never edited by hand and keeps no maximum,
 so a test made cheaper is priced cheaper by the next recomputation. A stale list loses no test: it unbalances the cut.
@@ -158,11 +159,13 @@ runner whose tests run up to twice as slow as typical still fits. Each job's tes
 own clock (tests/timeouts.py): the test running then is stopped and said to be unfinished, not failed, and none after it
 starts, so a slower runner is named rather than cancelled at the limit. A test says which speech models it loads with
 `@pytest.mark.loads` (tests/marks.py): a run fetches only the models its tests load, and a job restores only those, each
-model's cache kept by a fill job before any test job restores it (tests/caches.py). fritter's Go tests and wake-training's
+model's cache kept by a fill job before any test job restores it (tests/caches.py). A test that loads a model its marks do
+not name passes on a Mac whose cache holds it and fails on CI, whose job has no copy of it. fritter's Go tests and wake-training's
 suite run in a job of their own, and the installed Linux hub in another, its models' cache kept by a fill job of its own
-too (scripts/fill-linux-hub-cache.sh). The check `outside` passes when every job did and
-every test of the plan passed in exactly one of them (tests/agreement.py), which names each test that did not: with no
-outcome, with two, failed, or unfinished at its job's deadline. It is not on the path a merge waits on: its jobs
+too (scripts/fill-linux-hub-cache.sh). The check `outside` passes when no job failed and
+every test of the plan passed in exactly one of them (tests/agreement.py), which names each test that did not, by the job
+the plan gave it: with no outcome, not started because its job stopped at its deadline before it, with two, failed,
+unfinished at its job's deadline, or cut off where its job's report log ends. It is not on the path a merge waits on: its jobs
 are many times the five runners.
 
 ## Placing a new test

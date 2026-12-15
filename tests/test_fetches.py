@@ -59,13 +59,15 @@ def test_a_model_s_cache_is_its_repositories_in_the_hub_cache_keyed_on_its_pins_
     assert cache.key != moved.cache("/hub").key
 
 
-def test_ci_is_given_each_cache_s_path_and_key_under_its_name() -> None:
+def test_ci_is_given_each_cache_s_path_and_key_under_its_name_its_directories_one_a_line() -> None:
     nltk = Cache("nltk-data", (".pytest_cache/d/nltk-data",), "nltk-data-0123456789abcdef")
-    claude = Cache("claude-code", (".pytest_cache/d/claude-code",), "claude-code-fedcba9876543210")
+    two = Cache("two-dirs", (".pytest_cache/d/one", ".pytest_cache/d/two"), "two-dirs-fedcba9876543210")
 
-    assert outputs((nltk, claude)) == (
-        "CACHE_NLTK_DATA_PATH=.pytest_cache/d/nltk-data\nCACHE_NLTK_DATA_KEY=nltk-data-0123456789abcdef\n"
-        "CACHE_CLAUDE_CODE_PATH=.pytest_cache/d/claude-code\nCACHE_CLAUDE_CODE_KEY=claude-code-fedcba9876543210\n"
+    assert outputs((nltk, two)) == (
+        "CACHE_NLTK_DATA_PATH<<END_OF_CACHE_PATH\n.pytest_cache/d/nltk-data\nEND_OF_CACHE_PATH\n"
+        "CACHE_NLTK_DATA_KEY=nltk-data-0123456789abcdef\n"
+        "CACHE_TWO_DIRS_PATH<<END_OF_CACHE_PATH\n.pytest_cache/d/one\n.pytest_cache/d/two\nEND_OF_CACHE_PATH\n"
+        "CACHE_TWO_DIRS_KEY=two-dirs-fedcba9876543210\n"
     )
 
 

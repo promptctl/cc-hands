@@ -55,14 +55,14 @@ jobs:
         id: missing
         env:
           GH_TOKEN: ${{ github.token }}
+        # [LAW:no-silent-failure] each listing a command of its own, so one gh cannot make stops the step: a listing it
+        # could not make is no listing of nothing kept.
         run: |
-          kept() {
-            { gh cache list --key "$1" --ref "$GITHUB_REF" --json key; gh cache list --key "$1" --ref refs/heads/master --json key; } \
-              | jq -s --arg key "$1" 'add | map(select(.key == $key)) | length'
-          }
-          missing=$(jq -c '[.jobs[].restores[]] | unique_by(.model)[]' outside-plan.json | while read -r model; do
-            [ "$(kept "$(jq -r .key <<< "$model")")" -gt 0 ] || echo "$model"
-          done | jq -sc .)
+          gh cache list --ref "$GITHUB_REF" --limit 1000 --json key > kept-here.json
+          gh cache list --ref refs/heads/master --limit 1000 --json key > kept-on-master.json
+          missing=$(jq -c --slurpfile here kept-here.json --slurpfile master kept-on-master.json \
+            '($here[0] + $master[0] | map(.key)) as $kept | [.jobs[].restores[]] | unique_by(.model) | map(select(.key as $key | $kept | any(. == $key) | not))' \
+            outside-plan.json)
           echo "missing=$missing" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
@@ -170,12 +170,23 @@ jobs:
           path: ${{ matrix.restores[3].path }}
           key: ${{ matrix.restores[3].key }}
           fail-on-cache-miss: true
+      # [LAW:no-silent-failure] every model the plan gives the job, restored: one past the restore steps above, as many as
+      # tests/caches.py's MODELS, stops the job here naming it, before its tests' fetch downloads it inside their window.
+      - name: Every model the plan restores is here
+        env:
+          RESTORES: ${{ toJSON(matrix.restores) }}
+        run: |
+          jq -r '.[] | .model as $model | .path | split("\n")[] | "\($model) \(.)"' <<< "$RESTORES" | while read -r model directory; do
+            test -d "$directory" || { echo "the plan restores $model, and $directory is not here: a model past outside.yml's Restore steps" >&2; exit 1; }
+          done
       - uses: actions/download-artifact@v4
         with:
           name: outside-plan
+      # The job's start given whole, so a job whose first step wrote none fails its run's options, never starts its clock
+      # at make's.
       - name: make outside-job
         id: check
-        run: make outside-job PLAN=outside-plan.json JOB=${{ matrix.job }}
+        run: make outside-job PLAN=outside-plan.json JOB=${{ matrix.job }} STARTED="$STARTED"
       # What each test cost and when the job's tests ran, into this job's log, so a cancelled or failed run keeps its numbers
       # (tests/prices.py reads them).
       - name: What each test cost
@@ -217,7 +228,7 @@ jobs:
       # [LAW:one-source-of-truth] the cache's key, which the check's job restores by: keyed on what its fill fetches.
       - name: The cache's key
         id: key
-        run: echo "key=linux-hub-${{ runner.arch }}-${{ hashFiles('scripts/fill-linux-hub-cache.sh', 'src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'tests/sentences.py', 'uv.lock') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=linux-hub-${{ runner.arch }}-${{ hashFiles('scripts/fill-linux-hub-cache.sh', 'src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'src/hands/voice/voicechoice.py', 'src/hands/voice/voices.py', 'tests/sentences.py', 'uv.lock') }}" >> "$GITHUB_OUTPUT"
       - name: Whether a run kept it
         id: kept
         uses: actions/cache/restore@v4
@@ -293,17 +304,18 @@ jobs:
         with:
           path: artifacts
       # [LAW:single-enforcer] each test of the plan is in exactly one job's report, and passed there (tests/agreement.py):
-      # first, so a red run names its tests whatever else went wrong.
+      # first, so a red run names its tests whatever else went wrong. A job skipped by design, as `fill` is with nothing to
+      # fill, ran no test, so the plan's tests are the check that what was to run ran.
       # A run whose test jobs kept no report, as one whose fill a runner never took, gives the script no report log: the
       # pattern expands to nothing, so the script names each planned test with none.
       - name: The plan was run, each test once
         run: |
           shopt -s nullglob
-          python3 -I tests/agreement.py outside artifacts/outside-plan/outside-plan.json artifacts/report-*/outside-job-log.jsonl
-      - name: Every job passed
+          python3 tests/agreement.py outside artifacts/outside-plan/outside-plan.json artifacts/report-*/outside-job-log.jsonl
+      - name: No job failed
         if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          failed=$(jq -r 'to_entries[] | select(.value.result != "success" and (.key != "fill" or .value.result != "skipped")) | "\(.key) is \(.value.result), not success"' <<< "$NEEDS")
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | "\(.key) is \(.value.result)"' <<< "$NEEDS")
           test -z "$failed" || { echo "$failed" >&2; exit 1; }
