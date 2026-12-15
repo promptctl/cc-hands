@@ -22,6 +22,7 @@ from hands.sessions.child import Children
 from hands.sessions.files import replace_whole
 from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
+from hands.voice.wifiname import ZONE
 
 if TYPE_CHECKING:
     from hands.daemon.application import Application, Menu
@@ -89,7 +90,7 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
     # Only the release builder supplies the managed phone domain.
     zone = runtime.parent / "phone-zone"
     if zone.is_file():
-        kept["HANDS_PHONE_ZONE"] = zone.read_text().strip()
+        kept[ZONE] = zone.read_text().strip()
     return {
         **kept,
         HOME_VARIABLE: str(home.root),
@@ -367,7 +368,7 @@ def main() -> int:
                 from hands.sessions.marketplace import Catalog
                 from hands.sessions.payload import Rejected
                 from hands.voice.phoneaddress import phone_token
-                from hands.voice.wifi import ZONE, Unavailable, current
+                from hands.voice.wifi import Unavailable, current
 
                 record = audit_log_of(clock, home).record
                 guide_probes = Probes()

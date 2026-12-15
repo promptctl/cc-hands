@@ -17,7 +17,7 @@ from fixtures.pins import LAID_OUT
 from test_daemon_config import caught_up
 
 from hands.brain import configdir, process
-from hands.daemon import cli, config, readiness, run
+from hands.daemon import cli, config, desktop, readiness, run
 from hands.daemon.preflight import Preflight, Refused, Startable, preflight
 from hands.daemon.starting import CannotStart, Start
 from hands.sessions import heartbeat, wrapper
@@ -335,7 +335,19 @@ def test_a_start_refused_on_a_hands_setting_in_the_environment_says_it_beside_ev
             raise AssertionError(f"the survey found {found}")
 
 
-def test_hands_home_is_the_one_variable_of_hands_the_preflight_leaves_in_the_environment(tmp_path: Path) -> None:
+def test_an_installed_phone_zone_survives_voice_preflight(tmp_path: Path) -> None:
+    app = desktop.application_home(tmp_path)
+    laid_out(app)
+    _ = (tmp_path / "phone-zone").write_text("connect.hands.test\n")
+    env = desktop.environment({"HOME": str(tmp_path), "HANDS_PHONE_ZONE": "other.test"}, app, tmp_path / "runtime")
+    checked = preflight(app, LAID_OUT, UNMANAGED, env)
+    assert isinstance(checked.verdict, Startable)
+    assert checked.environment["HANDS_PHONE_ZONE"] == "connect.hands.test"
+    source = preflight(Home(app.root), LAID_OUT, UNMANAGED, env)
+    assert source.stray == ("HANDS_PHONE_ZONE",)
+
+
+def test_hands_home_is_the_one_variable_the_source_install_uses(tmp_path: Path) -> None:
     home = Home(tmp_path)
     laid_out(home)
     assert isinstance(

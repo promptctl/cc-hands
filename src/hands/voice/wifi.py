@@ -27,7 +27,6 @@ from hands.voice.pairing import RESCAN, Grant, Invitation, Paired, Pairing
 from hands.voice.phoneaddress import PHONE_PORT, lan_addresses, server_context
 from hands.voice.wifiname import Network, renew_at, requested_name, signing_request
 
-ZONE = "HANDS_PHONE_ZONE"
 PREPARE = "/phone/wifi"
 REDEEM = "/phone/join"
 STALE = "The phone connection changed. Choose Connect phone again."
