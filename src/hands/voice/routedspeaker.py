@@ -62,6 +62,7 @@ class RoutedSpeaker(BaseOutputTransport):
         self._chunker = Chunker()
         self._writing: Synthesis | None = None
         self._receipt: PlaybackReceipt | None = None
+        self._written_seconds = 0.0
         self._readback: bytearray | None = None
         self._readback_failed = False
         self._readback_played = 0.0
@@ -118,6 +119,7 @@ class RoutedSpeaker(BaseOutputTransport):
         match frame:
             case SpeakingIn(synthesis=synthesis, receipt=receipt):
                 self._writing, self._receipt = synthesis, receipt
+                self._written_seconds = 0.0
                 self._last_sound = None
                 destination = synthesis.reply_to
                 self._readback = (
@@ -134,7 +136,13 @@ class RoutedSpeaker(BaseOutputTransport):
                     and isinstance(end.how, Made)
                     and end.how.made > 0
                     and end.how.failure is None
+                    # Ended survives an interruption that can drop queued audio.
+                    # The final chunk may contain silence added by the chunker.
+                    and round(self._written_seconds * 1_000_000) >= round(end.how.made * 1_000_000)
                 )
+                if isinstance(self._receipt, ReadbackReceipt) and isinstance(end.synthesis.reply_to, ClientCall):
+                    # Older calls can receive sound but cannot report playback.
+                    complete = complete and pcm is not None
                 if pcm is not None and isinstance(end.synthesis.reply_to, ClientCall):
                     complete = complete and not self._readback_failed
                     player: ReadbackPlayer = self._phone
@@ -157,7 +165,7 @@ class RoutedSpeaker(BaseOutputTransport):
                 self._end(end)
                 # [LAW:one-source-of-truth] Ended follows the last write. The
                 # device clock tells us when its words have actually played.
-                if complete and receipt is not None and end.synthesis.reply_to == "desk":
+                if complete and receipt is not None and (end.synthesis.reply_to == "desk" or sound is not None):
                     complete = sound is not None and await asyncio.shield(sound)
                 if complete and receipt is not None:
                     receipt.confirm()
@@ -247,6 +255,8 @@ class RoutedSpeaker(BaseOutputTransport):
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
         writes: _AudioWrites = self
         synthesis = self._of(frame)
+        if synthesis is not None:
+            self._written_seconds += seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
         if synthesis is not None and self._readback is not None and isinstance(synthesis.reply_to, ClientCall):
             if self._readback_failed:
                 return False

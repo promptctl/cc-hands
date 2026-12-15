@@ -1585,7 +1585,7 @@ async def test_a_desk_readback_is_confirmable_only_after_the_last_sample_plays(d
 
     async def finish() -> None:
         started.set_result(None)
-        await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.04, 0.05, None)))
+        await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.04, 0.04, None)))
 
     finishing: Coroutine[object, object, None] = finish()
     sender = asyncio.create_task(finishing)
@@ -1609,4 +1609,34 @@ async def test_a_readback_on_a_removed_speaker_cannot_confirm_on_the_next_one(de
     await speaker.let_go(speaker.detach())
     devices.clock.advance_to(3.0)
     await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.02, 0.02, None)))
+    assert not receipt.played
+
+
+async def test_an_uninterruptible_end_marker_does_not_confirm_a_truncated_readback(devices: Rig) -> None:
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    receipt = ReadbackReceipt()
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1)
+    # The sender drops the second 20ms chunk on interruption and keeps Ended.
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None)))
+    assert not receipt.played
+
+
+async def test_a_call_without_playback_receipts_cannot_authorize_a_draft(devices: Rig) -> None:
+    call = ClientCall("old", "call")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = ReadbackReceipt()
+
+    def accepted(destination: ClientCall, audio: bytes) -> asyncio.Future[bool]:
+        assert (destination, audio) == (call, LOUD)
+        sent: asyncio.Future[bool] = asyncio.Future()
+        sent.set_result(True)
+        return sent
+
+    devices.phone.play_for = accepted
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1)
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02, None)))
     assert not receipt.played

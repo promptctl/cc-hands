@@ -37,7 +37,7 @@ from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
 from hands.voice.floorcontrol import GatedAudio, GateWritten
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
-from hands.voice.phone import CallLeft
+from hands.voice.phone import CallLeft, ReadbackPlayer
 from hands.voice.phoneaddress import address_with_token
 from hands.voice.phonepage import APP_PATHS, ROW
 from hands.voice.pinnedfile import Pin, contents_of
@@ -136,7 +136,7 @@ if (window.isSecureContext) {
     if (typeof message !== "string") {
       const blocks = new Int16Array(message);
       timeline.push({ audio: blocks.length, first: blocks[0], last: blocks[blocks.length - 1] });
-    } else if (message === "press" || message === "release") timeline.push({ button: message });
+    } else if (message === "arm" || message === "press" || message === "release") timeline.push({ button: message });
     else { const { kind, samples } = JSON.parse(message); timeline.push({ [kind]: samples }); }
     return sendOnChannel.call(this, message);
   };
@@ -190,6 +190,8 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
         match each:
             case {"mark": _, "after": int(after)}:
                 after_mark = after
+            case {"button": "arm"}:
+                assert not inside
             case {"button": "press"}:
                 opened, carried, inside = after_mark, [], True
             case {"button": "release"}:
@@ -208,7 +210,7 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
                 carried.append(each)
             case unknown:
                 pytest.fail(f"the page sent what this test does not know: {unknown}")
-    assert [each["button"] for each in timeline if "button" in each] == ["press", "release"] * 2
+    assert [each["button"] for each in timeline if "button" in each] == ["arm", "press", "release"] * 2
     # What the pipeline received: the tone inside the turns, and the second clip ended by the silence that follows it.
     received: list[GateWritten | GatedAudio] = []
     while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
@@ -1059,3 +1061,44 @@ async def test_the_melt_can_finish_on_a_screen_as_tall_as_a_phones_whatever_the_
     assert await page.evaluate("scrollY") >= MELT
     await expect(page.locator("#hero")).to_have_class("bar")
     assert a_bar(await box_of(page.locator("#talk")))
+
+
+async def test_call_acknowledges_a_readback_at_the_speaker_and_arms_before_the_microphone_mark(
+    browser: Opened, hands: Hands,
+) -> None:
+    await browser.context.add_init_script(WAKE_OFF)
+    await browser.context.add_init_script(NEVER_SILENT)
+    # Drive the two edges independently. Even an ended audio source can still
+    # have samples between the browser and the output device.
+    await browser.context.add_init_script("""
+        window.rendered = false;
+        window.drained = false;
+        const start = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...args) {
+            this.addEventListener("ended", () => { rendered = true; });
+            return start.apply(this, args);
+        };
+        AudioContext.prototype.getOutputTimestamp = () => ({contextTime: drained ? 1000 : 0});
+    """)
+    page = await browser.open(hands.address("/"))
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    call_id: str = await page.evaluate("async () => (await import('/call.js')).activeCall()")
+    destination = hands.phone.call_for(call_id)
+    assert destination is not None
+    assert hands.phone.drains_readback(destination)
+    speaker: ReadbackPlayer = hands.phone
+    played = asyncio.ensure_future(speaker.play_readback(destination, bytes(9000), 24000))
+    await page.wait_for_function("rendered")
+    await until_sent(page, "silence", 1)
+    assert not played.done()
+    talk = (await page.locator("#talk").bounding_box()) or {}
+    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await page.evaluate("holding = true")
+    await page.mouse.down()
+    await page.wait_for_function("timeline.some(each => 'mark' in each)")
+    assert await page.evaluate("timeline.filter(each => each.button).map(each => each.button)") == ["arm"]
+    await page.evaluate("drained = true")
+    assert await played
+    await page.evaluate("drain()")
+    await page.mouse.up()

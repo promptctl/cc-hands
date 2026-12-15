@@ -146,7 +146,7 @@ class DirectedActions:
         self._clients: dict[ReplyTo, _Conversation] = {}
 
     def _client(self, destination: ReplyTo | None) -> _Conversation | None:
-        if destination == "desk":
+        if destination == "desk" or destination == "conversation":
             return self._clients.setdefault(destination, _Conversation())
         if not isinstance(destination, ClientCall):
             return None
@@ -175,7 +175,7 @@ class DirectedActions:
         address = self._address()
         client = self._client(address.destination)
         selection = self._selection(address.destination)
-        if client is None or selection is None or address.turn_id is None:
+        if address.destination == "conversation" or client is None or selection is None or address.turn_id is None:
             return {"error": "A directed action needs a current desk or client turn."}
         # A newer proposal supersedes an earlier one, including one still reading its question.
         client.generation += 1
@@ -254,7 +254,7 @@ class DirectedActions:
     async def propose_start(self, host: str, project: str, model: str) -> Result:
         address = self._address()
         caller = self._client(address.destination)
-        if caller is None or address.turn_id is None or self._starts is None:
+        if address.destination == "conversation" or caller is None or address.turn_id is None or self._starts is None:
             return {"error": "A host start needs a current caller and a host connection."}
         caller.generation += 1
         generation = caller.generation
@@ -328,6 +328,9 @@ class DirectedActions:
             return previous
         proposal = offered or current
         if proposal is None or confirmation not in ("send it", "press escape", "allow it", "deny it", "start it"):
+            return None
+        if isinstance(proposal, DraftProposal) and confirmation != proposal.confirmation:
+            # A session may be asking for permission while another has a draft.
             return None
         selection = self._selection(destination)
         receipt = Receipt(self._clock.uuid(), proposal)

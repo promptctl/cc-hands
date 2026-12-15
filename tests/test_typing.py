@@ -18,8 +18,9 @@ from faketerminals import FakeFritters, FakeTerminals
 from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.session import CommandName, PromptText, SessionId
 from hands.core.tmux import Pane
-from hands.sessions.terminals import Unconfirmed, Untyped, type_into
+from hands.sessions.terminals import Fritters, Unconfirmed, Untyped, type_into
 from hands.sessions.typing import FritterSockets, Typist
+from hands.virtualclock import VirtualClock
 
 SID = SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000001")
 
@@ -204,10 +205,13 @@ async def test_the_writer_receives_the_intended_conversation_as_well_as_the_proc
     assert fritters.recipients == [SID]
 
 
-def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
+async def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
     typed = Type(SID, Pane(Path("/tmux"), "%2", "shop", 1), Text(PromptText("keep this draft")))
     with pytest.raises(Untyped, match="new terminal"):
-        asyncio.run(type_into(FakeTerminals(), FakeFritters(), typed, require_wrapper=True))
+        await type_into(FakeTerminals(), FakeFritters(), typed, require_wrapper=True)
+    installed: Fritters = FritterSockets(guard=VirtualClock())
+    with pytest.raises(Untyped, match="new terminal"):
+        _ = await installed.prepare(typed)
 
 
 @pytest.mark.parametrize("screen", ["────\n❯\u00a0private\n────", "────\n!\u00a0\n────", "❯ Yes"])

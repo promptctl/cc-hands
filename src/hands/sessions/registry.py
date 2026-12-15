@@ -55,6 +55,7 @@ from hands.core.events import (
     Dequeued,
     Event,
     PermissionRequested,
+    Prompted,
     Removed,
     Stopped,
     Tick,
@@ -88,6 +89,7 @@ from hands.sessions.hostaction import Action
 from hands.sessions.hostaction import Outcome as ActionOutcome
 from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
+from hands.sessions.submissions import HookReceipts
 from hands.sessions.terminals import PreparePrompt, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
@@ -113,6 +115,13 @@ class Performed:
     outcome: wide.Outcome | Literal["not performed"]
     duration_ms: float | None
     error: str | None
+
+
+def _refusal(reason: str) -> SubmitPrompt:
+    async def refused() -> None:
+        raise Untyped(reason)
+
+    return refused
 
 
 async def unread(pids: Sequence[int]) -> list[Keyboard]:
@@ -197,9 +206,8 @@ class Sessions:
         # decided: by default onto the queues `story` and `heard` read, for the narrator and the speech that say them.
         self._story_sink = story_sink or self._story.put_nowait
         self._heard_sink = heard_sink or self._heard.put_nowait
-        # Where each prompt hook's words went, for whoever typed them and waits on their answer: the brain. The daemon
-        # waits on none.
         self._submitted_sink = submitted_sink
+        self._receipts = HookReceipts(clock, typist)
         # Told after every change to the registry, as it is made: whoever reports how the sessions stand reads them
         # again then, as `live` holds them.
         self._changed = changed
@@ -256,6 +264,11 @@ class Sessions:
     def _decided(self, event: Event) -> asyncio.Future[None]:
         """The event reduced now, and its effects scheduled, under the event of its applying."""
         after, effects = reduce(self._registry, event)
+        if isinstance(event, Prompted) and (session := self.live_session(event.session)) is not None:
+            # Observe acceptance as it is decided. A queued effect can run in a later send.
+            for effect in effects:
+                if isinstance(effect, Submitted):
+                    self._receipts.submitted(session, effect, event.at)
         changed = self._became(after)
         performed = _unperformed(effects)
         # Begun now, as it is decided, in the context of whatever unit of work applied it: inside a hook post's, it is that
@@ -462,11 +475,10 @@ class Sessions:
         submit: SubmitPrompt | None = None
         if isinstance(decided, Submission) and self._prepare_prompt is not None:
             member = self.membership(decided.session)
-            refused: str | None = None
             try:
                 submit = await self._prepare_prompt(decided)
             except Untyped as error:
-                refused = str(error)
+                submit = _refusal(str(error))
             # [LAW:no-ambient-temporal-coupling] Screen reads yielded the loop. Decide
             # again against the current registry, then claim this version before dispatch.
             after, current = drafts.decide(self._registry, decidable)
@@ -474,11 +486,6 @@ class Sessions:
                 return current
             if current != decided or self.membership(current.session) != member:
                 return SessionEnded(current.session)
-            if refused is not None:
-                _ = self._became(after)
-                self._record(Typing(decided, here()))
-                self._record(TypingFailed(decided, refused))
-                return NotTyped(decided.session, decided.input, refused)
         _ = self._became(after)
         match decided:
             case Type() as effect:
@@ -517,10 +524,12 @@ class Sessions:
         try:
             if submit is not None:
                 await submit()
+            elif isinstance(effect, Submission):
+                session = self.live_session(effect.session)
+                assert session is not None
+                await self._receipts.send(effect, session)
             else:
                 await self._typist(effect)
-                if isinstance(effect, Submission):
-                    raise Unconfirmed("The terminal wrote the prompt but has no Claude submission receipt.")
         except Untyped as error:
             # [LAW:no-silent-failure] said, with what was to be typed, on the line that pairs with the Typing before it.
             self._record(TypingFailed(effect, str(error)))

@@ -158,3 +158,26 @@ async def test_a_lost_acknowledgement_never_retries(tmp_path: Path) -> None:
     assert [type(e) for e in desk.events if isinstance(e, Typing | TypingUnconfirmed)] == [Typing, TypingUnconfirmed]
     assert not desk.sessions.pending_drafts
     assert desk.terminal.recipients == [SHOP]
+
+
+async def test_the_shared_typed_conversation_can_confirm_only_its_own_review(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    desk.destination = "conversation"
+    _ = await call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+    assert desk.actions.offered("desk") is None
+    offered = desk.actions.offered("conversation")
+    receipt = desk.actions.answer(offered, "conversation", "Send it")
+    assert receipt is not None
+    assert (await apply(desk, receipt)).status == "written"
+    assert desk.terminal.recipients == [SHOP]
+
+
+async def test_a_draft_leaves_other_session_commands_to_the_brain(tmp_path: Path) -> None:
+    desk = await corrected(tmp_path)
+    for words in ("Deny it", "Allow it", "Press Escape"):
+        _ = await call(desk, "read_draft")
+        assert desk.actions.answer(desk.actions.offered("desk"), "desk", words) is None
+        assert desk.actions.answer(None, "desk", "Send it") is None
+    assert not desk.terminal.read
+    assert desk.sessions.pending_drafts[SHOP].words.text == CORRECTED

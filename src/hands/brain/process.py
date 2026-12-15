@@ -103,7 +103,7 @@ from hands.sessions.child import (
 )
 from hands.sessions.files import Unread, replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
-from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, PASTE, TAKE_SECONDS, brain_hook, hook_url
+from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_SECONDS, brain_hook, hook_url, kept
 from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_own_hook
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import (
@@ -273,13 +273,6 @@ SETTLE_SECONDS = 0.02
 # How long hands waits before it looks at the brain's screen again when it showed no prompt to type at. Only how often it
 # looks: what it types is safe whatever the screen showed.
 LOOK_SECONDS = 0.05
-
-
-def kept(prompt: str) -> str:
-    """A prompt as Claude Code keeps what was typed: out of a paste's tags, and without the whitespace Claude Code trims
-    from what it takes: trailing from every prompt, leading too from one it queued (the brain's transcript 15192e41, 2026-10-19 05:29:11)."""
-    paste = PASTE.fullmatch(prompt)
-    return (prompt if paste is None else paste[2]).strip()
 
 
 @dataclass(frozen=True)

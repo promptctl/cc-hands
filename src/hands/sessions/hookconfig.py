@@ -131,6 +131,15 @@ fi
 # [LAW:one-source-of-truth] The brain and the app hook read the same four-line paste envelope.
 PASTE = re.compile(r'\n\n<pasted_content id="(\w+)">\n(.*)</pasted_content id="\1">\n', re.DOTALL)
 
+
+
+def kept(prompt: str) -> str:
+    """A prompt as Claude Code keeps what was typed: out of a paste's tags, and without the whitespace Claude Code trims
+    from what it takes: trailing from every prompt, leading too from one it queued (the brain's transcript 15192e41, 2026-10-19 05:29:11)."""
+    paste = PASTE.fullmatch(prompt)
+    return (prompt if paste is None else paste[2]).strip()
+
+
 # Bind the guard to the current conversation, even across /clear in the same process.
 # A submission can come from Claude itself. Pass only two digests to the local keyboard
 # owner. The first matches unedited keyboard input. The second matches what Claude
