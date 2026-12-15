@@ -37,7 +37,7 @@ from hands.voice.pushtotalk import (
 from hands.voice.tools import listening_tools
 from hands.voice.wake import SAMPLE_RATE
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import HEY_HANDS
+from hands.voice.wakeword import HEY_HANDS, Unheard, Word
 
 pytestmark = pytest.mark.outside
 
@@ -118,7 +118,7 @@ class Keyboard:
         for _ in range(3):
             self.press(
                 *(
-                    (CommandPressed(time.monotonic()), CommandReleased())
+                    (CommandPressed(time.monotonic()), CommandReleased(time.monotonic()))
                     if command
                     else (Pressed(time.monotonic()), Released())
                 )
@@ -227,7 +227,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     await until(lambda: modes.mode == "wake word")
     assert speaker.cues == [WAKE_WORD]
     assert floor_control.gate.state == "listening"
-    assert str((await said.body())["readback"]).startswith("The wake word: say Hey Hands")
+    assert str((await said.body())["readback"]).startswith("Say Hey Hands")
     await settled()
     del taken[:]
 
@@ -304,3 +304,26 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
         ("wake word", "conversation", "tool"),
         ("conversation", "off", "tap"),
     ]
+
+
+async def test_a_missing_word_stops_before_readiness_and_names_the_model(tmp_path: Path) -> None:
+    modes = ListeningModes("wake word")
+    ready = asyncio.Event()
+    floor = FloorControl(SYSTEM, lambda _: None)
+
+    def taken(move: Move) -> Awaitable[None]:
+        raise AssertionError(move)
+
+    with pytest.raises(ExceptionGroup) as failed:
+        await serve_desk(
+            floor_control=floor, modes=modes, tapped=Keyboard().tapped, microphone=Microphone(), speaker=Speaker,
+            over_hands=lambda: False, built_in=lambda: False, models=WakeModels(tmp_path, SYSTEM),
+            word=Word("Hey Computer", tmp_path / "missing.onnx"), taken=taken, beat=ready.set, record=lambda _: None,
+            ready=ready.set, clock=SYSTEM,
+        )
+    [error] = failed.value.exceptions
+    assert isinstance(error, Unheard)
+    assert "missing.onnx" in str(error)
+    assert not ready.is_set()
+    assert modes.mode == "off"
+    assert not floor.gate.turn_open

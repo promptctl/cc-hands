@@ -81,11 +81,11 @@ def event_of(kind: int, keycode: int, flags: int, at: Instant) -> KeyEvent:
         return TapInterrupted()
     if kind == FLAGS_CHANGED and keycode == RIGHT_SHIFT:
         if not flags & RIGHT_SHIFT_DOWN:
-            return Released()
+            return Released(at)
         return OtherInput() if flags & OTHER_MODIFIERS else Pressed(at)
     if kind == FLAGS_CHANGED and keycode == RIGHT_COMMAND:
         if not flags & RIGHT_COMMAND_DOWN:
-            return CommandReleased()
+            return CommandReleased(at)
         return OtherInput() if flags & COMMAND_CHORD else CommandPressed(at)
     return OtherInput()
 

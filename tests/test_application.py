@@ -31,6 +31,7 @@ from hands.sessions.otlp import Exports
 from hands.sessions.waitstatus import Exited
 from hands.threads import tell
 from hands.voice.devicechoice import Choices, Off
+from hands.voice.listening import ListeningMode
 
 
 def test_the_guide_gets_the_supervisors_error_and_cannot_submit_work_after_shutdown() -> None:
@@ -117,7 +118,9 @@ class MacApp:
         )
         return app
 
-    def report(self, *, expired: bool = False, listening: bool = False, starting: bool = False) -> None:
+    def report(
+        self, *, expired: bool = False, listening: bool = False, starting: bool = False, mode: ListeningMode = "off"
+    ) -> None:
         now = self.mac.clock.wall()
         self.beat = heartbeat.Up(
             heartbeat.Status(
@@ -128,7 +131,7 @@ class MacApp:
                 "starting" if starting else "running",
                 0,
                 None,
-                heartbeat.Run(None, listening, (heartbeat.LOGIN_EXPIRED,) if expired else ()),
+                heartbeat.Run(None, listening, (heartbeat.LOGIN_EXPIRED,) if expired else (), mode),
             )
         )
 
@@ -191,6 +194,7 @@ def test_a_single_hand_follows_only_the_claimed_child_and_no_project_is_normal(t
         (Remedy.AUDIO, "Try again"),
         (Remedy.PORT, "Try again"),
         (Remedy.SPEECH, "Repair speech"),
+        (Remedy.WAKE, "Try again"),
         (Remedy.ACCESS, "Check permissions"),
         (Remedy.ACCOUNT, "Check sign-in"),
         (Remedy.ACCOUNT_UNAVAILABLE, "Try again"),
@@ -207,6 +211,8 @@ def test_failure_offers_recovery_without_restart_loop(tmp_path: Path, code: int,
     fixture.holder = None
     failed = fixture.app.status()
     assert failed.action == action
+    if code == Remedy.WAKE:
+        assert "Hey Hands" in failed.detail
     assert not fixture.app.menu
     assert len(fixture.started) == 1
     if action == "Try again":
@@ -428,3 +434,18 @@ def test_the_packaged_pipeline_waits_for_both_the_key_and_the_actual_phone_liste
     assert ready.state == "starting"
     order[1].set()
     assert ready.state == "running"
+
+
+def test_the_hand_shows_what_opens_a_turn_and_how_to_turn_it_off(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    app = fixture.app
+    fixture.report(mode="wake word")
+    assert "right Command" in app.status().detail
+    assert app.menu == Menu("✋ Wake word", "Wake word", True)
+    fixture.report(mode="conversation", listening=True)
+    assert "without a wake word" in app.status().detail
+    assert app.menu == Menu("✋ 🎙 Conversation", "Listening · Conversation", True)
+    fixture.report()
+    assert "five seconds" in app.status().detail
+    assert app.menu == Menu("✋", "Push-to-talk", True)

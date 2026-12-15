@@ -404,12 +404,13 @@ class FloorControl:
     def move(self, move: Beginning, by: Trigger, *, captured_at: Instant | None = None) -> tuple[Move, ...]:
         """Report that `by` made `move`, and get back the moves the gate made, in order, to cue and tell: the desk's trigger
         and the phone's button and wake call this."""
-        previous = self._gate.place
+        previous = self._gate
         moves = self._take(move, by)
-        # The first audio belongs to the arm. Taking the desk back from
-        # a call can start a turn directly, with no earlier desk samples.
+        # [LAW:no-ambient-temporal-coupling] A hold taking over an armed voice recording
+        # keeps the audio already captured and the decisions available at its first sample.
+        # Taking the desk back from a call can start a turn directly, with no earlier desk arm.
         if self._desk_capture is not None and place_of(by) == "desk" and (
-            "arm" in moves or ("start" in moves and previous == "phone")
+            ("arm" in moves and previous.state != "arming") or ("start" in moves and previous.place == "phone")
         ):
             self._desk_capture(self._gate.turn, captured_at)
         return moves

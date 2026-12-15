@@ -173,6 +173,10 @@ class Microphone:
         self._capture = capture
         self._clock = clock
 
+    @property
+    def pending_samples(self) -> int:
+        return self._models.pending_samples
+
     async def detect(self, audio: bytes) -> VADState:
         await self._capture(audio)
         self._clock.seconds += len(audio) // 2 / RATE
@@ -190,8 +194,8 @@ class Microphone:
     def clear(self) -> None:
         self._models.clear()
 
-    def reset(self) -> None:
-        self._models.reset()
+    def reset(self, *, after_wake: bool = False) -> None:
+        self._models.reset(after_wake=after_wake)
 
 
 async def unwoken(audio: bytes, begun: bool) -> Woken | None:

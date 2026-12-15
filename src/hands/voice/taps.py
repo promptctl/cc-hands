@@ -1,19 +1,22 @@
-"""Triple taps: Right Shift or Right Command pressed three times by itself, with nothing else between, sets the desk's
-listening mode (`hands.voice.desk`). A pure machine from what the keyboard did to the tap it completed, if any.
+"""Right Shift and right Command triple taps. A press can still become a shortcut until it is released."""
 
-A tap is a press of the modifier alone. Right Shift held long enough to mean talk (`hands.voice.pushtotalk`) is no
-tap, so its third press completes the tap only as it is let go, once it is known not to be one. Typing never makes a
-tap: a capital or a shortcut puts another key between the presses, and any other key starts the count again.
-"""
-
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
-from hands.voice.pushtotalk import CommandPressed, Instant, KeyEvent, OtherInput, Pressed, Released, TapInterrupted
+from hands.voice.pushtotalk import (
+    LONG_PRESS_SECONDS,
+    CommandPressed,
+    CommandReleased,
+    Instant,
+    KeyEvent,
+    OtherInput,
+    Pressed,
+    Released,
+    TapInterrupted,
+)
 
-# From the first press to the third: three deliberate taps take about half of it.
+# From the first press to the third.
 TAP_SECONDS = 1.0
-# How many presses a tap takes.
 TAPS = 3
 
 TapKey = Literal["right shift", "right command"]
@@ -21,24 +24,24 @@ TapKey = Literal["right shift", "right command"]
 
 @dataclass(frozen=True)
 class Taps:
-    """The presses counted so far: of which key, how many, from the first press at `first`."""
+    """A run of presses of one key, with the last press pending until its release."""
 
     key: TapKey | None = None
     count: int = 0
     first: Instant = 0.0
+    down: Instant | None = None
 
 
 def counted(taps: Taps, event: KeyEvent) -> tuple[Taps, TapKey | None]:
-    """The count after `event`, and the key whose triple tap it completed, if it did. Right Shift held to a turn is no
-    tap: the desk, which takes push-to-talk's moves, starts the count again as the turn opens (`Taps()`)."""
     match event:
         case Pressed(at=at):
             return _pressed(taps, "right shift", at), None
-        case Released() if taps == Taps("right shift", TAPS, taps.first):
-            return Taps(), "right shift"
         case CommandPressed(at=at):
-            pressed = _pressed(taps, "right command", at)
-            return (Taps(), "right command") if pressed.count == TAPS else (pressed, None)
+            return _pressed(taps, "right command", at), None
+        case Released(at=at):
+            return _released(taps, "right shift", at)
+        case CommandReleased(at=at):
+            return _released(taps, "right command", at)
         case OtherInput() | TapInterrupted():
             return Taps(), None
         case _:
@@ -46,6 +49,17 @@ def counted(taps: Taps, event: KeyEvent) -> tuple[Taps, TapKey | None]:
 
 
 def _pressed(taps: Taps, key: TapKey, at: Instant) -> Taps:
-    if taps.key == key and at - taps.first <= TAP_SECONDS:
-        return Taps(key, taps.count + 1, taps.first)
-    return Taps(key, 1, at)
+    if taps.key == key and taps.down is None and at - taps.first <= TAP_SECONDS:
+        return Taps(key, taps.count + 1, taps.first, at)
+    return Taps(key, 1, at, at)
+
+
+def _released(taps: Taps, key: TapKey, at: Instant | None) -> tuple[Taps, TapKey | None]:
+    if taps.key != key or taps.down is None:
+        return Taps(), None
+    # [LAW:no-ambient-temporal-coupling] Release can reach the loop before a delayed hold timer.
+    if at is not None and at >= taps.down + LONG_PRESS_SECONDS:
+        return Taps(), None
+    if taps.count == TAPS:
+        return Taps(), key
+    return replace(taps, down=None), None

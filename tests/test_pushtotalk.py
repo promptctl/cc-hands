@@ -65,7 +65,7 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
             ["arm", "disarm", "arm", "start", "stop"],
         ),
         # Right Command pressed while Right Shift is held makes it Shift, as any modifier does; its release is nothing.
-        ([CommandPressed(1.0), CommandReleased()], []),
+        ([CommandPressed(1.0), CommandReleased(1.1)], []),
         # Typing with Right Shift up is nothing to the turn.
         ([OtherInput(), OtherInput()], []),
         # A press that finds the key already down proves a release went by unseen: an open turn is sent, as that
@@ -125,8 +125,8 @@ COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
     [
         (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN, Pressed(5.0)),
         # Right Shift let go while Left Shift is still held: the Shift flag stays, Right Shift's own bit goes.
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, LEFT_SHIFT_ONLY, Released()),
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, 0, Released()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, LEFT_SHIFT_ONLY, Released(5.0)),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, 0, Released(5.0)),
         (eventtap.FLAGS_CHANGED, 56, LEFT_SHIFT_ONLY, OtherInput()),  # Left Shift
         (KEY_DOWN, 0, eventtap.RIGHT_SHIFT_DOWN, OtherInput()),  # A, as Shift+A
         # Right Shift pressed inside a chord, Cmd already down (Cmd+Shift+4), is Shift, not talk.
@@ -136,7 +136,7 @@ COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
         *((kind, 0, SHIFT | eventtap.RIGHT_SHIFT_DOWN, OtherInput()) for kind in eventtap.WATCHED_KINDS[2:]),
         # Right Command alone, down and up: its own bit and the Command mask, then neither.
         (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, COMMAND | eventtap.RIGHT_COMMAND_DOWN, CommandPressed(5.0)),
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, 0, CommandReleased()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, 0, CommandReleased(5.0)),
         # Right Command in a chord, with Left Command or Shift already down, is a shortcut's, not a tap.
         (
             eventtap.FLAGS_CHANGED,

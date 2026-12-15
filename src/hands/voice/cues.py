@@ -45,7 +45,7 @@ TIMED_OUT = Cue(f"turn: ended, open {MAX_SPEECH_SECONDS:.0f}s", SENT.glides)
 # The desk's listening mode changing (`hands.voice.desk`): two falling tones as the microphone goes off between turns, but for the
 # follow-up window, two rising as it listens for the wake word, and three rising in conversation mode. Two tones or more, so none
 # is taken for a turn opening or ending, and the wake word's and conversation mode's told apart by count.
-OFF = Cue("desk: microphone off", ((990.0, 660.0), (990.0, 660.0)))
+OFF = Cue("desk: push-to-talk", ((990.0, 660.0), (990.0, 660.0)))
 WAKE_WORD = Cue("desk: listening for the wake word", ((660.0, 990.0), (660.0, 990.0)))
 CONVERSATION = Cue("desk: conversation mode", ((660.0, 990.0), (660.0, 990.0), (660.0, 990.0)))
 # The follow-up window opening (`hands.voice.desk`): a dip, one tone falling and one rising, above a turn edge's pitches, so it

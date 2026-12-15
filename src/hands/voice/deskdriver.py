@@ -62,6 +62,7 @@ from hands.voice.desk import (
     Served,
     Unopened,
     Woken,
+    changes_source,
     model_reset,
     step,
     turn_of,
@@ -70,7 +71,7 @@ from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import KeyEvent, Pressed, TapInterrupted
+from hands.voice.pushtotalk import Arming, KeyEvent, Talking, TapInterrupted
 from hands.voice.speechfiles import TURN
 from hands.voice.turnlife import Detected, Life, TurnDetector, TurnMetrics, Verdict
 from hands.voice.voiceturn import Judging, TurnEnded
@@ -80,6 +81,10 @@ from hands.voice.voiceturn import Judging, TurnEnded
 # phrase was a turn (the real-model test in tests/test_deskdriver_models.py fails at 0.2). The price is that every turn ends this
 # long after the speech does, before Smart Turn is asked. It sets when Smart Turn is asked, not what it judges.
 STOP_SECS = 0.8
+
+# A confirmed wake can arrive partway into a short request. "Hey Hands stop" leaves five
+# voiced Silero frames. Require four new frames after the wake, never the wake alone.
+WAKE_START_SECS = 0.128
 
 # The most of the silence after the speech that Smart Turn judges a pause with, however long the detector waited before
 # asking: its makers run it once their VAD has heard 200 ms of silence, and want its training samples to end with about
@@ -245,6 +250,10 @@ class DetectorFrames:
         self._size = 2 * samples
         self._pending = b""
 
+    @property
+    def pending_samples(self) -> int:
+        return len(self._pending) // 2
+
     def take(self, audio: bytes) -> bytes:
         buffered = self._pending + audio
         end = len(buffered) - len(buffered) % self._size
@@ -262,6 +271,7 @@ class Models:
 
     def __init__(self, vad: SileroVADAnalyzer, turn: TrimmingSmartTurn) -> None:
         self._vad = vad
+        self._ordinary = vad.params
         self._frames = DetectorFrames(vad.num_frames_required())
         self._turn = turn
         # As Pipecat syncs it at each start: the speech Silero takes to be sure of is kept before the segment judged.
@@ -274,6 +284,10 @@ class Models:
     @property
     def warmup_secs(self) -> float | None:
         return self._turn.warmup_secs
+
+    @property
+    def pending_samples(self) -> int:
+        return self._frames.pending_samples
 
     async def detect(self, audio: bytes) -> VADState:
         return await self._vad.analyze_audio(self._frames.take(audio))
@@ -290,13 +304,17 @@ class Models:
         return await self._turn.judge()
 
     def clear(self) -> None:
-        self._turn.clear()
+        if self._vad.params != self._ordinary:
+            self.reset()
+        else:
+            self._turn.clear()
 
-    def reset(self) -> None:
+    def reset(self, *, after_wake: bool = False) -> None:
         """Hear on as if nothing came before: Silero is quiet until sure of speech again, and Smart Turn holds none."""
         # Setting the detector's parameters puts it back to quiet, with no speech counted toward starting or stopping.
         self._frames = DetectorFrames(self._vad.num_frames_required())
-        self._vad.set_params(self._vad.params)
+        params = self._ordinary.model_copy(update={"start_secs": WAKE_START_SECS}) if after_wake else self._ordinary
+        self._vad.set_params(params)
         self._turn.clear()
 
     async def close(self) -> None:
@@ -486,9 +504,11 @@ async def drive(
         # A detector started under a hold cannot open another turn once that key comes up. A tap
         # over a voice turn leaves its owner alone, so speech can continue uninterrupted there.
         held = ByHand | HeldAnswer
-        if isinstance(event, InputChanged) or isinstance(was.phase, held) != isinstance(desk.phase, held):
+        changed = changes_source(was.phase, desk.phase) and not isinstance(event, ModelsLoaded)
+        if changed or isinstance(event, InputChanged) or isinstance(was.phase, held) != isinstance(desk.phase, held):
             source = object()
-        if isinstance(event, InputChanged):
+            quiet.clear()
+            ready.clear()
             delayed_input = False
         if isinstance(was.phase, Resting) and was.phase.quiet and was.phase != desk.phase:
             if desk.window is not None:
@@ -499,10 +519,13 @@ async def drive(
         effects: list[Act] = []
         for act in acts:
             if isinstance(act, Made):
-                if act.move == "arm":
-                    # [LAW:one-source-of-truth] The user can start an answer
-                    # before detection, even before the follow-up window opens.
-                    at = event.at if isinstance(event, Pressed) else life.speech_at if life is not None else None
+                if act.move in ("arm", "start"):
+                    # [LAW:one-source-of-truth] An arm deferred under a voice turn still belongs to
+                    # the original press. Speech can start before the follow-up window opens.
+                    press = desk.phase.push_to_talk
+                    at = life.speech_at if life is not None and act.by != "push-to-talk" else None
+                    if isinstance(press, Arming | Talking):
+                        at = press.since if at is None else min(at, press.since)
                     act = replace(act, captured_at=at)
                 effects.extend(Made(move, act.by) for move in commit(act))
             else:
@@ -543,6 +566,7 @@ async def drive(
     life: Life | None = None
     # How the models are reset before the next buffer, where the desk has moved since the last in a way that resets them.
     pending_reset: ModelReset | None = None
+    restart_word = False
     # [LAW:no-ambient-temporal-coupling] hands' speech is subscribed to as the drive starts, before anything it says can be missed.
     async with tapped(physical), spoken() as edges, asyncio.TaskGroup() as group:
         group.create_task(overhearing(), name="the desk's microphone, overheard")
@@ -605,7 +629,8 @@ async def drive(
                                         life.reset_speech_state()
                                     case None:
                                         pass
-                                begun, pending_reset = pending_reset == "full", None
+                                begun = restart_word or pending_reset == "full"
+                                restart_word, pending_reset = False, None
                                 if isinstance(desk.phase, Resting) and desk.phase.quiet:
                                     # The sender can pause between sentences. Keep listening for an explicit
                                     # wake immediately. Replay only to the turn detector if the reply ended.
@@ -649,6 +674,9 @@ async def drive(
                         pending_reset = "full"
                     elif pending_reset != "full":
                         pending_reset = model_reset(was.phase, change.now.phase) or pending_reset
+                    if was.mode != change.now.mode:
+                        # A follow-up can outlive a mode change. Wake-word features cannot.
+                        restart_word = True
                     if isinstance(each, HandsStoppedSpeaking):
                         count(hands_stopped_speaking=1)
                     for act in acts:

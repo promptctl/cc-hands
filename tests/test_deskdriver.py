@@ -5,6 +5,7 @@ import asyncio
 from array import array
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import override
 
@@ -16,6 +17,9 @@ from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.vad_analyzer import VADState
 from speech import RATE
+from test_draft_review import BILL, QUESTION, SHOP, Conversation
+from test_draft_review import call as draft_call
+from test_draft_review import start as start_conversation
 
 from hands.clock import Clock
 from hands.fanout import Fanout
@@ -47,7 +51,15 @@ from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.listening import ListeningMode, ListeningModes
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import KeyEvent, LongPressed, Pressed, Released, TapInterrupted
+from hands.voice.pushtotalk import (
+    CommandPressed,
+    CommandReleased,
+    KeyEvent,
+    LongPressed,
+    Pressed,
+    Released,
+    TapInterrupted,
+)
 from hands.voice.turnlife import TurnDetector
 
 # Right Shift's triple tap: what turns conversation mode on, and what turns it off.
@@ -64,6 +76,7 @@ class Rig:
         self.keys: list[Callable[[KeyEvent | InputChanged], None]] = []
         # Set once the event tap is tapped, so a test waits on the tap rather than on time passing.
         self.key_tapped = asyncio.Event()
+        self.hearing = False
         self.audio: asyncio.Queue[RoomAudio] = asyncio.Queue()
         self.made: list[Move] = []
         self.made_by: list[Made] = []
@@ -93,7 +106,10 @@ class Rig:
     async def tapped(self, into: Callable[[KeyEvent | InputChanged], None]) -> AsyncGenerator[None]:
         self.keys.append(into)
         self.key_tapped.set()
-        yield
+        try:
+            yield
+        finally:
+            self.keys.remove(into)
 
     @asynccontextmanager
     async def overheard(self) -> AsyncGenerator[AsyncIterator[RoomAudio]]:
@@ -103,7 +119,11 @@ class Rig:
                 await self._told()
                 yield each
 
-        yield buffers()
+        self.hearing = True
+        try:
+            yield buffers()
+        finally:
+            self.hearing = False
 
     async def served(self, act: Served) -> None:
         match act:
@@ -172,6 +192,12 @@ class Rig:
         # The start's mode is stepped before the driver first waits, and so before the models begin to load.
         await self.loading.wait()
         return driving
+
+    def tap_command(self, start: float) -> None:
+        for index in range(3):
+            at = start + index / 10
+            self.keys[0](CommandPressed(at))
+            self.keys[0](CommandReleased(at + 0.05))
 
     async def tap(self) -> None:
         await self.key_tapped.wait()
@@ -501,32 +527,24 @@ async def test_detach_during_judgment_retires_the_turn_before_a_phone_press_or_l
 
 @pytest.mark.parametrize("release_first", [True, False])
 async def test_release_or_lost_monitoring_commits_before_the_pending_detector_returns(release_first: bool) -> None:
-    entered, finish = asyncio.Event(), asyncio.Event()
-
-    class Waiting(ScriptedEars):
-        @override
-        async def detect(self, audio: bytes) -> VADState:
-            entered.set()
-            await finish.wait()
-            return await super().detect(audio)
-
+    ears = HeldDetection()
     rig = Rig([])
     floor = FloorControl(rig.clock, lambda _: None)
-    driving = rig.start(Waiting([]), floor=floor)
+    driving = rig.start(ears, floor=floor)
     try:
         await rig.choose("conversation")
         edge = rig.keys[0]
         edge(Pressed(1))
         edge(LongPressed(1))
         await rig.hear(b"S")
-        await entered.wait()
+        await ears.entered.wait()
         if release_first:
             edge(Released())
         edge(TapInterrupted())
         edge(Released())
         assert floor.gate.ended == (("sent",) if release_first else ("dropped",))
         assert not floor.gate.turn_open
-        finish.set()
+        ears.finish.set()
         await rig.choose("conversation")
         assert floor.gate.state == "listening"
         edge(Pressed(2))
@@ -666,6 +684,95 @@ async def test_a_wake_in_a_pause_is_heard_before_the_next_sentence() -> None:
         await stopped(driving)
 
 
+class HeldDetection(ScriptedEars):
+    """A single detector callback waiting while a physical key or quit takes effect."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.entered = asyncio.Event()
+        self.finish = asyncio.Event()
+
+    @override
+    async def detect(self, audio: bytes) -> VADState:
+        self.entered.set()
+        await self.finish.wait()
+        return await super().detect(audio)
+
+
+async def test_a_late_detection_cannot_open_a_turn_even_after_returning_to_the_same_mode() -> None:
+    rig, ears = Rig([]), HeldDetection()
+    floor = FloorControl(rig.clock, lambda _: None)
+    driving = rig.start(ears, floor=floor)
+    try:
+        await rig.choose("conversation")
+        await rig.hear(b"S", b"S")
+        await ears.entered.wait()
+        rig.tap_command(1)
+        rig.tap_command(2)
+        assert rig.owner.mode == "off"
+        await rig.tap()
+        assert rig.owner.mode == "conversation"
+        ears.finish.set()
+        await rig.choose("conversation")
+        assert not floor.gate.turn_open
+        assert not floor.gate.ended
+        await rig.hear(b"S")
+        await rig.drained()
+        await rig.choose("conversation")
+        assert floor.gate.turn_open
+    finally:
+        await stopped(driving)
+
+
+@pytest.mark.parametrize("mode", ["off", "wake word", "conversation"])
+async def test_quit_retires_the_detector_and_the_input_while_follow_up_is_open(mode: ListeningMode) -> None:
+    rig, ears = Rig([], mode), HeldDetection()
+    floor = FloorControl(rig.clock, lambda _: None)
+    driving = rig.start(ears, floor=floor)
+    await rig.choose(mode)
+    await rig.say(STOPPED_SPEAKING)
+    await rig.until(lambda: bool(rig.windows))
+    await rig.hear(b"S")
+    await ears.entered.wait()
+    await stopped(driving)
+    ears.finish.set()
+    rig.clock.advance(10)
+    assert not floor.gate.turn_open
+    assert not floor.gate.ended
+    assert not rig.keys
+    assert not rig.hearing
+
+
+@pytest.mark.parametrize("wake", [True, False])
+async def test_a_hold_over_a_window_or_unanswered_wake_delivers_only_the_held_request_from_the_press(wake: bool) -> None:
+    rig = Rig([])
+    floor = FloorControl(rig.clock, lambda _: None)
+    onsets: list[float | None] = []
+    floor.on_desk_capture(lambda _, at: onsets.append(at))
+
+    async def woken(audio: bytes, begun: bool) -> Woken | None:
+        return Woken(rig.clock.now(), over_hands=False, built_in=False)
+
+    driving = rig.start(floor=floor, woken=woken)
+    try:
+        await rig.choose("wake word")
+        if wake:
+            await rig.hear(b"S")
+            await rig.until(lambda: floor.gate.turn_open)
+        else:
+            await rig.say(STOPPED_SPEAKING)
+            await rig.until(lambda: bool(rig.windows))
+        key = rig.keys[0]
+        key(Pressed(1))
+        rig.clock.advance_to(2)
+        key(LongPressed(1))
+        key(Released())
+        assert onsets[-1] == 1
+        assert floor.gate.ended == (("dropped", "sent") if wake else ("sent",))
+    finally:
+        await stopped(driving)
+
+
 class FramedEars(ScriptedEars):
     """A controlled verdict on a whole Silero frame, with the real callback framing."""
 
@@ -674,6 +781,11 @@ class FramedEars(ScriptedEars):
         self.frames = DetectorFrames(512)
         self.last = b""
         self.state = VADState.QUIET
+
+    @property
+    @override
+    def pending_samples(self) -> int:
+        return self.frames.pending_samples
 
     @override
     async def detect(self, audio: bytes) -> VADState:
@@ -693,7 +805,10 @@ async def test_the_deadline_splits_a_callback_and_resolves_the_last_partial_fram
     at: float, before: int, inside: bool
 ) -> None:
     rig, ears = Rig([]), FramedEars()
-    driving = rig.start(ears)
+    floor = FloorControl(rig.clock, lambda _: None)
+    onsets: list[float | None] = []
+    floor.on_desk_capture(lambda _, onset: onsets.append(onset))
+    driving = rig.start(ears, floor=floor)
     word = b"\x01\x00" * 320
     first = word[:before * 2] if inside else bytes(before * 2)
     try:
@@ -712,6 +827,7 @@ async def test_the_deadline_splits_a_callback_and_resolves_the_last_partial_fram
         await rig.drained()
         _ = await rig.choose("off")
         assert ears.last == bytes(640) + first + bytes((512 - 320 - before) * 2)
+        assert onsets == ([at - 0.02] if inside else [])
         assert rig.made_by == (WINDOWED if inside else [WINDOWED[0], WINDOWED[-1]])
     finally:
         await stopped(driving)
@@ -763,7 +879,8 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     } == {"hands_stopped_speaking": 1, "windows": 1, "closed_answered": 1, "by_follow_up_window": 5, "heard": 3}
 
 
-async def test_under_the_wake_word_a_follow_up_begun_over_hands_last_words_opens_the_turn_as_the_window_opens() -> None:
+@pytest.mark.parametrize("exit_wake", [False, True])
+async def test_a_follow_up_over_the_last_words_keeps_its_onset_across_a_mode_change(exit_wake: bool) -> None:
     rig = Rig(verdicts=[True], mode="wake word")
     floor = FloorControl(rig.clock, lambda _: None)
     onsets: list[float | None] = []
@@ -776,13 +893,18 @@ async def test_under_the_wake_word_a_follow_up_begun_over_hands_last_words_opens
     rig.clock.advance(0.2)
     await rig.say(STOPPED_SPEAKING)
     await rig.until(lambda: bool(rig.windows))
+    if exit_wake:
+        rig.tap_command(1)
+        assert rig.owner.mode == "off"
     await rig.hear(b"S", b"q")
-    await rig.settle(4)
+    await rig.drained()
+    await rig.choose(rig.owner.mode)
     await stopped(driving)
     assert onsets == [onset]
     assert rig.made_by == [
         Made("listen", "wake word"),
         *(Made(move, "follow-up window") for move in ("arm", "start", "stop")),
+        *([Made("deafen", "follow-up window")] if exit_wake else []),
     ]
 
 
@@ -1000,3 +1122,92 @@ async def test_a_silence_counted_past_the_audio_pipecat_keeps_fails_the_verdict(
     turn._silence_ms = 1000.0
     with pytest.raises(ValueError, match="cutting the last 12800 samples of a buffer that holds 480"):
         _ = await turn.judge()
+
+
+@pytest.mark.parametrize("release", [True, False])
+async def test_a_hold_reached_mid_question_ends_one_clip_with_its_original_trigger(release: bool) -> None:
+    rig = Rig([])
+    floor = FloorControl(rig.clock, lambda _: None)
+
+    async def woken(audio: bytes, begun: bool) -> Woken | None:
+        return Woken(rig.clock.now(), over_hands=False, built_in=False) if audio == b"q" else None
+
+    driving = rig.start(floor=floor, woken=woken)
+    try:
+        await rig.choose("wake word")
+        await rig.hear(b"q")
+        await rig.until(lambda: floor.gate.turn_open)
+        key = rig.keys[0]
+        key(Pressed(1))
+        await rig.hear(b"S")
+        await rig.drained()
+        await rig.choose("wake word")
+        key(LongPressed(1))
+        assert not floor.gate.ended
+        assert floor.gate.opened == "wake word"
+        if not release:
+            key(TapInterrupted())
+        key(Released())
+        assert floor.gate.ended == (("sent",) if release else ("dropped",))
+        assert not floor.gate.turn_open
+    finally:
+        await stopped(driving)
+
+
+@pytest.mark.parametrize(("mode", "speech_first"), [("off", False), ("conversation", False), ("conversation", True)])
+async def test_switching_triggers_cannot_confirm_a_draft_the_recording_started_before_hearing(
+    tmp_path: Path, mode: ListeningMode, speech_first: bool
+) -> None:
+    desk = Conversation(tmp_path)
+    await start_conversation(desk)
+    _ = await draft_call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+    await desk.focus(BILL)
+    _ = await draft_call(
+        desk, "amend_draft", original="the tests", text="just the unit tests", resolutions=[], played=False
+    )
+    receipt = desk.spans.readback_receipt(str(desk.calls))
+    assert receipt is not None
+    rig = Rig([], mode)
+    rig.clock = desk.clock
+    floor = FloorControl(desk.clock, lambda _: None)
+    floor.on_desk_capture(desk.actions.desk_capture)
+    ears = HeldDetection()
+    ears.finish.set()
+    driving = rig.start(ears, floor=floor)
+    try:
+        await rig.choose(mode)
+        key = rig.keys[0]
+        pressed = desk.clock.now()
+        if speech_first:
+            await rig.hear(b"s")
+            await rig.until(lambda: floor.gate.state == "arming")
+            ears.finish.clear()
+            ears.entered.clear()
+        else:
+            key(Pressed(pressed))
+        turn = floor.gate.turn
+        assert desk.actions.offered_on_press("desk", turn) is None
+        desk.clock.advance(0.1)
+        receipt.confirm()
+        assert desk.actions.offered("desk") is not None
+        await rig.say(HandsStoppedSpeaking(desk.clock.now(), "desk"))
+        if speech_first:
+            pressed = desk.clock.now()
+            key(Pressed(pressed))
+        else:
+            await rig.until(lambda: bool(rig.windows))
+        desk.clock.advance(0.1)
+        await rig.hear(b"S")
+        if speech_first:
+            await ears.entered.wait()
+        else:
+            await rig.until(lambda: floor.gate.turn_open)
+        key(LongPressed(pressed))
+        key(Released())
+        ears.finish.set()
+        await rig.choose(mode)
+        assert floor.gate.ended == ("sent",)
+        assert desk.actions.offered_on_press("desk", turn) is None
+        assert not desk.writes
+    finally:
+        await stopped(driving)

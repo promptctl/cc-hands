@@ -33,7 +33,9 @@ class Pressed:
 
 @dataclass(frozen=True)
 class Released:
-    """Right Shift went up."""
+    """Right Shift went up. Synthetic releases can rely on the explicit LongPressed event."""
+
+    at: Instant | None = None
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,9 @@ class CommandPressed:
 
 @dataclass(frozen=True)
 class CommandReleased:
-    """Right Command went up: nothing to push-to-talk, which its press has already made Shift, and no break in a tap's count."""
+    """Right Command went up. Only now can it count as a standalone tap."""
+
+    at: Instant
 
 
 KeyEvent = Pressed | Released | TapInterrupted | OtherInput | LongPressed | TimedOut | CommandPressed | CommandReleased
