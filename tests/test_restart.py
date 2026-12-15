@@ -2,10 +2,13 @@
 
 import asyncio
 import ctypes
+import hashlib
 import json
 import os
 import select
+import struct
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -22,11 +25,12 @@ from test_status import beat
 
 from hands.clock import SYSTEM, Clock
 from hands.core.session import Membership, SessionId
-from hands.daemon import cli
+from hands.daemon import cli, sharedmemory
 from hands.daemon.cli import launch
 from hands.daemon.indicatorprocess import Retired, SpawnedIndicators
 from hands.daemon.restart import RESTART_SIGNAL, NotRunning, restart
-from hands.daemon.starting import Ended, QuitKey, Start, Stop
+from hands.daemon.sharedmemory import Descriptor
+from hands.daemon.starting import Ended, QuitKey, Start, Stop, execv
 from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home
 from hands.sessions.membership import write_membership
@@ -365,6 +369,95 @@ def zombie(pid: int) -> bool:
             f"the process table gave {size.value} bytes for process {pid}, not a kinfo_proc of {KINFO_PROC_SIZE}"
         )
     return info.raw[P_STAT] == SZOMB
+
+
+def test_what_shared_memory_holds_reads_back_whole_through_a_descriptor_above_stdio_no_child_inherits_which_reading_closes() -> (
+    None
+):
+    # More than a socket pair holds: 8 MB on macOS, about 416 KB under Linux's defaults.
+    held = os.urandom(9 * 1024 * 1024)
+    descriptor = sharedmemory.write(SYSTEM, held)
+    assert descriptor.number >= sharedmemory.FIRST
+    assert not os.get_inheritable(descriptor.number)
+    assert sharedmemory.read(descriptor) == held
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(descriptor.number)
+    assert sharedmemory.read(sharedmemory.write(SYSTEM, b"")) == b""
+
+
+class Execed(Exception):
+    """The exec, faked: raised as it would have run."""
+
+
+def test_a_restarts_exec_keeps_the_shared_memory_it_is_given_inheritable_as_it_execs_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept, other = sharedmemory.write(SYSTEM, b"kept"), sharedmemory.write(SYSTEM, b"other")
+    inheritable: list[tuple[bool, bool]] = []
+
+    def exec_seen(_path: str, _argv: list[str]) -> None:
+        inheritable.append((os.get_inheritable(kept.number), os.get_inheritable(other.number)))
+        raise Execed
+
+    monkeypatch.setattr(os, "execv", exec_seen)
+    try:
+        with pytest.raises(Execed):
+            execv(["hands", "run"], kept)
+        assert inheritable == [(True, False)]
+    finally:
+        os.close(kept.number)
+        os.close(other.number)
+
+
+UNLAID = {
+    "too short to count": (b"abc", "fewer than the count of what it holds takes"),
+    "a count past its end": (struct.pack(">Q", 100) + b"x", "says it holds 100 bytes, more than its 1"),
+    "empty": (b"", "cannot mmap an empty file"),
+}
+
+
+@pytest.mark.parametrize(("held", "why"), UNLAID.values(), ids=UNLAID.keys())
+def test_memory_not_laid_out_as_written_is_refused_saying_why_and_its_descriptor_closed(
+    held: bytes, why: str, tmp_path: Path
+) -> None:
+    _ = (tmp_path / "held").write_bytes(held)
+    descriptor = Descriptor(os.open(tmp_path / "held", os.O_RDONLY))
+    with pytest.raises(ValueError, match=why):
+        sharedmemory.read(descriptor)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(descriptor.number)
+
+
+def test_a_descriptor_of_nothing_that_can_be_mapped_is_refused_and_closed() -> None:
+    reading, writing = os.pipe()
+    os.close(writing)
+    with pytest.raises(OSError, match="Invalid argument"):
+        sharedmemory.read(Descriptor(reading))
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(reading)
+
+
+def test_a_descriptor_named_below_stdio_or_by_no_number_is_refused() -> None:
+    for text, why in (("2", "those below 3 are stdio's"), ("the turn", "is not a file descriptor")):
+        with pytest.raises(ValueError, match=why):
+            sharedmemory.parsed(text)
+    assert sharedmemory.parsed("7") == Descriptor(7)
+
+
+@pytest.mark.outside
+def test_what_shared_memory_holds_crosses_a_real_exec_of_the_interpreter_as_a_restart_runs_it() -> None:
+    # Written, then exec'd into the interpreter with -P, as `invocation` runs hands from a checkout, and read back there.
+    read = "import sys, hashlib\nfrom hands.daemon import sharedmemory\nprint(hashlib.sha256(sharedmemory.read(sharedmemory.parsed(sys.argv[1]))).hexdigest())\n"
+    execing = (
+        "import sys\n"
+        "from hands.clock import SYSTEM\n"
+        "from hands.daemon import sharedmemory\n"
+        "from hands.daemon.starting import execv\n"
+        "written = sharedmemory.write(SYSTEM, bytes(range(256)) * 8192)\n"
+        f"execv([sys.executable, '-P', '-c', {read!r}, str(written.number)], written)\n"
+    )
+    ran = subprocess.run([sys.executable, "-P", "-c", execing], capture_output=True, text=True, check=True)
+    assert ran.stdout == hashlib.sha256(bytes(range(256)) * 8192).hexdigest() + "\n"
 
 
 @pytest.mark.outside

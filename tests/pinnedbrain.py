@@ -32,6 +32,7 @@ from pipecat.frames.frames import (
 from spoken import Received, Spoken
 
 from hands.brain import configdir, pinned
+from hands.brain.handover import Carried
 from hands.brain.mcp import SERVER_NAME
 from hands.brain.process import starting_settings, workdir
 from hands.brain.stage import BrainStage
@@ -367,6 +368,7 @@ async def hands(tmp_path: Path, mock_api: MockApi, mock_binary: Path, claude_cod
                 environment,
                 out.next_barge_in,
                 Attention,
+                Carried(None).newest,
             ) as minded,
             running([minded.llm, out]) as run,
         ):

@@ -18,11 +18,10 @@ from typing import Literal, NoReturn
 from hands import footprint
 from hands.clock import Clock
 from hands.daemon.restart import RESTART_SIGNAL
+from hands.daemon.sharedmemory import Descriptor
 from hands.sessions import heartbeat, wide
 from hands.sessions.home import Home
-from hands.sessions.processes import Pid
 from hands.sessions.wide import Fact, WideEvent, begun
-from hands.voice.listening import ListeningMode
 
 # The signals that stop a run as the q key does: closing its terminal is how a run in a terminal is most often ended.
 QUIT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -34,25 +33,6 @@ STOP_SIGNALS: dict[signal.Signals, Ending] = {**dict.fromkeys(QUIT_SIGNALS, "qui
 # What the last heartbeat of a run says its pipeline is, by how the run ended: a restart is the next run starting, so
 # the indicator never reads the moment between the two as hands having stopped, and posts nothing.
 LAST_BEAT: dict[Ending, heartbeat.Lifecycle] = {"quit": "stopped", "restart": "starting"}
-
-
-@dataclass(frozen=True)
-class Handover:
-    """What a run that restarts hands the next across the exec: the menu-bar indicator it showed, which the next ends for
-    one of its own, and the listening mode its desk was in, which the next one's starts in."""
-
-    indicator: Pid | None
-    mode: ListeningMode
-
-    def arguments(self) -> tuple[str, ...]:
-        """The handover as `hands run` reads it back, each one argument (`hands.daemon.cli`)."""
-        return ("--restarted", str(self.indicator) if self.indicator is not None else "headless", f"--listening-mode={self.mode}")
-
-
-def starts_at(handover: Handover | None) -> ListeningMode:
-    """[LAW:one-source-of-truth] the listening mode a run's desk starts in: off on a start that is no restart, and on a
-    restart the mode its handover names."""
-    return "off" if handover is None else handover.mode
 
 
 class Remedy(IntEnum):
@@ -284,9 +264,9 @@ def invocation(home: Home, *arguments: str) -> list[str]:
     return [sys.executable, "-P", "-m", "hands.daemon", "--home", str(home.root), *arguments]
 
 
-def execv(argv: list[str]) -> NoReturn:
-    """Start the run again as `argv`, in this process: the same pid, terminal, and children, with the code on disk now.
-    The start after it says it was restarted.
+def execv(argv: list[str], *kept: Descriptor) -> NoReturn:
+    """Start the run again as `argv`, in this process: the same pid, terminal, and children, with the code on disk now,
+    and the shared memory `kept` names still open. The start after it says it was restarted.
 
     [LAW:one-source-of-truth] the pid stays the run's, so the menu-bar indicator watching it waits out the start until
     the run after ends it for its own, and the sessions a run lists are read again from the home, where they outlive any one run.
@@ -294,6 +274,10 @@ def execv(argv: list[str]) -> NoReturn:
     # exec replaces the process without running Python's exit: what is buffered for the terminal is written first.
     sys.stdout.flush()
     sys.stderr.flush()
+    # [LAW:no-ambient-temporal-coupling] shared memory is close-on-exec from its making (`sharedmemory.write`), and
+    # inheritable only as the exec's last act: no child started before it ever holds it.
+    for descriptor in kept:
+        os.set_inheritable(descriptor.number, True)
     # [LAW:single-enforcer] exception: no child, but this process run again in its own place, its children with it.
     os.execv(argv[0], argv)
 

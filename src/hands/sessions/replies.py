@@ -34,7 +34,7 @@ from hands.core.wire import (
     named_class,
     parse,
     session_of,
-    unstreamed,
+    whole_reply,
 )
 
 
@@ -166,15 +166,12 @@ class _Whole:
         self._parts.append(plain)
 
     def finish(self) -> Body:
-        match unstreamed(b"".join(self._parts)):
-            case tuple() as events:
-                # [LAW:one-source-of-truth] heard and folded as the stream it stands for, so every listener reads the
-                # message the one way, however it came.
-                for event in events:
-                    self._hear(event)
-                return assemble(events, streamed=False)
-            case unread:
-                return unread
+        whole = whole_reply(b"".join(self._parts))
+        # [LAW:one-source-of-truth] heard and folded as the stream it stands for, so every listener reads the message the
+        # one way, however it came.
+        for event in whole.events:
+            self._hear(event)
+        return whole.body
 
 
 class _Decoded:

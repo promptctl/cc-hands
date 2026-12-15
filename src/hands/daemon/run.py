@@ -39,7 +39,7 @@ from hands.brain.context import EVERY, LINE_TIME, Keeper, Kept, Store
 from hands.brain.fork import Newest
 from hands.brain.mcp import CallSpans, serve_mcp
 from hands.brain.process import Brain, BrainStart, Launch, Station, brain_ended, conversation, workdir
-from hands.brain.session import BrainSession
+from hands.brain.session import BrainSession, SessionView
 from hands.brain.stage import BrainStage
 from hands.brain.usage import Usage
 from hands.clock import Clock, dashed
@@ -291,6 +291,7 @@ async def mind(
     environment: Mapping[str, str],
     next_barge_in: Callable[[], asyncio.Future[InterruptedReadings]],
     aloud: Callable[[], Attention],
+    newest: Callable[[SessionView], Newest],
     when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
     call_spans: CallSpans | None = None,
     client_front: Callable[[ClientCall], InFront] | None = None,
@@ -338,7 +339,9 @@ async def mind(
         held.push_async_callback(brain.stop)
         # [LAW:single-enforcer] everything hands asks in the background is asked here, as a /btw forked from the
         # brain's newest main turn: nothing but the user's turns is ever typed into the brain.
-        asides = Asides(clock, through, Newest(session), record)
+        # The brain's newest main turn from the one the run before a restart handed until the brain sends one, and what this
+        # run hands on: the newest heard while `Kept` is joined to the wire (`Carried.newest`).
+        asides = Asides(clock, through, newest(session), record)
         held.push_async_callback(asides.close)
         stage = BrainStage(
             brain,
@@ -407,6 +410,7 @@ async def run(
     own: OwnModel,
     listening: Listening,
     driving: Driving,
+    newest: Callable[[SessionView], Newest],
 ) -> Ended:
     """[LAW:effects-at-boundaries] `children` runs the run's children, and its clock is the one clock every part of the
     run reads time, ids, and randomness from: the run's clock is its children's, the parties handed in built on them,
@@ -603,6 +607,7 @@ async def run(
                 environment,
                 player.next_barge_in,
                 lambda: attention(home),
+                newest,
                 when_gone=floor_control.when_gone,
                 call_spans=call_spans,
                 client_front=client_views.front,

@@ -1105,6 +1105,25 @@ def unstreamed(data: bytes) -> tuple[WireEvent, ...] | Answered | Garbled:
             return Answered(body)
 
 
+@dataclass(frozen=True)
+class WholeReply:
+    """A reply sent whole, read: the events its stream would have carried, none where it is no message, and what they
+    fold into."""
+
+    events: tuple[WireEvent, ...]
+    body: Written | Answered | Garbled
+
+
+def whole_reply(data: bytes) -> WholeReply:
+    """[LAW:one-source-of-truth] the one fold of a reply sent whole: a message's events and the message they assemble, as
+    the stream it stands for; else its JSON or its text as it came, with no events."""
+    match unstreamed(data):
+        case tuple() as events:
+            return WholeReply(events, assemble(events, streamed=False))
+        case unread:
+            return WholeReply((), unread)
+
+
 def _streamed(message: Mapping[str, object]) -> tuple[WireEvent, ...]:
     """The events a stream of this whole message would have carried, its usage given at its start, whole already."""
     blocks = [_object(block) for block in _array(message["content"])]
