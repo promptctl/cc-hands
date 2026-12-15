@@ -205,8 +205,9 @@ def exercise(package: Path, temp: Path) -> None:
         commit()
         verify_installed(app, earlier_code)
         set_attention(settings_home(), {"finished": "full"})
+        # Child interpreters need their own -B to leave the signed runtime intact.
         holder = run(
-            sys.executable, "-c",
+            sys.executable, "-IB", "-c",
             "import sys; from hands.daemon.cli import holder; lock = open(sys.argv[1], 'r+'); print(holder(lock.fileno()))",
             dev / "hands.lock",
         )
