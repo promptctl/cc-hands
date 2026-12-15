@@ -29,7 +29,7 @@ from typing import Literal, cast
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-from hands.clock import Clock
+from hands.clock import Clock, Queue
 from hands.core.wire import (
     Answered,
     Body,
@@ -241,11 +241,11 @@ class _Lane:
     """One signal's share of an Exporter: the events still to be sent as it, and the thread that sends them, so each
     signal waits on the collector beside the other, never behind it."""
 
-    def __init__(self, encoding: "Encoding", run: Callable[["_Lane"], None]) -> None:
+    def __init__(self, encoding: "Encoding", run: Callable[["_Lane"], None], clock: Clock) -> None:
         self.encoding = encoding
-        # [LAW:no-shared-mutable-globals] send puts and the thread takes; close takes what is left once the thread has
-        # outlived the timeout.
-        self.queue: queue.SimpleQueue[WideEvent | _Closed] = queue.SimpleQueue()
+        # [LAW:no-shared-mutable-globals] send puts and the thread takes, lingering on the exporter's clock; close takes
+        # what is left once the thread has outlived the timeout.
+        self.queue: Queue[WideEvent | _Closed] = Queue(clock)
         # [LAW:no-shared-mutable-globals] the thread alone writes it, as each send begins; close reads it once the thread
         # has outlived the timeout.
         self.sending: tuple[str, ...] = ()
@@ -279,7 +279,7 @@ class Exporter:
         self._deadline = math.inf
         # [LAW:no-ambient-temporal-coupling] held by send and close alike, so no event is put behind the end's mark.
         self._marking = threading.Lock()
-        self._lanes = tuple(_Lane(encoding, self._run) for encoding in ENCODINGS)
+        self._lanes = tuple(_Lane(encoding, self._run, clock) for encoding in ENCODINGS)
         for lane in self._lanes:
             lane.thread.start()
 
@@ -335,7 +335,7 @@ class Exporter:
         deadline = self._clock.now() + self._linger
         while len(batch) < BATCH_SPANS and (left := deadline - self._clock.now()) > 0:
             try:
-                taken = self._clock.take(lane.queue, left)
+                taken = lane.queue.get(left)
             except queue.Empty:
                 break
             if isinstance(taken, _Closed):
@@ -380,11 +380,11 @@ class Exporter:
             return _why(error), None
 
 
-def _drained(queued: "queue.SimpleQueue[WideEvent | _Closed]") -> list[WideEvent | _Closed]:
+def _drained(queued: Queue[WideEvent | _Closed]) -> list[WideEvent | _Closed]:
     taken: list[WideEvent | _Closed] = []
     while True:
         try:
-            taken.append(queued.get_nowait())
+            taken.append(queued.get(0))
         except queue.Empty:
             return taken
 

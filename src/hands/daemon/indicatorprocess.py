@@ -11,7 +11,7 @@ from typing import Literal, Protocol
 
 from loguru import logger
 
-from hands.clock import Clock
+from hands.clock import Clock, Queue
 from hands.daemon.starting import invocation
 from hands.sessions import child
 from hands.sessions.home import Home
@@ -75,14 +75,14 @@ class SpawnedIndicators:
         # Still this process's child and unreaped, so the pid is the indicator's and no other process's. Its group goes
         # with it, as hands.sessions.child kills the group of a child it started.
         _signalled(indicator, signal.SIGTERM)
-        statuses: queue.SimpleQueue[int] = queue.SimpleQueue()
+        statuses: Queue[int] = Queue(clock)
         threading.Thread(target=lambda: statuses.put(os.waitpid(indicator, 0)[1]), name="retire", daemon=True).start()
         try:
-            ended = clock.take(statuses, self.grace)
+            ended = statuses.get(self.grace)
         except queue.Empty:
             _signalled(indicator, signal.SIGKILL)
             try:
-                ended = clock.take(statuses, child.KILL_GRACE_SECONDS)
+                ended = statuses.get(child.KILL_GRACE_SECONDS)
             except queue.Empty:
                 # [LAW:no-silent-failure] killed, and not dead: the start goes on without it, and its event says so.
                 logger.error(

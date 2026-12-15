@@ -174,7 +174,7 @@ PERMANENT: Mapping[str, Permanent] = {
     "timeouts.py": Permanent(PYTEST_TIMEOUT, {"time"}),
     "fixtures/brain_dies.py": Permanent("it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started", {"hands.clock.SYSTEM"}),
     "fixtures/lifeline_dies.py": Permanent("it arms a real lifeline, waiting on the machine's clock for the real shell to say its trap is set, as a hands that dies before it asks tmux for the session, and only the lifeline's read, ended as the real terminal hands held closes, takes the claim", {"hands.clock.SYSTEM"}),
-    "test_children_contract_spawned.py": Permanent("its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time", {".get", "hands.clock.SystemClock"}),
+    "test_children_contract_spawned.py": Permanent("its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time", {".wait", "hands.clock.SystemClock"}),
     "fetches.py": Permanent("it fetches the files the suite runs on from the network before any test, and says how long each took by the machine's clock", {"hands.clock.SYSTEM", "time"}),
     "pagefixtures.py": Permanent(REAL_CHROME, {"hands.clock.SYSTEM"}),
     "pinnedbrain.py": Permanent(REAL_CLAUDE_CODE, {"asyncio.sleep", "asyncio.timeout", "asyncio.wait_for", "hands.clock.SYSTEM"}),

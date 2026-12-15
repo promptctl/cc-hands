@@ -175,12 +175,12 @@ class Rig:
         self.forwarding = asyncio.create_task(self.microphone._forward())
 
     async def play(self, audio: bytes, at: float) -> None:
-        self.clock.at = at
+        self.clock.advance_to(at)
         await self.speaker.write_audio_frame(OutputAudioRawFrame(audio=audio, sample_rate=16000, num_channels=1))
 
     async def tts(self, audio: bytes, at: float) -> None:
         """A chunk of hands' TTS, as Pipecat's sender writes it."""
-        self.clock.at = at
+        self.clock.advance_to(at)
         await self.speaker.write_audio_frame(
             TTSAudioRawFrame(audio=audio, sample_rate=16000, num_channels=1, context_id="reply")
         )
@@ -190,7 +190,7 @@ class Rig:
         await cast(Attached, self.speaker.opened).writes.settles(lambda: None)
 
     async def capture(self, at: float) -> None:
-        self.clock.at = at
+        self.clock.advance_to(at)
         self.microphone._captured(self.room, LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0)
         await asyncio.sleep(0.01)
 
@@ -769,7 +769,7 @@ async def test_a_reopen_whose_canceller_cannot_be_made_ends_no_portaudio_and_sta
 
 async def test_a_frame_given_while_the_transport_reopens_waits_and_plays_on_the_new_stream(devices: Rig) -> None:
     old = devices.speaker.detach()
-    devices.clock.at = 1.0
+    devices.clock.advance_to(1.0)
     writing = asyncio.create_task(
         devices.speaker.write_audio_frame(OutputAudioRawFrame(audio=LOUD, sample_rate=16000, num_channels=1))
     )
@@ -958,7 +958,7 @@ async def test_a_daemon_started_with_no_microphone_runs_rather_than_failing_its_
 async def test_a_turns_cue_is_played_at_once_and_a_word_over_it_is_heard(devices: Rig) -> None:
     devices.speaker._sample_rate = 16000  # as setup sets it
     devices.floor_control.move("start", "push-to-talk")
-    devices.clock.at = 1.0
+    devices.clock.advance_to(1.0)
     devices.speaker.cue(OPENED)
     await devices.capture(at=1.0)  # a word said over the cue
     await devices.written()
@@ -1304,7 +1304,7 @@ async def test_only_the_last_spoken_sample_starts_the_window_in_either_order(dev
         if sender_first:
             await speaker.push_frame(BotStoppedSpeakingFrame())
         assert device.take(latency=0.125)[0] == LOUD
-        clock.at = 1.02
+        clock.advance_to(1.02)
         assert device.take(latency=0.125)[0] == LOUD[:320] * 2
         # 20 ms in the first callback, then 10 ms in the second, then just the cue.
         last_word = 1.02 + 0.125 + 0.010
@@ -1579,7 +1579,7 @@ async def test_a_desk_readback_is_confirmable_only_after_the_last_sample_plays(d
     await devices.tts(LOUD, at=1)
     await devices.tts(LOUD, at=1)
     assert device.take(latency=0.125)[0] == LOUD
-    clock.at = 1.02
+    clock.advance_to(1.02)
     assert device.take(latency=0.125)[0] == LOUD
     last_word = clock.at + 0.125 + 0.020
     await devices.clock.scheduled(last_word)

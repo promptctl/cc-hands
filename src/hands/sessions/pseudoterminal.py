@@ -14,7 +14,6 @@ import errno
 import fcntl
 import os
 import pty
-import queue
 import struct
 import termios
 import threading
@@ -25,7 +24,7 @@ from typing import Protocol
 
 from loguru import logger
 
-from hands.clock import Clock
+from hands.clock import Clock, Queue
 from hands.sessions import wide
 from hands.sessions.child import Command, Ending, Lost, NeverStarted, Running, SpawnedChildren, Terminal, Unreaped
 
@@ -37,7 +36,7 @@ TERM = "xterm-256color"
 STOP_SECONDS = 5.0
 
 
-def _drain(master: int, closed: queue.SimpleQueue[OSError | None]) -> None:
+def _drain(master: int, closed: Queue[OSError | None]) -> None:
     """Read the pseudo-terminal's master side, held by hands, as fast as it is written, keeping nothing. Once no process
     holds the slave open the read ends, the master is closed, and `closed` is put None; a read that fails first ends
     it the same way, and `closed` is put its error, for the child's event to say."""
@@ -128,7 +127,7 @@ class SpawnedPseudoterminals:
         # shell it runs under would take as nothing to run. Whether it can be run is the shell's exec's to say, alone.
         Command(tuple(argv), cwd, environment)
         master, slave = pty.openpty()
-        closed: queue.SimpleQueue[OSError | None] = queue.SimpleQueue()
+        closed: Queue[OSError | None] = Queue(self.children.clock)
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
             # [LAW:no-ambient-temporal-coupling] read before the child starts, so nothing that can fail comes between its

@@ -49,7 +49,7 @@ from pipecat.transports.local.audio import (
     LocalAudioTransportParams,
 )
 
-from hands.clock import Clock
+from hands.clock import Clock, Queue
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
@@ -355,7 +355,7 @@ class NoOutput:
         self._channels = channels
         self._plays_until = clock.now()
         self._stopped = False
-        self._stop = queue.SimpleQueue[None]()
+        self._stop: Queue[None] = Queue(clock)
 
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
         """Take `audio`; a stopped stream refuses it, as PortAudio's does, and releases a write waiting out its time."""
@@ -364,7 +364,7 @@ class NoOutput:
         now = self._clock.now()
         self._plays_until = max(self._plays_until, now) + seconds(len(audio), self._rate, self._channels)
         try:
-            self._clock.take(self._stop, max(0.0, self._plays_until - WRITE_AHEAD_SECS - now))
+            self._stop.get(max(0.0, self._plays_until - WRITE_AHEAD_SECS - now))
         except queue.Empty:
             return
         raise OSError("the speaker stream is stopped")

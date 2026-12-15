@@ -11,7 +11,8 @@ import pytest
 from conftest import BrokenClock, VirtualClock
 from fixtures.clocks import Interrupting
 
-from hands.clock import SYSTEM, Clock, dashed, wait_all, wait_first
+from hands.clock import SYSTEM, Clock, Queue, dashed, wait_all, wait_first
+from hands.threads import settles_off_loop
 
 type Wait = Callable[[Clock, Collection[asyncio.Future[Any]], float], Coroutine[Any, Any, None]]
 
@@ -172,20 +173,70 @@ def test_a_blocking_sleep_on_a_virtual_clock_moves_its_time() -> None:
     assert clock.now() == 30.0
 
 
-def test_a_take_on_a_virtual_clock_gives_what_is_queued_and_is_empty_at_once_moving_no_time() -> None:
+def test_a_queue_on_a_virtual_clock_gives_what_is_queued_and_a_wait_of_no_seconds_finds_it_empty_moving_no_time() -> (
+    None
+):
     clock = VirtualClock()
-    waiting: queue.SimpleQueue[str] = queue.SimpleQueue()
+    waiting: Queue[str] = Queue(clock)
     waiting.put("queued")
-    assert clock.take(waiting, 5.0) == "queued"
+    assert waiting.get(5.0) == "queued"
     with pytest.raises(queue.Empty):
-        clock.take(waiting, 5.0)
-    assert clock.now() == 0.0
+        waiting.get(0)
+    assert (clock.now(), clock.begun) == (0.0, ())
 
 
-def test_a_take_on_the_system_clock_waits_for_what_is_queued() -> None:
-    waiting: queue.SimpleQueue[str] = queue.SimpleQueue()
+async def test_a_blocking_wait_on_a_virtual_clock_nobody_moves_ends_only_as_what_it_waits_on_arrives() -> None:
+    clock = VirtualClock()
+    waiting: Queue[str] = Queue(clock)
+    getting = settles_off_loop(lambda: waiting.get(5.0), "the blocking wait")
+    await clock.sleeping(5.0)
+    assert not getting.done()
+    waiting.put("arrived")
+    assert await getting == "arrived"
+    assert (clock.now(), clock.waking, clock.begun) == (0.0, (), (5.0,))
+
+
+async def test_a_blocking_wait_on_a_virtual_clock_runs_out_at_the_move_that_reaches_its_bound_and_not_one_short_of_it() -> (
+    None
+):
+    clock = VirtualClock()
+    waiting: Queue[str] = Queue(clock)
+    short = settles_off_loop(lambda: waiting.get(5.0), "the blocking wait")
+    await clock.sleeping(5.0)
+    clock.advance(4.0)
+    waiting.put("arrived")
+    assert await short == "arrived"
+    bounded = settles_off_loop(lambda: waiting.get(5.0), "the blocking wait")
+    await clock.sleeping(9.0)
+    clock.advance(5.0)
+    with pytest.raises(queue.Empty):
+        await bounded
+
+
+async def test_a_blocking_wait_and_a_sleep_of_the_same_length_on_a_virtual_clock_come_due_at_the_same_move() -> None:
+    clock = VirtualClock()
+    blocking = settles_off_loop(lambda: Queue[str](clock).get(5.0), "the blocking wait")
+    asleep = clock.sleep(5.0)
+    await clock.sleeping(5.0, count=2)
+    clock.advance(5.0)
+    await asleep
+    with pytest.raises(queue.Empty):
+        await blocking
+
+
+async def test_a_blocking_sleep_ends_a_threads_wait_whose_bound_it_moves_the_time_past() -> None:
+    clock = VirtualClock()
+    getting = settles_off_loop(lambda: Queue[str](clock).get(5.0), "the blocking wait")
+    await clock.sleeping(5.0)
+    clock.sleep_blocking(5.0)
+    with pytest.raises(queue.Empty):
+        await getting
+
+
+def test_a_queue_on_the_system_clock_waits_for_what_is_queued() -> None:
+    waiting: Queue[str] = Queue(SYSTEM)
     waiting.put("queued")
-    assert SYSTEM.take(waiting, 5.0) == "queued"
+    assert waiting.get(5.0) == "queued"
 
 
 def test_a_dashed_id_is_the_uuid_its_clock_minted() -> None:
@@ -283,7 +334,7 @@ WAITS: dict[str, Callable[[Clock], object]] = {
     "call_at": lambda clock: clock.call_at(1, lambda: None),
     "timeout": lambda clock: clock.timeout(1),
     "sleep_blocking": lambda clock: clock.sleep_blocking(1),
-    "take": lambda clock: clock.take(queue.SimpleQueue[str](), 1),
+    "wait_for": lambda clock: Queue[str](clock).get(1),
 }
 
 
@@ -298,7 +349,7 @@ async def test_an_interrupting_clock_s_first_wait_of_any_kind_is_a_ctrl_c_and_a_
     # The wait the Ctrl-C stopped never began, and Ctrl-C was pressed once.
     assert (virtual.begun, virtual.now()) == ((), 0)
     with pytest.raises(queue.Empty):
-        clock.take(queue.SimpleQueue[str](), 1)
+        Queue[str](clock).get(0)
 
 
 async def test_a_wait_on_a_clock_whose_sleep_raises_as_it_is_asked_leaves_nothing_of_it_running() -> None:

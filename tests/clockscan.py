@@ -79,7 +79,7 @@ WAITS = {
     "concurrent.futures.wait": Place(1, "timeout"),
     "hands.clock.SystemClock.sleep": Place(0, "seconds"),
     "hands.clock.SystemClock.sleep_blocking": Place(0, "seconds"),
-    "hands.clock.SystemClock.take": Place(1, "seconds"),
+    "hands.clock.SystemClock.wait_for": Place(2, "seconds"),
     "hands.clock.SystemClock.timeout": Place(0, "seconds"),
 }  # fmt: skip
 

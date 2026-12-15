@@ -23,7 +23,7 @@ class _Ticking(VirtualClock):
 
     @override
     def now(self) -> float:
-        self.at += 0.1
+        self.advance(0.1)
         return self.at
 
 

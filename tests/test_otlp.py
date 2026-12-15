@@ -504,14 +504,15 @@ class _DarkCollector(VirtualClock):
         super().__init__()
         self.requests = 0
         self.answering = threading.Event()
-        self._read = threading.local()
+        # When each thread last read the clock, by its id.
+        self._read: dict[int, float] = {}
         self._moving = threading.Lock()
         self._stopper = threading.current_thread()
 
     @override
     def now(self) -> float:
         with self._moving:
-            self._read.at = now = self.at
+            self._read[threading.get_ident()] = now = self.at
         # [LAW:no-ambient-temporal-coupling] opened only after the stop's read, so no wait moves the clock it reads.
         if threading.current_thread() is self._stopper:
             self.answering.set()
@@ -522,7 +523,7 @@ class _DarkCollector(VirtualClock):
             self.requests += 1
         self.answering.wait()
         with self._moving:
-            self.at = max(self.at, cast(float, self._read.at) + timeout)
+            self.advance_to(max(self.at, self._read[threading.get_ident()] + timeout))
         raise TimeoutError("timed out")
 
 
@@ -809,9 +810,8 @@ def test_a_collector_that_keeps_refusing_one_signal_is_said_by_the_heartbeat_the
 def test_a_batch_to_a_collector_that_never_answers_waits_one_timeout_for_both_signals() -> None:
     dark = _DarkCollector()
     recorded: list[Exported] = []
-    exporter = Exporter(
-        "http://dark.example:4318", recorded.append, linger=0.01, timeout=0.4, clock=dark, post=dark.post
-    )
+    # No linger, so the event is a batch of its own at once: a linger on the dark clock ends only as its time is moved.
+    exporter = Exporter("http://dark.example:4318", recorded.append, linger=0, timeout=0.4, clock=dark, post=dark.post)
     exporter.send(_event())
     deadline = time.monotonic() + TIMEOUT_SECONDS * 2
     # The two signals' requests are both out before the network answers either.

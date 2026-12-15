@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from hands.clock import Clock, wait_all
+from hands.clock import Clock, Queue, wait_all
 from hands.sessions import wide
 from hands.sessions.child import (
     Captured,
@@ -142,9 +142,10 @@ class FakeChildren:
             case Ran() | Unreaped() | Lost() | Refused():
                 return _at_once(asked, program)
             case Hung(out=out, err=err):
-                # The calling thread waits the limit out, as it does on SpawnedChildren: on a virtual clock, at once.
+                # The calling thread waits the limit out on the clock, as it does on SpawnedChildren: on a virtual clock,
+                # until the test moves it past.
                 with contextlib.suppress(queue.Empty):
-                    self.clock.take(queue.SimpleQueue[None](), limit)
+                    Queue[None](self.clock).get(limit)
                 return _killed(limit, out, err)
             case Answers():
                 raise AssertionError(

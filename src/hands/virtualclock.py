@@ -1,27 +1,47 @@
 """`Clock` on a time a test moves, and ids and randomness from a seed, the same on every run."""
 
 import asyncio
-import queue
 import random
+import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from hands.clock import Scheduled, Timeout
+from hands.threads import tell
+
+
+@dataclass(frozen=True, eq=False)
+class _Blocked:
+    """A thread's wait on this clock: on `condition`, which a move of the time notifies, until `until`, None never."""
+
+    condition: threading.Condition
+    until: float | None
 
 
 class VirtualClock:
-    """Time that passes only when a test moves it, on a wall clock that starts at `epoch` and moves with it: `sleep` and
-    `call_at` come due as `advance` reaches them, and ids and randomness come from `seed`."""
+    """Time that passes only when a test moves it, on a wall clock that starts at `epoch` and moves with it: `sleep`,
+    `call_at` and a thread's `wait_for` come due as `advance` reaches them, and ids and randomness come from `seed`."""
 
     def __init__(self, epoch: datetime = datetime(2026, 1, 1, tzinfo=UTC), seed: int = 0) -> None:
-        self.at = 0.0
+        self._at = 0.0
         self._epoch = epoch
         self._random = random.Random(seed)
         self._sleeps: list[tuple[float, asyncio.Future[None]]] = []
         self._watched: list[tuple[Callable[[], bool], asyncio.Future[None]]] = []
         self._calls: list[_Call] = []
         self._begun: list[float] = []
+        self._blocked: list[_Blocked] = []
+        # [LAW:no-ambient-temporal-coupling] where a move of the time, a thread's wait beginning or ending, and a watch of
+        # what waits meet, from whichever thread each comes: a wait is never begun past a move it did not see.
+        self._lock = threading.RLock()
+
+    @property
+    def at(self) -> float:
+        """Where the time stands. [LAW:single-enforcer] moved by `advance`, `advance_to` and `sleep_blocking` alone, so
+        every move wakes what waits on it."""
+        return self._at
 
     def now(self) -> float:
         return self.at
@@ -58,17 +78,34 @@ class VirtualClock:
 
     def sleep_blocking(self, seconds: float) -> None:
         # Off any loop, nothing waits on this clock's sleeps to be woken: the time moves, and no real second passes. A
-        # sleep or call a loop waits on would come due unwoken, so a clock shared that way is refused, not run.
-        if self.waking or any(call.live for call in self._calls):
+        # sleep or call a loop waits on would come due unwoken, so a clock shared that way is refused, not run; a thread's
+        # wait is woken by the move, from whichever thread makes it.
+        if self._asleep or any(call.live for call in self._calls):
             raise RuntimeError(
                 "sleep_blocking moves a clock a loop is waiting on; that loop's test moves it with advance"
             )
         self._move(self.at + seconds)
 
-    def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
-        """What `source` holds already, else `queue.Empty` at once: the taker is another thread than the loop that moves
-        this clock, so its wait moves nothing, and a linger on this clock waits no real seconds."""
-        return source.get_nowait()
+    def wait_for(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
+        """[LAW:one-source-of-truth] a thread's wait means what a sleep means here: it ends as `predicate` comes to hold,
+        or as a move of the time reaches `seconds` after it began, never by a real second and never at once. While it
+        waits it is one of `waking`, so a test moves the time only once the wait is under way."""
+        blocked = _Blocked(condition, None if seconds is None else self.at + seconds)
+        if predicate() or self._due(blocked):
+            return predicate()
+        with self._lock:
+            self._blocked.append(blocked)
+            self._begun.extend(() if seconds is None else (seconds,))
+        self._told()
+        try:
+            # The caller holds `condition` from the look above until this waits, so neither a put nor a move between
+            # them is missed: a move reads the waits after it sets the time, and notifies each.
+            condition.wait_for(lambda: predicate() or self._due(blocked))
+        finally:
+            with self._lock:
+                self._blocked.remove(blocked)
+            self._told()
+        return predicate()
 
     def advance(self, seconds: float) -> None:
         self.advance_to(self.at + seconds)
@@ -79,11 +116,20 @@ class VirtualClock:
         self._wake()
 
     def _move(self, when: float) -> None:
-        # Monotonic, as the time it stands in for: a rewind would stamp what follows before what came first, and a NaN
-        # would leave every sleep and call never due.
-        if not when >= self.at:
-            raise ValueError(f"a clock moves only forward; {when} is not on or after {self.at}")
-        self.at = when
+        with self._lock:
+            # Monotonic, as the time it stands in for: a rewind would stamp what follows before what came first, and a
+            # NaN would leave every sleep and call never due.
+            if not when >= self._at:
+                raise ValueError(f"a clock moves only forward; {when} is not on or after {self._at}")
+            self._at = when
+            blocked = tuple(self._blocked)
+        # Notified with the lock let go of, as a waiter holds its condition as it takes the lock.
+        for each in blocked:
+            with each.condition:
+                each.condition.notify_all()
+
+    def _due(self, blocked: _Blocked) -> bool:
+        return blocked.until is not None and self._at >= blocked.until
 
     async def sleeping(self, until: float, count: int = 1) -> None:
         """Once `count` sleeps that wake at `until` are waiting on this clock, however long the unit takes to come to them:
@@ -105,19 +151,27 @@ class VirtualClock:
 
     async def _watch(self, ready: Callable[[], bool]) -> None:
         seen = asyncio.get_running_loop().create_future()
-        self._watched.append((ready, seen))
+        with self._lock:
+            self._watched.append((ready, seen))
         self._seen()
         await seen
 
     @property
     def begun(self) -> tuple[float, ...]:
-        """How long each sleep ever begun on this clock was to last, done or not: what a test reads to say one never
-        began."""
-        return tuple(self._begun)
+        """How long each sleep ever begun on this clock was to last, done or not, a thread's bounded wait among them: what
+        a test reads to say one never began."""
+        with self._lock:
+            return tuple(self._begun)
 
     @property
     def waking(self) -> tuple[float, ...]:
-        """When each sleep still waiting wakes, on this clock."""
+        """When each sleep still waiting wakes, on this clock: a loop's, then a thread's."""
+        with self._lock:
+            return self._asleep + tuple(each.until for each in self._blocked if each.until is not None)
+
+    @property
+    def _asleep(self) -> tuple[float, ...]:
+        """When each sleep a loop still waits on wakes."""
         return tuple(until for until, woken in self._sleeps if not woken.done())
 
     def _wake(self) -> None:
@@ -135,10 +189,20 @@ class VirtualClock:
             call.fire(loop)
 
     def _seen(self) -> None:
-        for ready, seen in self._watched:
-            if not seen.done() and ready():
-                seen.set_result(None)
-        self._watched = [watch for watch in self._watched if not watch[1].done()]
+        with self._lock:
+            for ready, seen in self._watched:
+                if not seen.done() and ready():
+                    seen.set_result(None)
+            self._watched = [watch for watch in self._watched if not watch[1].done()]
+
+    def _told(self) -> None:
+        """Each watch looks again, on its own loop, at what waits: a thread's wait begins and ends off the loop that
+        watches it."""
+        with self._lock:
+            loops = {seen.get_loop() for _, seen in self._watched}
+        for loop in loops:
+            # A watch whose loop has closed ended with its test, and nothing is left to tell.
+            _ = tell(loop, self._seen)
 
 
 class _Call:

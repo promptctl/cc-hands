@@ -86,9 +86,9 @@ def waited(seconds):
     concurrent.futures.wait((concurrent.futures.Future(),), seconds)
 
 
-def taken(seconds):
-    with contextlib.suppress(queue.Empty):
-        SYSTEM.take(queue.Queue(), seconds)
+def held(seconds):
+    with (condition := threading.Condition()):
+        SYSTEM.wait_for(condition, lambda: False, seconds)
 
 
 async def slept(seconds):
@@ -123,7 +123,7 @@ CALLS = {
     "concurrent.futures.wait": waited,
     "hands.clock.SystemClock.sleep": looped(slept),
     "hands.clock.SystemClock.sleep_blocking": lambda seconds: SYSTEM.sleep_blocking(seconds),
-    "hands.clock.SystemClock.take": taken,
+    "hands.clock.SystemClock.wait_for": held,
     "hands.clock.SystemClock.timeout": looped(bounded),
     "hands.clock.SystemClock.now": lambda _seconds: SYSTEM.now(),
     "hands.clock.SystemClock.wall": lambda _seconds: SYSTEM.wall(),
