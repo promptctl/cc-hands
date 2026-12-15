@@ -27,11 +27,12 @@ _FRONT_TAB: Mapping[str, str] = {
 }
 
 _LSAPPINFO = "/usr/bin/lsappinfo"
-# With the global -all ahead of it, lsappinfo's `info -only` prints each field asked under LaunchServices' own key,
-# "pid"=316, "CFBundleIdentifier"="com.apple.finder", "LSDisplayName"="Finder": one a line on macOS 15 and 26, as they
-# print it without -all too, and in one { ..., ... } record on macOS 27, which prints its long human-readable summary
-# without -all. A field is read wherever it stands, so neither layout is a case of its own.
-_FIELD = re.compile(r'"(\w+)"=(?:"([^"]*)"|(\d+))')
+# The global -all, without which macOS 27's `info -only` prints a human-readable summary, has lsappinfo name each field
+# asked by LaunchServices' own key: "pid"=316, "CFBundleIdentifier"="com.apple.finder", "LSDisplayName"="Finder", one a
+# line or all in one { ..., ... } record. [LAW:dataflow-not-control-flow] one pattern reads both layouts, so neither is
+# a case of its own. A string is printed raw, quotes and all ("Say "hi" now"), so it ends at the quote that ends its
+# item: before the next key, before the record's close, or at the end of its line.
+_FIELD = re.compile(r'"(\w+)"=(?:"(.*?)"(?=, "\w+"=| }|$)|(\d+))', re.MULTILINE)
 
 
 @dataclass(frozen=True)
