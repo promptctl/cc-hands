@@ -506,8 +506,6 @@ async def run(
         # and the brain's stage reads it.
         floor_control = FloorControl(clock, record)
         client_views = ClientViews(registry, listener.admitted_at, lambda: floor_control.gate.phone_call, clock)
-        # [LAW:one-source-of-truth] one holder of where playback is: the pipeline's taps move it, the playback tools read it.
-        player = Player(record, call_spans.reply_address, floor_control.when_gone)
         # [LAW:one-source-of-truth] one queue of the cues owed to silence: the tools, the relay, and the turn's receipt owe
         # them, and the run plays them once its speaker is up and idle.
         idle_cues = IdleCues(clock)
@@ -541,13 +539,8 @@ async def run(
                 reporting.add_done_callback(stopping(stop))
                 held.push_async_callback(cancel_and_wait, reporting)
             config = read.voice
-            # [LAW:single-enforcer] one chooser of the voice: the voice tools and the phone's page share its lock, so a
-            # hearing or a choice on one never interleaves with the other's in the speaker.
-            voice_choices = voices.Voices(
-                home, player.lines, voices.fetched, Library(clock), config.voice, SampleLines(home, read.settings)
-            )
             selections = ConversationSelections(
-                lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_readback,
+                lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_selection,
                 application=home.application,
             )
             directed = DirectedActions(
@@ -562,6 +555,14 @@ async def run(
                 starts=listener,
                 sessions=sessions,
                 listener=lambda: floor_control.gate.listener,
+            )
+            player = Player(
+                record, call_spans.reply_address, floor_control.when_gone, replaying=directed.replaying
+            )
+            # [LAW:single-enforcer] one chooser of the voice: the voice tools and the phone's page share its lock, so a
+            # hearing or a choice on one never interleaves with the other's in the speaker.
+            voice_choices = voices.Voices(
+                home, player.lines, voices.fetched, Library(clock), config.voice, SampleLines(home, read.settings)
             )
             tools = acts(
                 sessions,

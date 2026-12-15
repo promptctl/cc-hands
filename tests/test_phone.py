@@ -570,9 +570,10 @@ async def memory_call(
     recognizes: bool = False,
     retires: bool = False,
     arms: bool = False,
+    drains: bool = False,
 ) -> phone_module.Call:
     began = begun(clock)
-    asked = Asked("tab", "take", device, synthesizes, recognizes, retires, arms)
+    asked = Asked("tab", "take", device, synthesizes, recognizes, retires, arms, drains)
     peer, channel = Mock(spec=RTCPeerConnection), Mock(spec=RTCDataChannel)
     peer.close = AsyncMock()
     channel.readyState = "open"
@@ -1960,5 +1961,44 @@ async def test_two_buttons_ahead_of_their_microphone_marks_keep_their_own_offers
         phone.hear(call, "stop")
         phone.hear(call, "start")
         assert opened == [(0, False), (1, True)]
+    finally:
+        await phone.stop()
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+async def test_phone_audio_retires_on_a_cut_or_silent_speaker_without_blocking_the_next_reply(interrupt: bool) -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(
+        clock, floor, audio_in_sample_rate=16000, audio_out_sample_rate=24000, record=lambda _: None, speaking=lambda: False
+    )
+    messages = asyncio.Queue[str]()
+    call = await memory_call(phone, clock, "browser", messages.put_nowait, drains=True)
+    destination = call.asked.on_call(call.began)
+    player: phone_module.ReadbackPlayer = phone
+    try:
+        first = asyncio.ensure_future(player.play_readback(destination, bytes(8000), 4000))
+        _ = await messages.get()
+        request = Payload.parse((await messages.get()).encode())
+        assert request.text("kind") == "play"
+        if interrupt:
+            phone.stop_playback(destination)
+        else:
+            # Network traffic continues while playback is stuck. Advance past the segment's
+            # deadline and stay inside the transport's write deadline.
+            clock.advance(2.0)
+            call.heard.set()
+            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
+            clock.advance(2.0)
+        assert not await first
+        retired = Payload.parse((await messages.get()).encode())
+        assert retired.text("kind") == "retire"
+        assert retired.text("utterance") == request.text("utterance")
+        second = asyncio.ensure_future(player.play_readback(destination, bytes(400), 4000))
+        _ = await messages.get()
+        message = await messages.get()
+        next_line = Payload.parse(message.encode())
+        phone.hear(call, phone_module.ClientPlayed(next_line.text("utterance"), 0.05))
+        assert await second
     finally:
         await phone.stop()

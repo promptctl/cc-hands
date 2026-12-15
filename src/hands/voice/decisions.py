@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import count
 
 from hands.clock import Clock
@@ -48,6 +48,13 @@ class Questions:
             reading.heard = clock.now()
 
         return played
+
+    def replaying(self) -> None:
+        # [LAW:one-source-of-truth] A recording can ask about another operation in the same
+        # project. Keep the choices for repeat_decision, but require a fresh hearing. Late
+        # completions belong to the old readings, including ones already in flight.
+        self._readings = {key: replace(reading, heard=None) for key, reading in self._readings.items()}
+        self._selected = None
 
     def pending(self, live: Mapping[SessionId, Session]) -> None:
         self._readings = {

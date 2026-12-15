@@ -116,7 +116,7 @@ class Conversation:
         self.bill = Membership(BILL, 402, Path("/work/Billing"), directory / "billing.jsonl", directory / "second.sock")
         self.destination: Literal["desk", "conversation"] = "desk"
         choices = ConversationSelections(
-            lambda: self.spans.reply_address().destination, lambda _: asyncio.Future(), self.spans.on_readback
+            lambda: self.spans.reply_address().destination, lambda _: asyncio.Future(), self.spans.on_selection
         )
 
         async def read(ref: SessionRef) -> Result:
@@ -141,7 +141,7 @@ class Conversation:
             self.clock,
             sessions=self.sessions,
         )
-        self.player = Player(lambda _: None)
+        self.player = Player(lambda _: None, self.spans.reply_address, replaying=self.actions.replaying)
         self.focus = Refocus(self.sessions, self.home, lambda _: None)
         door = brain_door(self.sessions, self.home, self.player, self.focus, lambda: None, Switches(self.player))
         self.held = HeldSummaries()

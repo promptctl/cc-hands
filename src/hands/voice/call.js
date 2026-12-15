@@ -376,8 +376,8 @@ async function open() {
   return {stream, audio, tap};
 }
 
-// Readbacks that can authorize an action arrive on the ordered channel. A
-// WebRTC track alone cannot say which word has reached this call's speaker.
+// The ordered channel carries sentences whose playback controls resume or a spoken choice.
+// The WebRTC track alone cannot report what reached this call's speaker.
 function readbacks(audio, tell) {
   const pending = new Map();
 
@@ -436,7 +436,7 @@ function readbacks(audio, tell) {
       source.start(start);
     } catch (error) {
       finish(0);
-      say(`Could not play the readback. ${wording(error)}`, true);
+      say(`Could not play the audio. ${wording(error)}`, true);
     }
   }
   return {receive, close() { for (const id of pending.keys()) retire(id); }};

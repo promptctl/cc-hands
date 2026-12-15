@@ -3427,7 +3427,7 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
 
     def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
         floor.go("phone", call)
-        selected = ConversationSelections(lambda: spans.reply_address().destination, floor.when_gone, spans.on_readback)
+        selected = ConversationSelections(lambda: spans.reply_address().destination, floor.when_gone, spans.on_selection)
         selections.append(selected)
         actions = DirectedActions(
             spans.reply_address,

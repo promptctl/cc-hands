@@ -33,7 +33,7 @@ from hands.voice.spoken import FenceAggregator, SpokenForm
 FIXTURE = Path(__file__).parent / "fixtures" / "session.jsonl"
 
 @pytest.mark.parametrize(
-    "joined, separated",
+    ("joined", "separated"),
     [
         ("Document --color=always", "Document --color = always"),
         ("Keep fooBar", "Keep foo Bar"),
@@ -392,17 +392,7 @@ def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(
             given.update(kwargs)
             super().__init__()  # (untyped in Pipecat)
 
-    pieced: dict[str, object] = {}
-
-    class Pieces(FrameProcessor):
-        """The processor that breaks the reply up, recorded for what it was given to break it with."""
-
-        def __init__(self, **kwargs: object) -> None:
-            pieced.update(kwargs)
-            super().__init__()  # (untyped in Pipecat)
-
     monkeypatch.setattr(voices, "SaidInTTS", Recorded)
-    monkeypatch.setattr(built, "LLMTextProcessor", Pieces)
     clock = VirtualClock()
     voice = voiced(
         clock,
@@ -416,12 +406,8 @@ def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(
     filters = given["text_filters"]
     assert isinstance(filters, list)
     assert [type(one) for one in cast(list[object], filters)] == [SpokenForm]
-    # And the model's reply reaches the filter in pieces a fenced block is never split across, past only where the
-    # player's lines enter, which lets it through.
-    assert isinstance(voice.llm.next, Pieces)
-    assert voice.llm.next.next is voice.lines
+    assert voice.llm.next is voice.lines
     assert voice.lines.next is voice.tts
-    assert isinstance(pieced["text_aggregator"], FenceAggregator)
 
 
 def test_a_ref_is_said_by_the_caller_that_knows_it_is_one() -> None:

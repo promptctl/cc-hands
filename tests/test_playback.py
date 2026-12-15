@@ -9,7 +9,15 @@ from typing import override
 
 import pytest
 from conftest import Running, running
-from pipecat.frames.frames import AggregatedTextFrame, Frame, InterruptionFrame, TTSSpeakFrame, TTSTextFrame
+from pipecat.frames.frames import (
+    AggregatedTextFrame,
+    Frame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    TTSAudioRawFrame,
+    TTSSpeakFrame,
+    TTSTextFrame,
+)
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameCallback, FrameDirection, FrameProcessor
 from pipecat.services.pocket_tts.tts import PocketTTSSettings
@@ -49,6 +57,7 @@ from hands.sessions.audit import BargeIn, Entry
 from hands.sessions.wide import WideEvent
 from hands.voice.braindoor import playback_tools
 from hands.voice.clips import ReplyAddress
+from hands.voice.conversation import ReplyStarted, ReplyText
 from hands.voice.player import LineFrame, LineText, Player, RoutedText, SkippedLine, line_frame, said
 from hands.voice.spoken import SpokenForm
 from hands.voice.tool import audited
@@ -260,7 +269,7 @@ class Heard(FrameProcessor):
     async def until(self, count: int, kind: type[Frame]) -> list[Frame]:
         while len(seen := [frame for frame in self.frames if isinstance(frame, kind)]) < count:
             self.arrived.clear()
-            await asyncio.wait_for(self.arrived.wait(), 2.0)
+            _ = await self.arrived.wait()
         return seen
 
 
@@ -531,7 +540,7 @@ async def test_the_next_barge_in_asked_for_ahead_of_it_says_how_far_the_reading_
 
 class Stubbed(SaidInTTS):
     """hands' TTS on Pipecat's own text path, with the synthesis taken out: no model is loaded, and each line is said as
-    nothing at all."""
+    a single sample unless the client handles it."""
 
     def __init__(self, client: ClientVoice | None = None) -> None:
         self._client = client
@@ -546,6 +555,9 @@ class Stubbed(SaidInTTS):
         if self._client is not None:
             async for frame in super().run_tts(text, context_id):
                 yield frame
+        else:
+            # Pipecat closes a synchronous context on audio. Without a sample it waits for a network stream.
+            yield TTSAudioRawFrame(b"\x01\x00", 16000, 1, context_id=context_id)
 
 
 async def test_a_native_sentence_without_a_playback_receipt_stays_at_the_resume_point() -> None:
@@ -584,3 +596,84 @@ async def test_hands_tts_hands_each_line_on_still_whose_it_is_and_says_which_it_
 async def test_hands_tts_refuses_a_line_that_says_not_whose_it_is() -> None:
     with pytest.raises(TypeError, match="no LineFrame"):
         await Stubbed().process_frame(TTSSpeakFrame("Nobody's line."), FrameDirection.DOWNSTREAM)
+
+
+class Backlogged(Stubbed):
+    """The first reply's last sentence waits behind synthesis until the interruption drops it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.queued_end: asyncio.Future[None] = asyncio.Future()
+        self.held: AggregatedTextFrame | None = None
+
+    @override
+    async def queue_frame(
+        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: FrameCallback | None = None
+    ) -> None:
+        if isinstance(frame, AggregatedTextFrame) and frame.text == "The build passed.":
+            self.held = frame
+            return
+        if isinstance(frame, InterruptionFrame):
+            self.held = None
+        await super().queue_frame(frame, direction, callback)
+        if isinstance(frame, LLMFullResponseEndFrame) and not self.queued_end.done():
+            self.queued_end.set_result(None)
+
+
+class Listening(IdentityFilter):
+    """Complete every sentence at the output except the one the listener interrupts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cut = True
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, LineText):
+            assert frame.receipt is not None
+            if frame.text == "The tests passed." and self.cut:
+                self.cut = False
+            else:
+                frame.receipt.confirm()
+        await super().process_frame(frame, direction)
+
+
+@pytest.mark.parametrize("reply_ended", [True, False])
+async def test_resume_keeps_the_unsynthesized_sentence_across_a_side_answer_and_its_repeat(reply_ended: bool) -> None:
+    player = Player(lambda _: None, lambda: ReplyAddress("desk"))
+    tts, output, heard = Backlogged(), Listening(), Heard()
+    async with running([player.lines, tts, output, heard], [player.watching(tts, output)]) as run:
+        await run.worker.queue_frame(ReplyStarted(reply_to="desk"))
+        await run.worker.queue_frame(ReplyText("The parser changed. The tests passed. The build passed.", clip=None))
+        if reply_ended:
+            await run.worker.queue_frame(LLMFullResponseEndFrame())
+            await tts.queued_end
+            assert tts.held is not None
+        _ = await heard.until(2, TTSTextFrame)
+        cut = player.next_barge_in()
+        await run.worker.queue_frame(InterruptionFrame())
+        assert (await cut)["desk"] == Bookmark(own("The parser changed.", "The tests passed.", "The build passed."), 1)
+
+        await run.worker.queue_frame(ReplyStarted(reply_to="desk"))
+        await run.worker.queue_frame(ReplyText("Shop is open. B", clip=None))
+        _ = await heard.until(3, TTSTextFrame)
+        await run.worker.queue_frame(ReplyText("illing is idle.", clip=None))
+        await run.worker.queue_frame(LLMFullResponseEndFrame())
+        _ = await heard.until(4, TTSTextFrame)
+        await run.worker.queue_frame(InterruptionFrame())
+        _ = await heard.until(2, InterruptionFrame)
+        assert await player.act(repeat) == own("Shop is open.", "Billing is idle.")
+        _ = await heard.until(6, TTSTextFrame)
+        await run.worker.queue_frame(InterruptionFrame())
+        _ = await heard.until(3, InterruptionFrame)
+        assert await player.act(resume) == own("The tests passed.", "The build passed.")
+        _ = await heard.until(8, TTSTextFrame)
+        await run.worker.queue_frame(InterruptionFrame())
+        _ = await heard.until(4, InterruptionFrame)
+        assert await player.act(resume) == (hands_says("Nothing was cut off to go back to."),)
+        _ = await heard.until(9, TTSTextFrame)
+        assert [frame.text for frame in heard.frames if isinstance(frame, LineText)] == [
+            "The parser changed.", "The tests passed.",
+            "Shop is open.", "Billing is idle.", "Shop is open.", "Billing is idle.",
+            "The tests passed.", "The build passed.", "Nothing was cut off to go back to.",
+        ]

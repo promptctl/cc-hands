@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import Literal, Protocol, overload, override
 
 from pipecat.frames.frames import (
@@ -31,6 +32,30 @@ from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStopped
 from hands.voice.phone import Phone, ReadbackPlayer
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses
 from hands.voice.turnstop import TurnOpened
+
+
+@dataclass
+class _DeskTail:
+    """One chunk's last audible sample. Only a complete sentence has a receipt waiting on it."""
+
+    played: asyncio.Future[bool]
+    receipt: PlaybackReceipt | None = None
+    due: float | None = None
+
+    def acknowledge(self, receipt: PlaybackReceipt) -> asyncio.Future[bool]:
+        if self.played.done():
+            if self.played.result():
+                receipt.confirm()
+        else:
+            self.receipt = receipt
+        return self.played
+
+    def settle(self, heard: bool) -> None:
+        # [LAW:no-ambient-temporal-coupling] Count the sample in the device callback itself.
+        # The interruption can beat the task waiting on this future back onto the loop.
+        self.played.set_result(heard)
+        if heard and self.receipt is not None:
+            self.receipt.confirm()
 
 
 class _AudioWrites(Protocol):
@@ -68,8 +93,8 @@ class RoutedSpeaker(BaseOutputTransport):
         self._readback_failed = False
         self._readback_played = 0.0
         self._delivered_to: Spoken = "undelivered"
-        self._tail: asyncio.Future[bool] | None = None
-        self._last_sound: asyncio.Future[bool] | None = None
+        self._tail: _DeskTail | None = None
+        self._last_sound: _DeskTail | None = None
         self._quiet_at: float | None = None
         self.syntheses = Syntheses(record)
 
@@ -122,14 +147,14 @@ class RoutedSpeaker(BaseOutputTransport):
                 self._writing, self._receipt = synthesis, receipt
                 self._written_seconds = 0.0
                 self._last_sound = None
-                # The shared page follows the floor. Pin the whole readback to
-                # the device that starts it, even if another device takes over.
+                # [LAW:one-source-of-truth] Only the phone can report playback. Use the same
+                # acknowledged samples for a resumable answer and an actionable readback.
                 self._readback_call = None
-                if isinstance(receipt, ReadbackReceipt):
+                if receipt is not None:
                     gate = self._floor_control.gate
                     if isinstance(synthesis.reply_to, ClientCall):
                         self._readback_call = synthesis.reply_to
-                    elif synthesis.reply_to == "conversation" and gate.place == "phone":
+                    elif synthesis.reply_to != "desk" and gate.place == "phone":
                         self._readback_call = gate.phone_call
                         if gate.phone_call is None:
                             self._receipt = None
@@ -149,7 +174,7 @@ class RoutedSpeaker(BaseOutputTransport):
                     # The final chunk may contain silence added by the chunker.
                     and round(self._written_seconds * 1_000_000) >= round(end.how.made * 1_000_000)
                 )
-                call, self._readback_call = self._readback_call, None
+                call = self._readback_call
                 if call is not None:
                     # Older calls can receive sound but cannot report playback.
                     complete = complete and pcm is not None
@@ -166,26 +191,28 @@ class RoutedSpeaker(BaseOutputTransport):
                         self.sounded_at = self._clock.now()
                     # Cancellation can take a segment out of the buffer without
                     # the device ever acknowledging it.
-                    complete = complete and round(self._readback_played * self.sample_rate) == round(
+                    complete = complete and not self._readback_failed and round(self._readback_played * self.sample_rate) == round(
                         self._written_seconds * self.sample_rate
                     )
                     if not complete:
                         made = end.how.made if isinstance(end.how, Made) else self._readback_played
                         self.syntheses.undelivered(end.synthesis, max(0.0, made - self._readback_played))
                         self._delivered_to = "undelivered"
+                self._readback_call = None
                 receipt, self._receipt = self._receipt, None
                 sound, self._last_sound = self._last_sound, None
                 self._writing = None
                 self._end(end)
                 # [LAW:one-source-of-truth] Ended follows the last write. The
                 # device clock tells us when its words have actually played.
-                if complete and (
-                    end.synthesis.reply_to == "desk" or sound is not None
-                    or (isinstance(receipt, ReadbackReceipt) and call is None)
-                ):
-                    complete = sound is not None and await asyncio.shield(sound)
                 if complete and receipt is not None:
-                    receipt.confirm()
+                    if sound is not None:
+                        try:
+                            await asyncio.shield(sound.acknowledge(receipt))
+                        finally:
+                            sound.receipt = None
+                    elif call is not None:
+                        receipt.confirm()
             case _:
                 pass
         await super().write_transport_frame(frame)
@@ -196,6 +223,17 @@ class RoutedSpeaker(BaseOutputTransport):
         # and the user's turn edges pass through on their way out.
         was = self.hands_speaking
         match frame:
+            case InterruptionFrame():
+                # Ended survives a cut to account for the audio already sent. Never let it
+                # start a buffered segment or wait on a phone still playing the previous one.
+                if self._readback_call is not None:
+                    self._readback_failed = True
+                    self._phone.stop_playback(self._readback_call)
+                # [LAW:no-ambient-temporal-coupling] An interruption and the DAC callback can be
+                # due on the same loop step. Settle the known device position before reporting the cut.
+                tail = self._tail
+                if tail is not None and tail.due is not None and tail.due <= self._clock.now():
+                    self.played_through(tail, tail.due)
             case BotStartedSpeakingFrame():
                 self._speaking.add("hands")
             case BotStoppedSpeakingFrame():
@@ -226,23 +264,24 @@ class RoutedSpeaker(BaseOutputTransport):
                 pass
         await super().push_frame(frame, direction)
 
-    def desk_chunk(self) -> asyncio.Future[bool]:
+    def desk_chunk(self) -> _DeskTail:
         """A later chunk supersedes a queued stop, including a pause between sentences."""
         if self._quiet_at is not None:
             self._spoken.publish(HandsStartedSpeaking())
         self._delivered_to = "desk"
-        self._tail = self._last_sound = asyncio.get_running_loop().create_future()
+        self._tail = self._last_sound = _DeskTail(asyncio.get_running_loop().create_future())
         self._quiet_at = None
         return self._tail
 
-    def played_through(self, tail: asyncio.Future[bool], at: float) -> None:
+    def played_through(self, tail: _DeskTail, at: float) -> None:
         """On the loop, when the callback has supplied the DAC position of this chunk's last sample."""
-        if tail.done() or tail is not self._tail:
+        if tail.played.done() or tail is not self._tail:
             return
         if at > self._clock.now():
+            tail.due = at
             _ = self._clock.call_at(at, lambda: self.played_through(tail, at))
             return
-        tail.set_result(True)
+        tail.settle(True)
         if self.hands_speaking:
             self._quiet_at = at
             if not self.desk_deaf():
@@ -252,8 +291,8 @@ class RoutedSpeaker(BaseOutputTransport):
 
     def desk_detached(self) -> None:
         """An unplayed tail on the old device cannot open the next microphone."""
-        if self._tail is not None and not self._tail.done():
-            self._tail.set_result(False)
+        if self._tail is not None and not self._tail.played.done():
+            self._tail.settle(False)
             if self._writing is not None:
                 self._receipt = None
         self._tail = self._quiet_at = None
@@ -278,7 +317,7 @@ class RoutedSpeaker(BaseOutputTransport):
         if synthesis is not None and self._readback is not None and call is not None:
             if self._readback_failed:
                 return False
-            # Play long spoken choices as they are produced. Each one-second segment is acknowledged on this call.
+            # Long answers start playing during synthesis. The call acknowledges each segment.
             segment = 2 * frame.sample_rate
             player: ReadbackPlayer = self._phone
             self._readback.extend(frame.audio)

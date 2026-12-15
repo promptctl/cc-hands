@@ -594,6 +594,11 @@ class Call:
     held_back: int = 0
     rejected: int = 0
 
+    def stop_playback(self) -> None:
+        for pending in self.playback.values():
+            if not pending.done():
+                pending.set_result(None)
+
 
 class Phone:
     """The one call to the phone, and what it hears, plays, and presses.
@@ -964,9 +969,7 @@ class Phone:
                     self._floor_control.go("desk")
                 call.outbound.stop()
                 call.recognition.clear()
-                for pending in call.playback.values():
-                    if not pending.done():
-                        pending.set_result(None)
+                call.stop_playback()
                 if call.watch is not None and call.watch is not asyncio.current_task():
                     call.watch.cancel()
                 call_ended(
@@ -1038,6 +1041,10 @@ class Phone:
         played = playback.await_playback(destination, turn_id, began, request, max(15.0, len(text) / 4.0))
         return await played
 
+    def stop_playback(self, destination: ClientCall) -> None:
+        if self._call is not None and self._call.asked.on_call(self._call.began) == destination:
+            self._call.stop_playback()
+
     def drains_readback(self, destination: ClientCall) -> bool:
         call = self._call
         return call is not None and call.asked.on_call(call.began) == destination and call.asked.drains
@@ -1051,7 +1058,11 @@ class Phone:
             channel.send(json.dumps({"kind": "play", "utterance": utterance, "bytes": len(pcm), "rate": rate}))
 
         playback: Playback = self
-        played = playback.await_playback(destination, None, begun(self._clock), request, 15.0 + len(pcm) / (2 * rate))
+        # [LAW:no-ambient-temporal-coupling] A segment takes at most one second to play.
+        # Give its acknowledgement the call's usual idle allowance so a lost response
+        # fails this sentence before Pipecat's ten-second timeout disables the whole output.
+        wait = len(pcm) / (2 * rate) + IDLE_TIMEOUT_SECONDS
+        played = playback.await_playback(destination, None, begun(self._clock), request, wait)
         return await played == "played"
 
     async def await_playback(

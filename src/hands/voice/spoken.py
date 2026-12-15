@@ -82,6 +82,12 @@ class FenceAggregator(SimpleTextAggregator):
             if piece is not None and piece.text.strip():
                 yield piece
 
+    @property
+    def at_interruption(self) -> str | None:
+        # [LAW:one-source-of-truth] Pipecat holds the final sentence for lookahead until the reply ends.
+        # A cut can replace the end frame. Leave a partial word or open code block behind.
+        return self.text.text if self._needs_lookahead and self._fence is None else None
+
     def _line_ended(self) -> Aggregation | None:
         """What a finished line lets go of: the text ahead of a block it opened, or the block it closed."""
         line, self._line = self._line, ""
