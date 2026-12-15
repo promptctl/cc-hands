@@ -131,16 +131,18 @@ After building the app, run these commands from the checkout.
 
 ```sh
 uv run --locked python scripts/macpkg.py rehearse dist/Hands.app
-uv run --locked python scripts/verify-mac-pkg.py build/rehearsal/Hands.pkg
+dist/Hands.app/Contents/Resources/runtime/bin/python3.12 -EsB scripts/verify-mac-pkg.py build/rehearsal/Hands.pkg
 ```
 
 The local package has no Developer ID Installer signature. Keep it off
 the release page. The verifier asks Installer to evaluate the product,
-expands the payload into a temporary folder and exercises two ad hoc
-builds there. It simulates the console session and tests the executable,
-replacement, recovery and version switch without opening a window. The operating system’s authorization dialog,
-privileged install and handoff into the console session still need to
-be verified on a disposable Mac.
+expands the payload into a temporary folder and exercises replacement,
+repair and rollback there. Use the same app that produced the package
+so the verifier reads settings through that build’s Python runtime.
+It simulates the login session and checks which copy setup would open.
+The release job runs the signed app’s startup check. The authorization
+dialog, privileged install and handoff into the login session still
+need verification on a disposable Mac.
 
 #### Verify a release build
 

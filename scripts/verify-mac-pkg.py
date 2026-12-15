@@ -17,8 +17,9 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from macpkg import INCOMING, Developer, rehearsal_requirement, require_digest, run
 
-from hands.daemon.desktop import application_home
+from hands.daemon.desktop import application_home, environment
 from hands.sessions.attention import attention, set_attention
+from hands.sessions.home import Home, default_home
 
 
 def refused(*args: str | Path) -> str:
@@ -71,13 +72,16 @@ join_session() {
         [ "$7" = "#$uid" ] || exit 2
     if [ "$8" = "$APP/Contents/MacOS/Hands" ]; then
         [ "$#" = 9 ] && [ "$9" = --open-install ] || exit 3
-        echo "$9"
+        # Even a same-version repair must open the file that passed the probe.
+        [ "$probed" = "$(/usr/bin/stat -f '%d:%i' "$8")" ] || exit 7
+        echo "$9" >> "$REQUESTS"
         [ "$FAULT" != open ]
     else
         [ "$#" = 10 ] && [ "$8" = "$STAGE/Contents/MacOS/Hands" ] && [ "$9" = --check-install ] || exit 4
         number=$(/usr/bin/plutil -extract CFBundleVersion raw "$STAGE/Contents/Info.plist") || exit 5
         [ "${10}" = "$number" ] || exit 6
-        echo "$9"
+        probed=$(/usr/bin/stat -f '%d:%i' "$8") || exit 7
+        echo "$9" >> "$REQUESTS"
         [ "$FAULT" != runtime ]
     fi
 }
@@ -107,10 +111,12 @@ def earlier(payload: Path, old: Path) -> None:
     _ = run("/usr/bin/codesign", "--force", "--sign", "-", "--preserve-metadata=entitlements", old)
 
 
-def verify_installed(app: Path, expected: Path) -> None:
-    """A repair can keep the same build and signature while restoring a missing resource."""
-    _ = run("/usr/bin/codesign", "--verify", "--strict", "--deep", "-R", rehearsal_requirement(expected), app)
+def verify_installed(app: Path, requirement: str) -> None:
+    """[LAW:verifiable-goals] A same-build repair must restore the resources as well as the code identity."""
+    _ = run("/usr/bin/codesign", "--verify", "--strict", "--deep", "-R", requirement, app)
     contents = app / "Contents"
+    assert os.access(contents / "MacOS/Hands", os.X_OK)
+    assert os.access(contents / "Resources/runtime/bin/python3.12", os.X_OK)
     info: dict[str, object] = plistlib.loads((contents / "Info.plist").read_bytes())
     assert Distribution.at(hands_distribution(contents)).version == info["HandsRelease"]
 
@@ -140,11 +146,21 @@ def exercise(package: Path, temp: Path) -> None:
     env = {"PATH": "/usr/bin:/bin", "APP": str(app), "STAGE": str(stage), "HOME": str(home)}
     exe = app / "Contents/MacOS/Hands"
 
+    def settings_home() -> Home:
+        # [LAW:effects-at-boundaries] Reopen the account as a new command would, including the desktop handoff.
+        desktop = application_home(home)
+        selected = default_home(environment(env, desktop, app / "Contents/Resources/runtime"))
+        assert selected.root == desktop.root
+        return selected
+
     def commit(
         fault: str = "", *, failure: str | None = None, requests: tuple[str, ...] = ("--check-install", "--open-install"),
     ) -> None:
+        trace = temp / "requests"
+        _ = trace.write_text("")
         result = subprocess.run(
-            [scripts / "postinstall", *args], env={**env, "FAULT": fault}, text=True, capture_output=True, timeout=120,
+            [scripts / "postinstall", *args], env={**env, "FAULT": fault, "REQUESTS": str(trace)},
+            text=True, capture_output=True, timeout=120,
         )
         if failure is None:
             assert result.returncode == 0, result.stderr
@@ -152,7 +168,8 @@ def exercise(package: Path, temp: Path) -> None:
         else:
             assert result.returncode != 0, result.stdout
             assert failure in result.stderr, result.stderr
-        assert tuple(result.stdout.splitlines()) == requests, (result.stdout, result.stderr)
+        observed = tuple(trace.read_text().splitlines())
+        assert observed == requests, (observed, result.stderr)
 
     _ = system.write_text("free_kb() { echo 0; }\nconsole_uid() { echo 0; }\njoin_session() { exit 2; }\n")
     assert "Free at least" in refused(*preflight)
@@ -173,7 +190,8 @@ def exercise(package: Path, temp: Path) -> None:
     assert "backup" in refused(*preflight)
     shutil.rmtree(app)
     # Treat exactly these two ad hoc releases as a publisher. Keep the real policy and swap helper.
-    policy = " or ".join(f"({rehearsal_requirement(path)[1:]})" for path in (old, payload))
+    earlier_code, current_code = rehearsal_requirement(old), rehearsal_requirement(payload)
+    policy = f"({earlier_code[1:]}) or ({current_code[1:]})"
     post = scripts / "postinstall"
     for script in (scripts / "preinstall", post):
         _ = script.write_text(re.sub("^policy=.*$", "policy=" + shlex.quote(policy), script.read_text(), flags=re.MULTILINE))
@@ -185,8 +203,8 @@ def exercise(package: Path, temp: Path) -> None:
         clone(old, stage)
         _ = post.write_text(previous)
         commit()
-        verify_installed(app, old)
-        set_attention(application_home(home), {"finished": "full"})
+        verify_installed(app, earlier_code)
+        set_attention(settings_home(), {"finished": "full"})
         holder = run(
             sys.executable, "-c",
             "import sys; from hands.daemon.cli import holder; lock = open(sys.argv[1], 'r+'); print(holder(lock.fileno()))",
@@ -209,30 +227,30 @@ def exercise(package: Path, temp: Path) -> None:
     _ = run(*preflight)
     clone(payload, stage)
     commit("runtime", failure="unchanged", requests=("--check-install",))
-    verify_installed(app, old)
+    verify_installed(app, earlier_code)
     commit("open", failure="back in Applications")
-    verify_installed(app, old)
-    assert attention(application_home(home)).finished == "full"
+    verify_installed(app, earlier_code)
+    assert attention(settings_home()).finished == "full"
     # A damaged download cannot be committed, while a damaged installed runtime is repairable.
     interpreter = "Contents/Resources/runtime/bin/python3.12"
     (stage / interpreter).unlink()
     commit(failure="missing", requests=())
-    verify_installed(app, old)
+    verify_installed(app, earlier_code)
     shutil.rmtree(stage)
     clone(payload, stage)
     commit()
-    verify_installed(app, payload)
+    verify_installed(app, current_code)
     (app / interpreter).unlink()
     _ = run(*preflight)
     clone(payload, stage)
     commit()
-    verify_installed(app, payload)
+    verify_installed(app, current_code)
     _ = run(*preflight)
     clone(old, stage)
     _ = post.write_text(previous)
     commit()
-    verify_installed(app, old)
-    assert attention(application_home(home)).finished == "full"
+    verify_installed(app, earlier_code)
+    assert attention(settings_home()).finished == "full"
     shutil.rmtree(app)
     assert (dev / "voice").read_text() == "Original"
     assert (dev / "history").read_text() == "Earlier project"
