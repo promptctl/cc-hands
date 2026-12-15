@@ -105,8 +105,9 @@ cmp "$work/Hands.json" "$DOWNLOAD/Hands.json"
 The verifier checks the package signature, staple, Gatekeeper assessment,
 nested code, microphone entitlement, installed CLI, wheel and companion
 archive. It expands a separate copy. Leave the browser download intact
-for the clean and upgrade Macs. Record the tag, package digest, link,
-Mac and browser versions and the actual first-use results on ticket 27.
+for the clean and upgrade Macs. Record the run, draft ID and URL, tag,
+commit, package and source digests, Mac and browser versions and actual
+first-use results on ticket 27.
 
 For an upgrade, retain an earlier compatible installer signed by the
 same publisher. Record its revision, package digest and data format.
@@ -179,7 +180,7 @@ can serve an older download if bytes are replaced at the same address.
 ## Withdraw a broken release
 
 Before publication, leave a failed candidate in draft. After publication,
-restore the preview or the last working download link immediately. Put
+restore the preview and remove the failed download link immediately. Put
 **Withdrawn — do not install** in the failed release title. Replace its
 download invitation with the affected version, symptoms and verified
 recovery instructions. Save that notice as `notice.txt` and run
@@ -209,5 +210,5 @@ allow title, notes and status changes while preserving the tag and files.
 
 Check the landing page, Releases and the failed release link in the same
 browser and a signed-out session. Verify where each sends a new visitor
-and what an existing user can do. Record the result and hold the next
-promotion until the affected journeys pass.
+and what someone with Hands installed can do. Record the result and hold
+the next promotion until the affected journeys pass.
