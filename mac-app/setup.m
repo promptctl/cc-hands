@@ -4,34 +4,102 @@
 #include <stdatomic.h>
 #include <notify.h>
 #include <poll.h>
+#include <sys/event.h>
 
-// Launch Services can accept an app whose controller never reaches its first window.
-// Register before opening, so even a fast presentation is observed by the installer.
-static int waitForSetup(BOOL (^openApp)(NSString *receipt), int timeoutMS) {
+static const int setupTimeoutMS = 45000;
+
+// [LAW:no-ambient-temporal-coupling] The setup process holds the version lock.
+// Restore only after that instance exits. A late window must not start a voice child.
+static NSString *acceptance(NSString *receipt) {
+    return [receipt stringByAppendingString:@".accepted"];
+}
+
+// install-policy.sh may restore after an exited launch. A still-live or unobserved
+// instance needs a distinct result, even if the request to terminate succeeded.
+typedef NS_ENUM(int, LaunchResult) { SetupAccepted, SetupExited, SetupBusy = 75 };
+
+static int nextEvent(int queue, uint64_t deadline) {
+    struct kevent event;
+    for (;;) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (now >= deadline) return 0;
+        uint64_t left = deadline - now;
+        struct timespec remaining = {left / NSEC_PER_SEC, left % NSEC_PER_SEC};
+        int count = kevent(queue, NULL, 0, &event, 1, &remaining);
+        if (count < 0 && errno == EINTR) continue;
+        return count == 1 ? event.filter : 0;
+    }
+}
+
+static LaunchResult presented(int queue, pid_t pid, NSString *receipt, int descriptor,
+                              uint64_t end, BOOL (^stop)(void)) {
+    struct kevent watch;
+    EV_SET(&watch, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kevent(queue, &watch, 1, NULL, 0, NULL) < 0) {
+        if (errno == ESRCH) return SetupExited;
+        stop();
+        return SetupBusy;
+    }
+    EV_SET(&watch, descriptor, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    if (kevent(queue, &watch, 1, NULL, 0, NULL) == 0) {
+        int event = nextEvent(queue, end);
+        if (event == EVFILT_PROC) return SetupExited;
+        if (event == EVFILT_READ && notify_post(acceptance(receipt).UTF8String) == NOTIFY_STATUS_OK)
+            return SetupAccepted;
+    }
+
+    if (!stop()) return SetupBusy;
+    // An acknowledgement queued after the deadline cannot win.
+    uint64_t cleanup = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 10 * NSEC_PER_SEC;
+    int event;
+    do { event = nextEvent(queue, cleanup); } while (event == EVFILT_READ);
+    return event == EVFILT_PROC ? SetupExited : SetupBusy;
+}
+
+static int waitForSetup(pid_t (^launch)(NSString *), BOOL (^stop)(void), int timeoutMS) {
     NSString *receipt = [@"com.promptctl.hands.setup." stringByAppendingString:NSUUID.UUID.UUIDString];
     int descriptor, token;
     if (notify_register_file_descriptor(receipt.UTF8String, &descriptor, 0, &token) != NOTIFY_STATUS_OK)
-        return 1;
-    struct pollfd wait = {.fd = descriptor, .events = POLLIN};
-    BOOL presented = openApp(receipt) && poll(&wait, 1, timeoutMS) == 1 && (wait.revents & POLLIN);
+        return SetupExited;
+    int queue = kqueue();
+    LaunchResult result = SetupExited;
+    if (queue >= 0) {
+        uint64_t end = clock_gettime_nsec_np(CLOCK_MONOTONIC) + timeoutMS * NSEC_PER_MSEC;
+        pid_t pid = launch(receipt);
+        if (pid > 0) result = presented(queue, pid, receipt, descriptor, end, stop);
+        close(queue);
+    }
     notify_cancel(token);
-    return presented ? 0 : 1;
+    return result;
 }
 
 int HandsOpenInstalled(void) {
-    return waitForSetup(^BOOL(NSString *receipt) {
-        NSTask *open = [NSTask new];
-        open.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
-        open.arguments = @[@"-n", NSBundle.mainBundle.bundlePath, @"--args", @"--finish-install", receipt];
-        if (![open launchAndReturnError:NULL]) return NO;
-        [open waitUntilExit];
-        return open.terminationStatus == 0;
-    }, 45000);
+    __block NSRunningApplication *instance;
+    return waitForSetup(^pid_t(NSString *receipt) {
+        NSWorkspaceOpenConfiguration *configuration = NSWorkspaceOpenConfiguration.configuration;
+        configuration.createsNewApplicationInstance = YES;
+        configuration.arguments = @[@"--finish-install", receipt];
+        dispatch_semaphore_t launched = dispatch_semaphore_create(0);
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:NSBundle.mainBundle.bundleURL configuration:configuration
+            completionHandler:^(NSRunningApplication *app, NSError *error) {
+                instance = app;
+                dispatch_semaphore_signal(launched);
+            }];
+        // Even a late completion must yield ownership before the installer restores.
+        dispatch_semaphore_wait(launched, DISPATCH_TIME_FOREVER);
+        return instance.processIdentifier;
+    }, ^BOOL{ return [instance forceTerminate]; }, setupTimeoutMS);
 }
 
-static void acknowledgeSetup(NSArray<NSString *> *arguments) {
-    if (arguments.count == 3 && [arguments[1] isEqual:@"--finish-install"])
-        notify_post(arguments[2].UTF8String);
+static BOOL acknowledgeSetup(NSString *receipt) {
+    int descriptor, token;
+    if (notify_register_file_descriptor(acceptance(receipt).UTF8String, &descriptor, 0, &token) != NOTIFY_STATUS_OK)
+        return NO;
+    struct pollfd wait = {.fd = descriptor, .events = POLLIN};
+    BOOL accepted = notify_post(receipt.UTF8String) == NOTIFY_STATUS_OK &&
+        poll(&wait, 1, setupTimeoutMS) == 1 && (wait.revents & POLLIN);
+    notify_cancel(token);
+    return accepted;
 }
 
 // One serialized guide. The CoreAudio thread needs to reject a buffer after Close
@@ -212,6 +280,12 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
+            NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+            if (action == HandsOpen && arguments.count == 3 && [arguments[1] isEqual:@"--finish-install"] &&
+                !acknowledgeSetup(arguments[2])) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [self finish]; });
+                return;
+            }
             self.check((__bridge void *)self, action);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -338,7 +412,6 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     self.hint = resume;
     [window center];
     [self front];
-    acknowledgeSetup(NSProcessInfo.processInfo.arguments);
     [self perform:HandsOpen];
     self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(poll:) userInfo:nil repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];

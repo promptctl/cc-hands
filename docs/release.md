@@ -90,6 +90,14 @@ archive. It expands a separate copy. Leave the browser download intact
 for the clean and upgrade Macs. Record the tag, package digest, link,
 Mac and browser versions and the actual first-use results on ticket 27.
 
+For an upgrade, retain an earlier compatible installer signed by the
+same publisher. Record its revision, package digest and data format.
+Before the first public installer, use an earlier verified private build
+from this release process. A wheel or a relabeled copy of the incoming
+app cannot prove upgrade compatibility. Install that baseline, personalize
+it and keep real project sessions open for the update. Check a failed
+handoff, return to the baseline CLI and a successful retry.
+
 The installer rehearsal uses a temporary startup volume and substitutes
 the console session. The voice smoke check re-signs a copy to inject
 sample sound. Neither establishes Finder launch, permission ownership,
