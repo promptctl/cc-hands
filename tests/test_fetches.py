@@ -4,12 +4,14 @@ test's needs read off its marks, each cache under its own name, at its directori
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
-from caches import HUB_CLIENT, MODELS, Cache, Model, keyed
+from caches import HUB_CLIENT, MODELS, Cache, Model, keyed, linux_hub
 from fetches import CLAUDE_CODE, FETCHES, IN_PYTEST_CACHE, NLTK_DATA, SHARED_OUTSIDE, outputs
+
+from hands.voice import cpuwhisper
 
 
 @dataclass(frozen=True)
@@ -73,8 +75,21 @@ def test_ci_is_given_each_cache_s_path_and_key_under_its_name_its_directories_on
 
 def test_no_two_caches_share_a_name() -> None:
     # Two of one name would write one pair of variables, and the second's would be taken for both.
-    names = [cache.name for cache in IN_PYTEST_CACHE] + [model.name for model in MODELS]
+    names = [cache.name for cache in IN_PYTEST_CACHE] + [model.name for model in MODELS] + [linux_hub().name]
     assert len(set(names)) == len(names), names
+
+
+def test_the_installed_linux_hub_s_cache_is_in_this_home_keyed_on_the_pins_of_what_its_fill_fetches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = linux_hub()
+    assert cache.directories == (str(Path.home() / ".cache/hands-linux-test"),)
+    assert cache.key == linux_hub().key
+
+    # Its encoder's pin moved to another digest: a fill that fetches another file is another cache.
+    encoder, *rest = cpuwhisper.WEIGHTS
+    monkeypatch.setattr(cpuwhisper, "WEIGHTS", (replace(encoder, digest="0" * 64), *rest))
+    assert linux_hub().key != cache.key
 
 
 def test_every_need_a_test_can_have_is_fetched_by_one_fetch() -> None:
@@ -100,3 +115,16 @@ def test_every_cache_s_key_is_the_same_in_the_process_ci_writes_it_in(tmp_path: 
     )
 
     assert step.read_text() == outputs(IN_PYTEST_CACHE)
+
+
+@pytest.mark.outside
+def test_ci_is_given_the_linux_hub_s_cache_by_the_key_and_path_this_process_has(tmp_path: Path) -> None:
+    step = tmp_path / "step"
+    _ = subprocess.run(
+        [sys.executable, Path(__file__).parent / "caches.py", "linux-hub"],
+        env={**os.environ, "GITHUB_OUTPUT": str(step)},
+        check=True,
+    )
+
+    cache = linux_hub()
+    assert step.read_text() == f"key={cache.key}\npath={cache.path}\n"

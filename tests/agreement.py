@@ -13,21 +13,28 @@ its own for being more than half a job's test window (tests/planfile.py).
     python3 tests/agreement.py shards RECORD...
     python3 tests/agreement.py outside PLAN REPORTLOG...
 
+Each outside REPORTLOG is the one the Kth job of the plan kept, in a directory named `report-K` as outside.yml's artifacts
+of them are, and is named by that job.
+
 It reads only the standard library and its own directory's modules that do, since the verdict job runs on a runner with no
 environment built.
 """
 
 import hashlib
 import json
+import re
 import sys
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import planfile
 import reportlogs
 from planfile import Plan
+
+# The directory of the report log the Kth job of a plan kept: outside.yml's artifact of it, `report-K`.
+REPORT = re.compile(r"report-(\d+)")
 
 
 def digest(ids: Iterable[str]) -> str:
@@ -52,21 +59,35 @@ def held_to_one(records: Mapping[str, Mapping[str, Any]]) -> None:
         raise ValueError(f"the shards collected different tests, so one may run in none:\n{listing}")
 
 
+def logged(plan: Plan, paths: Sequence[Path]) -> dict[str, Path]:
+    """[LAW:parse-dont-validate] each of `paths`, a report log in its job's `report-K` directory, by the name of the job of
+    `plan` it is the log of. One in no such directory, or of a job the plan does not have, is refused, naming it."""
+    named: dict[str, Path] = {}
+    for path in paths:
+        match REPORT.fullmatch(path.parent.name):
+            case re.Match() as found if 1 <= int(found[1]) <= len(plan.jobs):
+                named[plan.jobs[int(found[1]) - 1].name] = path
+            case _:
+                raise ValueError(f"{path} is the report log of no job of the plan's {len(plan.jobs)}")
+    return named
+
+
 def ran_as_planned(plan: Plan, logs: Mapping[str, str]) -> list[str]:
-    """What keeps `logs`, each job's report log by its name, from being every test of `plan` passed in exactly one job:
-    one line a test, for each test with no outcome, with outcomes in two jobs, that failed, that the deadline stopped,
-    that its log ends inside, or that no job was to run, each named by the job the plan gave it. [LAW:nothing-unseen]
-    every such test is named, not the first, and a test with no outcome says whether its job stopped at its deadline
-    before reaching it."""
-    where: dict[str, list[tuple[str, reportlogs.Came]]] = defaultdict(list)
+    """What keeps `logs`, each job's report log by the name of the job of `plan` that kept it, from being every test of
+    `plan` passed in exactly one job: one line a test, for each test with no outcome, with outcomes in two jobs, that
+    failed, that the deadline stopped, that its log ends inside, or that no job was to run, each named by a job of the
+    plan. [LAW:nothing-unseen] every such test is named, not the first, and a test with no outcome says whether its job
+    stopped at its deadline before reaching it."""
+    where: dict[str, list[tuple[str, reportlogs.Tested]]] = defaultdict(list)
     for name, log in logs.items():
         for test, tested in reportlogs.read(log).tests.items():
-            where[test].append((name, tested.came))
+            where[test].append((name, tested))
     jobs = {test: job.name for job in plan.jobs for test in job.tests}
-    stopped = {jobs.get(test, name) for test, each in where.items() for name, came in each if came == "unfinished"}
+    # The jobs the deadline stopped, whatever the test it stopped came to: none after it started.
+    stopped = {name for each in where.values() for name, tested in each if tested.unfinished}
     came_to = {
         "failed": "failed in {}",
-        "unfinished": "not finished on its runner by the deadline of {}",
+        "unfinished": "not finished by the deadline of {}",
         "cut off": "cut off in {}: its report log ends inside it",
     }
     return [
@@ -83,11 +104,11 @@ def ran_as_planned(plan: Plan, logs: Mapping[str, str]) -> list[str]:
             if len(each) > 1
         ),
         *(
-            f"{test}: {said.format(jobs.get(test, name))}"
+            f"{test}: {said.format(name)}"
             for said_of, said in came_to.items()
             for test, each in sorted(where.items())
-            for name, came in each
-            if came == said_of
+            for name, tested in each
+            if tested.came == said_of
         ),
         *(
             f"{test}: in no job's plan, reported by {each[0][0]}"
@@ -109,10 +130,10 @@ if __name__ == "__main__":
         match sys.argv[1:]:
             case ["shards", *records]:
                 held_to_one({each: json.loads(Path(each).read_text()) for each in records})
-            case ["outside", plan, *logs]:
-                if problems := ran_as_planned(
-                    planfile.read(Path(plan).read_text()), {each: Path(each).read_text() for each in logs}
-                ):
+            case ["outside", plan_path, *logs]:
+                plan = planfile.read(Path(plan_path).read_text())
+                named = logged(plan, [Path(each) for each in logs])
+                if problems := ran_as_planned(plan, {name: path.read_text() for name, path in named.items()}):
                     sys.exit("\n".join(problems))
             case other:
                 sys.exit(

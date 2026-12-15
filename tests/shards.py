@@ -67,25 +67,16 @@ def partition(tests: Sequence[str], costs: Prices, total: int) -> list[Packed]:
     by_module: dict[str, list[str]] = defaultdict(list)
     for test in sorted(set(tests)):
         by_module[module(test)].append(test)
-    share = (
-        sum(costs.of(test) for held in by_module.values() for test in held)
-        + sum(costs.setup(name) for name in by_module)
-    ) / total
-    units: list[tuple[float, list[str]]] = []
-    for name, held in by_module.items():
-        whole = costs.setup(name) + sum(costs.of(test) for test in held)
-        units += [(whole, held)] if whole <= share else [(costs.of(test), [test]) for test in held]
+    share = costs.load(test for held in by_module.values() for test in held) / total
+    units: list[list[str]] = []
+    for held in by_module.values():
+        units += [held] if costs.load(held) <= share else [[test] for test in held]
     loads = [0.0] * total
-    kept: list[set[str]] = [set() for _ in loads]
-    holding: list[set[str]] = [set() for _ in loads]
-    for _, held in sorted(units, key=lambda unit: (-unit[0], unit[1][0])):
+    kept: list[list[str]] = [[] for _ in loads]
+    for held in sorted(units, key=lambda unit: (-costs.load(unit), unit[0])):
         shard = min(range(total), key=lambda each: (loads[each], each))
-        for test in held:
-            if module(test) not in holding[shard]:
-                holding[shard].add(module(test))
-                loads[shard] += costs.setup(module(test))
-            loads[shard] += costs.of(test)
-            kept[shard].add(test)
+        kept[shard] += held
+        loads[shard] = costs.load(kept[shard])
     return [Packed(frozenset(held), seconds) for held, seconds in zip(kept, loads, strict=True)]
 
 

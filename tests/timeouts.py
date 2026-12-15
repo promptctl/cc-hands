@@ -535,12 +535,9 @@ def pause(config: pytest.Config, armed: Armed) -> Paused:
 
 def resume(paused: Paused) -> None:
     """[LAW:single-enforcer] `paused`'s bound re-armed with what it had left. One paused as it came due, with nothing
-    left, is spent as a firing spends it, since a timer armed with nothing left would fire at once, inside pytest's own
-    machinery rather than in any work it bounds."""
-    if paused.left > 0:
-        arm(paused.item, replace(paused.timer, seconds=paused.left), paused.spent)
-    else:
-        spend(paused.item)
+    left, fires as the work it bounds resumes, as `arm` fires one the deadline has left nothing: the one firing path says
+    whether it timed out or the deadline stopped it."""
+    arm(paused.item, replace(paused.timer, seconds=max(paused.left, SOONEST)), paused.spent)
 
 
 # The name a rescoping is recorded under on a test's report.

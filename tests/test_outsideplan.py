@@ -1,19 +1,25 @@
 """tests/outsideplan.py cuts the outside layer into CI's jobs: grouped by the speech models their tests load, packed to half a
 typical test window, every test in exactly one job, and a test too big for half a window alone in a job of its own."""
 
+import json
+import os
+import subprocess
+import sys
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 import timeouts
 from caches import PAIR, WHISPER, Model
 from outsideplan import LIMIT_MINUTES, RELEASE, Job, chosen, plan
-from planfile import Plan, Planned, Restore, read
+from planfile import Plan, Planned, Restore, outputs, read
 from prices import Phases, PriceList, Prices
 
-# A job of 300 s, 10 s after its tests reserved twice, and 20 s of release: its tests end 260 s after it starts. Before
-# them, 60 s and each model's restore; so a job that restores nothing has 200 s of tests, and packs to 100 s.
-PHASES = Phases(before=60.0, after=10.0, restores={PAIR.name: 40.0, WHISPER.name: 20.0})
+# A job of 300 s; GitHub's set-up before its first step and what it spends after its tests, 5 s each, reserved twice; and
+# 20 s of release: its tests end 260 s after its first step. Before them, 60 s and each model's restore; so a job that
+# restores nothing has 200 s of tests, and packs to 100 s.
+PHASES = Phases(set_up=5.0, before=60.0, after=5.0, restores={PAIR.name: 40.0, WHISPER.name: 20.0})
 
 
 # The unit layer's prices, which no plan of the outside layer reads.
@@ -24,18 +30,19 @@ def priced(tests: dict[str, float], setups: dict[str, float] | None = None) -> P
     return PriceList(UNIT, Prices(tests, setups or {}, 0.0), PHASES)
 
 
-def tests_of(*modules: tuple[str, int, frozenset[Model]]) -> dict[str, frozenset[Model]]:
+def collected(*modules: tuple[str, int, frozenset[Model]]) -> dict[str, frozenset[Model]]:
     return {f"tests/{name}.py::test_{n}": loaded for name, count, loaded in modules for n in range(count)}
 
 
-def test_a_job_s_tests_end_at_the_limit_less_twice_what_a_job_spends_after_them_and_the_release() -> None:
-    planned = plan(tests_of(("a", 1, frozenset())), priced({}), "/hub")
+def test_a_job_s_tests_end_at_the_limit_less_twice_its_set_up_and_what_it_spends_after_them_and_the_release() -> None:
+    planned = plan(collected(("a", 1, frozenset())), priced({}), "/hub")
 
-    assert planned.deadline == LIMIT_MINUTES * 60 - 2 * PHASES.after - RELEASE == 260.0
+    # On the job's own clock, from its first step: GitHub's set-up before it counts toward the limit as well.
+    assert planned.deadline == LIMIT_MINUTES * 60 - 2 * (PHASES.set_up + PHASES.after) - RELEASE == 260.0
 
 
 def test_every_test_is_in_exactly_one_job_and_the_plan_holds_the_whole_collection() -> None:
-    tests = tests_of(("a", 30, frozenset()), ("b", 12, frozenset({PAIR})), ("c", 7, frozenset({WHISPER})))
+    tests = collected(("a", 30, frozenset()), ("b", 12, frozenset({PAIR})), ("c", 7, frozenset({WHISPER})))
     prices = priced(dict.fromkeys(tests, 9.0))
 
     planned = plan(tests, prices, "/hub")
@@ -45,7 +52,7 @@ def test_every_test_is_in_exactly_one_job_and_the_plan_holds_the_whole_collectio
 
 
 def test_each_job_is_packed_to_at_most_half_the_test_window_its_models_leave() -> None:
-    tests = tests_of(("a", 30, frozenset()), ("b", 12, frozenset({PAIR})))
+    tests = collected(("a", 30, frozenset()), ("b", 12, frozenset({PAIR})))
 
     planned = plan(tests, priced(dict.fromkeys(tests, 9.0)), "/hub")
 
@@ -59,7 +66,7 @@ def test_each_job_is_packed_to_at_most_half_the_test_window_its_models_leave() -
 
 
 def test_a_job_restores_the_models_its_tests_load_and_no_other() -> None:
-    tests = tests_of(("a", 20, frozenset()), ("b", 9, frozenset({PAIR})), ("c", 6, frozenset({PAIR, WHISPER})))
+    tests = collected(("a", 20, frozenset()), ("b", 9, frozenset({PAIR})), ("c", 6, frozenset({PAIR, WHISPER})))
 
     planned = plan(tests, priced(dict.fromkeys(tests, 9.0)), "/hub")
 
@@ -71,7 +78,7 @@ def test_a_job_restores_the_models_its_tests_load_and_no_other() -> None:
 
 
 def test_a_job_whose_tests_load_no_model_restores_none() -> None:
-    tests = tests_of(("a", 11, frozenset()), ("b", 1, frozenset({PAIR})))
+    tests = collected(("a", 11, frozenset()), ("b", 1, frozenset({PAIR})))
 
     planned = plan(tests, priced(dict.fromkeys(tests, 9.0)), "/hub")
 
@@ -82,7 +89,7 @@ def test_a_job_whose_tests_load_no_model_restores_none() -> None:
 
 
 def test_a_small_test_that_loads_a_model_rides_in_a_job_with_room_which_restores_its_model_too() -> None:
-    tests = tests_of(("a", 4, frozenset()), ("v", 1, frozenset({WHISPER})))
+    tests = collected(("a", 4, frozenset()), ("v", 1, frozenset({WHISPER})))
 
     [job] = plan(tests, priced(dict.fromkeys(tests, 9.0)), "/hub").jobs
 
@@ -98,7 +105,7 @@ def test_a_module_whose_tests_load_different_models_restores_what_any_of_them_lo
 
 
 def test_a_module_s_setup_is_packed_once_to_each_job_that_holds_any_of_its_tests() -> None:
-    tests = tests_of(("m", 3, frozenset()))
+    tests = collected(("m", 3, frozenset()))
     prices = priced(dict.fromkeys(tests, 40.0), {"tests/m.py": 15.0})
 
     planned = plan(tests, prices, "/hub")
@@ -108,7 +115,7 @@ def test_a_module_s_setup_is_packed_once_to_each_job_that_holds_any_of_its_tests
 
 
 def test_a_test_more_than_half_a_window_with_its_module_s_setup_is_planned_alone_past_its_capacity() -> None:
-    tests = tests_of(("a", 1, frozenset()), ("slow", 3, frozenset({PAIR})))
+    tests = collected(("a", 1, frozenset()), ("slow", 3, frozenset({PAIR})))
     prices = priced({"tests/slow.py::test_1": 70.0}, {"tests/slow.py": 20.0})
 
     planned = plan(tests, prices, "/hub")
@@ -120,33 +127,85 @@ def test_a_test_more_than_half_a_window_with_its_module_s_setup_is_planned_alone
     assert Counter(test for job in planned.jobs for test in job.tests) == Counter(list(tests))
 
 
-def test_a_test_over_half_a_window_by_less_than_its_rounding_is_planned_alone_and_said_to_be() -> None:
-    planned = plan(tests_of(("a", 1, frozenset())), priced({"tests/a.py::test_0": 100.04}), "/hub")
+def test_a_test_over_half_a_window_by_a_hair_is_planned_alone_and_said_to_be_by_the_numbers_it_is_written_with() -> (
+    None
+):
+    planned = plan(collected(("a", 1, frozenset())), priced({"tests/a.py::test_0": 100.04}), "/hub")
 
-    assert [(job.packed, job.capacity, job.over_half) for job in planned.jobs] == [(100.0, 100.0, True)]
+    assert [(job.packed, job.capacity, job.over_half) for job in read(planned.written()).jobs] == [
+        (100.04, 100.0, True)
+    ]
 
 
 def test_a_job_that_typically_reaches_its_deadline_before_its_first_test_stops_the_plan_naming_it() -> None:
-    late = PriceList(UNIT, Prices({}, {}, 0.0), Phases(before=270.0, after=10.0, restores={}))
+    late = PriceList(UNIT, Prices({}, {}, 0.0), Phases(set_up=5.0, before=270.0, after=5.0, restores={}))
 
     with pytest.raises(pytest.UsageError, match=r"no model typically spends 270.0 s before its first test"):
-        _ = plan(tests_of(("a", 1, frozenset())), late, "/hub")
+        _ = plan(collected(("a", 1, frozenset())), late, "/hub")
+
+
+def test_a_merge_whose_restores_would_leave_no_window_is_one_that_does_not_fit_and_stops_nothing() -> None:
+    # Each model's own jobs have (260 - 60 - 100) / 2 = 50 s; a job restoring both would reach its deadline at its first test.
+    dear = PriceList(UNIT, Prices({}, {}, 1.0), Phases(5.0, 60.0, 5.0, {PAIR.name: 100.0, WHISPER.name: 100.0}))
+
+    planned = plan(collected(("b", 1, frozenset({PAIR})), ("w", 1, frozenset({WHISPER}))), dear, "/hub")
+
+    assert sorted((tuple(each.model for each in job.restores), job.capacity) for job in planned.jobs) == [
+        ((PAIR.name,), 50.0),
+        ((WHISPER.name,), 50.0),
+    ]
 
 
 def test_a_model_no_run_has_priced_restoring_is_counted_as_nothing_and_named() -> None:
-    unpriced = PriceList(UNIT, Prices({}, {}, 0.0), Phases(60.0, 10.0, {}))
+    unpriced = PriceList(UNIT, Prices({}, {}, 0.0), Phases(5.0, 60.0, 5.0, {}))
 
-    planned = plan(tests_of(("b", 1, frozenset({PAIR}))), unpriced, "/hub")
+    planned = plan(collected(("b", 1, frozenset({PAIR}))), unpriced, "/hub")
 
     assert planned.unpriced == (PAIR.name,)
     assert planned.jobs[0].capacity == 100.0
 
 
 def test_a_plan_is_read_back_as_it_was_written() -> None:
-    tests = tests_of(("a", 3, frozenset()), ("b", 2, frozenset({PAIR})))
+    tests = collected(("a", 3, frozenset()), ("b", 2, frozenset({PAIR})))
     planned = plan(tests, priced({}), "/hub")
 
     assert read(planned.written()) == planned
+
+
+def test_the_workflow_reads_each_job_by_its_number_the_limit_and_each_model_no_run_has_kept_once() -> None:
+    tests = collected(("b", 12, frozenset({PAIR})), ("c", 3, frozenset({PAIR, WHISPER})))
+    planned = plan(tests, priced(dict.fromkeys(tests, 9.0)), "/hub")
+
+    written = dict(line.split("=", 1) for line in outputs(planned, frozenset({PAIR.cache("/hub").key})).splitlines())
+
+    assert json.loads(written["matrix"]) == {
+        "include": [
+            {"job": index, "name": job.name, "restores": [asdict(each) for each in job.restores]}
+            for index, job in enumerate(planned.jobs, start=1)
+        ]
+    }
+    assert written["limit"] == str(LIMIT_MINUTES)
+    whisper = WHISPER.cache("/hub")
+    assert json.loads(written["missing"]) == [{"model": WHISPER.name, "key": whisper.key, "path": whisper.path}]
+
+
+@pytest.mark.outside
+def test_the_plan_job_writes_what_the_workflow_reads_of_the_plan_from_the_keys_runs_have_kept(tmp_path: Path) -> None:
+    planned = plan(collected(("b", 2, frozenset({PAIR})), ("w", 1, frozenset({WHISPER}))), priced({}), "/hub")
+    path = tmp_path / "plan.json"
+    _ = path.write_text(planned.written())
+    here, master = tmp_path / "kept-here.txt", tmp_path / "kept-on-master.txt"
+    _ = here.write_text(f"{PAIR.cache('/hub').key}\nanother-key\n")
+    _ = master.write_text("")
+    step = tmp_path / "step"
+
+    _ = subprocess.run(
+        [sys.executable, Path(__file__).parent / "planfile.py", str(path), str(here), str(master)],
+        env={**os.environ, "GITHUB_OUTPUT": str(step)},
+        check=True,
+    )
+
+    assert step.read_text() == outputs(planned, frozenset({PAIR.cache("/hub").key, "another-key"}))
 
 
 def written(tmp_path: Path, *jobs: Planned) -> Path:
@@ -162,7 +221,7 @@ def test_a_job_is_a_plan_and_a_number_from_one(text: str) -> None:
 
 
 def test_a_job_a_plan_does_not_have_is_refused_naming_how_many_it_has(tmp_path: Path) -> None:
-    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0, over_half=False))
+    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0))
 
     with pytest.raises(pytest.UsageError, match=r"plans 1 jobs, so it has no job 2"):
         _ = chosen(f"{path}:2", 0.0)
@@ -179,7 +238,7 @@ def test_1():
 
 def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytest.Pytester) -> None:
     _ = pytester.makepyfile(test_mine=SUITE, test_theirs="raise SystemExit('a module of another job is collected')")
-    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0, over_half=False), 1, 260.0, 0.0)
+    job = Job(Planned("no model 1 of 2", (), ("test_mine.py::test_1",), 1.0, 100.0), 1, 260.0, 0.0)
 
     result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[job])
 
@@ -192,7 +251,7 @@ def test_a_job_collects_only_its_modules_and_runs_only_its_tests(pytester: pytes
 def test_a_job_s_tests_end_at_the_plan_s_deadline_after_the_job_started(
     tmp_path: Path, pytester: pytest.Pytester
 ) -> None:
-    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0, over_half=False))
+    path = written(tmp_path, Planned("no model 1 of 1", (), ("tests/a.py::test_0",), 1.0, 100.0))
     pytester.plugins.append(chosen(f"{path}:1", 1_000_000.0))
 
     config = pytester.parseconfigure("-p", "timeouts")

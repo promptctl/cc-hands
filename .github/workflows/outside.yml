@@ -36,34 +36,27 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       limit: ${{ steps.plan.outputs.limit }}
-      missing: ${{ steps.missing.outputs.missing }}
+      missing: ${{ steps.plan.outputs.missing }}
     steps:
       - uses: actions/checkout@v4
         with:
           # hatch-vcs reads the version from the history's tags when `uv sync` installs the checkout.
           fetch-depth: 0
       - uses: ./.github/actions/prepare
+      # [LAW:one-source-of-truth] the plan, and what the jobs after this one read of it, written by tests/planfile.py, the
+      # plan's one reader: the matrix of its jobs, their limit, and the speech models they restore whose caches no run this
+      # one can restore from has kept, a cache being kept by a run on this branch or on master.
       - name: The plan
         id: plan
-        run: |
-          make outside-plan PLAN=outside-plan.json
-          echo "matrix=$(jq -c '{include: [.jobs | to_entries[] | {job: (.key + 1), name: .value.name, restores: .value.restores}]}' outside-plan.json)" >> "$GITHUB_OUTPUT"
-          echo "limit=$(jq .limit_minutes outside-plan.json)" >> "$GITHUB_OUTPUT"
-      # [LAW:one-source-of-truth] the speech models the plan's jobs restore whose caches no run this one can restore from
-      # has kept: a cache is kept by a run on this branch or on master.
-      - name: The models no run has kept
-        id: missing
         env:
           GH_TOKEN: ${{ github.token }}
         # [LAW:no-silent-failure] each listing a command of its own, so one gh cannot make stops the step: a listing it
         # could not make is no listing of nothing kept.
         run: |
-          gh cache list --ref "$GITHUB_REF" --limit 1000 --json key > kept-here.json
-          gh cache list --ref refs/heads/master --limit 1000 --json key > kept-on-master.json
-          missing=$(jq -c --slurpfile here kept-here.json --slurpfile master kept-on-master.json \
-            '($here[0] + $master[0] | map(.key)) as $kept | [.jobs[].restores[]] | unique_by(.model) | map(select(.key as $key | $kept | any(. == $key) | not))' \
-            outside-plan.json)
-          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+          make outside-plan PLAN=outside-plan.json
+          gh cache list --ref "$GITHUB_REF" --limit 1000 --json key --jq '.[].key' > kept-here.txt
+          gh cache list --ref refs/heads/master --limit 1000 --json key --jq '.[].key' > kept-on-master.txt
+          uv run --no-sync python tests/planfile.py outside-plan.json kept-here.txt kept-on-master.txt
       - uses: actions/upload-artifact@v4
         with:
           name: outside-plan
@@ -107,8 +100,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      # The job's own clock, read before any of its work: `make outside-job` ends its tests at the plan's deadline after it
-      # (tests/outsideplan.py), which leaves the steps after them what they typically take, twice over.
+      # The job's own clock, read by its first step, before any of its work: `make outside-job` ends its tests at the plan's
+      # deadline after it (tests/outsideplan.py), which leaves GitHub's set-up before it and the steps after the tests what
+      # they typically take, twice over. tests/prices.py reads a job's clock off the start of its first step.
       - name: When the job started
         run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
@@ -193,7 +187,8 @@ jobs:
         if: always() && steps.check.outcome != 'skipped'
         continue-on-error: true
         run: uv run --no-sync python tests/costs.py .pytest_cache/outside-job-log.jsonl
-      # The job's report log, for the verdict to hold the plan's tests to one outcome each (tests/agreement.py).
+      # The job's report log, for the verdict to hold the plan's tests to one outcome each (tests/agreement.py), which names
+      # the log by the job whose number its artifact's name ends in.
       - uses: actions/upload-artifact@v4
         if: always() && steps.check.outcome != 'skipped'
         with:
@@ -221,34 +216,38 @@ jobs:
     timeout-minutes: 5
     outputs:
       key: ${{ steps.key.outputs.key }}
+      path: ${{ steps.key.outputs.path }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # [LAW:one-source-of-truth] the cache's key, which the check's job restores by: keyed on what its fill fetches.
+      - uses: ./.github/actions/setup
+      # [LAW:one-source-of-truth] the cache's key and path, which the check's job restores it by: tests/caches.py's, keyed
+      # on the pins of what its fill fetches, as the speech models' are.
       - name: The cache's key
         id: key
-        run: echo "key=linux-hub-${{ runner.arch }}-${{ hashFiles('scripts/fill-linux-hub-cache.sh', 'src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'src/hands/voice/voicechoice.py', 'src/hands/voice/voices.py', 'tests/sentences.py', 'uv.lock') }}" >> "$GITHUB_OUTPUT"
+        run: |
+          uv sync --locked
+          uv run --no-sync python tests/caches.py linux-hub
       - name: Whether a run kept it
         id: kept
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/hands-linux-test
+          path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: ./.github/actions/setup
       - name: Fill it
         if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          CACHE: ${{ steps.key.outputs.path }}
         run: |
-          uv sync --locked
           uv build --wheel
           uv pip install --no-deps --reinstall dist/*.whl
-          PATH="$PWD/.venv/bin:$PATH" scripts/fill-linux-hub-cache.sh "$HOME/.cache/hands-linux-test"
+          PATH="$PWD/.venv/bin:$PATH" scripts/fill-linux-hub-cache.sh "$CACHE"
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ~/.cache/hands-linux-test
+          path: ${{ steps.key.outputs.path }}
           key: ${{ steps.key.outputs.key }}
 
   linux:
@@ -283,13 +282,14 @@ jobs:
           open(os.environ["GITHUB_OUTPUT"], "a").write(f"executable={mock}\n")'
       - uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/hands-linux-test
+          path: ${{ needs.linux-fill.outputs.path }}
           key: ${{ needs.linux-fill.outputs.key }}
           fail-on-cache-miss: true
       - name: Start the packaged hub and call it as a remote client
         env:
+          CACHE: ${{ needs.linux-fill.outputs.path }}
           MOCK: ${{ steps.mock.outputs.executable }}
-        run: PATH="$PWD/.venv/bin:$PATH" scripts/verify-linux-hub.sh "$HOME/.cache/hands-linux-test" "$MOCK"
+        run: PATH="$PWD/.venv/bin:$PATH" scripts/verify-linux-hub.sh "$CACHE" "$MOCK"
 
   # The verdict: every job passed, and the plan's tests each passed in exactly one of them. On ubuntu for the same reason as
   # test.yml's.

@@ -70,7 +70,7 @@ def test_a_failed_run_says_how_it_ended() -> None:
     )
 
 
-def test_a_log_with_no_end_gives_the_tests_it_finished_and_names_the_one_it_stopped_inside_with_no_price() -> None:
+def test_a_log_with_no_end_gives_the_tests_it_finished_and_names_the_one_it_ends_inside_with_no_row() -> None:
     told = report(
         STARTED
         + spent("tests/test_a.py::test_finished", 1, 1, 1)
@@ -80,9 +80,9 @@ def test_a_log_with_no_end_gives_the_tests_it_finished_and_names_the_one_it_stop
     assert told.startswith(
         "1 tests, 3.000 s: the log stops before the run ended\n"
         "tests ran from 0.000 to 3.000\n"
-        "stopped inside tests/test_a.py::test_cancelled_in_its_body, after setup 1.000 s\n"
+        "cut off inside tests/test_a.py::test_cancelled_in_its_body, after setup 1.000 s\n"
     )
-    # A test cut short spent less than it costs: what it spent is never read back as its price.
+    # The phase it was in when the log ends reported nothing: what it spent there is unknown, so it has no row.
     assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]
 
 
@@ -138,7 +138,7 @@ def test_the_plugins_own_log_reads_as_a_report(pytester: pytest.Pytester, tmp_pa
     assert "test_suite.py::test_fails\n" in told
 
 
-def test_a_test_its_job_s_deadline_stopped_is_named_with_what_it_spent_and_no_price() -> None:
+def test_a_test_its_job_s_deadline_stopped_is_a_row_read_back_as_at_least_what_it_spent() -> None:
     stopped = (timeouts.UNFINISHED, True)
     told = report(
         STARTED
@@ -149,7 +149,11 @@ def test_a_test_its_job_s_deadline_stopped_is_named_with_what_it_spent_and_no_pr
     )
 
     assert (
-        "stopped by the deadline inside tests/test_a.py::test_slow, after setup 1.000 s, call 2.000 s, teardown 1.000 s\n"
+        "stopped by the deadline inside tests/test_a.py::test_slow: it costs at least the 4.000 s its row, marked +, spent\n"
         in told
     )
-    assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]
+    assert "    4.000+    1.000     2.000     1.000  tests/test_a.py::test_slow\n" in told
+    assert rows(told) == [
+        Cost("tests/test_a.py::test_slow", 1, 2, 1, stopped=True),
+        Cost("tests/test_a.py::test_finished", 1, 1, 1),
+    ]

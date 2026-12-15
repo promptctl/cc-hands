@@ -15,30 +15,36 @@ from typing import Literal
 UNFINISHED = "timeouts.unfinished"
 
 type When = Literal["setup", "call", "teardown"]
-# What a test came to, by its phases: `unfinished` if the run's deadline stopped it, whatever else it came to, since it did
-# not run to its end; `cut off` if its log ends inside it, as a job's does when it is cancelled or killed during the test;
-# else `failed` if any phase failed, `skipped` if any was skipped (a quarantined test's expected failure among them), and
-# `passed`.
+# What a test came to, by its phases: `failed` if a phase the run's deadline had not stopped failed, since what the test
+# reached before a stop is its own; else `unfinished` if the deadline stopped it, since it did not run to its end; `cut
+# off` if its log ends inside it, as a job's does when it is cancelled or killed during the test; else `skipped` if any
+# phase was skipped (a quarantined test's expected failure among them), and `passed`.
 type Came = Literal["passed", "skipped", "failed", "unfinished", "cut off"]
 
 
 @dataclass(frozen=True)
 class Phase:
-    """One phase of a test as its report recorded it."""
+    """One phase of a test as its report recorded it, and whether the run's deadline had stopped the test by its end
+    (`stopped`): the phase it stopped, and each after it, whose reports carry the stop."""
 
     outcome: Literal["passed", "failed", "skipped"]
     duration: float
     start: float
     stop: float
+    stopped: bool
 
 
 @dataclass(frozen=True)
 class Tested:
-    """A test as a report log records it: each phase it reported, and whether the run's deadline stopped it."""
+    """A test as a report log records it: each phase it reported."""
 
     test: str
     phases: Mapping[When, Phase]
-    unfinished: bool
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether the run's deadline stopped the test: so what it spent is less than it costs."""
+        return any(phase.stopped for phase in self.phases.values())
 
     @property
     def finished(self) -> bool:
@@ -48,14 +54,13 @@ class Tested:
 
     @property
     def came(self) -> Came:
-        outcomes = {phase.outcome for phase in self.phases.values()}
+        if any(phase.outcome == "failed" and not phase.stopped for phase in self.phases.values()):
+            return "failed"
         if self.unfinished:
             return "unfinished"
         if "teardown" not in self.phases:
             return "cut off"
-        if "failed" in outcomes:
-            return "failed"
-        return "skipped" if "skipped" in outcomes else "passed"
+        return "skipped" if any(phase.outcome == "skipped" for phase in self.phases.values()) else "passed"
 
 
 @dataclass(frozen=True)
@@ -73,7 +78,6 @@ def read(text: str) -> Log:
     any other shape than pytest-reportlog writes is refused, naming it; a record of anything but a test's phase or the
     session's end says nothing of either."""
     phases: dict[str, dict[When, Phase]] = {}
-    unfinished: set[str] = set()
     exitstatus: int | None = None
     for line in text.split("\n")[:-1]:
         record: dict[str, object] = json.loads(line)
@@ -88,16 +92,16 @@ def read(text: str) -> Log:
                 "stop": float(stop),
                 "user_properties": [*properties],
             }:
-                phases.setdefault(test, {})[when] = Phase(outcome, duration, start, stop)
-                if [UNFINISHED, True] in properties:
-                    unfinished.add(test)
+                phases.setdefault(test, {})[when] = Phase(
+                    outcome, duration, start, stop, stopped=[UNFINISHED, True] in properties
+                )
             case {"$report_type": "TestReport"}:
                 raise ValueError(f"a test's report pytest-reportlog does not write: {line}")
             case {"$report_type": "SessionFinish", "exitstatus": int(status)}:
                 exitstatus = status
             case _:
                 pass
-    return Log({test: Tested(test, each, test in unfinished) for test, each in phases.items()}, exitstatus)
+    return Log({test: Tested(test, each) for test, each in phases.items()}, exitstatus)
 
 
 def phase(

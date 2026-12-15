@@ -241,9 +241,10 @@ def configured(pytester: pytest.Pytester, stepping: Stepping) -> pytest.Item:
     [
         # With time left, the rest of it, as the test's own.
         (BEFORE, Started(OWN - BEFORE), False),
-        # With none, its timer come due as the fixture begins and its firing yet to arrive, the suite's afresh: the
-        # test's own is spent.
-        (OWN, Started(SUITE), True),
+        # With none, its timer come due as the fixture begins and its firing yet to arrive, the soonest a countdown
+        # fires: the test's own fires as its work resumes, through the one path that says whether it timed out or the
+        # deadline stopped it, and is spent only then.
+        (OWN, Started(timeouts.SOONEST), False),
     ],
 )
 def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer_had_left(

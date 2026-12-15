@@ -4,17 +4,25 @@ read off their jobs' logs and steps, never a maximum, and each layer's from its 
 from pathlib import Path
 
 import pytest
+import timeouts
 from costs import report
-from prices import Job, Phases, PriceList, Prices, layer_priced, phases_of, priced
+from prices import Job, Phases, PriceList, Prices, given, layer_priced, phases_of, priced
 from reportlogs import FINISHED, STARTED, phase, spent
 
 
-def job(log: str, *, started: float = 0.0, ended: float | None = 0.0, restores: dict[str, float] | None = None) -> Job:
-    return Job("a job", report(log), started, ended, restores or {}, outside=True)
+def job(
+    log: str,
+    *,
+    started: float = 0.0,
+    clock: float | None = None,
+    ended: float | None = 0.0,
+    restores: dict[str, float] | None = None,
+) -> Job:
+    return Job("a job", report(log), started, started if clock is None else clock, ended, restores or {}, outside=True)
 
 
 def shard(log: str) -> Job:
-    return Job("unit 1/4", report(log), 0, 500, {}, outside=False)
+    return Job("unit 1/4", report(log), 0, 0, 500, {}, outside=False)
 
 
 def test_each_test_is_priced_at_the_median_of_its_call_and_teardown_and_each_module_s_setup_per_job() -> None:
@@ -47,6 +55,29 @@ def test_a_test_too_quick_to_name_costs_what_the_quick_ones_typically_do() -> No
     assert prices.of("tests/q.py::test_9") == 0.02
 
 
+def test_a_test_the_deadline_stops_in_most_runs_is_priced_at_least_what_it_spent_before_the_stops() -> None:
+    stop = (timeouts.UNFINISHED, True)
+
+    def stopped(call: float) -> str:
+        return (
+            phase("tests/big.py::test_long", "setup", 1, start=100)
+            + phase("tests/big.py::test_long", "call", call, start=101, outcome="failed", properties=(stop,))
+            + phase("tests/big.py::test_long", "teardown", 2, start=101 + call, properties=(stop,))
+        )
+
+    # Too dear for any job's window, it never finishes: what it spent before each stop is all any run measured of it.
+    jobs = [job(STARTED + stopped(call), ended=None) for call in (90, 140, 120)]
+
+    assert layer_priced("outside", jobs).tests == {"tests/big.py::test_long": 122.0}
+
+
+def test_a_load_is_each_test_s_price_and_each_of_their_modules_setups_once() -> None:
+    prices = Prices({"tests/m.py::test_a": 4.0, "tests/n.py::test_c": 1.0}, {"tests/m.py": 10.0}, 0.5)
+
+    tests = ["tests/m.py::test_a", "tests/m.py::test_b", "tests/n.py::test_c"]
+    assert prices.load(tests) == prices.load(reversed(tests)) == 4.0 + 0.5 + 1.0 + 10.0
+
+
 def test_an_outside_job_s_phases_are_what_it_spent_before_its_first_test_restoring_each_model_and_after_its_last() -> (
     None
 ):
@@ -62,7 +93,27 @@ def test_an_outside_job_s_phases_are_what_it_spent_before_its_first_test_restori
     ]
 
     # Tests from 120, 130, 110 s; less 30 s of restore each: 90, 100, 80. Their ends 12 s after: 13, 18, 8 s before the jobs'.
-    assert phases_of(jobs) == Phases(90.0, 13.0, {"streaming-pair": 30.0})
+    assert phases_of(jobs) == Phases(0.0, 90.0, 13.0, {"streaming-pair": 30.0})
+
+
+def test_an_outside_job_s_set_up_is_github_s_before_its_first_step_and_what_it_spends_before_its_tests_is_from_there() -> (
+    None
+):
+    jobs = [
+        job(STARTED + spent("tests/s.py::t", 1, 10, 1, start=100) + FINISHED, started=0, clock=clock, ended=150)
+        for clock in (1, 3, 2)
+    ]
+
+    phases = phases_of(jobs)
+    assert (phases.set_up, phases.before) == (2.0, 98.0)
+
+
+def test_a_job_read_says_what_it_gave_the_list() -> None:
+    log = STARTED + spent("tests/s.py::t", 1, 10, 1, start=100) + spent("tests/s.py::u", 0, 1, 0, start=112)
+
+    assert given(job(log + FINISHED)) == "2 tests' rows, its tests ran 1 times, ended of itself"
+    assert given(job(log, ended=None)) == "2 tests' rows, its tests ran 1 times, cancelled"
+    assert given(job("")) == "0 tests' rows, its tests ran 0 times, ended of itself"
 
 
 def test_each_layer_is_priced_from_its_own_jobs_a_module_of_both_set_up_for_each_as_its_jobs_set_it_up() -> None:
@@ -115,13 +166,11 @@ def test_an_outside_job_whose_log_says_its_tests_ran_twice_is_refused_naming_it(
     twice = report(STARTED + spent("tests/s.py::t", 0, 1, 0) + FINISHED) * 2
 
     with pytest.raises(ValueError, match="a job's log says its tests ran 2 times"):
-        _ = phases_of([Job("a job", twice, 0, 10, {}, outside=True)])
+        _ = phases_of([Job("a job", twice, 0, 0, 10, {}, outside=True)])
 
 
 LAYER = '{"fallback": 0, "setups": {}, "tests": {}}'
-LISTED = (
-    f'{{"unit": {LAYER}, "outside": {LAYER}, "phases": {{"before": 90, "after": 15, "restores": {{"whisper": 20}}}}}}'
-)
+LISTED = f'{{"unit": {LAYER}, "outside": {LAYER}, "phases": {{"set_up": 2, "before": 90, "after": 15, "restores": {{"whisper": 20}}}}}}'
 
 
 def test_a_price_list_is_read_back_as_it_was_written(tmp_path: Path) -> None:
@@ -129,7 +178,7 @@ def test_a_price_list_is_read_back_as_it_was_written(tmp_path: Path) -> None:
     _ = path.write_text(LISTED)
 
     none = Prices({}, {}, 0)
-    assert PriceList.load(path) == PriceList(none, none, Phases(90, 15, {"whisper": 20}))
+    assert PriceList.load(path) == PriceList(none, none, Phases(2, 90, 15, {"whisper": 20}))
 
 
 @pytest.mark.parametrize(
@@ -145,6 +194,7 @@ def test_a_price_list_is_read_back_as_it_was_written(tmp_path: Path) -> None:
         LISTED.replace(', "tests": {}', ""),
         LISTED.replace('"tests": {}', '"tests": {}, "extra": 1'),
         LISTED.replace('"after": 15, ', ""),
+        LISTED.replace('"set_up": 2, ', ""),
         f'{{"unit": {LAYER}, "outside": {LAYER}}}',
         "<<<<<<< HEAD",
     ],

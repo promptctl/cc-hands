@@ -7,10 +7,12 @@ of them:
 How the tests are packed: grouped by the speech models their module's outside tests load (tests/marks.py), since a job
 restores only its tests' models; then each group, whole modules first, first-fit by what each typically costs on CI
 (tests/prices.py), into jobs whose typical load, setups included, is at most half the group's typical test window. A
-window is the limit, less what a job typically spends before its first test (its models' restores among it), less the
-reserve after the job's deadline: twice what a job typically spends after its last test, and the release a test the
-deadline stops is given. So a runner whose tests run up to twice as slow as typical fits, and a slower one is stopped at
-the deadline, not cancelled at the limit. A module more than half a window is cut by test, each job that holds any of it
+job's tests end at its deadline, on the job's own clock, which starts at its first step: the limit, less the reserve
+outside that clock and its tests, twice what a job typically spends in GitHub's set-up before its first step and after its
+last test, and the release a test the deadline stops is given. A window is the deadline less what a job typically spends
+from its first step to its first test, its models' restores among it. So a runner whose tests and steps run up to twice as
+slow as typical fits, and a slower one is stopped at the deadline, not cancelled at the limit. A module more than half a
+window is cut by test, each job that holds any of it
 paying its setup again. A test that alone with its module's setup is more than half is to be made cheaper: it is planned
 into a job of its own, named, and the run's verdict fails for it (tests/agreement.py). It still runs, so the run that
 follows a change that makes it cheaper measures it, and the next recomputation of the prices packs it with the rest.
@@ -30,9 +32,10 @@ from marks import models
 from planfile import Plan, Planned, Restore
 from prices import Phases, PriceList, Prices
 
-# [LAW:one-source-of-truth] every outside job's limit, which the plan gives the workflow's `timeout-minutes`: the 5 minutes
-# every CI job is held to (test.yml's too), so a hung or slowed job is heard in minutes and holds a runner no longer; a job
-# that does not fit it is a slow job to make faster, never a limit to raise.
+# [LAW:one-source-of-truth] the limit of the plan's jobs, which the plan gives their `timeout-minutes` and reckons their
+# deadline from. It is the 5 minutes CI holds every job to, as outside.yml's other jobs and test.yml's are, so a hung or
+# slowed job is heard in minutes and holds a runner no longer; a job that does not fit it is a slow job to make faster,
+# never a limit to raise.
 LIMIT_MINUTES = 5
 # What a test still running at a job's deadline is given to tear down before the job's own steps after its tests.
 RELEASE = 20.0
@@ -40,10 +43,9 @@ RELEASE = 20.0
 
 @dataclass(frozen=True)
 class Packing:
-    """A job as it is packed: the modules it holds, whose setups it pays once each, its tests, the models they load,
-    and its typical load, setups included."""
+    """A job as it is packed: its tests, the models they load, and its typical load, each module's setup paid once
+    (`Prices.load`)."""
 
-    modules: frozenset[str]
     tests: tuple[str, ...]
     models: frozenset[Model]
     load: float
@@ -52,7 +54,7 @@ class Packing:
 @dataclass(frozen=True)
 class Windows:
     """What a job's tests typically get of its window, priced by `prices` and `phases`: the time from what a job spends
-    before its first test, its models' restores among it, to the deadline its tests end at."""
+    from its first step to its first test, its models' restores among it, to the deadline its tests end at."""
 
     prices: Prices
     phases: Phases
@@ -61,51 +63,54 @@ class Windows:
     def restored(self, models: frozenset[Model]) -> float:
         return sum(self.phases.restores.get(each.name, 0.0) for each in models)
 
+    def before(self, models: frozenset[Model]) -> float:
+        """What a job that restores `models` typically spends from its first step to its first test."""
+        return self.phases.before + self.restored(models)
+
     def capacity(self, models: frozenset[Model]) -> float:
-        """Half the window a job that restores `models` typically leaves its tests: what it is packed to.
-        [LAW:no-silent-failure] a job that typically reaches its deadline before its first test has no window, and the
-        plan stops naming it: every test alone in a job past it would read as a test to make cheaper."""
-        window = self.deadline - self.phases.before - self.restored(models)
-        if window <= 0:
-            raise pytest.UsageError(
-                f"a job that restores {label(models)} typically spends {self.phases.before + self.restored(models):.1f} s"
-                f" before its first test, past its tests' deadline {self.deadline:.1f} s after it starts: it has no window"
-            )
-        return round(window / 2, 1)
+        """Half the window a job that restores `models` typically leaves its tests: what it is packed to. A job that
+        typically reaches its deadline before its first test has none, and holds nothing."""
+        return (self.deadline - self.before(models)) / 2
 
     def holds(self, job: Packing) -> bool:
         return job.load <= self.capacity(job.models)
 
     def joined(self, job: Packing, other: Packing) -> Packing:
         """`job` holding `other`'s tests too, each module's setup paid once."""
-        return Packing(
-            job.modules | other.modules,
-            job.tests + other.tests,
-            job.models | other.models,
-            job.load + other.load - sum(self.prices.setup(each) for each in job.modules & other.modules),
-        )
+        tests = job.tests + other.tests
+        return Packing(tests, job.models | other.models, self.prices.load(tests))
 
 
 def plan(tests: Mapping[str, frozenset[Model]], prices: PriceList, hub: str) -> Plan:
     """The plan of `tests`, each with the models it loads, from `prices`, its restores in the hub cache `hub`.
     [LAW:dataflow-not-control-flow] what a job restores is the models its tests load, and its window what those restores
     leave: so a job whose tests load no model restores none."""
-    windows = Windows(prices.outside, prices.phases, LIMIT_MINUTES * 60 - 2 * prices.phases.after - RELEASE)
+    phases = prices.phases
+    windows = Windows(prices.outside, phases, LIMIT_MINUTES * 60 - 2 * (phases.set_up + phases.after) - RELEASE)
     by_module: dict[str, list[str]] = defaultdict(list)
     for test in sorted(tests):
         by_module[module(test)].append(test)
     units: list[Packing] = []
-    for name, held in by_module.items():
-        whole = packing(name, held, frozenset[Model]().union(*(tests[test] for test in held)), prices.outside)
-        units += (
-            [whole] if windows.holds(whole) else [packing(name, [test], tests[test], prices.outside) for test in held]
-        )
+    for held in by_module.values():
+        whole = packing(held, frozenset[Model]().union(*(tests[test] for test in held)), prices.outside)
+        units += [whole] if windows.holds(whole) else [packing([test], tests[test], prices.outside) for test in held]
     # A unit more than half a window, a test alone with its module's setup, holds nothing more, and nothing holds it: it is
     # packed into a job of its own, packed past its capacity, which is how the verdict names it.
     groups: dict[frozenset[Model], list[Packing]] = defaultdict(list)
     for unit in units:
         groups[unit.models].append(unit)
     jobs = merged([job for models in sorted(groups, key=label) for job in first_fit(groups[models], windows)], windows)
+    # [LAW:no-silent-failure] a job the plan makes that typically reaches its deadline before its first test has no
+    # window, and the plan stops naming it: every test alone in a job past it would read as a test to make cheaper. A job
+    # merely tried in the packing that would have none holds nothing (`Windows.capacity`).
+    if windowless := sorted({job.models for job in jobs if windows.capacity(job.models) <= 0}, key=label):
+        raise pytest.UsageError(
+            *(
+                f"a job that restores {label(models)} typically spends {windows.before(models):.1f} s before its first"
+                f" test, past its tests' deadline {windows.deadline:.1f} s after its first step: it has no window"
+                for models in windowless
+            )
+        )
     named: dict[str, list[Packing]] = defaultdict(list)
     for job in jobs:
         named[label(job.models)].append(job)
@@ -114,22 +119,19 @@ def plan(tests: Mapping[str, frozenset[Model]], prices: PriceList, hub: str) -> 
             f"{name} {index} of {len(held)}",
             tuple(Restore(each.name, cache.key, cache.path) for each, cache in caches(job.models, hub)),
             tuple(sorted(job.tests)),
-            round(job.load, 1),
+            job.load,
             windows.capacity(job.models),
-            # [LAW:one-source-of-truth] whether the job is a test over half a window is the packing's own verdict on it,
-            # written down, never worked out again from the rounded numbers beside it.
-            not windows.holds(job),
         )
         for name, held in sorted(named.items())
         for index, job in enumerate(held, start=1)
     ]
     unpriced = sorted({each.name for loaded in tests.values() for each in loaded} - set(prices.phases.restores))
-    return Plan(LIMIT_MINUTES, round(windows.deadline, 1), tuple(sorted(tests)), tuple(planned), tuple(unpriced))
+    return Plan(LIMIT_MINUTES, windows.deadline, tuple(sorted(tests)), tuple(planned), tuple(unpriced))
 
 
-def packing(name: str, held: list[str], models: frozenset[Model], prices: Prices) -> Packing:
-    """A job of `held`, tests of the module `name`, alone: its setup and its tests."""
-    return Packing(frozenset({name}), tuple(held), models, prices.setup(name) + sum(prices.of(test) for test in held))
+def packing(held: list[str], models: frozenset[Model], prices: Prices) -> Packing:
+    """A job of `held`, tests of one module, alone: its setup and its tests."""
+    return Packing(tuple(held), models, prices.load(held))
 
 
 def first_fit(units: list[Packing], windows: Windows) -> list[Packing]:
@@ -194,7 +196,7 @@ class Planning:
             return
         terminalreporter.line(
             f"{len(self.planned.collection)} tests in {len(self.planned.jobs)} jobs, each held to "
-            f"{self.planned.limit_minutes} minutes, its tests ending {self.planned.deadline:.1f} s after it starts"
+            f"{self.planned.limit_minutes} minutes, its tests ending {self.planned.deadline:.1f} s after its first step"
         )
         for job in self.planned.jobs:
             terminalreporter.line(

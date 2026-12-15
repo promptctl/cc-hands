@@ -3,10 +3,17 @@ it holds. The speech models a test loads are kept one cache to a model, so a job
 
     HF_HUB_CACHE=<dir> python tests/caches.py <model>
 
-fetches the model named into the hub cache HF_HUB_CACHE names, as its load fetches it: how CI fills a model's cache."""
+fetches the model named into the hub cache HF_HUB_CACHE names, as its load fetches it: how CI fills a model's cache.
+
+    python tests/caches.py linux-hub
+
+writes to GITHUB_OUTPUT the key and the path of the installed Linux hub's cache (`linux_hub`), which outside.yml keeps and
+restores it by."""
 
 import hashlib
 import json
+import os
+import platform
 import sys
 import tomllib
 from collections.abc import Callable
@@ -19,7 +26,10 @@ from huggingface_hub.file_download import repo_folder_name
 from hands.sessions.audit import jsonable
 from hands.voice import speechfiles, voiceprints
 
-LOCK = Path(__file__).resolve().parent.parent / "uv.lock"
+ROOT = Path(__file__).resolve().parent.parent
+LOCK = ROOT / "uv.lock"
+# What fills the installed Linux hub's cache.
+LINUX_HUB_FILL = ROOT / "scripts/fill-linux-hub-cache.sh"
 
 
 @dataclass(frozen=True)
@@ -105,7 +115,42 @@ VOICEPRINTS = Model(
 MODELS = (PAIR, SMART_TURN, WHISPER, VOICEPRINTS)
 
 
+def linux_hub() -> Cache:
+    """[LAW:one-source-of-truth] the installed Linux hub's cache, in this home, which scripts/fill-linux-hub-cache.sh fills
+    and scripts/verify-linux-hub.sh starts the hub on: keyed, as the speech models are, on the pins of what the fill
+    fetches, the fill itself among them. A pin that moves, or a fill that fetches otherwise, is a new key; a change to the
+    hub's code that moves neither keeps the cache. The pins: Claude Code's build for this machine; CPU Whisper's weights;
+    the voice the fill speaks in, which pocket-tts fetches as its version and pipecat's service of it ask; the sentence
+    tokenizer's data; and the hub client. Built when asked, so a run of the suite never imports the Linux hub's fetches."""
+    from sentences import PUNKT_TAB
+
+    from hands.brain import pinned
+    from hands.voice import cpuwhisper, voicechoice
+
+    return keyed(
+        "linux-hub",
+        (str(Path.home() / ".cache/hands-linux-test"),),
+        LINUX_HUB_FILL.read_text(),
+        pinned.PIN.version,
+        pinned.PIN.build(platform.machine()),
+        cpuwhisper.WEIGHTS,
+        voicechoice.DEFAULT,
+        locked("pocket-tts"),
+        locked("pipecat-ai"),
+        PUNKT_TAB,
+        HUB_CLIENT,
+    )
+
+
 if __name__ == "__main__":
-    [name] = sys.argv[1:]
-    [model] = [each for each in MODELS if each.name == name]
-    print(model.fetch())
+    match sys.argv[1:]:
+        case ["linux-hub"]:
+            cache = linux_hub()
+            # Written by Python itself, so whatever an import prints on stdout cannot become part of the key.
+            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                _ = output.write(f"key={cache.key}\npath={cache.path}\n")
+        case [name]:
+            [model] = [each for each in MODELS if each.name == name]
+            print(model.fetch())
+        case other:
+            sys.exit(f"usage: caches.py MODEL | caches.py linux-hub, not {other!r}")

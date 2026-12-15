@@ -24,9 +24,13 @@ def _pin(name: str, sha256: str) -> Pin:
     return Pin(name, f"https://huggingface.co/{_MODEL}/resolve/{_REVISION}/{name}", sha256, _REVISION)
 
 
-_ENCODER = _pin("base.en-encoder.int8.onnx", "ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823")
-_DECODER = _pin("base.en-decoder.int8.onnx", "f7162ad6db2dbef16cfaeaa7f945b9d7dd9c1b8d472f6aca82f2273d185e4d41")
-_TOKENS = _pin("base.en-tokens.txt", "306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930")
+# [LAW:one-source-of-truth] every file `cpu_whisper` fetches, the encoder, the decoder and the tokens, in the order it
+# loads them: CI's cache of the installed Linux hub is keyed on them (tests/caches.py's LINUX_HUB).
+WEIGHTS = (
+    _pin("base.en-encoder.int8.onnx", "ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823"),
+    _pin("base.en-decoder.int8.onnx", "f7162ad6db2dbef16cfaeaa7f945b9d7dd9c1b8d472f6aca82f2273d185e4d41"),
+    _pin("base.en-tokens.txt", "306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930"),
+)
 
 
 class _Result(Protocol):
@@ -85,8 +89,6 @@ async def cpu_whisper(directory: Path, clock: Clock, record: Record) -> AsyncGen
     async with SerialThread("CPU Whisper") as line:
         with unit("whisper.loaded", record, begun(clock)):
             annotate(model=_MODEL, revision=_REVISION, provider="cpu")
-            encoder = (await cache.path(_ENCODER)).path
-            decoder = (await cache.path(_DECODER)).path
-            tokens = (await cache.path(_TOKENS)).path
+            encoder, decoder, tokens = [(await cache.path(each)).path for each in WEIGHTS]
             recognizer = await line.settles(partial(CpuWhisper, encoder, decoder, tokens, line, record))
         yield recognizer

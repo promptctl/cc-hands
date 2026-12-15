@@ -144,7 +144,9 @@ outside job spends around its tests, each the median of what recent complete run
 layer's from its own jobs: a module of unit and outside tests sets up for each only what that layer's tests ask for.
 `uv run python tests/prices.py > tests/prices.json` recomputes it from the runs' jobs: their logs, where tests/costs.py
 prints what each test cost and when the job's tests ran, and their steps. It is never edited by hand and keeps no maximum,
-so a test made cheaper is priced cheaper by the next recomputation. A stale list loses no test: it unbalances the cut.
+so a test made cheaper is priced cheaper by the next recomputation. A stale list loses no test: it unbalances the cut. A
+test its job's deadline stopped is priced at least what it spent before the stop, so one the deadline stops run after run,
+as a new test too dear for its job is, is planned alone by the next recomputation, and named if it is more than half a job.
 
 For each PR and merge queue entry, `.github/workflows/test.yml` runs four `make check-unit` shards and one
 `make check-types` job. Together they fit on five macOS runners.
