@@ -4,7 +4,7 @@ The [README](../README.md) describes the intended Mac experience. **There is
 no Hands.pkg yet.** [Release v0.2.0](https://github.com/promptctl/cc-hands/releases/tag/v0.2.0)
 contains a Python wheel and a constraints file. The source tree has since
 gained features that the release predates. The notes below describe the
-source tree as of December 12, 2026.
+source tree as of December 14, 2026.
 
 ## Using the current code on a Mac
 
@@ -71,6 +71,21 @@ install also builds a Go executable and a native launcher with Clang.
 which needs an existing hub. It cannot run the whole setup on a new Mac.
 The [current updater](../src/hands/daemon/update.py) builds from `master`
 and can leave some components updated if a later step fails.
+
+On an Apple silicon build machine with the tools in the manual route,
+run `scripts/build-mac-app.sh` to create `dist/Hands.app`. The build fetches
+pinned sources and packages the locked Python environment, PortAudio,
+tmux and fritter. It reads the minimum macOS version from the bundled
+binaries (currently 15.2). The development signature is for local testing.
+Run `scripts/verify-mac-app.sh dist/Hands.app` to check a relocated copy with
+temporary accounts, including one with existing development data.
+
+This app can show the available audio devices before sign-in. Guided
+account setup, speech downloads and a trusted installer are still needed.
+On a fresh account the app uses `~/.hands`. If that location is already
+in use, the app keeps its data in
+`~/Library/Application Support/com.promptctl.hands/Data` and shows the
+location during setup.
 
 **Ready when** a signed installer on a clean Mac supplies the runtime,
 native Claude Code if needed, audio support, tmux and speech models. Show

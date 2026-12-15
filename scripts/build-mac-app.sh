@@ -1,0 +1,95 @@
+#!/bin/bash
+# Build on Apple silicon with the wheel toolchain. Only the contents of Hands.app travel to the user.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$(uname -sm)" == "Darwin arm64" ]] || { echo 'Build Hands.app on an Apple silicon Mac.' >&2; exit 1; }
+
+# [LAW:one-source-of-truth] select compatible MLX wheels even on a newer builder.
+# The arm64 load commands of the result, including LiteRT, determine the actual minimum.
+export MACOSX_DEPLOYMENT_TARGET=15.2
+export GOMAXPROCS=3
+mkdir -p build/downloads dist
+stage=$(mktemp -d "$PWD/build/mac.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Hands.app"
+resources="$app/Contents/Resources"
+notices="$resources/Notices"
+mkdir -p "$notices" "$app/Contents/MacOS"
+
+source_archive() {
+    local url="$1" digest="$2" file="build/downloads/${1##*/}"
+    if [[ ! -f "$file" ]]; then
+        curl -fsSL --retry 2 --output "$stage/download" "$url"
+        mv "$stage/download" "$file"
+    fi
+    printf '%s  %s\n' "$digest" "$file" | shasum -a 256 --check
+    printf '%s  %s\n' "$digest" "$url" >> "$notices/sources.txt"
+    tar -xf "$file" -C "$stage"
+}
+
+source_archive https://github.com/astral-sh/python-build-standalone/releases/download/20260623/cpython-3.12.13%2B20260623-aarch64-apple-darwin-install_only_stripped.tar.gz \
+    41df7d3ae4757e84b97874f76d634268456aaa271740d33f968d826374998fb7
+source_archive https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz \
+    92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb
+source_archive https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz \
+    fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9
+source_archive https://files.portaudio.com/archives/pa_stable_v190700_20210406.tgz \
+    47efbf42c77c19a05d22e627d42873e991ec0c1357219c0d74ce6a2948cb2def
+
+runtime="$resources/runtime"
+mkdir -p "$runtime/bin" "$runtime/lib"
+cp "$stage/python/bin/python3.12" "$runtime/bin/"
+cp "$stage/python/lib/libpython3.12.dylib" "$runtime/lib/"
+mv "$stage/python/lib/python3.12" "$runtime/lib/"
+stdlib="$runtime/lib/python3.12"
+rm -rf "$stdlib/site-packages" "$stdlib/lib-dynload/"_tkinter.* "$stdlib/idlelib" "$stdlib/tkinter"
+cp "$stdlib/LICENSE.txt" "$notices/python.txt"
+cp "$stage/libevent-2.1.12-stable/LICENSE" "$notices/libevent.txt"
+cp "$stage/tmux-3.8a/COPYING" "$notices/tmux.txt"
+cp "$stage/portaudio/LICENSE.txt" "$notices/portaudio.txt"
+
+# Configure against the system curses and our static libevent, independent of Homebrew's tmux.
+(
+    export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    cd "$stage/libevent-2.1.12-stable"
+    ./configure --quiet --disable-shared --disable-openssl --disable-samples --disable-libevent-regress
+    make -s -j 3
+    export LIBEVENT_CFLAGS="-I$PWD/include" LIBEVENT_LIBS="$PWD/.libs/libevent.a"
+    cd "$stage/tmux-3.8a"
+    ./configure --quiet --disable-utf8proc --disable-jemalloc
+    make -s -j 3
+    cp tmux "$runtime/bin/"
+)
+# [LAW:effects-at-boundaries] install into a disposable, noneditable environment. Its absolute
+# script shebangs and interpreter symlinks have no place in the relocated application.
+export UV_PROJECT_ENVIRONMENT="$stage/dependencies"
+# uv's noneditable cache can outlive a source edit with unchanged pyproject metadata.
+uv build --wheel --out-dir "$stage/wheel"
+uv sync --quiet --locked --no-dev --no-install-project --link-mode copy --python "$runtime/bin/python3.12" \
+    --python-platform aarch64-apple-darwin
+uv pip install --quiet --no-deps --link-mode copy --python "$UV_PROJECT_ENVIRONMENT/bin/python" "$stage"/wheel/*.whl
+mv "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages" "$stdlib/"
+rm "$stdlib"/site-packages/hands-*.dist-info/direct_url.json
+(
+    cd fritter
+    go version >> "$notices/sources.txt"
+    goroot=$(go env GOROOT)
+    if [[ -f "$goroot/LICENSE" ]]; then
+        cp "$goroot/LICENSE" "$notices/go.txt"
+    else
+        cp "$goroot/../LICENSE" "$notices/go.txt"
+    fi
+    go list -m -f '{{if not .Main}}{{.Path}} {{.Version}} {{.Sum}}{{end}}' all >> "$notices/sources.txt"
+    go list -m -f '{{if not .Main}}{{.Dir}}{{end}}' all | while read -r module; do
+        cp "$module/LICENSE" "$notices/$(basename "$module").txt"
+    done
+)
+clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -o "$app/Contents/MacOS/Hands" mac-app/launcher.m
+"$runtime/bin/python3.12" -IB scripts/macapp.py "$app"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+mkdir "$stage/test-home"
+env -i HOME="$stage/test-home" PATH=/usr/bin:/bin "$app/Contents/MacOS/Hands" --version
+if [[ -e dist/Hands.app ]]; then mv dist/Hands.app "$stage/previous.app"; fi
+mv "$app" dist/Hands.app
+echo "Built $PWD/dist/Hands.app"
