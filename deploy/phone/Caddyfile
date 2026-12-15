@@ -1,4 +1,8 @@
 {$HANDS_PHONE_ZONE} {
-    reverse_proxy /v1/address 127.0.0.1:8041
-    respond 404
+	handle /v1/address {
+		reverse_proxy 127.0.0.1:8041
+	}
+	handle {
+		respond 404
+	}
 }

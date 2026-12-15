@@ -43,6 +43,7 @@ class Issuer:
         self.remaining = datetime.timedelta(days=90)
         self.orders: list[Order] = []
         self.offline = False
+        self.published: set[str] = set()
         self.gate: Gate | None = None
 
     def register(self, mac: wifi.Identity, network: Network, issue: bool) -> Awaitable[str | None]:
@@ -54,6 +55,7 @@ class Issuer:
                 await self.gate.released
             if self.offline:
                 raise wifi.Unavailable(wifi.PROVIDER_DOWN)
+            self.published.add(request.host)
             if not request.issue:
                 return None
             public = request.csr.public_key()
@@ -88,7 +90,7 @@ class NetworkAtDesk:
         async def verify() -> None:
             assert self.service.context(urlsplit(address).hostname) is not None
             assert listener == self.service.listener
-            if self.unreachable:
+            if self.unreachable or urlsplit(address).hostname not in self.issuer.published:
                 raise wifi.Unavailable(wifi.UNREACHABLE)
 
         return verify()
@@ -164,3 +166,29 @@ async def test_provider_failure_does_not_retire_a_working_route_or_offer_an_expi
     desk.unreachable = True
     with pytest.raises(wifi.Unavailable, match="DNS"):
         _ = await prepare(desk.service, 47616)
+
+
+async def test_retry_restores_missing_dns_without_retiring_the_current_certificate(tmp_path: Path) -> None:
+    desk = NetworkAtDesk(tmp_path)
+    address = await prepare(desk.service, 47616)
+    host = urlsplit(address).hostname
+    original = desk.service.context(host)
+    assert original is not None
+    desk.issuer.published.clear()
+    with pytest.raises(wifi.Unavailable, match="DNS"):
+        _ = await prepare(desk.service, 47616)
+    assert desk.service.context(host) is original
+    assert await prepare(desk.service, 47616) == address
+    assert [request.issue for request in desk.issuer.orders] == [True, False]
+
+
+async def test_registration_outage_explains_a_missing_record_on_a_new_network(tmp_path: Path) -> None:
+    desk = NetworkAtDesk(tmp_path)
+    original = await prepare(desk.service, 47616)
+    desk.ips = ["192.168.20.109"]
+    desk.issuer.offline = True
+    with pytest.raises(wifi.Unavailable, match="internet connection"):
+        _ = await prepare(desk.service, 47616)
+    assert desk.service.context(urlsplit(original).hostname) is not None
+    desk.issuer.offline = False
+    assert await prepare(desk.service, 47616) != original

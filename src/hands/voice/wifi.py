@@ -151,6 +151,7 @@ class Wifi:
         self.listener = clock.token(12)
         self.lock = asyncio.Lock()
         self.route: Route | None = None
+        self.verified_host: str | None = None
 
     def context(self, name: str | None) -> ssl.SSLContext | None:
         if self.route and name == self.route.host and self.route.chain.current(self.clock.wall()):
@@ -185,12 +186,14 @@ async def _prepare(wifi: Wifi, mac: Identity, network: Network, port: int) -> st
             chain = None
     issue = chain is None or wifi.clock.wall() >= chain.renew
     fresh: str | None = None
-    if issue or wifi.route is None or wifi.route.host != host:
+    provider_error: Unavailable | None = None
+    if issue or wifi.verified_host != host:
         try:
             fresh = await wifi.register(mac, network, issue)
-        except Unavailable:
+        except Unavailable as error:
             if chain is None:
                 raise
+            provider_error = error
             # DNS may still be good and the last chain valid. Check both below.
         if fresh is not None:
             candidate = wifi.directory / "wifi.next"
@@ -200,9 +203,16 @@ async def _prepare(wifi: Wifi, mac: Identity, network: Network, port: int) -> st
         raise Unavailable(INVALID)
     # [LAW:no-ambient-temporal-coupling] Neither issuance nor DNS lookup pins the Mac's network.
     previous = wifi.route
+    # A failed lookup invalidates publication, even when the old listener can still serve a cached address.
+    wifi.verified_host = None
     wifi.route = Route(host, chain)
     try:
-        await wifi.check(address, wifi.listener)
+        try:
+            await wifi.check(address, wifi.listener)
+        except Unavailable as error:
+            if provider_error:
+                raise provider_error from error
+            raise
         if network != Network.wired_or_wifi(wifi.addresses()):
             raise Unavailable(NETWORK_CHANGED)
         if fresh is not None:
@@ -210,6 +220,7 @@ async def _prepare(wifi: Wifi, mac: Identity, network: Network, port: int) -> st
     except BaseException:
         wifi.route = previous
         raise
+    wifi.verified_host = host
     return address
 
 
