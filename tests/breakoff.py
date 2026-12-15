@@ -56,10 +56,10 @@ class Entered:
 
 @contextmanager
 def acting_inside(where: Callable[[CodeType], bool]) -> Generator[Callable[[Callable[[], None]], None]]:
-    """[LAW:one-source-of-truth] the one way a test acts at a step of a thread: what does an act once this thread is
-    inside `where` in the block, holding it there until the act is done. Called from another thread, it waits until then,
-    and does nothing once the block has ended. The thread watched is this one: `sys.setprofile` watches only the thread
-    that sets it."""
+    """[LAW:one-source-of-truth] the one way a test acts from another thread at a step this thread is in: what does an
+    act once this thread is inside `where` in the block, holding it there until the act is done. Called from another
+    thread, it waits until then, and does nothing once the block has ended. The thread watched is this one:
+    `sys.setprofile` watches only the thread that sets it."""
     entered, previous = Entered(where), sys.getprofile()
     sys.setprofile(entered.profiled)
     try:
@@ -69,6 +69,16 @@ def acting_inside(where: Callable[[CodeType], bool]) -> Generator[Callable[[Call
         entered.end()
 
 
+def to_the_main_thread(signum: signal.Signals) -> Callable[[], None]:
+    """[LAW:one-source-of-truth] the act that sends `signum` to the main thread, the only one a signal's handler runs on:
+    sent from any thread, it lands where the main thread is."""
+    match threading.main_thread().ident:
+        case int(main):
+            return lambda: signal.pthread_kill(main, signum)
+        case None:
+            raise RuntimeError("the main thread has not started, so no signal can be sent to it")
+
+
 @contextmanager
 def signalled_inside(where: Callable[[CodeType], bool], signum: signal.Signals) -> Generator[Callable[[], None]]:
     """The act a test signals at a step with: what sends this thread `signum` once it is inside `where` in the block
@@ -76,9 +86,9 @@ def signalled_inside(where: Callable[[CodeType], bool], signum: signal.Signals) 
     runs on."""
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError(f"a signal's handler runs only on the main thread, not on {threading.current_thread()!r}")
-    target = threading.get_ident()
+    send = to_the_main_thread(signum)
     with acting_inside(where) as act_inside:
-        yield lambda: act_inside(lambda: signal.pthread_kill(target, signum))
+        yield lambda: act_inside(send)
 
 
 # The waits for a future's outcome, by name where they are defined, `concurrent.futures.wait` and a future's own `result`:

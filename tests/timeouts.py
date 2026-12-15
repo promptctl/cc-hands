@@ -395,11 +395,11 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
                 RESCOPED,
                 asdict(
                     Rescoping(
-                        fixture,
-                        phase,
-                        None if suite is None else suite.seconds,
-                        round(time.monotonic() - started, PLACES),
-                        round(paused.left, PLACES),
+                        fixture=fixture,
+                        phase=phase,
+                        bound=None if suite is None else suite.seconds,
+                        seconds=round(time.monotonic() - started, PLACES),
+                        left=round(paused.left, PLACES),
                     )
                 ),
             )
@@ -438,7 +438,7 @@ class Rescoping:
     where the suite has none, how long it took, and what the test had left, each to `PLACES`."""
 
     fixture: str
-    phase: str
+    phase: Phase
     bound: float | None
     seconds: float
     left: float
@@ -449,12 +449,12 @@ def rescoping(recorded: Mapping[str, object]) -> Rescoping:
     match recorded:
         case {
             "fixture": str(fixture),
-            "phase": str(phase),
+            "phase": "setup" | "teardown" as phase,
             "bound": float() | None as bound,
             "seconds": float(seconds),
             "left": float(left),
         }:
-            return Rescoping(fixture, phase, bound, seconds, left)
+            return Rescoping(fixture=fixture, phase=phase, bound=bound, seconds=seconds, left=left)
         case _:
             raise AssertionError(f"a rescoping recorded as {recorded!r}")
 

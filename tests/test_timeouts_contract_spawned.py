@@ -651,31 +651,6 @@ def called_past_its_bound(wait):
         mlxthread.call(outliving)
 """
 
-# A plugin loaded beside the drain: a test marked `as_the_drain_waits(act)` has `act` done, from a thread of its own, once
-# its teardown's drain waits on a serial thread, through breakoff's one way to act at a step. The drain waits on a
-# condition until its line is idle (`Condition.wait_for`), the one such wait the main thread enters in these tests'
-# teardowns. `fire` is the bound's signal, sent there.
-DRAIN_WAITS = """
-import signal
-import threading
-
-import pytest
-from breakoff import acting_inside, in_a_condition_wait_for
-
-def pytest_configure(config):
-    config.addinivalue_line("markers", "as_the_drain_waits(act): act done once the teardown's drain waits")
-
-def fire():
-    signal.pthread_kill(threading.main_thread().ident, signal.SIGALRM)
-
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_teardown(item):
-    with acting_inside(in_a_condition_wait_for) as act_inside:
-        for marker in item.iter_markers("as_the_drain_waits"):
-            threading.Thread(target=act_inside, args=marker.args, daemon=True).start()
-        return (yield)
-"""
-
 # MLX work that runs past its test's bound, released as the drain waits it out.
 LEFT_RUNNING = """
 import threading
@@ -763,7 +738,6 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
     _ = beside_the_suite(pytester, monkeypatch).makepyfile(
         timers=TIMERS,
         past=PAST,
-        drainwait=DRAIN_WAITS,
         test_shared=SHARED,
         test_async_shared=ASYNC_SHARED,
         test_late=LATE,
@@ -834,7 +808,11 @@ def test_under_a_signal_a_test_skipped_in_its_setup_is_bounded_through_its_teard
     # The bound fires once: the shared teardown after it re-arms nothing, so the error is the one timeout, not a group.
     ran = run(suite, "signal", "-rsE", "test_skips.py")
     ran.assert_outcomes(skipped=1, errors=1)
-    ran.stdout.fnmatch_lines_random(["ERROR test_skips.py::test_that_skips - Failed: Timeout (>*s)*"])
+    # The error names what the test had left, not its own bound or the suite's.
+    (left,) = seconds_in(
+        r"ERROR test_skips\.py::test_that_skips - Failed: Timeout \(>(?P<seconds>\d+\.\d+)s\)", ran.stdout.str()
+    )
+    assert 0 < left <= OWN - WORK
 
 
 def outermost_first(said: str) -> bool:
@@ -1007,10 +985,11 @@ def test_a_shared_setup_and_teardown_are_on_the_report_of_the_test_they_ran_in(s
 def recorded(value: str) -> dict[str, object]:
     """[LAW:parse-dont-validate] the dict a plugin recorded on a test's report, as junitxml carries it, written out."""
     read: object = ast.literal_eval(value)
-    if not isinstance(read, dict):
-        raise AssertionError(f"a record written as {value}")
     # A mapping pattern reads only a mapping: `object` has none of its methods.
-    return cast(dict[str, object], read)
+    record = cast(dict[object, object], read) if isinstance(read, dict) else None
+    if record is None or not all(isinstance(key, str) for key in record):
+        raise AssertionError(f"a record written as {value}")
+    return cast(dict[str, object], record)
 
 
 def seconds_in(pattern: str, said: str) -> list[float]:
