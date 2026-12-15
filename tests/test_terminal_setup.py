@@ -39,12 +39,15 @@ class Account(FakeChildren):
         self.status = exited(1, FRAME + b"2.1.299 (Claude Code)\n" + auth_status(False).encode())
         self.download: bytes | None = BUILD
         self.fetches = 0
+        self.checked: list[bytes] = []
         self.events: list[WideEvent] = []
 
     @override
     def run_blocking(
         self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None
     ) -> Outcome:
+        if argv[0] == "/usr/bin/codesign":
+            self.checked.append(Path(argv[-1]).read_bytes())
         if argv[0] == "/usr/bin/script":
             fields = (
                 self.kind,
@@ -174,8 +177,8 @@ def test_only_real_claude_behind_developer_shim_is_asked_in_its_own_login(
     )
     actual = terminal.inspect(account.login, account)
     assert actual == terminal.Ready(ordinary, tmp_path / "managed", "2.1.299", signed_in)
-    assert account.asked[-2].argv[-1] == str(ordinary)
-    assert str(ordinary) in account.asked[-1].argv[-1]
+    assert account.checked == [b"native"]
+    assert account.asked[-2].argv[-1] in account.asked[-1].argv[-1]
     assert "DISABLE_AUTOUPDATER=1" in account.asked[-1].argv[-1]
     page = account.guide().page()
     assert ("keep using" if signed_in else "first run claude") in page.detail
@@ -246,8 +249,10 @@ def test_a_different_helper_needs_consent_bound_to_its_actual_build(
     assert helper.read_text() == "unrelated"
     _ = helper.write_text("different build")
     another = click(offer, "Run this helper once")
-    assert not any(str(helper) in attempt.argv[-1] for attempt in account.asked)
+    assert [attempt.argv[-1] for attempt in account.asked if attempt.argv[0] == "/usr/bin/script"] == [
+        terminal.PROBE
+    ] * 2
     result = click(another, "Run this helper once")
     assert "wrapper" in result.detail
-    assert str(helper) in account.asked[-1].argv[-1]
+    assert str(helper) not in account.asked[-1].argv[-1]
     assert helper.read_text() == "different build"

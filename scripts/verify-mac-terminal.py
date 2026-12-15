@@ -156,8 +156,26 @@ def verify(shell: str, home: Path) -> None:
     development.fritter.chmod(0o755)
     permission = guide.page()
     assert not marker.exists()
-    allowed = click(permission, "Run this helper once")
-    assert "keep using" in allowed.detail, allowed
+    # Replace the development helper on entry to the second login shell, after the user's click and
+    # verification. The approved build runs, the replacement cannot run and setup must recheck.
+    replacement = development.bin / "update"
+    _ = replacement.write_text('#!/bin/sh\ntouch "$HOME/replacement ran"\n')
+    replacement.chmod(0o755)
+    _ = profile.write_text(
+        existing
+        + """
+if [[ -e "$HOME/developer/bin/update" ]]; then
+    if [[ -e "$HOME/checked" ]]; then
+        /bin/mv "$HOME/developer/bin/update" "$HOME/developer/bin/fritter"
+    else
+        /usr/bin/touch "$HOME/checked"
+    fi
+fi
+"""
+    )
+    changed = click(permission, "Run this helper once")
+    assert "changed during setup" in changed.detail, changed
+    assert not (home / "replacement ran").exists()
     assert marker.read_text().count("--version") == 1
     assert guide.page().action == permission.action
     assert marker.read_text().count("--version") == 1

@@ -231,12 +231,18 @@ def resolution(login: Login, output: bytes) -> Resolution:
     )
 
 
-def verified(children: Children, command: Path) -> Path:
+def verified(children: Children, command: Path, directory: Path) -> Path:
     if not command.is_file() or not os.access(command, os.X_OK):
         raise Conflict(
             f"{command} is broken or can’t run. Restore that installation and try again. Hands won’t replace it."
         )
-    executable = command.resolve(strict=True)
+    executable = directory / "claude"
+    try:
+        _ = shutil.copy2(command, executable)
+    except OSError as error:
+        raise Conflict(
+            f"Hands couldn’t safely stage {command} for verification ({error.strerror}). Check file access and available space, then retry."
+        ) from error
     result = children.run_blocking(
         "/usr/bin/codesign", "--verify", "--strict", "-R=" + CLAUDE_CODE, str(executable), limit=TERMINAL_LIMIT
     )
@@ -252,6 +258,15 @@ def inspect(login: Login, children: Children, approved: CheckHelper | None = Non
     if code:
         raise Conflict("Your login shell ended before the check finished. Check Terminal and try again.")
     found = resolution(login, data)
+    with tempfile.TemporaryDirectory(prefix="hands-terminal-") as directory:
+        return check_command(login, children, found, approved, Path(directory))
+
+
+def check_command(
+    login: Login, children: Children, found: Resolution, approved: CheckHelper | None, stage: Path
+) -> Offer | Ready:
+    # [LAW:no-ambient-temporal-coupling] A login script or an updater can replace either program before
+    # exec. Verify and run the same private copies, and never declare a replaced installation ready.
     if found.real is None:
         if not login.command.exists() and not login.command.is_symlink():
             return Install()
@@ -259,9 +274,11 @@ def inspect(login: Login, children: Children, approved: CheckHelper | None = Non
             raise Conflict(
                 f"{login.command} is present, but Terminal can’t use it as Claude Code. Check that command and try again."
             )
-        _ = verified(children, login.command)
+        _ = verified(children, login.command, stage)
         return Connect(found.profile, login.command.parent)
-    executable = verified(children, login.ordinary(found.real))
+    source = login.ordinary(found.real.resolve(strict=True))
+    originals = {found.real: source.stat()}
+    executable = verified(children, source, stage)
     # [LAW:effects-at-boundaries] The provider can be selected by a startup file. No credential, login output
     # or account response becomes a child argument.
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in UPDATER_OFF.items())
@@ -270,19 +287,24 @@ def inspect(login: Login, children: Children, approved: CheckHelper | None = Non
     # verified executable, keeping the account response out of the wrapper.
     version_command = f"{program} --version"
     if found.fritter is not None:
-        if not wrapper.carried(found.fritter):
-            with found.fritter.open("rb") as helper:
+        originals[found.fritter] = found.fritter.stat()
+        held = stage / "fritter"
+        _ = shutil.copy2(found.fritter, held)
+        if not wrapper.carried(held):
+            with held.open("rb") as helper:
                 check = CheckHelper(found.fritter, hashlib.file_digest(helper, "sha256").hexdigest())
             if approved != check:
                 return check
         # Open the output frame inside the nested tty, after the terminal driver echoes its EOF.
         child = 'test -t 0 && test -t 1 && test -S "$FRITTER_SOCKET" && ' + BEGIN + ' && exec "$1" --version'
-        version_command = shlex.join((str(found.fritter), "--", "/bin/sh", "-c", child, "probe", str(executable)))
+        version_command = shlex.join((str(held), "--", "/bin/sh", "-c", child, "probe", str(executable)))
     # The next login can source changed preferences. Check the same selection before touching its account.
     same = f'[[ "$HOME" = {shlex.quote(str(login.account))} && "${{CLAUDE_CONFIG_DIR-}}" = {shlex.quote(found.directory_setting)} ]]'
     code, answer = login.run(
         children, f"{same} || exit 1\n{BEGIN}\n{prefix} {version_command} && {prefix} {program} auth status --json"
     )
+    if any(path.stat() != before for path, before in originals.items()):
+        raise Conflict("Your Terminal installation changed during setup. Try again to check the new version.")
     version, _, status = answer.partition(b"\n")
     match = re.fullmatch(rb"(\d+\.\d+\.\d+) \(Claude Code\)", version.strip())
     if not match:
@@ -303,7 +325,7 @@ def inspect(login: Login, children: Children, approved: CheckHelper | None = Non
         raise Conflict(
             "Claude Code returned an inconsistent sign-in status. Check your Terminal account and try again."
         )
-    return Ready(executable, found.config, match[1].decode(), signed_in)
+    return Ready(source, found.config, match[1].decode(), signed_in)
 
 
 def local_folder(account: Path, directory: Path) -> None:
