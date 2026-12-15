@@ -21,13 +21,26 @@ from typing import TYPE_CHECKING, Literal, TextIO, cast
 from loguru import logger
 
 from hands.brain import configdir, pinned
+from hands.brain.handover import Carried, HandedIn, Handing, start_facts
 from hands.brain.hooklistener import Listen, listen_on_loopback
 from hands.clock import SYSTEM, Clock
 from hands.core.tmux import Keyboard
 from hands.daemon import exits, indicator, preflight, readiness, update, watchdog
 from hands.daemon.config import OwnModel, Settings, edited, load
+from hands.daemon.handover import (
+    BRAIN_HANDOVER,
+    LISTENING_MODE,
+    Handover,
+    arguments,
+    brain_of,
+    handed_over,
+    starts_at,
+    taken,
+    written,
+)
 from hands.daemon.indicatorprocess import Indicators, SpawnedIndicators
 from hands.daemon.restart import LOOK_SECONDS, NotBack, NotRunning, Outcome, Restarted, detach, restart, said
+from hands.daemon.sharedmemory import Descriptor, parsed
 from hands.daemon.starting import (
     LAST_BEAT,
     STOP_SIGNALS,
@@ -36,7 +49,6 @@ from hands.daemon.starting import (
     Ending,
     Failed,
     Failing,
-    Handover,
     ParentGone,
     Remedy,
     SettingsEdited,
@@ -47,7 +59,6 @@ from hands.daemon.starting import (
     invocation,
     refuse,
     start,
-    starts_at,
 )
 from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
 from hands.sessions.bound import PortBusy
@@ -353,10 +364,16 @@ def main(
         help="this run is a restart, which only hands passes: it is no crash, and the menu-bar indicator INDICATOR_PID the run before showed is ended for one this run starts",
     )
     running.add_argument(
-        "--listening-mode",
+        LISTENING_MODE,
         type=listening_mode_flag,
         metavar="{" + ",".join(LISTENING_MODES) + "}",
         help="the listening mode the desk is in as a restart starts, which only hands passes, beside --restarted: the one the run before's desk was in; a start that is no restart starts with listening off",
+    )
+    running.add_argument(
+        BRAIN_HANDOVER,
+        type=descriptor_flag,
+        metavar="DESCRIPTOR",
+        help="the shared memory holding the brain's newest main turn and login, which only hands passes, beside --restarted: the run before's, which this run's side questions fork from until the brain sends one",
     )
     # [LAW:no-mode-explosion] exception: a hands from before the listening mode had its name restarts into this one with
     # --level, and "engaged" for conversation. promptctl-voice-oalb.5p3 deletes this flag.
@@ -487,7 +504,15 @@ def main(
     with logging_to(clock, home) as audit_log:
         match arguments.command:
             case "run":
-                handover = handed_over(parser, arguments.restarted, arguments.listening_mode)
+                crossed = handed_over(
+                    parser.error,
+                    arguments.restarted,
+                    arguments.listening_mode,
+                    arguments.brain_handover,
+                )
+                # [LAW:no-ambient-temporal-coupling] the brain's turn is taken at the door, its descriptor closed as it is
+                # read, before this run starts anything that would inherit it: the keychain's reader below is the first.
+                handover = None if crossed is None else taken(crossed)
                 parent: int | None = arguments.app_parent
                 if parent is not None and (not home.application or parent <= 1 or parent != os.getppid()):
                     print("Open Hands in Applications to start voice.", file=sys.stderr)
@@ -523,27 +548,6 @@ def main(
                 return commanded(clock, parties, home, pin, release, audit_log.record, arguments)
 
 
-def handed_over(parser: argparse.ArgumentParser, indicator: Pid | Literal["headless"] | None, mode: ListeningMode | None) -> Handover | None:
-    """[LAW:parse-dont-validate] `hands run`'s --restarted and --listening-mode as the handover from the run before:
-    none on a start that is no restart, which starts with listening off. Exits 2 for a listening mode with no restart."""
-    match indicator, mode:
-        case None, None:
-            return None
-        case None, str():
-            parser.error(
-                "--listening-mode is a restart's, passed beside --restarted: a start that is no restart starts with listening off"
-            )
-        case "headless", _:
-            return Handover(None, mode or "off")
-        case int() as shown, None:
-            # [LAW:no-mode-explosion] exception: a restart exec'd by a hands from before the listening mode was carried
-            # names none, and comes back with listening off, as every restart did then; its start says
-            # listening_mode_flag None. promptctl-voice-oalb.5p3 deletes this arm.
-            return Handover(shown, "off")
-        case int() as shown, str() as named:
-            return Handover(shown, named)
-
-
 def indicator_pid(text: str) -> Pid | Literal["headless"]:
     """[LAW:parse-dont-validate] --restarted's value as the pid of the indicator the run before showed, which this run
     signals: never 0 or negative, a signal to either being one to a whole group of processes."""
@@ -553,6 +557,15 @@ def indicator_pid(text: str) -> Pid | Literal["headless"]:
         return parse_pid(int(text))
     except (ValueError, Rejected) as error:
         raise argparse.ArgumentTypeError(f"{text!r} is not a process id") from error
+
+
+def descriptor_flag(text: str) -> Descriptor:
+    """[LAW:parse-dont-validate] --brain-handover's value as the descriptor of the shared memory the run before wrote the
+    brain's turn to."""
+    try:
+        return parsed(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def listening_mode_flag(text: str) -> ListeningMode:
@@ -673,7 +686,7 @@ def run_daemon(
     pin: pinned.Pin,
     environment: Mapping[str, str],
     audit_log: audit.AuditLog,
-    handover: Handover | None,
+    handover: Handover[HandedIn] | None,
     model: str | None,
     mode_flag: ListeningMode | None,
     parent: int | None = None,
@@ -692,9 +705,15 @@ def run_daemon(
         case None:
             pass
     run_start = Start(handover is not None, clock)
-    # [LAW:nothing-unseen] the --model that outranks the file's, and the --listening-mode, None where there was none, and
-    # the listening mode chosen for the desk to start in, said by a start refused first.
-    run_start.heard(model_flag=model, listening_mode_flag=mode_flag, listening_mode_chosen=starts_at(handover))
+    # [LAW:nothing-unseen] the --model that outranks the file's, and the --listening-mode, None where there was none, the
+    # listening mode chosen for the desk to start in, and what the run before handed of the brain's turn, said by a start
+    # refused first.
+    run_start.heard(
+        model_flag=model,
+        listening_mode_flag=mode_flag,
+        listening_mode_chosen=starts_at(handover),
+        **start_facts(brain_of(handover)),
+    )
     # Refused at the door, a run holds no heartbeat yet, and leaves the one there to what wrote it: a running hands,
     # or a crash the next run must read. A restart's run holds it already, since it holds the home: the run before it
     # beat starting under this pid, which it keeps. Before the settings are read there is no collector: the start ends
@@ -724,7 +743,7 @@ def run_daemon(
             refuse(cannot, held)
             return 1 if parent is None else cannot.remedy
         try:
-            ran: Literal["quit"] | Handover | CannotStart = run_here(
+            ran: Literal["quit"] | Handover[Handing] | CannotStart = run_here(
                 clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start, parent
             )
         except* PortBusy:
@@ -747,13 +766,17 @@ def run_daemon(
             case "quit":
                 return 0
             case Handover() as next_run:
+                # [LAW:no-ambient-temporal-coupling] the brain's turn is written to shared memory as the step before the
+                # exec, so its descriptor, which any process started while it is open would inherit, lives only from
+                # here to the exec.
+                crossing = written(next_run, clock, audit_log.record)
                 # [LAW:one-source-of-truth] the run after a restart is this one again, on what this one hands over and
                 # the --model its settings hold.
                 execv(
                     invocation(
                         home,
                         "run",
-                        *next_run.arguments(),
+                        *arguments(crossing),
                         *(() if parent is None else (f"--app-parent={parent}",)),
                         *(() if settings.model is None else (f"--model={settings.model}",)),
                     )
@@ -1064,14 +1087,14 @@ def run_here(
     home: Home,
     pin: pinned.Pin,
     environment: Mapping[str, str],
-    handover: Handover | None,
+    handover: Handover[HandedIn] | None,
     after_crash: bool,
     settings: Settings,
     heart: heartbeat.Heart,
     audit_log: audit.AuditLog,
     run_start: Start,
     parent: int | None = None,
-) -> Literal["quit"] | Handover:
+) -> Literal["quit"] | Handover[Handing]:
     """hands run in this process, on what the run before handed over if it was one, until it is told to stop: a quit, or
     a restart and what it hands the next run.
     Raises CannotStart where it cannot start, once its heartbeat says starting."""
@@ -1092,6 +1115,9 @@ def run_here(
     # restart carries the mode last chosen, or, where the run never stepped its desk, the one it was to start at: the run
     # is handed it as the tools' and pages' Listening and the driver's Driving, and the run's end as Listened.
     modes = ListeningModes(starts_at(handover))
+    # [LAW:one-source-of-truth] the brain's newest main turn, made before the run from what the run before handed and read
+    # after it, as the modes are: the run's Newest holds the turn handed from its first moment, and what it hands on.
+    carried = Carried(brain_of(handover))
     with exporting(settings.config.collector, exports.record, clock) as exported:
         record = told_on_terminal(exported)
         ending = asyncio.run(
@@ -1110,6 +1136,7 @@ def run_here(
                     run_start,
                     modes,
                     modes,
+                    carried,
                 ),
                 modes,
                 heart,
@@ -1126,7 +1153,7 @@ def run_here(
         case "quit":
             return "quit"
         case "restart":
-            return Handover(shown, modes.last_chosen)
+            return Handover(shown, modes.last_chosen, carried.handing())
 
 
 # hands' run, given the Stop that every cause of its end is told to; it ends saying what it knew last.
@@ -1275,6 +1302,7 @@ def loaded(
     run_start: Start,
     listening: Listening,
     driving: Driving,
+    carried: Carried,
 ) -> Run:
     """hands' run, once the seconds it takes to import Pipecat have passed."""
     if home.application:
@@ -1344,6 +1372,7 @@ def loaded(
         OwnModel(home, pin, machine, environment, settings),
         listening,
         driving,
+        carried,
     )
 
 

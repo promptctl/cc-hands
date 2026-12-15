@@ -22,10 +22,12 @@ from onthemachine import main_on_the_machine
 from standins import replace
 
 from hands.brain import configdir, pinned
+from hands.brain.handover import HandedIn, Handing
 from hands.clock import SYSTEM, Clock
 from hands.daemon import cli, watchdog
 from hands.daemon.config import Config, Settings
-from hands.daemon.starting import CannotStart, Handover, Start
+from hands.daemon.handover import Handover
+from hands.daemon.starting import CannotStart, Start
 from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home
 
@@ -50,14 +52,14 @@ def hung(
     home: Home,
     pin: pinned.Pin,
     environment: Mapping[str, str],
-    handover: Handover | None,
+    handover: Handover[HandedIn] | None,
     after_crash: bool,
     settings: Settings,
     heart: heartbeat.Heart,
     audit_log: audit.AuditLog,
     run_start: Start,
     parent: int | None = None,
-) -> Literal["quit"] | Handover:
+) -> Literal["quit"] | Handover[Handing]:
     heart.beat("starting", None, 0, listening=False, degraded=())
     stuck()
 

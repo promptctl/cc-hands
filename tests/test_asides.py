@@ -2,18 +2,28 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast, override
+from typing import Protocol, cast, override
 
 import pytest
 from aiohttp import web
 from conftest import patiently
 from loguru import logger
 
-from hands.brain.asides import AsideFailed, AsideKind, Asides, Deadline, TimeLimit, Unanswered
-from hands.brain.fork import REMINDER, RUNNING, Credential, Newest, Turn, Unmarked, fork
+from hands.brain.asides import AsideFailed, AsideKind, Asides, Deadline, TimeLimit, Unanswered, Within
+from hands.brain.fork import REMINDER, RUNNING, Credential, Held, Newest, Turn, Unmarked, fork
+from hands.brain.handover import (
+    Carried,
+    Handed,
+    Handing,
+    Unreadable,
+    UnreadableHandover,
+    handed_bytes,
+    read_handed,
+)
 from hands.brain.session import BrainSession
 from hands.core.session import SessionId
 from hands.core.trace import Span
@@ -310,7 +320,7 @@ async def test_a_turn_hands_cannot_read_fails_the_question_unforkable(sent: byte
     with pytest.raises(UnreadableRequest, match=why):
         fork(unreadable, "q", None)
     # Failed as a question fails, never past the asker that waits on its answer.
-    asides = Asides(VirtualClock(), NOWHERE, Unforkable(BrainSession(BRAIN)), lambda _entry: None)
+    asides = Asides(VirtualClock(), NOWHERE, Unforkable(BrainSession(BRAIN), Held()), lambda _entry: None)
     try:
         with pytest.raises(AsideFailed, match=why) as failed:
             await asides.ask(AsideKind.LINE, "q", Deadline(10))
@@ -342,7 +352,7 @@ def answered(message: Message) -> Reached:
 
 
 async def test_the_newest_is_the_brains_last_main_turn_as_forwarded_with_its_reply_once_read() -> None:
-    newest = Newest(BrainSession(BRAIN))
+    newest = Newest(BrainSession(BRAIN), Held())
     waiting = asyncio.create_task(newest.turn())
     message = reply(Text("Done."))
 
@@ -365,7 +375,7 @@ async def test_the_newest_is_the_brains_last_main_turn_as_forwarded_with_its_rep
 
 
 async def test_a_question_is_sent_with_the_newest_login_the_brain_sent_on_any_request_and_none_of_its_own() -> None:
-    newest = Newest(BrainSession(BRAIN))
+    newest = Newest(BrainSession(BRAIN), Held())
     main_turn(newest, "x1", OPENED, answered(reply(Text("Done."))))
     assert newest.credential() == Credential("x1", "authorization", "Bearer the-brains-own")
     # The idle brain's own request renews it, whatever the request is, the casing of its header included.
@@ -400,7 +410,7 @@ async def test_a_question_is_sent_with_the_newest_login_the_brain_sent_on_any_re
 
 
 async def test_a_question_is_sent_with_the_one_login_the_brain_sent_last_whichever_kind_it_is() -> None:
-    newest = Newest(BrainSession(BRAIN))
+    newest = Newest(BrainSession(BRAIN), Held())
     main_turn(newest, "x1", OPENED, answered(reply(Text("Done."))))
     # The brain's login changes kind, as /login in its pane changes it: the question goes out with the key alone.
     newest.hear(Received("i1", "/api/hello", (("x-api-key", "k"),), b"", built=False))
@@ -419,7 +429,7 @@ async def test_a_question_is_sent_with_the_one_login_the_brain_sent_last_whichev
 
 
 async def test_a_question_to_a_brain_that_sent_no_login_goes_out_as_the_turn_it_forks_did() -> None:
-    newest = Newest(BrainSession(BRAIN))
+    newest = Newest(BrainSession(BRAIN), Held())
     newest.hear(Sent("x1", BRAIN, MainTurn(None), "main", {"messages": []}))
     newest.hear(Received("x1", "/v1/messages", HEADERS[1:], as_sent(OPENED), built=False))
     assert newest.credential() is None
@@ -449,7 +459,7 @@ def main_turn(newest: Newest, exchange: str, sent: dict[str, object], reply: End
 
 
 async def test_a_question_after_a_turn_the_proxy_answered_itself_forks_from_that_turn_with_its_answer() -> None:
-    newest = Newest(BrainSession(BRAIN))
+    newest = Newest(BrainSession(BRAIN), Held())
     main_turn(newest, "x1", OPENED, answered(reply(SILENT_CALL, stop="tool_use")))
     main_turn(newest, "x2", HELD, Synthetic(Written(STAYED_SILENT, True), 0.0))
     turn = await newest.turn()
@@ -464,7 +474,7 @@ async def test_a_question_after_a_turn_the_proxy_answered_itself_forks_from_that
 
 
 async def test_a_question_after_a_held_turn_and_then_one_sent_upstream_forks_from_the_one_sent_upstream() -> None:
-    newest = Newest(BrainSession(BRAIN))
+    newest = Newest(BrainSession(BRAIN), Held())
     main_turn(newest, "x1", HELD, Synthetic(Written(STAYED_SILENT, True), 0.0))
     asking = body(
         *cast(list[dict[str, object]], HELD["messages"]),
@@ -483,7 +493,7 @@ async def test_a_question_after_a_held_turn_and_then_one_sent_upstream_forks_fro
 
 async def test_a_question_asked_as_the_brain_moves_forks_from_the_conversation_it_moved_to() -> None:
     held = BrainSession(BRAIN)
-    newest = Newest(held)
+    newest = Newest(held, Held())
     newest.hear(Sent("x1", BRAIN, MainTurn(None), "main", {}))
     newest.hear(Received("x1", "/v1/messages", HEADERS, b'{"messages": [1]}', built=False))
     first = Turn("x1", "/v1/messages", HEADERS, b'{"messages": [1]}', None)
@@ -503,7 +513,7 @@ async def test_a_question_asked_as_the_brain_moves_forks_from_the_conversation_i
 
 async def test_a_question_waiting_in_a_new_conversation_wakes_as_the_brain_resumes_one_it_has_a_turn_of() -> None:
     held = BrainSession(BRAIN)
-    newest = Newest(held)
+    newest = Newest(held, Held())
     newest.hear(Sent("x1", BRAIN, MainTurn(None), "main", {}))
     newest.hear(Received("x1", "/v1/messages", HEADERS, b'{"messages": [1]}', built=False))
     held.enter(SessionId("cleared"))
@@ -513,6 +523,149 @@ async def test_a_question_waiting_in_a_new_conversation_wakes_as_the_brain_resum
     # Nothing is sent: the move alone wakes it.
     held.enter(BRAIN)
     assert await waiting == Turn("x1", "/v1/messages", HEADERS, b'{"messages": [1]}', None)
+
+
+def restarted(before: Carried) -> Carried:
+    """The run after a restart's: handed what the run before hands on, across the exec as the bytes it crosses as."""
+    handed = before.handing().handed
+    return Carried(None if handed is None else read_handed(handed_bytes(handed)))
+
+
+class Waiting(Protocol):
+    """A Newest as a question waits on it for a turn, its coroutine typed as the awaitable it is."""
+
+    def turn(self) -> Awaitable[Turn]: ...
+
+
+class Asking(Protocol):
+    """Asides as a question is asked of it, its coroutines typed as the awaitables they are."""
+
+    def ask(self, kind: AsideKind, question: str, within: Within) -> Awaitable[str]: ...
+
+    def close(self) -> Awaitable[None]: ...
+
+
+class Ticking(Protocol):
+    def scheduled(self, until: float, count: int = 1) -> Awaitable[None]: ...
+
+
+async def deadline_passes(clock: VirtualClock, seconds: float) -> None:
+    ticking: Ticking = clock
+    await ticking.scheduled(seconds)
+    clock.advance(seconds)
+
+
+async def test_a_restarted_run_forks_its_first_question_from_the_turn_and_login_the_run_before_heard() -> None:
+    before = Carried(None)
+    every_block = reply(
+        Thinking("so", "sig"), RedactedThinking("r"), Text("Done."), ToolUse("t1", "speak", {}), stop="tool_use"
+    )
+    newest = before.newest(BrainSession(BRAIN))
+    main_turn(newest, "x1", OPENED, answered(every_block))
+    # A later request of the idle brain's renews its login.
+    newest.hear(Received("i1", "/v1/code/sessions/cse_1", logged_in("Bearer renewed"), b"", built=False))
+    waited: Waiting = newest
+    heard = await waited.turn()
+    asked = fork(heard, "what is this session called?", newest.credential())
+    assert asked.login_from == "i1"
+    after = restarted(before)
+    # The brain resumed its conversation and has sent nothing since: the run after holds its turn from its first moment,
+    # so a question forks at once, as it did before.
+    resumed = after.newest(BrainSession(BRAIN))
+    waited = resumed
+    assert fork(await waited.turn(), "what is this session called?", resumed.credential()) == asked
+    # And hands the same on again, the brain having sent nothing newer.
+    assert after.handing() == Handing(Handed(BRAIN, heard, Credential("i1", "authorization", "Bearer renewed")), 0)
+
+
+async def test_a_run_restarted_before_it_made_its_newest_hands_on_what_it_was_handed() -> None:
+    assert Carried(HANDED).handing() == Handing(HANDED, 0)
+    for nothing in (None, Unreadable("UnreadableHandover: it has no line of JSON before its turn's body")):
+        assert Carried(nothing).handing() == Handing(None, 0)
+
+
+async def test_a_restarted_run_fails_a_question_unforked_in_a_conversation_no_run_heard_a_turn_of() -> None:
+    held = BrainSession(BRAIN)
+    before = Carried(None)
+    main_turn(before.newest(held), "x1", OPENED, answered(reply(Text("Done."))))
+    # A /clear: the brain is in a conversation it has sent no turn of, and the turn of the one it left is dropped.
+    held.enter(SessionId("cleared"))
+    assert before.handing() == Handing(None, 1)
+    heard = Carried(None)
+    main_turn(heard.newest(BrainSession(BRAIN)), "x1", OPENED, answered(reply(Text("Done."))))
+    # A first start is handed nothing, and a brain resuming another conversation than the one whose turn was handed has
+    # none of its own: a question waits for the brain's first, and fails UNFORKED at its deadline.
+    for carried, conversation in ((Carried(None), BRAIN), (restarted(heard), SessionId("another"))):
+        clock = VirtualClock()
+        asides: Asking = Asides(clock, NOWHERE, carried.newest(BrainSession(conversation)), lambda _entry: None)
+        try:
+            passing: Coroutine[object, object, None] = deadline_passes(clock, 60)
+            failed, _ = await asyncio.gather(
+                asides.ask(AsideKind.NAME, "what is this session called?", Deadline(60)),
+                passing,
+                return_exceptions=True,
+            )
+            assert isinstance(failed, AsideFailed)
+            assert failed.why == Unanswered.UNFORKED
+        finally:
+            await asides.close()
+
+
+HANDED = Handed(
+    BRAIN,
+    # Any bytes cross as they came, a newline and bytes that are no UTF-8 among them.
+    Turn(
+        "x1",
+        "/v1/messages?beta=true",
+        HEADERS,
+        as_sent(OPENED) + b"\n\xff",
+        Message("msg_1", "claude-opus-5-5", (Thinking("so", "sig"), Text("Done.")), "end_turn", {"output_tokens": 5}),
+    ),
+    Credential("i1", "authorization", "Bearer renewed"),
+)
+
+
+@pytest.mark.parametrize(
+    "handed",
+    [HANDED, replace(HANDED, credential=None), replace(HANDED, turn=replace(HANDED.turn, reply=None))],
+    ids=["whole", "no login heard", "no reply yet"],
+)
+def test_a_handover_reads_back_as_the_turn_and_login_it_was(handed: Handed) -> None:
+    assert read_handed(handed_bytes(handed)) == handed
+
+
+def test_a_handover_says_no_login_it_holds_in_its_repr() -> None:
+    assert "Bearer" not in repr(HANDED)
+    assert "Bearer" not in repr(Handing(HANDED, 0))
+
+
+HEAD = cast(dict[str, object], json.loads(handed_bytes(HANDED).partition(b"\n")[0]))
+
+
+def headed(**changed: object) -> bytes:
+    return json.dumps({**HEAD, **changed}).encode() + b"\n" + HANDED.turn.body
+
+
+UNREADABLE_HANDOVERS = {
+    "no line": (b"{}", "no line of JSON"),
+    "no JSON": (b"{\n", "not JSON"),
+    "no object": (b"[]\n", "not an object"),
+    "a field missing": (
+        json.dumps({name: value for name, value in HEAD.items() if name != "path"}).encode() + b"\n",
+        r"lacks a field of a handover or has one of the wrong type: \['credential', 'exchange', 'headers', 'reply', 'session'\]",
+    ),
+    "a header no pair": (headed(headers=[["authorization"]]), "not a name and a value"),
+    "a reply no message": (headed(reply='"hi"'), "no message"),
+    "a reply garbled": (headed(reply='{"type": "message"}'), "reply cannot be read"),
+    "a login of no login header": (headed(credential=["i1", "cookie", "Bearer renewed"]), "credential is neither"),
+}
+
+
+@pytest.mark.parametrize(("data", "why"), UNREADABLE_HANDOVERS.values(), ids=UNREADABLE_HANDOVERS.keys())
+def test_bytes_that_are_no_handover_are_refused_saying_why_and_never_the_login(data: bytes, why: str) -> None:
+    with pytest.raises(UnreadableHandover, match=why) as refused:
+        read_handed(data)
+    assert "Bearer" not in str(refused.value)
 
 
 def sse(event: dict[str, object]) -> bytes:
@@ -645,7 +798,7 @@ async def brain(tmp_path: Path) -> AsyncIterator[Callable[[list[Entry]], Awaitab
             tmp_path / "trusted.pem",
             recorded.append,
         )
-        asides = Asides(clock, proxy.through, Newest(BrainSession(BRAIN)), recorded.append)
+        asides = Asides(clock, proxy.through, Newest(BrainSession(BRAIN), Held()), recorded.append)
 
         class Listening:
             def route(self, sent: Sent) -> Route:
@@ -1077,7 +1230,7 @@ async def test_a_timeout_that_is_not_its_askers_fails_the_question_broken_not_ti
         async def turn(self) -> Turn:
             raise TimeoutError("a wait of its own")
 
-    asides = Asides(VirtualClock(), NOWHERE, TimesOut(BrainSession(BRAIN)), lambda _entry: None)
+    asides = Asides(VirtualClock(), NOWHERE, TimesOut(BrainSession(BRAIN), Held()), lambda _entry: None)
     try:
         with pytest.raises(AsideFailed, match="not its asker's time") as failed:
             await asides.ask(AsideKind.LINE, "q", Deadline(10))
