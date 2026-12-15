@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 import CoreAudio
+import offline
 import pytest
 from conftest import Contended
 from loguru import logger
@@ -110,11 +111,23 @@ def _bound(device: int) -> _Bound:
     return _Bound(microphone=built_in and has_input, speakers=built_in and has_output)
 
 
+def _listed() -> tuple[int, ...]:
+    """The system's audio devices, as CoreAudio lists them. [LAW:no-silent-failure] a test of the system's devices that
+    saw none proved nothing, and CoreAudio lists none, saying nothing failed, where coreaudiod is not reached
+    (docs/testing.md, the unit layer)."""
+    devices = coreaudio._devices()
+    assert devices, (
+        f"CoreAudio lists no audio device, and this run's lookup of coreaudiod is answered {offline.looked_up(offline.COREAUDIOD)}"
+    )
+    return devices
+
+
+@pytest.mark.outside
 def test_no_device_of_the_systems_reads_as_the_macs_own_that_cannot_be() -> None:
     built_ins = coreaudio.BUILT_INS
     wrong: list[tuple[int, bool, bool]] = []
     own = False
-    for device in coreaudio._devices():
+    for device in _listed():
         bound = _bound(device)
         microphone, speakers = built_ins.microphone(device), built_ins.speakers(device)
         own = own or microphone or speakers
@@ -125,10 +138,11 @@ def test_no_device_of_the_systems_reads_as_the_macs_own_that_cannot_be() -> None
         pytest.skip("no device is on the Mac's own microphone or speakers now")
 
 
+@pytest.mark.outside
 def test_each_device_of_the_systems_has_a_name_it_is_found_by() -> None:
     hardware = coreaudio.hardware()
     unfound: list[tuple[int, str]] = []
-    for device in coreaudio._devices():
+    for device in _listed():
         try:
             name = coreaudio._name(device)
             assert name, f"device {device} is named nothing"
@@ -146,14 +160,15 @@ def test_each_device_of_the_systems_has_a_name_it_is_found_by() -> None:
         except coreaudio._Gone:
             continue  # torn down while it was read: whether it was found says nothing
     # A device is unfound only where it has gone since: read from one listing, taken after every find.
-    listed = coreaudio._devices()
+    listed = _listed()
     assert not [(device, name) for device, name in unfound if device in listed], (
         f"not found by their names (device, name): {unfound}"
     )
 
 
+@pytest.mark.outside
 def test_a_device_the_system_does_not_have_is_neither() -> None:
-    gone = max(coreaudio._devices(), default=0) + 1_000_000
+    gone = max(_listed()) + 1_000_000
     assert (coreaudio.BUILT_INS.microphone(gone), coreaudio.BUILT_INS.speakers(gone)) == (False, False)
 
 

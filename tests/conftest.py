@@ -66,7 +66,7 @@ from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
-from hands.voice import dtln, memory, mlxthread, streaming, transcription
+from hands.voice import coreaudio, dtln, memory, mlxthread, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
@@ -94,7 +94,7 @@ LAYERS = ("unit", "audit")
 # What a test is given in an audit run: a refusal does not wake a test waiting on what it asked for, so a timeout there is
 # the refusal's outcome, not the 120 s of a test that is let run.
 AUDIT_TIMEOUT = 10.0
-REFUSED = "the unit layer holds a test to nothing outside the process (tests/unit.sb): mark it @pytest.mark.outside if it is about a process, a socket or the models"
+REFUSED = "the unit layer holds a test to nothing outside the process (tests/unit.sb): mark it @pytest.mark.outside if it is about a process, a socket, the models or a system service"
 
 
 def held(config: pytest.Config) -> bool:
@@ -901,6 +901,12 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
                 )
             )
         )
+        # [LAW:no-silent-failure] the hold refuses a lookup, not a port the process took before it (tests/unit.sb): a
+        # CoreAudio connection made by what ran before the hold would go on listing the Mac's devices to every test.
+        if listed := coreaudio._devices():
+            raise pytest.UsageError(
+                f"CoreAudio lists audio devices {listed} inside the unit layer's hold: what ran before the hold reached coreaudiod, and the port it took outlives the hold"
+            )
         write(
             f"unit layer ({layer}): nothing outside the process, no fetched weight read and no Claude Code policy from here ({hold})\n"
         )
