@@ -268,8 +268,8 @@ def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]
 class Parties:
     """[LAW:effects-at-boundaries] what every command reaches the world through, bound once by `entry`: the processes it
     reads and signals, what shows a run's indicator, the Mac whose Claude Code policy the brain runs under, what makes
-    the children each command runs, what makes the pseudo-terminals a command runs a program on, and what the brain's
-    hooks are heard through.
+    the children each command runs, what makes the pseudo-terminals a command runs a program on, what the brain's
+    hooks are heard through, and the countdown a run's watchdog ends it on.
 
     [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `entry`, and
     only what reaches it changes."""
@@ -281,6 +281,7 @@ class Parties:
     pseudoterminals_on: PseudoterminalsOn
     terminals_on: TerminalsOn
     listen: Listen
+    watchdog_timer: watchdog.WatchdogTimer
     probes: Probes | None = None
 
 
@@ -304,6 +305,7 @@ def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Part
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
         listen=listen_on_loopback,
+        watchdog_timer=watchdog.FAULTHANDLER,
     )
 
 
@@ -721,7 +723,10 @@ def run_daemon(
     # beat starting under this pid, which it keeps. Before the settings are read there is no collector: the start ends
     # on the log alone. [LAW:nothing-unseen] so does a start anything else ends before the run's launch could end it.
     held: heartbeat.Heart | None = None
-    with run_start.ending(audit_log.record), watchdog.watching(home.hang, watchdog.HUNG) as watched:
+    with (
+        run_start.ending(audit_log.record),
+        watchdog.watching(home.hang, watchdog.HUNG, parties.watchdog_timer) as watched,
+    ):
         heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, watched.kick, clock)
         try:
             held = None if handover is None else heart

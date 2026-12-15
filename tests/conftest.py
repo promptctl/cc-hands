@@ -55,7 +55,7 @@ from hands.brain import pinned
 from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
 from hands.core.front import FrontUnread, InFront
-from hands.daemon import cli, watchdog
+from hands.daemon import cli
 from hands.sessions.audit import Entry, Logged, Record, SettingsEdited, Severity, logged_to
 from hands.sessions.child import ChildrenOn, SpawnedChildren
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
@@ -508,14 +508,6 @@ async def patiently(done: Callable[[], bool], moved: Callable[[], object]) -> No
             seen, still, since = now, 0, loop.time()
         else:
             still += 1
-
-
-@pytest.fixture(autouse=True)
-def watchdog_past_the_timeout(monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config) -> None:
-    """A `hands run` in the test's own process waits on no watchdog of its own: its timer ends the whole process, so a run
-    that stalls is failed by pytest-timeout, named, with its stack, and the watchdog ends only one that holds the GIL
-    past it. [LAW:single-enforcer] pytest-timeout is the one owner of a test that never finishes."""
-    monkeypatch.setattr(watchdog, "HUNG", timedelta(seconds=2 * float(pytestconfig.getini("timeout"))))
 
 
 @pytest.fixture(autouse=True)

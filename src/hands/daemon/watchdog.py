@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import TextIO
+from typing import Protocol, TextIO
 
 from loguru import logger
 
@@ -22,28 +22,58 @@ from loguru import logger
 HUNG = timedelta(seconds=60)
 
 
+class WatchdogTimer(Protocol):
+    """[LAW:effects-at-boundaries] the countdown a run's watchdog runs on, which ends the process when it runs out:
+    FAULTHANDLER, bound by hands.daemon.cli's `parties_on`, and a fake of it in tests (tests/fakewatchdogtimer.py)."""
+
+    def arm(self, after: timedelta, dump: TextIO) -> None:
+        """Count `after` down afresh, in place of any countdown already running: once it runs out, every thread's
+        traceback is written to `dump` and the process ends with exit 1."""
+        ...
+
+    def disarm(self) -> None:
+        """Stop the countdown, so nothing ends the process."""
+        ...
+
+
+@dataclass(frozen=True)
+class Faulthandler:
+    """The WatchdogTimer hands runs on. faulthandler's timer is a C thread that takes no GIL: a hang that holds it, as a
+    regex backtracking in a worker thread once did, runs no Python thread and no Python signal handler, SIGTERM's
+    included, but this still fires. A second dump_traceback_later replaces the first's countdown, as `arm` says."""
+
+    def arm(self, after: timedelta, dump: TextIO) -> None:
+        faulthandler.dump_traceback_later(after.total_seconds(), exit=True, file=dump)
+
+    def disarm(self) -> None:
+        faulthandler.cancel_dump_traceback_later()
+
+
+# [LAW:single-enforcer] the one Faulthandler: the composition root hands it on.
+FAULTHANDLER = Faulthandler()
+
+
 @dataclass(frozen=True)
 class Watchdog:
     after: timedelta
     dump: TextIO  # where the tracebacks go as it ends the run
+    timer: WatchdogTimer
 
     def kick(self) -> None:
         """Push the deadline `after` from now."""
-        # faulthandler's timer is a C thread that takes no GIL: a hang that holds it, as a regex backtracking in a worker
-        # thread once did, runs no Python thread and no Python signal handler, SIGTERM's included, but this still fires.
-        # It writes every thread's traceback to the dump and ends the process with _exit(1).
-        faulthandler.dump_traceback_later(self.after.total_seconds(), exit=True, file=self.dump)
+        self.timer.arm(self.after, self.dump)
 
 
 @contextmanager
-def watching(path: Path, after: timedelta) -> Generator[Watchdog]:
-    """The watchdog for one run, dumping into `path`, emptied for it; armed as the run begins, and disarmed as it ends.
+def watching(path: Path, after: timedelta, timer: WatchdogTimer) -> Generator[Watchdog]:
+    """The watchdog for one run on `timer`, dumping into `path`, emptied for it; armed as the run begins, and disarmed as
+    it ends.
 
     [LAW:nothing-unseen] a run its watchdog ended wrote nothing else as it went: what it dumped is logged as an error, on
     the terminal and in the audit log, before the file is emptied for this run, so a run that hangs before it is ready
     still leaves the hang before it on the log. [LAW:no-ambient-temporal-coupling] the timer is the process's, so its
     life is bound to the run that owns it: armed as the run begins, so a run stuck before its first beat ends too, and
-    cancelled as it ends. A restart execs inside it, which ends the timer's thread and closes the dump with the process
+    disarmed as it ends. A restart execs inside it, which ends the timer's thread and closes the dump with the process
     image it belonged to.
     """
     try:
@@ -56,9 +86,9 @@ def watching(path: Path, after: timedelta) -> Generator[Watchdog]:
             f"the run before stopped beating, and its watchdog ended it; where every thread was:\n{tracebacks}"
         )
     with path.open("w", encoding="utf-8") as dump:
-        watchdog = Watchdog(after, dump)
+        watchdog = Watchdog(after, dump, timer)
         try:
             watchdog.kick()
             yield watchdog
         finally:
-            faulthandler.cancel_dump_traceback_later()
+            timer.disarm()
