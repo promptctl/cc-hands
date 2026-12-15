@@ -21,6 +21,7 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     EndWorkerFrame,
     Frame,
+    InterruptionFrame,
     OutputAudioRawFrame,
     TTSAudioRawFrame,
     UserStoppedSpeakingFrame,
@@ -38,9 +39,11 @@ from test_atphone import Page
 from test_clipowner import Scripted, Seen
 from test_deskdriver import Rig as DeskRig
 from test_deskdriver import stopped as stop_desk
+from test_playback import ended, own, spoken_line
 
 from hands.clock import SYSTEM
 from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
+from hands.core.playback import Bookmark, Own
 from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
@@ -81,6 +84,7 @@ from hands.voice.microphone import (
     Pull,
 )
 from hands.voice.phone import Pcm, Phone
+from hands.voice.player import Player, line_frame
 from hands.voice.pushtotalk import LongPressed, Pressed, Released
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses, Taken
 from hands.voice.system import AudioMoved, system_text
@@ -1676,3 +1680,75 @@ async def test_cancelled_last_segment_cannot_complete_a_phone_readback(devices: 
         await pending
     await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 2.0, None)))
     assert not receipt.played
+
+
+@pytest.mark.parametrize(
+    ("sentence", "elapsed", "heard"),
+    [
+        (0, -0.010, 0),  # No sound yet.
+        (1, 0.010, 1),   # Halfway through the second sentence.
+        (2, 0.019, 2),   # The last millisecond is missing.
+        (2, 0.020, 3),   # The device finished before the trailing text frame reached Player.
+    ],
+)
+async def test_a_cut_uses_the_device_position_even_with_the_sender_still_waiting(
+    devices: Rig, sentence: int, elapsed: float, heard: int
+) -> None:
+    speaker, clock, device = devices.speaker, devices.clock, Device()
+    await speaker.let_go(speaker.detach())
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+
+    player = Player(lambda _: None)
+    lines = own("The parser changed.", "The tests passed.", "The build passed.")
+    player.queued([line_frame(line, reply_to="desk") for line in lines])
+    for line in lines[:sentence]:
+        prior = spoken_line(line)
+        prior.reply_to, prior.receipt = "desk", PlaybackReceipt(played=True)
+        player.handed(prior)
+        player.played(prior)
+        player.played(ended(line.text))
+    frame = spoken_line(lines[sentence])
+    receipt = PlaybackReceipt()
+    frame.reply_to, frame.receipt = "desk", receipt
+    player.handed(frame)
+    player.played(frame)
+
+    synthesis = replace(_synthesis("alba"), reply_to="desk", text=lines[sentence].text)
+    speaker.syntheses.opened(synthesis)
+    await speaker.write_transport_frame(SpeakingIn(synthesis, frame.receipt))
+    await devices.tts(LOUD, at=1)
+    assert device.take(latency=0.125)[0] == LOUD
+    onset = 1.125
+    await devices.clock.scheduled(onset + 0.020)
+    started: asyncio.Future[None] = asyncio.Future()
+
+    async def finish() -> None:
+        started.set_result(None)
+        await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02, None)))
+
+    finishing: Coroutine[object, object, None] = finish()
+    sender = asyncio.create_task(finishing)
+    await started
+    cut = player.next_barge_in()
+    at_cut: list[tuple[bool, bool]] = []
+
+    def interrupt() -> None:
+        at_cut.append((receipt.played, sender.done()))
+        player.played(InterruptionFrame())
+
+    # [LAW:no-ambient-temporal-coupling] Due timers run on the next loop step. At equal deadlines,
+    # the device callback runs first and the cut runs before its waiting sender can resume.
+    _ = clock.call_at(onset + elapsed, interrupt)
+    clock.advance_to(onset + elapsed)
+    assert (await cut)["desk"] == Bookmark(lines, heard)
+    assert at_cut == [(heard == len(lines), False)]
+    # The old device finishes while the next reply is on the way.
+    side = spoken_line(Own("Shop is open."))
+    side.reply_to = "desk"
+    player.handed(side)
+    clock.advance_to(onset + 0.020)
+    await sender
+    again = player.next_barge_in()
+    player.played(InterruptionFrame())
+    assert (await again)["desk"] == Bookmark((side.line,), 0)

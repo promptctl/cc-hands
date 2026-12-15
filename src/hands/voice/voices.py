@@ -32,7 +32,7 @@ from pocket_tts.utils.utils import download_if_necessary, get_predefined_voice
 
 from hands.clock import Clock
 from hands.core.place import ClientCall, ClientPlayback, PlaybackReceipt, ReplyTo
-from hands.core.playback import hands_says
+from hands.core.playback import Own, hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
@@ -40,7 +40,7 @@ from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted
 from hands.voice.echo import seconds
 from hands.voice.library import Found, Library, address
-from hands.voice.player import LineFrame, Lines, LineText, RoutedText, SkippedLine, line_frame
+from hands.voice.player import LineFrame, Lines, LineText, SkippedLine, line_frame
 from hands.voice.spoken import SpokenForm
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
 from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken
@@ -272,32 +272,24 @@ class SaidInTTS(PocketTTSService):
         # speaker skipped it is Pipecat's own answer, never a guess at its gates.
         making = self._making
         receipt = making.receipt if making is not None else None
-        if receipt is None and isinstance(self._reply_to, ClientCall):
+        if receipt is None:
             receipt = PlaybackReceipt()
-        if making is None:
-            sentence = RoutedText(
-                src_frame.text,
-                src_frame.aggregated_by,
-                raw_text=src_frame.raw_text,
-                reply_to=self._reply_to,
-                receipt=receipt,
-            )
-        else:
-            sentence = LineText(
-                src_frame.text,
-                src_frame.aggregated_by,
-                raw_text=src_frame.raw_text,
-                line=making.line,
-                reply_to=self._reply_to,
-                receipt=receipt,
-            )
+        line = making.line if making is not None else Own(src_frame.text)
+        sentence = LineText(
+            src_frame.text,
+            src_frame.aggregated_by,
+            raw_text=src_frame.raw_text,
+            line=line,
+            reply_to=self._reply_to,
+            receipt=receipt,
+        )
         self._sentence_receipt = receipt
         try:
             await super()._push_tts_frames(sentence, *args, **kwargs)
         finally:
             self._sentence_receipt = None
-        if making is not None and not sentence.will_be_spoken:
-            await super().push_frame(SkippedLine(making.line, self._reply_to))
+        if not sentence.will_be_spoken:
+            await super().push_frame(SkippedLine(line, self._reply_to))
 
     def __init__(
         self, clock: Clock, client: ClientVoice | None, *, settings: PocketTTSSettings, text_filters: list[SpokenForm]

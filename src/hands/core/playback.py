@@ -17,7 +17,7 @@ tells the brain of a line can quote one it did not write.
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
-from hands.core.place import ReadbackReceipt, ReplyTo
+from hands.core.place import ReadbackReceipt, ReplyTo, SelectionReceipt
 
 # How many cut-off readings are kept to go back to. Each barge-in that is never resumed leaves one, so the stack is
 # bounded by the user's own barging in, and past this the oldest goes: nobody goes back nine readings by voice.
@@ -37,11 +37,18 @@ class Labelled:
 
     text: str
     label: str
-    # An interrupted readback can finish on replay. The same receipt can settle only once.
     receipt: ReadbackReceipt | None = field(default=None, compare=False, repr=False)
 
 
 Line = Own | Labelled
+
+
+def recording(line: Line) -> Line:
+    # [LAW:types-are-the-program] A recording can finish listing choices. Only a fresh review of a
+    # draft or pending question can make an action available, even when its words haven't changed.
+    if isinstance(line, Labelled) and line.receipt is not None and not isinstance(line.receipt, SelectionReceipt):
+        return replace(line, receipt=None)
+    return line
 
 
 def hands_says(text: str) -> Labelled:
@@ -122,14 +129,14 @@ def queued(playback: Playback, line: Line) -> Playback:
     """Hands will hand the speaker this line, and knows it before it does: the rest of the reading playing, or a new
     one, as for each line handed."""
     start = begun(playback) if playback.over else playback
-    return replace(start, coming=(*start.coming, line))
+    return replace(start, coming=(*start.coming, recording(line)))
 
 
 def handed(playback: Playback, line: Line) -> Playback:
     """A line hands queued is on its way to the speaker: the next of the reading playing, or the first of a new one, and
     no longer one hands has yet to hand."""
     start = begun(playback) if playback.over else playback
-    return replace(start, reading=(*start.reading, line), coming=_without(start.coming, line))
+    return replace(start, reading=(*start.reading, recording(line)), coming=_without(start.coming, line))
 
 
 def streamed(playback: Playback, text: str) -> Playback:

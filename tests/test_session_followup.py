@@ -158,7 +158,7 @@ async def test_ordinals_follow_delivery_and_an_explicit_read_becomes_the_followu
     hosts.report(WEST, 0, replace(WAIT, name="bravo"))
     spans = CallSpans()
     selections = ConversationSelections(
-        lambda: spans.reply_address().destination, lambda _: asyncio.Future(), spans.on_readback
+        lambda: spans.reply_address().destination, lambda _: asyncio.Future(), spans.on_selection
     )
     read = selected_reader(hosts.registry, hosts, hosts.clock)
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
@@ -249,7 +249,7 @@ async def test_a_qualified_read_does_not_discard_an_overview_still_being_spoken(
     hosts.report(WEST, 0, replace(WAIT, name="bravo"))
     spans = CallSpans()
     selections = ConversationSelections(
-        lambda: spans.reply_address().destination, lambda _: asyncio.Future(), spans.on_readback
+        lambda: spans.reply_address().destination, lambda _: asyncio.Future(), spans.on_selection
     )
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
     read = selected_reader(hosts.registry, hosts, hosts.clock)
@@ -277,7 +277,7 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
     spans = CallSpans()
     call = ClientCall("phone", "active")
     live: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    selections = ConversationSelections(lambda: spans.reply_address().destination, lambda _: live, spans.on_readback)
+    selections = ConversationSelections(lambda: spans.reply_address().destination, lambda _: live, spans.on_selection)
     read = selected_reader(hosts.registry, hosts, hosts.clock)
     sent: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     released: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -335,7 +335,8 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
         assert actions.offered_on_press(call, 17) is None
         actions.capture_press(call)(18)
         offered = actions.offered_on_press(call, 18)
-        assert offered is actions.offered(call) and offered is not None
+        assert offered is not None
+        assert offered is actions.offered(call)
         receipt = actions.answer(offered, call, "Send it.")
         assert receipt is not None
         assert actions.answer(offered, call, "send it") is receipt
@@ -495,7 +496,7 @@ async def test_an_interrupted_stale_answer_leaves_the_last_audible_list_in_place
     hosts = Hosts()
     hosts.report(EAST, 0, replace(IDLE, name="store"))
     spans = CallSpans()
-    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), spans.on_readback)
+    choices = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), spans.on_selection)
     snapshot = hosts.registry.snapshot
     show = session_overview_tool(snapshot, choices.current)
     follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), choices.current, snapshot)

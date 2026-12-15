@@ -7,12 +7,15 @@ from pathlib import Path
 from typing import Literal
 
 from faketerminals import PASTE_END, PASTE_START
-from test_draft_review import BILL, CORRECTED, QUESTION, SHOP, Conversation, call, start
+from pipecat.frames.frames import InterruptionFrame
+from test_draft_review import BILL, CORRECTED, QUESTION, SHOP, Conversation, HeldLines, call, start
+from test_playback import spoken_line
 
 from hands.core.effects import Allow, AllowWith, Approve, Asking, Deny, HookReply, Withdraw
 from hands.core.events import Abandoned, Ended, Joined, PermissionRequested, StatusReported, ToolFinished
 from hands.core.permissions import SpokenAnswer
 from hands.core.place import ClientCall, ReadbackReceipt
+from hands.core.playback import Labelled
 from hands.core.session import AskedQuestion, Blocker, Permission, Plan, Question, RequestId, SessionId
 from hands.core.status import Report, Stamp, Waiting
 from hands.sessions.audit import AuditLog, Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed, segment
@@ -22,6 +25,7 @@ from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.wide import begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.directed import ActionResult, Receipt, SpokenActions
+from hands.voice.tool import said_back
 
 
 async def corrected(directory: Path, *, played: bool = True, record: Record | None = None) -> Conversation:
@@ -426,3 +430,76 @@ async def test_a_new_question_cannot_inherit_a_reference_to_a_closed_group(tmp_p
         assert not new.done()
     _ = await call(desk, "answer_permission", request="three", decision="allow", response=response(desk, "Allow it."))
     assert new.result() == Allow()
+
+
+async def replay_interrupted(desk: Conversation, line: Labelled, tool: str) -> None:
+    desk.player.handed(spoken_line(line))
+    desk.player.played(InterruptionFrame())
+    output = HeldLines(desk.player)
+    desk.player.lines = output
+    _ = await call(desk, tool)
+    [replay] = output.held
+    assert replay.text == line.text
+    if replay.receipt is not None:
+        replay.receipt.confirm()
+
+
+async def test_resuming_a_draft_is_separate_from_reviewing_the_current_version(tmp_path: Path) -> None:
+    for change in ("keep", "replace", "discard"):
+        await resume_draft(tmp_path / change, change)
+
+
+async def resume_draft(tmp_path: Path, change: str) -> None:
+    desk = await corrected(tmp_path)
+    review = said_back(await call(desk, "read_draft", played=False))
+    original = desk.spans.readback_receipt(str(desk.calls))
+    assert review is not None
+    assert original is not None
+    assert review.text.endswith("Don't run them.")
+    assert desk.actions.answer(None, "desk", "Go back to what you were saying.") is None
+    if change == "replace":
+        _ = await call(desk, "amend_draft", text="List the unit tests.", resolutions=[], played=False)
+    elif change == "discard":
+        _ = await call(desk, "discard_draft")
+    await replay_interrupted(desk, replace(review, receipt=original), "resume")
+    assert not original.played
+    assert desk.actions.offered("desk") is None
+    premature = desk.actions.answer(None, "desk", "Send it.")
+    if premature is not None:
+        assert (await apply(desk, premature)).status == "unwritten"
+    assert not desk.terminal.read
+    if change == "discard":
+        assert "error" in await call(desk, "read_draft")
+    else:
+        words = "List the unit tests." if change == "replace" else CORRECTED
+        assert (await call(desk, "read_draft"))["says"] == f"Draft for Shop: {words}"
+        assert (await apply(desk, confirm(desk))).status == "written"
+        assert desk.terminal.read == {desk.shop.fritter: f"{PASTE_START} {words}{PASTE_END}\r"}
+
+
+async def test_a_recording_of_an_unfinished_question_cannot_offer_a_decision(tmp_path: Path) -> None:
+    await repeat_question(tmp_path / "current", withdrawn=False)
+    await repeat_question(tmp_path / "withdrawn", withdrawn=True)
+
+
+async def repeat_question(tmp_path: Path, *, withdrawn: bool) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    words = "Billing wants to list files. Allow it?"
+    waiting, original = present(desk, BILL, "list", Permission("Bash", {"command": "ls"}), words, played=False)
+    if withdrawn:
+        assert waiting.cancel()
+        await desk.sessions.apply(Abandoned(BILL, RequestId("list"), 2))
+    await replay_interrupted(desk, Labelled(words, "the question from Billing", original), "repeat")
+    assert not original.played
+    _ = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Allow it."))
+    if withdrawn:
+        assert waiting.cancelled()
+        assert not desk.actions.questions_at_start("desk").presented
+    else:
+        assert not waiting.done()
+        fresh = await call(desk, "repeat_decision", request="list", response=response(desk, "Repeat Billing."))
+        assert fresh["says"] == words
+        _ = await call(desk, "answer_permission", request="list", decision="allow", response=response(desk, "Allow it."))
+        assert waiting.result() == Allow()
+    assert not desk.terminal.read
