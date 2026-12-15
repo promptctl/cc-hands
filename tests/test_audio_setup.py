@@ -153,11 +153,15 @@ class Desk:
         assert not self.listening
         self.listening = True
         self.key, self.lost = heard, lost
-        heard(Pressed(clock.now()))
-        heard(OtherInput())
-        heard(Released())
-        if self.fault != "no key":
+        if self.fault == "modified":
+            heard(OtherInput(shift_chord=True))
+            heard(Released())
+        elif self.fault != "no key":
             heard(Pressed(clock.now()))
+            heard(OtherInput())
+            heard(Released())
+            if self.fault != "shortcut":
+                heard(Pressed(clock.now()))
 
         def stop() -> None:
             self.listening = False
@@ -318,6 +322,8 @@ def test_every_recording_is_fresh_and_needs_its_own_positive_confirmation(tmp_pa
         ("close", "paused"),
         ("stuck", "eight"),
         ("no key", "hold"),
+        ("shortcut", "shortcut"),
+        ("modified", "shortcut"),
         ("underflow", "Playback"),
         ("partial", "Playback"),
         ("no drain", "Playback"),

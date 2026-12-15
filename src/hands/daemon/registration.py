@@ -1,5 +1,6 @@
 """Inspect the ordinary Claude plugin, including machine policy, before offering any change."""
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -20,6 +21,12 @@ class Client(Protocol):
 
 class Restricted(Exception):
     """A choice or policy in Claude Code that Hands cannot change."""
+
+
+def check_release(client: Client) -> None:
+    release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (2, 1, 308):
+        raise Restricted("Update Terminal’s Claude Code to 2.1.308 or later for a separate session.")
 
 
 class Action(StrEnum):

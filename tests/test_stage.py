@@ -3825,3 +3825,37 @@ async def test_only_a_question_heard_before_the_first_clip_can_be_answered(
             assert waiting.result() == Deny(reason)
         assert rig.out.said().count(question) == 1
         assert not desk.writes
+
+
+@pytest.mark.parametrize("case", ["answered", "offline", "later press", "typed", "phone"])
+async def test_only_the_current_right_shift_clip_reports_a_claude_response(rig: Rig, case: str) -> None:
+    queue: InputQueue = rig.worker
+    control: StageControl = rig
+    clip = Clip(1, "push-to-talk")
+    if case == "typed":
+        clip = Clip(1, "typed")
+    if case == "phone":
+        clip = Clip(1, "phone push-to-talk")
+    await queue.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(1)))
+    await queue.queue_frame(UserWords("Which sessions are open?", clip.reply_to, clip))
+    await control.until(lambda: len(rig.brain.asked) == 1)
+    exchange, _ = rig.request()
+    if case == "later press":
+        await queue.queue_frame(GateTurnOpened(clip=Clip(2, "push-to-talk"), turn=TurnId(2)))
+        await control.until(lambda: rig.stage.desk_turn is not None and rig.stage.desk_turn.number == 2)
+    if case == "offline":
+        rig.stage.hear(unreached(exchange, rig.clock))
+        rig.brain.end(BrainAnswered("p1", StopFailed(None, "private network detail")))
+    else:
+        rig.stream(exchange, "Shop is open.")
+        rig.close(exchange)
+        rig.brain.end()
+    await control.until(lambda: len(turns(rig.recorded)) == 1)
+    result = rig.stage.desk_turn
+    if case in ("phone", "typed"):
+        assert result is None
+    else:
+        assert result
+        assert result.outcome == ("captured" if case == "later press" else case)
+        assert "private" not in repr(result)
+        assert "Shop" not in repr(result)

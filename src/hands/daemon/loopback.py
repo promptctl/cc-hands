@@ -40,6 +40,7 @@ class Recording:
 
         self._state: pushtotalk.PushToTalk = pushtotalk.Idle()
         self._finished: KeyEvent | None = None
+        self._chord = False
 
     def heard(self, event: KeyEvent) -> None:
         # [LAW:no-ambient-temporal-coupling] Release and input meet here on their own threads.
@@ -48,8 +49,19 @@ class Recording:
             if self._finished or self._frames is None:
                 return
             self._state, moves = pushtotalk.step(self._state, event)
+            if (
+                (isinstance(self._state, pushtotalk.Typing) and "disarm" in moves)
+                or (isinstance(event, pushtotalk.OtherInput) and event.shift_chord)
+            ):
+                self._chord = True
             if "stop" in moves or "timeout" in moves:
                 self._finished = event
+
+    def instruction(self) -> str:
+        with self._lock:
+            if self._chord:
+                return "Another key or shortcut interrupted right Shift. Release the keys and hold right Shift alone."
+            return "Keep holding until you see “Speak now”."
 
     def ready(self, now: float) -> bool:
         with self._lock:
@@ -244,9 +256,9 @@ async def run(trial: Trial, expected: Route, operation: Operation) -> None:
             with operation.listen(trial.tap, trial.clock, lost.set):
                 waiting = trial.clock.now() + 30
                 while not recording.ready(trial.clock.now()):
-                    ensure_open("Hold right Shift by itself", "Keep holding until you see “Speak now”.")
+                    ensure_open("Hold right Shift by itself", recording.instruction())
                     if trial.clock.now() >= waiting:
-                        raise Retry("Hands didn’t detect a hold. Check Input Monitoring and hold right Shift alone.")
+                        raise Retry(f"Hands didn’t detect a hold. {recording.instruction()}")
                     await trial.clock.sleep(0.08)
                 failure = "The microphone stopped. Check its connection and try again."
                 ensure_open("Opening the microphone", "Keep holding right Shift.")

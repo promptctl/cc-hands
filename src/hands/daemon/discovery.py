@@ -1,7 +1,6 @@
 """Connect Claude Code's ordinary login to this installation without taking over another one's events."""
 
 import os
-import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -10,7 +9,7 @@ from pathlib import Path
 from hands.brain import configdir
 from hands.daemon import cli, terminal
 from hands.daemon.guidance import Page
-from hands.daemon.registration import Action, Client, Listing, Restricted
+from hands.daemon.registration import Action, Client, Listing, Restricted, check_release
 from hands.daemon.shellcommands import Pair
 from hands.sessions import wide, wrapper
 from hands.sessions.child import Children, Ran
@@ -51,12 +50,6 @@ def connect(client: Client, catalog: Catalog, offer: Offer, machine: configdir.M
     if listing.action(catalog) != Action.CONNECTED:
         raise Restricted("Claude Code hasn’t loaded the expected plugin version. Check its source and permissions.")
     return listing
-
-
-def check_release(client: Client) -> None:
-    release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (2, 1, 308):
-        raise Restricted("Update Terminal’s Claude Code to 2.1.308 or later for a separate session.")
 
 
 def terminal_window(catalog: Catalog, login: terminal.Login, config: Path) -> Path:

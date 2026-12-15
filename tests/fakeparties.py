@@ -9,7 +9,7 @@ from fakeindicators import FakeIndicators
 from fakelistener import FakeListener
 from fakeprocesses import processes
 from fakepseudoterminals import FakePseudoterminals
-from faketerminals import FakeTerminals
+from faketerminals import FakeFritters, FakeTerminals
 from fakewatchdogtimer import FakeWatchdogTimer
 from fixtures.fakemachine import UNMANAGED
 
@@ -22,7 +22,7 @@ from hands.daemon.watchdog import WatchdogTimer
 from hands.sessions.child import Children, ChildrenOn
 from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import PseudoterminalsOn
-from hands.sessions.terminals import Terminals, TerminalsOn
+from hands.sessions.terminals import InspectPrompt, Terminals, TerminalsOn
 from hands.voice import library
 
 # A keychain that holds no Hugging Face token, as `security` says of an item it has none of.
@@ -38,6 +38,7 @@ class Parties(TypedDict, total=False):
     children_on: ChildrenOn
     pseudoterminals_on: PseudoterminalsOn
     terminals_on: TerminalsOn
+    inspect_prompt: InspectPrompt
     listen: Listen
     watchdog_timer: WatchdogTimer
 
@@ -63,5 +64,6 @@ def main_on_fakes(
         processes=named.get("processes", processes()), indicators=named.get("indicators", FakeIndicators()), machine=named.get("machine", UNMANAGED),
         children_on=named.get("children_on", Programs({"security": NO_TOKEN})), pseudoterminals_on=named.get("pseudoterminals_on", lambda _clock, _emit: FakePseudoterminals()),
         terminals_on=named.get("terminals_on", no_terminals), listen=named.get("listen", FakeListener().listen),
+        inspect_prompt=named.get("inspect_prompt", FakeFritters().inspect),
         watchdog_timer=named.get("watchdog_timer", FakeWatchdogTimer()),
     ))  # fmt: skip

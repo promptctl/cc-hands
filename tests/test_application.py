@@ -14,15 +14,18 @@ import pytest
 from claudelogin import auth_status
 from conftest import executable
 from fakechildren import exited
+from fakeprocesses import processes
+from faketerminals import FakeFritters
 from test_account_setup import Mac
 from test_audio_setup import Desk, click
+from test_discovery import Account as Projects
 from test_terminal_setup import Account
 from test_threads import Untimed
 
 from hands.brain import process
-from hands.daemon import audiosetup, service
+from hands.daemon import audiosetup, diagnostics, discovery, readiness, service
 from hands.daemon.application import Action, Application, Checking, Menu, Terminal
-from hands.daemon.cli import check_port, recording_health
+from hands.daemon.cli import check_port, checklist, recording_health
 from hands.daemon.guidance import Page
 from hands.daemon.run import Startup, local_audio
 from hands.daemon.starting import CannotStart, Remedy
@@ -115,6 +118,7 @@ class MacApp:
             lambda: Page("Connect Terminal", "", "Connect"),
             self.published.append,
             self.checks_closed.set,
+            lambda _: Checking(self.checked, cancel),
         )
         return app
 
@@ -213,7 +217,10 @@ def test_failure_offers_recovery_without_restart_loop(tmp_path: Path, code: int,
     assert failed.action == action
     if code == Remedy.WAKE:
         assert "Hey Hands" in failed.detail
-    assert not fixture.app.menu
+    assert fixture.app.menu
+    assert "Voice stopped" in fixture.app.menu.detail
+    assert fixture.app.visit(failed, Action.CHECK).action == action
+    assert fixture.app.visit(failed, Action.POLL).action == action
     assert len(fixture.started) == 1
     if action == "Try again":
         assert click(failed, action).title == "Starting voice"
@@ -267,6 +274,9 @@ def test_a_missing_history_record_reaches_the_hand_even_after_the_next_write_wor
     assert "🎙" in fixture.app.menu.title
     assert "folder access" in page.detail
     assert "project terminal" in page.detail
+    inspection = fixture.app.visit(page, Action.CHECK)
+    assert "History incomplete" in inspection.detail
+    assert "project terminal" in inspection.detail
     assert len(fixture.started) == 1
 
 
@@ -449,3 +459,191 @@ def test_the_hand_shows_what_opens_a_turn_and_how_to_turn_it_off(tmp_path: Path)
     fixture.report()
     assert "five seconds" in app.status().detail
     assert app.menu == Menu("✋", "Push-to-talk", True)
+
+
+@pytest.mark.parametrize("fault", ["mic", "key", "shortcut", "silence", "mute", "missing"])
+def test_check_setup_hands_the_desk_back_to_one_service_after_repair(tmp_path: Path, fault: str) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    app = fixture.app
+    fixture.report()
+    desk = fixture.desk
+    if fault == "mic":
+        desk.microphone = audiosetup.Authorization.DENIED
+    elif fault == "key":
+        desk.keyboard = False
+    else:
+        desk.fault = fault
+    first = app.visit(app.status(), Action.CHECK)
+    assert "Hands.app" in first.title
+    voice = first if fault in ("mic", "key") else click(first, "Check voice")
+    if fault in ("mic", "key"):
+        assert "needs access" in voice.detail
+    assert not fixture.started[0].stops
+    local = click(voice, "Pause for local check")
+    assert not app.menu
+    assert fixture.started[0].stops == 1
+    assert app.signed.checkpoint.read_bytes() == b"ready"
+    fixture.holder = None
+    if fault in ("mic", "key"):
+        if fault == "key":
+            desk.fault = "refuse"
+            local = click(local, "Request Input Monitoring")
+        opened = click(local, "Open Settings")
+        assert ("Privacy_Microphone" if fault == "mic" else "Privacy_ListenEvent") in desk.children.asked[-1].argv[-1]
+        desk.microphone = audiosetup.Authorization.AUTHORIZED
+        desk.keyboard = True
+        retry = click(opened, "Check again")
+    else:
+        if fault in ("shortcut", "silence"):
+            local = click(local, "Start check")
+        assert {"shortcut": "shortcut", "silence": "sound", "mute": "Unmute", "missing": "microphone"}[fault] in local.detail
+        desk.fault = ""
+        retry = click(local, "Try again")
+    heard = click(retry, "Start check")
+    assert len(fixture.started) == 1
+    assert click(heard, "I heard myself").title == "Starting voice"
+    assert len(fixture.started) == 2
+    fixture.report(listening=True)
+    assert app.open().title == "Hands is listening"
+    assert app.menu
+    assert "🎙" in app.menu.title
+
+
+def test_an_optional_playback_check_can_be_closed_and_cannot_stop_a_replacement_run(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    fixture.report()
+    app = fixture.app
+    old = click(app.visit(None, Action.CHECK), "Check voice")
+    fixture.mac.clock.advance(1)
+    fixture.report()
+    assert click(old, "Pause for local check").title == "Hands is ready"
+    assert not fixture.started[0].stops
+    fresh = click(app.visit(None, Action.CHECK), "Check voice")
+    assert click(fresh, "Pause for local check").action == "Start check"
+    fixture.holder = None
+    assert fixture.launch().open().title == "Starting voice"
+    assert len(fixture.started) == 2
+
+
+def test_check_setup_needs_a_new_model_reply_and_explicit_hearing(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    app = fixture.app
+    fixture.report()
+    assert isinstance(fixture.beat, heartbeat.Up)
+    status = fixture.beat.status
+    writer = status.writer
+    assert isinstance(writer, heartbeat.Run)
+
+    def report(turn: heartbeat.DeskTurn, *, listening: bool = False) -> None:
+        encoded = heartbeat.encode(replace(status, writer=replace(writer, listening=listening, desk_turn=turn)))
+        fixture.beat = heartbeat.Up(heartbeat.parse(encoded.encode()))
+
+    old = heartbeat.DeskTurn(1, fixture.mac.clock.now(), "answered")
+    fixture.mac.clock.advance(1)
+    prompt = click(click(app.visit(None, Action.CHECK), "Check voice"), "Try Claude")
+    report(old)
+    waiting = click(prompt, "Check result")
+    assert "No right Shift" in waiting.detail
+    fixture.mac.clock.advance(1)
+    fresh = heartbeat.DeskTurn(2, fixture.mac.clock.now())
+    report(fresh, listening=True)
+    assert app.visit(waiting, Action.POLL) is waiting
+    assert app.menu
+    assert "🎙" in app.menu.title
+    assert "No complete reply" in click(waiting, "Check again").detail
+    report(replace(fresh, outcome="offline"))
+    failure = click(waiting, "Check again")
+    assert "internet" in failure.detail
+    report(heartbeat.DeskTurn(3, fixture.mac.clock.now(), "interrupted"))
+    assert "interrupted" in click(failure, "Check again").detail
+    report(heartbeat.DeskTurn(4, fixture.mac.clock.now(), "answered"))
+    answer = click(failure, "Check again")
+    assert answer.title == "Did you hear Claude’s answer?"
+    assert click(answer, "I heard the answer").title == "Hands is ready"
+    assert not fixture.mac.requests
+    assert len(fixture.started) == 1
+
+
+@pytest.mark.parametrize("interrupt", ["quit", "exit", "back", "expiry", "restart"])
+def test_a_slow_project_check_cannot_replace_the_next_guide_page(tmp_path: Path, interrupt: str) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    app = fixture.app
+    fixture.report()
+    pending = click(app.visit(None, Action.CHECK), "Check projects")
+    fixture.report(listening=True)
+    assert app.visit(pending, Action.POLL) is pending
+    assert app.menu
+    assert "🎙" in app.menu.title
+    if interrupt == "quit":
+        assert app.quit()
+    elif interrupt == "back":
+        assert app.visit(pending, Action.NEXT).title == "Hands is listening"
+    else:
+        if interrupt == "exit":
+            fixture.started[-1].result = Exited(Remedy.KEY)
+        else:
+            fixture.mac.clock.advance(1)
+            fixture.report(expired=interrupt == "expiry")
+        recovered = app.visit(pending, Action.POLL)
+        assert recovered.title == {
+            "exit": "Voice couldn’t start", "expiry": "Your Claude sign-in expired", "restart": "Hands is ready",
+        }[interrupt]
+    assert fixture.cancelled
+    fixture.checked.set_result(Page("Late", "", "Back"))
+    assert not app.terminal.take()
+
+
+def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_claiming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    projects = Projects(tmp_path)
+    projects.hands = ("command", str(tmp_path / "development/hands"))
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    fixture.report()
+    app = fixture.app
+    owner = app.voice.read()
+    assert isinstance(owner, service.Observed)
+    table = processes()
+    terminals = FakeFritters()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    def bundled(_home: object, _app: Path) -> discovery.Catalog:
+        return projects.catalog
+
+    monkeypatch.setattr(type(projects.catalog), "bundled", staticmethod(bundled))
+
+    def report() -> Page:
+        return diagnostics.projects(owner, projects.setup, table, terminals.inspect, lambda: False, app.check_projects, app.review)
+
+    def verbose() -> str:
+        return checklist(readiness.app_check(projects, table, projects.home, projects.machine, fixture.beat, terminals.inspect), True)
+
+    assert "test terminal" in report().detail
+    assert "test terminal" in verbose()
+    assert "No right Shift" in verbose()
+    # Simulate the existing, separately consented setup. The check itself must never open a window.
+    projects.catalog.publish()
+    discovery.Pair(projects.catalog).install()
+    assert "Project Terminal…" in report().detail
+    assert "No sessions open" in report().detail
+    assert "hands recall" in report().detail
+    assert "Project Terminal…" in verbose()
+    assert "Input Monitoring" in verbose()
+    assert "No sessions open" in verbose()
+    settings = projects.config / "settings.json"
+    _ = settings.write_text('{"enabledPlugins":{"hands@cc-hands":false}}')
+    disabled = report()
+    assert "disabled" in disabled.detail
+    assert "disabled" in verbose()
+    assert disabled.alternative
+    assert disabled.alternative[0] == "Stop voice and review setup"
+    settings.unlink()
+    assert "Project Terminal…" in report().detail
+    assert not projects.edits
+    assert not any(asked.argv[0] == "/usr/bin/open" for asked in projects.asked)
+    assert not fixture.started[0].stops

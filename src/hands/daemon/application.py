@@ -5,8 +5,10 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
+from typing import TypeGuard
 
-from hands.daemon import account, audiosetup, cli, indicator, service
+from hands.daemon import account, audiosetup, cli, indicator, readiness, service
+from hands.daemon.diagnostics import Inspection
 from hands.daemon.guidance import Page
 from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
@@ -21,6 +23,7 @@ class Action(IntEnum):
     SHOW = 4
     TERMINAL = 5
     QUIT = 6
+    CHECK = 7
 
 
 @dataclass(frozen=True)
@@ -47,10 +50,10 @@ class Terminal:
         self._pending: Checking | None = None
         self._closed = False
 
-    def begin(self) -> None:
+    def begin(self, start: Callable[[], Checking] | None = None) -> None:
         with self._lock:
             if not self._closed and self._pending is None:
-                self._pending = self.start()
+                self._pending = (start or self.start)()
 
     def take(self) -> Page | None:
         with self._lock:
@@ -79,6 +82,7 @@ class Application:
     connection: Callable[[], Page]
     publish: Callable[[Menu | None], None]
     stop_checks: Callable[[], None]
+    projects: Callable[[service.Observed], Checking]
     menu: Menu | None = field(default=None, init=False)
 
     def show(self, menu: Menu | None) -> None:
@@ -89,12 +93,29 @@ class Application:
             self.publish(menu)
 
     def visit(self, current: Page | None, action: Action) -> Page:
+        if action in (Action.CHECK, Action.SHOW, Action.TERMINAL, Action.NEXT, Action.OTHER):
+            self.terminal.cancel()
+        if action in (Action.NEXT, Action.OTHER):
+            if self.menu and not self.voice.active:
+                self.show(None)
+            if isinstance(current, Inspection):
+                state = self.voice.read()
+                if not self.current(current.owner, state):
+                    return self.display(state)
         match action:
+            case Action.CHECK:
+                return self.check_setup()
             case Action.OPEN:
                 return self.open()
             case Action.SHOW | Action.POLL:
                 before = self.menu
-                status = self.status()
+                state = self.voice.read()
+                status = self.display(state)
+                if action == Action.POLL and isinstance(current, Inspection):
+                    if not self.current(current.owner, state):
+                        self.terminal.cancel()
+                        return status
+                    return self.terminal.take() or current
                 if self.menu and self.menu.terminal and (finished := self.terminal.take()):
                     return finished
                 if action == Action.POLL and current and before == self.menu:
@@ -116,6 +137,105 @@ class Application:
                 return current.advance() if current and current.advance else self.open()
             case Action.QUIT:
                 raise ValueError("Quit belongs to the controller.")
+
+    @staticmethod
+    def available(state: service.State) -> TypeGuard[service.Observed]:
+        return (
+            isinstance(state, service.Observed) and isinstance(state.verdict, heartbeat.Up)
+            and state.verdict.status.lifecycle == "running" and not state.expired
+        )
+
+    def current(self, owner: service.Observed, state: service.State) -> bool:
+        return (
+            self.available(state) and owner.same_run(state)
+            and heartbeat.last_said(owner.verdict) == heartbeat.last_said(state.verdict)
+        )
+
+    def check_setup(self) -> Page:
+        state = self.voice.read()
+        status = self.display(state)
+        if not self.available(state):
+            return status
+        mic = self.audio.access.microphone() == audiosetup.Authorization.AUTHORIZED
+        key = self.audio.access.keyboard()
+        access = (
+            f"Microphone · {'allowed' if mic else 'needs access'}\n"
+            f"Input Monitoring · {'allowed' if key else 'needs access'}"
+        )
+        if not mic or not key:
+            return Inspection(
+                "Check permissions · Hands.app", f"{access}\n\nPause voice to restore access and try a local recording.",
+                "Pause for local check", lambda: self.playback(state),
+                ("Check projects", self.check_projects), owner=state,
+            )
+        if heartbeat.HISTORY_GAP in heartbeat.last_said(state.verdict):
+            access += f"\n\nHistory incomplete. {audit.RECOVERY}"
+        return Inspection(
+            "Check setup · Hands.app",
+            f"{access}\n\nTry right Shift, local playback or a spoken reply from Claude. "
+            "For a missing session or disputed send, check projects before trying again.",
+            "Check voice", lambda: self.sound(state, access),
+            ("Check projects", self.check_projects), owner=state,
+        )
+
+    def check_projects(self) -> Page:
+        state = self.voice.read()
+        if not self.available(state):
+            return self.display(state)
+        self.terminal.begin(lambda: self.projects(state))
+        return Inspection(
+            "Checking projects · Hands.app",
+            "Voice is still running. Hands won’t type into your terminals.",
+            "Back to Hands", self.status, owner=state,
+        )
+
+    def sound(self, owner: service.Observed, access: str) -> Page:
+        return Inspection(
+            "Check voice · Hands.app",
+            f"{access}\n\nPause voice to check right Shift and play your words back locally. "
+            "Nothing goes to Claude during local playback. Your projects stay open. "
+            "Confirm what you heard or reopen Hands to resume voice.\n\n"
+            "To test Claude separately, ask a new question by voice. Your words and session context go to Claude.",
+            "Pause for local check", lambda: self.playback(owner),
+            ("Try Claude", lambda: self.ask(owner)), owner=owner,
+        )
+
+    def playback(self, owner: service.Observed) -> Page:
+        if not self.voice.stop_for_setup(owner):
+            return self.status()
+        self.show(None)
+        # This is an optional check. Keep the completed installation ready if the window closes.
+        return self.audio.page()
+
+    def ask(self, owner: service.Observed) -> Page:
+        since = self.signed.clock.now()
+        return Inspection(
+            "Try a spoken reply",
+            "Hold right Shift by itself. When 🎙 appears, say “Which sessions are open?” "
+            "Release the key, listen for the answer, then check the result.",
+            "Check result", lambda: self.answer(owner, since),
+            ("Back", self.check_setup), owner=owner,
+        )
+
+    def answer(self, owner: service.Observed, since: float) -> Page:
+        state = self.voice.read()
+        if not self.available(state) or not self.current(owner, state):
+            return self.display(state)
+        writer = state.verdict.status.writer
+        turn = writer.desk_turn if isinstance(writer, heartbeat.Run) else None
+        finding = readiness.reply(turn if turn and turn.opened > since else None)
+        if isinstance(finding, readiness.Ready):
+            return Inspection(
+                "Did you hear Claude’s answer?",
+                "Claude answered a new right Shift question. If it was silent or cut short, try the local playback check.",
+                "Check local audio", lambda: self.playback(state),
+                ("I heard the answer", self.status), owner=state,
+            )
+        return Inspection(
+            finding.step, f"{finding.said}\n\nHold right Shift to ask a fresh question, then check again.",
+            "Check again", lambda: self.answer(state, since),
+            ("Back", self.check_setup), owner=state,
+        )
 
     def open(self) -> Page:
         """Cold launch is the only automatic start. An open window never retries a failed launch."""
@@ -176,8 +296,8 @@ class Application:
     def login(self) -> Page:
         return self.save("renew", lambda: self.renewal().page(account.ResumeLogin()), self.login)
 
-    def review(self) -> Page:
-        if not self.voice.stop_for_setup():
+    def review(self, offered: service.Observed | None = None) -> Page:
+        if not self.voice.stop_for_setup(offered):
             return self.status()
         self.show(None)
         # The user can leave an optional Terminal repair without losing a working
@@ -188,7 +308,7 @@ class Application:
         return self.display(self.voice.read())
 
     def display(self, state: service.State) -> Page:
-        if isinstance(state, (Remedy, heartbeat.Unreadable, service.Starting)) or state.expired:
+        if not self.available(state):
             self.terminal.cancel()
         if isinstance(state, heartbeat.Unreadable):
             self.show(Menu("⚠︎ Hands", "Can’t read voice status"))
@@ -199,7 +319,7 @@ class Application:
                 self.status,
             )
         if isinstance(state, Remedy):
-            self.show(None)
+            self.show(Menu("⚠︎ Hands", "Hands.app · Voice stopped"))
             return self.failed(state)
         if isinstance(state, service.Starting) or (
             isinstance(state.verdict, heartbeat.Up) and state.verdict.status.lifecycle == "starting"
@@ -315,6 +435,8 @@ class Application:
                 detail = "A network port needed by Hands is busy. Quit the other Hands installation or free ports 47616 and 47617."
             case Remedy.START:
                 detail = "Voice stopped unexpectedly. Check your sound devices and settings. Your project sessions stay open."
+        if reason == Remedy.START:
+            return Page("Voice couldn’t start", detail, "Try again", self.start, ("Check local audio", self.audio.page))
         return Page("Voice couldn’t start", detail, "Try again", self.start, ("Review setup", self.audio.back))
 
     def quit(self) -> bool:

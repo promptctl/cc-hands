@@ -319,9 +319,10 @@ def main() -> int:
             if gui or login:
                 from concurrent.futures import ThreadPoolExecutor
                 from dataclasses import replace
+                from threading import Event
 
                 from hands.brain.configdir import this_machine
-                from hands.daemon import account, audiosetup, discovery, service, speech
+                from hands.daemon import account, audiosetup, diagnostics, discovery, service, speech
                 from hands.daemon.application import Application, Checking, Terminal
                 from hands.daemon.cli import parties_on, spawned_children
                 from hands.sessions import heartbeat
@@ -371,6 +372,21 @@ def main() -> int:
                     discover = replace(connection, proceed=controller.start)
                     return replace(ordinary, proceed=discover.page).page()
 
+                def projects(owner: service.Observed) -> Checking:
+                    probes = Probes()
+                    cancelled = Event()
+                    checks = spawned_children(clock, lambda _: None, probes=probes)
+
+                    def cancel() -> None:
+                        cancelled.set()
+                        probes.close()
+
+                    result = worker.submit(
+                        diagnostics.projects, owner, replace(connection, children=checks), parties.processes,
+                        parties.inspect_prompt, cancelled.is_set, controller.check_projects, lambda: controller.review(owner),
+                    )
+                    return Checking(result, cancel)
+
                 def project() -> Checking:
                     probes = Probes()
                     checks = spawned_children(clock, lambda _: None, probes=probes)
@@ -396,6 +412,7 @@ def main() -> int:
                         reconnect,
                         publish,
                         guide_probes.close,
+                        projects,
                     )
                     present(controller)
                 return 0

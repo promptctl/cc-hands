@@ -122,6 +122,12 @@ class Observed:
     child: Voice
     verdict: heartbeat.Up | heartbeat.Unresponsive
 
+    def same_run(self, state: "State") -> bool:
+        return (
+            isinstance(state, Observed) and self.child is state.child
+            and self.verdict.status.started_at == state.verdict.status.started_at
+        )
+
     @property
     def expired(self) -> bool:
         return any(item.kind == heartbeat.LOGIN_EXPIRED.kind for item in heartbeat.last_said(self.verdict))
@@ -145,6 +151,7 @@ class Service:
         self._child: Voice | None = None
         self._lock = threading.Lock()
         self._quitting = False
+        self._stopped = Remedy.START
 
     @property
     def active(self) -> bool:
@@ -157,17 +164,19 @@ class Service:
                 return Remedy.BUSY
             if self._child is None:
                 if self._holder() is not None:
-                    return Remedy.BUSY
+                    self._stopped = Remedy.BUSY
+                    return self._stopped
                 launched = self._launch()
                 if isinstance(launched, child.NeverStarted):
-                    return Remedy.START
+                    self._stopped = Remedy.START
+                    return self._stopped
                 self._child = launched
             return self._read(self._child)
 
     def read(self) -> State:
         with self._lock:
             if self._child is None:
-                return Remedy.START
+                return self._stopped
             return self._read(self._child)
 
     def _read(self, voice: Voice) -> State:
@@ -176,9 +185,8 @@ class Service:
         holder = self._holder()
         if (ending := voice.ended()) is not None:
             self._child = None
-            if isinstance(ending, Exited) and ending.code in Remedy:
-                return Remedy(ending.code)
-            return Remedy.START
+            self._stopped = Remedy(ending.code) if isinstance(ending, Exited) and ending.code in Remedy else Remedy.START
+            return self._stopped
         if isinstance(verdict, heartbeat.Unreadable) and holder == voice.pid:
             return verdict
         if (
@@ -189,9 +197,17 @@ class Service:
             return Observed(voice, verdict)
         return Starting()
 
-    def stop_for_setup(self) -> bool:
+    def stop_for_setup(self, offered: Observed | None = None) -> bool:
         with self._lock:
-            return not self._quitting and self._stop()
+            if self._quitting:
+                return False
+            if offered is not None:
+                if self._child is not offered.child:
+                    return False
+                latest = self._read(offered.child)
+                if not isinstance(latest, Observed) or not offered.same_run(latest) or latest.expired:
+                    return False
+            return self._stop()
 
     def stop_expired(self, offered: Observed) -> bool:
         with self._lock:
@@ -200,7 +216,7 @@ class Service:
             latest = self._read(offered.child)
             if not isinstance(latest, Observed) or not latest.expired:
                 return False
-            if latest.verdict.status.started_at != offered.verdict.status.started_at:
+            if not offered.same_run(latest):
                 return False
             return self._stop()
 

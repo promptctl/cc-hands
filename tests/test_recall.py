@@ -43,6 +43,7 @@ from hands.core.session import (
     SessionId,
 )
 from hands.core.trace import Span
+from hands.daemon.diagnostics import last_send
 from hands.sessions.audit import (
     AuditLog,
     Entry,
@@ -597,3 +598,23 @@ def test_recall_explains_an_unreadable_folder_without_printing_a_stack(
     assert "Check folder access" in result.err
     assert "Traceback" not in result.err
     assert "No conversations" not in result.out
+
+
+@pytest.mark.parametrize("outcome", ["sent to", "not sent to", "maybe sent to"])
+def test_setup_shows_only_the_receipt_and_destination_until_history_is_incomplete(tmp_path: Path, outcome: str) -> None:
+    home = Home(tmp_path)
+    send = reviewed_send("receipt")
+    entries: list[Entry] = [Typing(send, SPAN)]
+    if outcome == "sent to":
+        entries.append(TypingConfirmed(send))
+    elif outcome == "not sent to":
+        entries = [refusal("receipt")]
+    else:
+        entries.append(TypingUnconfirmed(send, "private error"))
+    entries.append(Transcribed("private question"))
+    _ = written(home, entries)
+    shown = last_send(home.audit, False)
+    assert shown.endswith(f"· {outcome} Shop, draft 2")
+    assert "private" not in shown
+    assert "unit tests" not in shown
+    assert "incomplete" in last_send(home.audit, True)

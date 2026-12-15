@@ -69,7 +69,7 @@ class _Said:
     attempt: str | None = None
 
 
-def recall(directory: Path, words: Iterable[str], most: int) -> Recalled:
+def recall(directory: Path, words: Iterable[str], most: int, *, kind: Kind | None = None) -> Recalled:
     """The `most` newest moments in the log at `directory` whose heading or text holds every one of `words`, in any case."""
     wanted = tuple(word.casefold() for word in words)
     reading = Reading()
@@ -82,7 +82,7 @@ def recall(directory: Path, words: Iterable[str], most: int) -> Recalled:
             reading.lines += 1
             reading.unreadable += 1
     # What hands called is no part of what was said: its moments are the conversation page's.
-    found = [moment for moment in folded.moments() if moment.kind != "called"]
+    found = [moment for moment in folded.moments() if moment.kind != "called" and (kind is None or moment.kind == kind)]
     matched = [
         moment for moment in found if all(word in f"{moment.heading} {moment.text}".casefold() for word in wanted)
     ]

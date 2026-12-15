@@ -89,6 +89,7 @@ from hands.core.wire import (
     tool_input,
 )
 from hands.sessions.audit import Record
+from hands.sessions.heartbeat import DeskOutcome, DeskTurn
 from hands.sessions.model_facts import (
     ModelActedUntold,
     ModelFact,
@@ -550,6 +551,7 @@ class BrainStage(FrameProcessor):
         # the turn's words follow the last release of the clips it took in. Kept with the trigger that opened that
         # clip, read from the gate as it is let go of, before any later clip can open.
         self._released: tuple[Seconds, Trigger] | None = None
+        self.desk_turn: DeskTurn | None = None
         # [LAW:one-source-of-truth] the question the user's next words answer, read once at the interruption they open
         # with: one asked while they are still being transcribed is not what they were answering. Every turn that carries
         # words opens with one (`hands.voice.turnstart`).
@@ -642,6 +644,8 @@ class BrainStage(FrameProcessor):
                         # the session's, and its words are all heard of it.
                         pass
             case TurnOpened(clip=clip):
+                if clip.opener == "push-to-talk" and clip.reply_to == "desk":
+                    self.desk_turn = DeskTurn(clip.number, self._clock.now())
                 # A typed phone clip can open while a desk clip is still being transcribed.
                 # Each captures its own offer, even when Pipecat broadcasts just one interruption.
                 turn = self._facing()
@@ -1005,6 +1009,22 @@ class BrainStage(FrameProcessor):
         # A brain that failed the turn itself has no answer to read.
         failure = None if asked.exception() is not None else _failed(turn, asked.result(), self._tools)
         stopped = asked.exception() is None and isinstance(asked.result(), BrainStopped)
+        # [LAW:no-ambient-temporal-coupling] An older reply can finish after the next press.
+        # Only the actual model exchange for this desk recording can answer the guide's check.
+        if (
+            isinstance(asker, UserAsked) and asker.reply_to == "desk" and asker.clip is not None
+            and self.desk_turn is not None and self.desk_turn.number == asker.clip.number
+        ):
+            result: DeskOutcome
+            if turn.interrupted or stopped:
+                result = "interrupted"
+            elif failure is not None and isinstance(failure.fact, ModelUnreachable):
+                result = "offline"
+            elif failure is not None or asked.exception() is not None or not turn.exchanges or not turn.reply.strip():
+                result = "failed"
+            else:
+                result = "answered"
+            self.desk_turn = replace(self.desk_turn, outcome=result)
         annotate(failed=None if failure is None else failure.fact, stopped=stopped, held_reply=turn.held_reply)
         if (error := asked.exception()) is not None:
             failed = f"the brain failed a turn: {error}"

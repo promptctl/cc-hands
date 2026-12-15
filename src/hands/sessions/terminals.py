@@ -166,6 +166,8 @@ class Terminals(Protocol):
 type TerminalsOn = Callable[[Children, Mapping[str, str]], Terminals]
 
 
+type PromptStatus = Literal["available", "older", "editing", "lost", "unknown"]
+type InspectPrompt = Callable[[Fritter, str], PromptStatus]
 type SubmitPrompt = Callable[[], Awaitable[None]]
 type PreparePrompt = Callable[[Type[Text]], Awaitable[SubmitPrompt]]
 

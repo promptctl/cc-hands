@@ -22,6 +22,7 @@ from hands.sessions.terminals import (
     Dead,
     Opened,
     PaneState,
+    PromptStatus,
     SessionEnd,
     SubmitPrompt,
     Unconfirmed,
@@ -407,6 +408,12 @@ class FakeFritters:
         self.wedged: set[Path] = set()
         self.read: dict[Path, str] = {}
         self.recipients: list[str] = []
+        self.prompts: dict[str, PromptStatus] = {}
+
+    def inspect(self, fritter: Fritter, session: str) -> PromptStatus:
+        if self.listening.get(fritter.socket) != fritter.pid:
+            return "lost"
+        return self.prompts.get(session, "unknown" if fritter.socket in self.wedged else "available")
 
     async def prepare(self, effect: Type[Text]) -> SubmitPrompt:
         writer = effect.writer
