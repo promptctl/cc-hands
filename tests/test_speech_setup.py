@@ -254,7 +254,8 @@ def test_running_the_installed_voice_ignores_the_developers_tokenizer_and_keycha
     monkeypatch.setattr(nltk.data, "path", [str(home.root / "cache/nltk_data"), *nltk.data.path])
 
     monkeypatch.setattr(cli, "run_daemon", run)
-    assert main_on_fakes(["--home", str(home.root), "run"], clock=VirtualClock(), children_on=programs) == 0
+    command = ["--home", str(home.root), "run"]
+    assert main_on_fakes(command, clock=VirtualClock(), application=home, children_on=programs) == 0
     assert programs.asked == []
     _ = PunktTokenizer("english")
 

@@ -86,15 +86,7 @@ class Ready:
     signed_in: bool
 
 
-@dataclass(frozen=True)
-class CheckHelper:
-    """Consent for one forwarding check applies only to this build of the user's own helper."""
-
-    path: Path
-    digest: str
-
-
-type Offer = Install | Connect | CheckHelper
+type Offer = Install | Connect
 
 
 @dataclass(frozen=True)
@@ -174,7 +166,7 @@ class Login:
 @dataclass(frozen=True)
 class Resolution:
     real: Path | None
-    fritter: Path | None
+    wrapper_path: Path | None
     search: str
     config: Path
     directory_setting: str
@@ -185,7 +177,7 @@ class Resolution:
     def separate(self, home: Home) -> bool:
         """An ordinary login already has commands of its own, even before the first plugin installation."""
         return (
-            self.fritter not in (None, home.fritter)
+            self.wrapper_path not in (None, home.commands / "claude")
             or self.hands_kind not in ("", "none", "file", "command")
             or self.hands_path not in ("", str(home.commands / "hands"))
         )
@@ -222,33 +214,16 @@ def resolution(login: Login, output: bytes) -> Resolution:
             "Your command search includes a project-relative folder before Claude Code. It could run a different claude in each project."
         )
     first = shutil.which("claude", path=absolute)
-    if (Path(first) if first else None) != (Path(resolved) if resolved else None):
+    selected = Path(first) if first else None
+    if selected != (Path(resolved) if resolved else None):
         raise Conflict(
             "Your shell resolves claude differently from its command search path. Check the command selected by Terminal and try again."
         )
-    fritter: Path | None = None
-    if first and Path(first) != real:
-        candidate = Path(first)
-        shim = wrapper.shim_of(candidate)
-        if not isinstance(shim, wrapper.Shim):
-            raise Conflict(
-                f"An older or unreadable Hands wrapper at {candidate} is in the way. Repair that installation and retry."
-            )
-        fritter = shim.fritter
-        if (
-            not fritter.is_absolute()
-            or fritter.parent.resolve() != candidate.resolve().parent
-            or fritter.name != "fritter"
-            or not fritter.is_file()
-            or fritter.is_symlink()
-            or not os.access(fritter, os.X_OK)
-        ):
-            raise Conflict(
-                f"The Hands wrapper at {candidate} needs its original fritter. Repair that installation and retry."
-            )
+    # An occupied command slot belongs to its owner. Only the native executable
+    # needs verification. The app can supply its own command in Project Terminal.
     return Resolution(
         real,
-        fritter,
+        selected if selected != real else None,
         search,
         login.ordinary(config_dir({"HOME": str(login.account), "CLAUDE_CONFIG_DIR": config}, login.account)),
         config,
@@ -287,10 +262,10 @@ def resolve(login: Login, children: Children) -> Resolution:
     return resolution(login, data)
 
 
-def inspect(login: Login, children: Children, approved: CheckHelper | None = None) -> Offer | Ready:
+def inspect(login: Login, children: Children) -> Offer | Ready:
     found = resolve(login, children)
     with tempfile.TemporaryDirectory(prefix="hands-terminal-") as directory:
-        return check_command(login, children, found, approved, Path(directory))
+        return check_command(login, children, found, Path(directory))
 
 
 def same_account(login: Login, found: Resolution) -> str:
@@ -299,11 +274,9 @@ def same_account(login: Login, found: Resolution) -> str:
     return shlex.join(("/bin/sh", "-c", check, "hands", str(login.account), found.directory_setting))
 
 
-def check_command(
-    login: Login, children: Children, found: Resolution, approved: CheckHelper | None, stage: Path
-) -> Offer | Ready:
-    # [LAW:no-ambient-temporal-coupling] A login script or an updater can replace either program before
-    # exec. Verify and run the same private copies, and never declare a replaced installation ready.
+def check_command(login: Login, children: Children, found: Resolution, stage: Path) -> Offer | Ready:
+    # [LAW:no-ambient-temporal-coupling] A login script or an updater can replace the executable.
+    # Verify and run the same private copy, then recheck the original.
     if found.real is None:
         if not login.command.exists() and not login.command.is_symlink():
             return Install()
@@ -314,41 +287,22 @@ def check_command(
         _ = verified(children, login.command, stage)
         return Connect(found.profile, login.command.parent)
     source = login.ordinary(found.real.resolve(strict=True))
-    originals = {found.real: source.stat()}
+    original = source.stat()
     executable = verified(children, source, stage)
     # [LAW:effects-at-boundaries] The provider can be selected by a startup file. No credential, login output
     # or account response becomes a child argument.
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in UPDATER_OFF.items())
     program = shlex.quote(str(executable))
-    # The developer's fritter can be a different build. Exercise its actual terminal forwarding to the
-    # verified executable, keeping the account response out of the wrapper.
-    version_command = f"{program} --version"
-    if found.fritter is not None:
-        originals[found.fritter] = found.fritter.stat()
-        held = stage / "fritter"
-        _ = shutil.copy2(found.fritter, held)
-        if not wrapper.carried(held):
-            with held.open("rb") as helper:
-                check = CheckHelper(found.fritter, hashlib.file_digest(helper, "sha256").hexdigest())
-            if approved != check:
-                return check
-        # Open the output frame inside the nested tty, after the terminal driver echoes its EOF.
-        child = 'test -t 0 && test -t 1 && test -S "$FRITTER_SOCKET" && ' + BEGIN + ' && exec "$1" --version'
-        version_command = shlex.join((str(held), "--", "/bin/sh", "-c", child, "probe", str(executable)))
     # The next login can source changed preferences. Check the same selection before touching its account.
     same = same_account(login, found)
     code, answer = login.run(
-        children, f"{same} || exit 1\n{BEGIN}\n{prefix} {version_command} && {prefix} {program} auth status --json"
+        children, f"{same} || exit 1\n{BEGIN}\n{prefix} {program} --version && {prefix} {program} auth status --json"
     )
-    if any(path.stat() != before for path, before in originals.items()):
+    if found.real.stat() != original:
         raise Conflict("Your Terminal installation changed during setup. Try again to check the new version.")
     version, _, status = answer.partition(b"\n")
     match = re.fullmatch(rb"(\d+\.\d+\.\d+) \(Claude Code\)", version.strip())
     if not match:
-        if found.fritter is not None:
-            raise Conflict(
-                f"The Hands wrapper using {found.fritter} couldn’t start Claude Code. Repair that installation and retry."
-            )
         raise Conflict(
             f"The Claude Code at {found.real} couldn’t report a supported version. Update that installation and try again."
         )
@@ -524,8 +478,6 @@ def prepare(
 ) -> Offer | Ready:
     # [LAW:no-ambient-temporal-coupling] The account can change while the page is on screen. A click is
     # permission only for the action and destination displayed, never whatever turns out to be missing now.
-    if isinstance(consent, CheckHelper):
-        return inspect(login, children, consent)
     current = inspect(login, children)
     if consent is None or current != consent:
         return current

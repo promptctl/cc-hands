@@ -214,7 +214,7 @@ class Setup:
         observed = terminal.resolve(self.login, self.children)
         if observed.real != found.real or observed.config != found.config:
             raise terminal.Conflict("The underlying Claude Code command or account changed. Check Terminal again.")
-        if observed.fritter == home.fritter or observed.hands_path == str(home.commands / "hands"):
+        if observed.wrapper_path == home.commands / "claude" or observed.hands_path == str(home.commands / "hands"):
             raise terminal.Conflict("Terminal still selects these commands. Check your login settings.")
         wide.annotate(commands_removed=True)
         return Page(

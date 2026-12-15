@@ -8,10 +8,9 @@ source tree as of December 15, 2026.
 
 ## Using the current code on a Mac
 
-This is the manual route for someone working from a checkout. It changes how
-new interactive Claude Code sessions start for your user account. The plugin
-reports session activity to Hands, and the `claude` wrapper lets it type into
-the terminal. Review those changes before enabling them.
+Use these steps for a development checkout. The checkout has its own
+settings and login under `~/.hands` by default. Only one voice service
+can use the microphone and talk key at a time.
 
 1. On an Apple silicon Mac, start with native Claude Code, a working Claude
    login, Apple’s Command Line Tools and Homebrew. Use Go 1.26 or later.
@@ -28,15 +27,17 @@ the terminal. Review those changes before enabling them.
 
    Repeat the `source` and `export` lines from the checkout in each new
    shell below, before changing to your own project.
-3. Add the plugin for development. If a `cc-hands` marketplace is already
-   registered, check its source in Claude Code first. Keep an app-owned
-   registration in place. Skip the first command for an existing development
-   marketplace. Check that the plugin is enabled for your user.
+3. Use Claude Code 2.1.308 or newer. In the terminal where you’ll work
+   on a project, save the plugin path while still in the checkout.
 
    ```sh
-   claude plugin marketplace add promptctl/cc-hands
-   claude plugin install hands@cc-hands
+   hands_plugin="$PWD/plugin"
    ```
+
+   The project command in step 6 loads this plugin for that session.
+   Your account’s plugin registrations stay in place. The plugin reports
+   session activity to Hands, and the wrapper lets Hands type into that
+   terminal.
 
 4. Run `hands install-brain`, then `hands login`. Complete Claude Code’s
    first-run screens, sign in with your Claude plan and exit that setup
@@ -47,10 +48,16 @@ the terminal. Review those changes before enabling them.
    **System Settings → Privacy & Security → Input Monitoring**. Quit and reopen
    the terminal app, restore the shell environment from step 2 and run
    `hands run` again. Wait for the spoken startup message.
-6. In a second shell with the same environment, change to your project
-   directory and start `claude`. Review any project trust prompt in that
-   terminal. In another shell, run `hands check -v` and look for your
-   project directory under **these are typed into**.
+6. In the project terminal from step 3, change to your project directory
+   and start the session.
+
+   ```sh
+   CLAUDE_CODE_PLUGIN_DIRS="$hands_plugin" claude
+   ```
+
+   Review any project trust prompt there. In another development shell,
+   run `hands check -v`. The plugin check reports global registration.
+   For this session, look for the project under **these are typed into**.
    Try the [first prompt](../README.md#send-your-first-prompt). Press `q`
    in the terminal running Hands to quit.
 
@@ -114,10 +121,15 @@ Run `scripts/verify-mac-app.sh dist/Hands.app` to check a relocated copy with
 temporary accounts, including one with existing development data.
 
 The first page lists the microphone and speakers without recording.
-You can close setup and resume later. On a fresh account, the app uses `~/.hands`. If that location is already in use,
-it creates a new folder under
-`~/Library/Application Support/com.promptctl.hands/`. Setup shows the
-chosen location and remembers it across launches.
+You can close setup and resume later. The app creates its own data folder
+under `~/Library/Application Support/com.promptctl.hands/`. Setup shows
+the location and remembers it across launches, repairs and updates.
+
+**Upgrading a local prototype?** An early build could store app data
+in `~/.hands`. If it did, the new app starts fresh. That folder may
+contain data from more than one installation, so setup leaves it untouched.
+Sign in again and complete setup in the new folder. Existing private
+app folders keep their sign-in, preferences and history.
 
 #### Rehearse installation on a build machine
 
@@ -190,10 +202,10 @@ by your login shell. Setup shows which file it will change and checks
 a fresh shell afterward. Close the window to decline either change.
 
 Setup checks Anthropic’s signature before asking Claude Code for its
-version and sign-in status. An alias, a broken wrapper or an unrelated
-program with the same name needs attention before setup can continue.
-If a development wrapper uses a different build of fritter, setup asks
-before running that helper once to check that it can start Claude Code.
+version and sign-in status. An alias or an unrelated program with the
+same name needs attention before setup can continue. If a wrapper
+already handles `claude`, setup checks the native command behind it
+directly. It leaves the wrapper and its helper alone.
 The first time you run `claude` in your project, sign in if prompted
 and review the trust question there. The
 [terminal rehearsal](../scripts/verify-mac-terminal.py) uses disposable
@@ -214,7 +226,7 @@ command search in new windows. The plugin still reports activity. A session
 started before the change can become visible on reload. For typing, start
 `claude` again in a new window, including inside tmux.
 
-When development already supplies a wrapper, a `hands` command or an
+When your shell already has a wrapper, a `hands` command or an
 enabled plugin, **Use a test terminal** opens a separate window for the
 app’s commands and plugin. Other windows keep their current setup. The app
 keeps its history and recordings under `audit/app` and `clips/app` within
@@ -478,20 +490,20 @@ Setup downloads speech models. The microphone check plays back your
 sample and discards it. During normal use Hands transcribes speech on
 the Mac and sends Claude the words and relevant session context.
 
-- [Recordings](../src/hands/voice/recorder.py) go in `~/.hands/clips/app`.
+- [Recordings](../src/hands/voice/recorder.py) go in `clips/app`.
   An opened clip can be saved even if the turn is discarded. Each run
   keeps WAV audio after echo cancellation, speaker audio when available
   and a JSON record of the clip. Hands removes the oldest complete runs
   first to stay near 2 GiB. The current run can exceed that limit.
-- [History](../src/hands/sessions/audit.py) goes in `~/.hands/audit/app`.
+- [History](../src/hands/sessions/audit.py) goes in `audit/app`.
   It includes speech, replies, tool activity and delivery records. Hands
   keeps the two newest log segments, normally up to 32 MiB each.
   `hands recall` shows up to 20 recent exchanges, oldest first. Try
   `hands recall -n 50 Shop` to look further back for one project.
 
-If `~/.hands` already exists at setup, the app creates its own folder under
-`~/Library/Application Support/com.promptctl.hands/`. The voice check
-shows the actual location. New app data folders allow only the owning
-account to enter. Other programs running as you can read these files.
+These paths are relative to the app data folder shown in the voice check
+under `~/Library/Application Support/com.promptctl.hands/`. Only the
+owning account can enter new app data folders. Other programs running
+as you can read these files.
 Treat both folders as private project data. When development owns your
 usual terminal, use **Project Terminal…** for the app’s history.

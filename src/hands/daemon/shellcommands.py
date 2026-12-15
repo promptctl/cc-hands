@@ -100,7 +100,7 @@ class Pair:
     def selected(self, found: terminal.Resolution) -> bool:
         home = self.catalog.home
         return (
-            found.fritter == home.fritter
+            found.wrapper_path == home.commands / "claude"
             and found.hands_path == str(home.commands / "hands")
             and not found.separate(home)
             and self.current()

@@ -219,7 +219,7 @@ def install(
     for the uv tool environment; or the step that failed. `runs_from` is the environment the running hands runs from,
     and its restart starts it again on, by its own word: None with none running, or one from before its heartbeat said. `caller` is the caller's
     environment, whose Claude Code config the plugin steps run under."""
-    if home.application_marker.is_file():
+    if home.application:
         return Failed(Step.WHERE, "Update the installed app by opening the latest Hands.pkg.", ())
     ran: list[Taken] = []
     advised: list[Advised] = []

@@ -137,10 +137,9 @@ def verify(shell: str, home: Path) -> None:
         + 'export PATH="$HOME/developer/bin:$PATH" CLAUDE_CONFIG_DIR="$HOME/managed" TEST_PROVIDER=controlled\n'
     )
     _ = profile.write_text(existing)
-    broken = click(masked, "Try again")
-    assert "fritter" in broken.detail, broken
+    again = click(masked, "Try again")
+    assert terminal.resolve(login, children).separate(login.home)
     _ = shim.write_text(script)
-    again = click(broken, "Try again")
     assert "keep using" in again.detail, again
     managed = terminal.inspect(login, children)
     assert managed == terminal.Ready(login.command.resolve(), home / "managed", RELEASE.version, True)
@@ -154,31 +153,12 @@ def verify(shell: str, home: Path) -> None:
         f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(marker))}\nexec {shlex.quote(str(original_helper))} "$@"\n'
     )
     development.fritter.chmod(0o755)
-    permission = guide.page()
+    assert "keep using" in guide.page().detail
     assert not marker.exists()
-    # Replace the development helper on entry to the second login shell, after the user's click and
-    # verification. The approved build runs, the replacement cannot run and setup must recheck.
-    replacement = development.bin / "update"
-    _ = replacement.write_text('#!/bin/sh\ntouch "$HOME/replacement ran"\n')
-    replacement.chmod(0o755)
-    _ = profile.write_text(
-        existing
-        + """
-if [[ -e "$HOME/developer/bin/update" ]]; then
-    if [[ -e "$HOME/checked" ]]; then
-        /bin/mv "$HOME/developer/bin/update" "$HOME/developer/bin/fritter"
-    else
-        /usr/bin/touch "$HOME/checked"
-    fi
-fi
-"""
-    )
-    changed = click(permission, "Run this helper once")
-    assert "changed during setup" in changed.detail, changed
-    assert not (home / "replacement ran").exists()
-    assert marker.read_text().count("--version") == 1
-    assert guide.page().action == permission.action
-    assert marker.read_text().count("--version") == 1
+    development.fritter.unlink()
+    assert "keep using" in guide.page().detail
+    assert shim.read_text() == script
+    assert profile.read_text() == existing
     assert "private@example.org" not in repr(events)
     print(f"{shell} identified a terminal-only alias and retained the managed account and development wrapper")
 

@@ -257,7 +257,6 @@ class Ended:
 def invocation(home: Home, *arguments: str) -> list[str]:
     """The command line that runs `hands --home <home> <arguments>` on this Python and this code, whichever `hands` is on PATH."""
     # [LAW:one-source-of-truth] The app launcher hands the command its own session receiver.
-    # A development restart naming the very same directory must still use the development receiver.
     if home.application:
         app = Path(sys.prefix).parents[1] / "MacOS/Hands"
         return [str(app), "hands", "--home", str(home.root), *arguments]

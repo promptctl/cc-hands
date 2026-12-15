@@ -58,7 +58,7 @@ NAMES = {
 
 
 def probe(children: Children, python: Path, environment: Mapping[str, str], home: Home) -> str | None:
-    """A fresh interpreter sees just the installed model cache. Release its MLX memory on exit."""
+    """The child uses its working directory as its app home. Release its MLX memory on exit."""
     checked = children.run_blocking(
         str(python),
         "-IB",

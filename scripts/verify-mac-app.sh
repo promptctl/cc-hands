@@ -18,7 +18,7 @@ stranger() {
 version=$(stranger "$bin/hands" --version)
 echo "$version"
 setup=$(stranger DYLD_PRINT_LIBRARIES=1 "$main" --setup-status 2>images)
-[[ "$setup" == *"$fresh/home/.hands"* ]]
+[[ "$setup" == *"$fresh/home/Library/Application Support/com.promptctl.hands/Data-"* ]]
 grep -Fq 'Hands.app/Contents/Resources/runtime/lib/libpython' images
 grep -Fq 'portaudio-binaries/libportaudio.dylib' images
 if grep -E '/opt/homebrew/|/usr/local/|/\.venv/' images; then
@@ -124,10 +124,7 @@ for home in default/.hands custom/elsewhere; do
     }
     [[ "$(developer_shell "$bin/hands" --version)" == "$version" ]]
     developer_shell "$main" --setup-status >setup
-    case "$home" in
-        default/*) grep -Fq "$account/Library/Application Support/com.promptctl.hands/Data-" setup ;;
-        custom/*) grep -Fq "$account/.hands" setup ;;
-    esac
+    grep -Fq "$account/Library/Application Support/com.promptctl.hands/Data-" setup
     developer_shell "$bin/hands-attention" finished full >settings
     developer_shell "$bin/hands-attention" | grep -q 'I tell each finished turn as it finishes'
     diff -r reference "$home"

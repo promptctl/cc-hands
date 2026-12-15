@@ -41,7 +41,7 @@ If you also run Hands from source, stop that instance and use **Project Terminal
 **Need help?** Choose **Check setup** to try the microphone or check your projects.
 Run `hands recall` in the project terminal to see recent exchanges. The voice check shows the
 data folder. Hands stores recordings in `clips/app` and history in `audit/app` there.
-If `~/.hands` was already in use, look under `~/Library/Application Support/com.promptctl.hands/`.
+You’ll find the folder under `~/Library/Application Support/com.promptctl.hands/`.
 
 **Phone privacy.** Audio travels directly between the phone and Mac. The address service receives
 the Mac’s local network addresses and public certificate request. Closing a call leaves companion

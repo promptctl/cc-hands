@@ -10,7 +10,7 @@ from hands.daemon.exits import Failed
 from hands.daemon.run import echo_cache
 from hands.daemon.starting import invocation
 from hands.sessions.home import default_home
-from hands.voice import dtln
+from hands.voice import dtln, voicechoice
 
 
 def test_retry_and_reopen_check_what_works_now() -> None:
@@ -23,7 +23,6 @@ def test_retry_and_reopen_check_what_works_now() -> None:
 
 def test_fresh_install_keeps_the_same_local_history_across_launches(tmp_path: Path) -> None:
     first = application_home(tmp_path)
-    assert first.root == tmp_path / ".hands"
     _ = first.voice.write_text("Avery")
     assert application_home(tmp_path).voice.read_text() == "Avery"
 
@@ -71,20 +70,65 @@ def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) 
     assert child["HOME"] == str(tmp_path)
     assert child["PATH"].split(":")[0] == str(runtime / "bin")
     assert Path(child["HF_HOME"]).is_relative_to(app.root)
-    assert echo_cache(default_home(child)).is_relative_to(app.root)
+    assert echo_cache(app).is_relative_to(app.root)
+    assert echo_cache(default_home(child)) == dtln.CACHE
     assert echo_cache(default_home(inherited)) == dtln.CACHE
     assert all(str(development) not in value for value in child.values())
     assert default_home(inherited).root == development
 
 
-def test_an_explicit_development_home_survives_restart_beside_the_app(tmp_path: Path) -> None:
+@pytest.mark.parametrize("first", ["app", "checkout"])
+@pytest.mark.parametrize("custom", [False, True])
+def test_saving_a_voice_never_changes_the_other_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str, *, custom: bool
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = {"HANDS_HOME": str(tmp_path / "custom")} if custom else {}
+    saved, other = voicechoice.VOICES[:2]
+    if first == "app":
+        voicechoice.keep(application_home(tmp_path), saved)
+    else:
+        checkout = default_home(settings)
+        checkout.root.mkdir()
+        voicechoice.keep(checkout, other)
+
     app = application_home(tmp_path)
-    dev = default_home({"HANDS_HOME": str(app.root)})
+    dev = default_home(settings)
+    dev.root.mkdir(exist_ok=True)
+    voicechoice.keep(app, saved)
+    voicechoice.keep(dev, other)
+    assert voicechoice.chosen(application_home(tmp_path)) == saved
+    assert voicechoice.chosen(default_home(settings)) == other
+    for home, label in ((app, "app"), (dev, "checkout")):
+        home.brain.mkdir(exist_ok=True)
+        _ = (home.brain / "settings.json").write_text(label)
+        _ = home.status.write_text(label)
+        _ = home.config.write_text(label)
+    for reopened, label in ((application_home(tmp_path), "app"), (default_home(settings), "checkout")):
+        assert (reopened.brain / "settings.json").read_text() == label
+        assert reopened.status.read_text() == label
+        assert reopened.config.read_text() == label
     assert dev.spool != app.spool
-    assert dev.memberships != app.memberships
-    assert dev.root == app.root
+    assert dev.lock != app.lock
     assert invocation(dev, "run")[1:] == ["-P", "-m", "hands.daemon", "--home", str(dev.root), "run"]
     assert invocation(app, "run")[1:] == ["hands", "--home", str(app.root), "run"]
+
+
+def test_shared_preview_location_is_left_intact_and_never_adopted(tmp_path: Path) -> None:
+    support = tmp_path / "Library/Application Support/com.promptctl.hands"
+    support.mkdir(parents=True)
+    _ = (support / "location").write_text(".hands")
+    old = tmp_path / ".hands"
+    (old / "brain").mkdir(parents=True)
+    _ = (old / "brain/login").write_text("original")
+    _ = (old / "voice").write_text("previous")
+    app = application_home(tmp_path)
+    assert app.root.parent == support
+    assert not app.brain.exists()
+    _ = app.voice.write_text("fresh")
+    assert application_home(tmp_path).voice.read_text() == "fresh"
+    assert (old / "voice").read_text() == "previous"
+    assert (old / "brain/login").read_text() == "original"
 
 
 def test_minimum_macos_and_dependencies_come_from_load_commands() -> None:

@@ -110,14 +110,14 @@ def test_a_plugin_not_installed_is_missing_and_says_how_to_install_it(root: Path
         spawned_on(SYSTEM), Home(root / "home"), claude_listing(root, [listed("other@elsewhere", True)])
     )
     assert isinstance(found, Missing)
-    assert f"claude plugin install {PLUGIN_ID}" in found.said
+    assert "CLAUDE_CODE_PLUGIN_DIRS" in found.fix
 
 
 def test_an_install_for_one_project_is_not_one_for_every_session() -> None:
     project = {**listed(PLUGIN_ID, True, "local"), "projectPath": "/code/cc-hands"}
     found = readiness.plugin_listed(json.dumps([project]))
     assert isinstance(found, Missing)
-    assert f"`claude plugin install {PLUGIN_ID}`" in found.said
+    assert "CLAUDE_CODE_PLUGIN_DIRS" in found.fix
 
 
 def test_another_plugin_listed_unreadably_says_nothing_of_hands() -> None:
@@ -266,13 +266,14 @@ def test_a_shim_an_older_hands_wrote_says_to_install_it_again(
     )
 
 
-def test_another_homes_current_shim_is_ready_by_the_fritter_it_names(root: Path, fritter: Path) -> None:
-    # As a probe's temporary home checked while ~/.hands/bin is first on PATH.
+def test_another_command_cannot_establish_this_homes_readiness(root: Path, fritter: Path) -> None:
     home, other = Home(root / "home"), Home(root / "other")
     other.bin.mkdir(parents=True)
     shutil.copy2(fritter, other.bin / "fritter")
     executable(other.shim, shim_script(other.bin / "fritter"))
-    assert isinstance(readiness.shim(home, f"{other.bin}"), Ready)
+    result = readiness.shim(home, f"{other.bin}")
+    assert isinstance(result, Missing)
+    assert str(home.bin) in result.fix
 
 
 def test_no_shim_installed_says_to_install_it(root: Path) -> None:
@@ -984,41 +985,36 @@ def test_a_path_with_tmux_is_ready_and_one_without_is_missing_and_says_how_to_in
 # hands on PATH
 
 
-def hands_printing(root: Path, said: str, code: int = 0) -> str:
-    """A PATH whose `hands --version` prints said and exits code."""
-    executable(root / "tools" / "hands", f"#!/bin/sh\necho '{said}'\nexit {code}\n")
-    return f"{root / 'tools'}:{SYSTEM_PATH}"
-
-
-@pytest.mark.outside
-def test_this_hands_on_path_is_ready(root: Path) -> None:
-    found = readiness.installed(spawned_on(SYSTEM), hands_printing(root, f"hands {version('hands')}"))
+def test_a_link_to_the_current_environment_is_ready(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    own = root / "tools" / "hands"
+    executable(own, "#!/bin/sh\nexit 3\n")
+    monkeypatch.setattr(readiness, "COMMAND", own)
+    link = root / "hands"
+    link.symlink_to(own)
+    found = readiness.installed(str(root))
     assert isinstance(found, Ready)
-    assert str(root / "tools" / "hands") in found.said
+    assert str(link) in found.said
 
 
 def test_no_hands_on_path_is_missing_and_says_how_uv_puts_it_there(root: Path) -> None:
-    children = FakeChildren(VirtualClock())
-    found = readiness.installed(children, f"{root / 'empty'}:{SYSTEM_PATH}")
-    assert children.asked == []
+    found = readiness.installed(str(root / "empty"))
     assert isinstance(found, Missing)
     assert "`hands-attention`" in found.said
     assert "`uv tool update-shell`" in found.said
 
 
-@pytest.mark.outside
-def test_another_hands_on_path_is_missing_naming_both(root: Path) -> None:
-    # As after an upgrade that left an older install ahead on PATH: sessions would run its hooks.
-    found = readiness.installed(spawned_on(SYSTEM), hands_printing(root, "hands 0.0.1"))
+def test_a_different_command_with_the_same_version_cannot_establish_readiness(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own = root / "tools" / "hands"
+    executable(own, f"#!/bin/sh\necho 'hands {version('hands')}'\n")
+    monkeypatch.setattr(readiness, "COMMAND", own)
+    other = root / "hands"
+    shutil.copy2(own, other)
+    found = readiness.installed(f"{root}:{own.parent}")
     assert isinstance(found, Missing)
-    assert "is hands 0.0.1, not this hands" in found.said
-
-
-@pytest.mark.outside
-def test_a_hands_that_cannot_say_its_version_is_unknown(root: Path) -> None:
-    found = readiness.installed(spawned_on(SYSTEM), hands_printing(root, "broken", 3))
-    assert isinstance(found, Unknown)
-    assert "exited 3" in found.said
+    assert str(other) in found.said
+    assert str(own.parent) in found.fix
 
 
 # The backend
@@ -1273,7 +1269,8 @@ def set_up(root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, plugins: 
     beating(home)
     laid_out(home)
     monkeypatch.setattr(readiness, "resolve", logged_in)
-    hands_printing(root, f"hands {version('hands')}")
+    executable(root / "tools" / "hands", "#!/bin/sh\nexit 3\n")
+    monkeypatch.setattr(readiness, "COMMAND", root / "tools" / "hands")
     executable(root / "tools" / "tmux", "#!/bin/sh\n")
     monkeypatch.setenv("PATH", f"{home.bin}:{root / 'tools'}:{claude_listing(root, plugins)}")
     monkeypatch.setattr("hands.voice.eventtap.granted", lambda: True)

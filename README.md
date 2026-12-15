@@ -108,6 +108,7 @@ Keep the code and link private. Anyone with the link can talk to your sessions.
 ## What gets saved
 
 Hands transcribes speech on your Mac. Claude receives the words and session
-context it needs to answer. Hands keeps audio clips in `~/.hands/clips` and a
-local history of what it heard, said, and sent in `~/.hands/audit`. Treat both
-as private project data.
+context it needs to answer. The voice check shows your data folder under
+`~/Library/Application Support/com.promptctl.hands/`. Inside that folder,
+`clips/app` holds audio recordings and `audit/app` holds a history of what
+Hands heard, said, and sent. Treat both as private project data.

@@ -20,7 +20,7 @@ from hands.daemon.guidance import Page as Page
 from hands.sessions import wide
 from hands.sessions.child import Children
 from hands.sessions.files import replace_whole
-from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
+from hands.sessions.home import HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
 from hands.voice.wifiname import ZONE
 
@@ -29,34 +29,30 @@ if TYPE_CHECKING:
 
 
 def application_home(account: Path) -> Home:
-    """Claim the documented location only when we create it. Never migrate an earlier installation."""
+    """Finder and the bundled commands share one private directory per macOS user."""
     support = account / "Library/Application Support/com.promptctl.hands"
     support.mkdir(mode=0o700, parents=True, exist_ok=True)
     if support.is_symlink():
         raise OSError(f"Hands cannot safely use the link at {support}.")
     location = support / "location"
     # [LAW:no-ambient-temporal-coupling] Finder and the CLI can both be the first process.
-    # A later change to the developer's home must never redirect the app to a different history.
     with (support / "setup.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             selected = location.read_text()
         except FileNotFoundError:
-            root = account / DEFAULT_HOME
-            try:
-                root.mkdir(mode=0o700)
-            except FileExistsError:
-                root = Path(tempfile.mkdtemp(dir=support, prefix="Data-"))
+            selected = None
+        # The unreleased shared layout cannot tell us whose settings or login were saved last.
+        # Read only our own location record. Leave all earlier data where it is.
+        if selected is None or selected == ".hands":
+            root = Path(tempfile.mkdtemp(dir=support, prefix="Data-"))
             home = Home(root, application=True)
             home.application_marker.touch(mode=0o600, exist_ok=False)
             replace_whole(location, root.name, 0o600)
             return home
-        if selected == DEFAULT_HOME:
-            home = Home(account / DEFAULT_HOME, application=True)
-        elif selected.startswith("Data-") and selected == Path(selected).name:
-            home = Home(support / selected, application=True)
-        else:
+        if not selected.startswith("Data-") or Path(selected).name != selected:
             raise OSError(f"Hands cannot read its data location in {location}. Restore it before reopening Hands.")
+        home = Home(support / selected, application=True)
         marker = home.application_marker
         if home.root.is_symlink() or marker.is_symlink() or not marker.is_file():
             raise OSError(f"Restore the original Hands data folder at {home.root} before reopening Hands.")
@@ -193,15 +189,6 @@ class TerminalSetup:
                         f"Hands can add ~/.local/bin to the end of your command search in {profile}. "
                         "New terminals will find Claude Code. Your existing commands keep their priority.",
                         "Set up Terminal",
-                        lambda: self.page(result),
-                    )
-                case terminal.CheckHelper(path=helper):
-                    return Page(
-                        "Another Hands installation starts claude",
-                        f"Your wrapper uses {helper}. This program differs from the one in this app. "
-                        "If you recognize and trust this build, allow it to run Claude Code’s version check once. "
-                        "Otherwise close setup. Hands won’t replace it.",
-                        "Run this helper once",
                         lambda: self.page(result),
                     )
                 case terminal.Ready():
