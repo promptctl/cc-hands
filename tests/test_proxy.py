@@ -5,7 +5,7 @@ import contextlib
 import gzip
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, override
@@ -54,7 +54,7 @@ from hands.core.wire import (
 )
 from hands.daemon.run import wire_to
 from hands.sessions import proxy
-from hands.sessions.audit import Entry
+from hands.sessions.audit import Entry, encoded
 from hands.sessions.bound import bound
 from hands.sessions.proxy import Proxy, serve_proxy
 from hands.sessions.replies import sent_of, spent
@@ -1029,6 +1029,12 @@ def test_the_daemon_keeps_one_audit_line_per_exchange_and_nothing_per_event() ->
     observe(Heard("e1", TextDelta(0, "hi")))
     observe(exchange)
     assert lines == [exchange]
+    failure = Answered({"error": {"message": "Login expired · private@example.org"}})
+    rejected = replace(exchange, reply=Reached(401, 2.0, 3.0, 42, failure))
+    observe(rejected)
+    assert lines[-1] == replace(exchange, reply=Reached(401, 2.0, 3.0, 42, Unkept()))
+    assert "private@example.org" not in json.dumps(encoded(lines[-1]))
+    assert rejected.reply == Reached(401, 2.0, 3.0, 42, failure)
 
 
 def test_a_request_hands_cannot_read_is_warned_about_with_all_it_said() -> None:

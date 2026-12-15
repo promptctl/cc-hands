@@ -1314,6 +1314,9 @@ def submit(text):
         typed(["permission", stray["behavior"], stray.get("message", ""), stray.get("interrupt", False)])
     if said == "fail":
         ended("StopFailure", prompt, "API Error: 400 refused", error="unknown", last_assistant_message="API Error: 400 refused")
+    elif said == "fail private":
+        reason = "Login expired · private@example.org"
+        ended("StopFailure", prompt, reason, error="invalid_request", last_assistant_message=reason)
     elif said == "fail blank":
         ended("StopFailure", prompt, "", error="authentication_failed", last_assistant_message="")
     elif said == "fail odd":

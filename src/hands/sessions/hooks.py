@@ -299,7 +299,9 @@ def _option(option: object) -> Option:
 
 def stop_failure(payload: Payload) -> StopFailed:
     """Both the interactive startup check and the running brain hear this same StopFailure."""
-    return StopFailed(narration(payload, "error") or None, narration(payload, "last_assistant_message") or None)
+    # The registry also records the hook and its effects, before a voice stage sees the outcome.
+    failure = StopFailed(narration(payload, "error") or None, narration(payload, "last_assistant_message") or None)
+    return failure.diagnostic()
 
 
 def narration(payload: Payload, key: str) -> str | None:

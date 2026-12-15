@@ -1599,7 +1599,11 @@ def _login_reports(recorded: Sequence[Entry]) -> list[LoginReported]:
     return [entry for entry in recorded if isinstance(entry, LoginReported)]
 
 
-@pytest.mark.parametrize("stop", [UNREFRESHED, REFRESH_REFUSED], ids=["no refresh", "refresh refused"])
+@pytest.mark.parametrize(
+    "stop",
+    [UNREFRESHED, REFRESH_REFUSED, StopFailed("authentication_failed", None)],
+    ids=["no refresh", "refresh refused", "authentication failed without narration"],
+)
 async def test_a_turn_told_with_an_expired_login_ends_as_one_and_the_brain_reports_it(stop: StopFailed) -> None:
     recorded: list[Entry] = []
     brain = _owning(VirtualClock(), recorded.append)

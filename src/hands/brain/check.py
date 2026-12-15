@@ -77,7 +77,7 @@ class Question:
                     self.settle()
                 elif event == "StopFailure":
                     match expired(stop_failure(post)):
-                        case LoginExpired() | StopFailed(kind="authentication_failed"):
+                        case LoginExpired():
                             result = Result.EXPIRED
                         case StopFailed(
                             kind="oauth_org_not_allowed" | "account_on_hold" | "billing_error" | "model_not_found"

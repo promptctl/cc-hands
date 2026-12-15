@@ -103,7 +103,7 @@ from hands.core.effects import Allow, Deny, Effect, Summarise
 from hands.core.permissions import heard
 from hands.core.playback import InterruptedReadings
 from hands.core.session import DenyAndInterrupt, Permission, PinnedClaude, Runnable, SessionId, pasted
-from hands.core.stopfailure import StopFailed
+from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.core.wire import (
     Direct,
     Exchanged,
@@ -122,7 +122,7 @@ from hands.core.wire import Text as Said
 from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
-from hands.sessions.audit import Entry, Record, segment
+from hands.sessions.audit import Entry, Record, encoded, segment
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
@@ -1544,7 +1544,7 @@ async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_fa
     recorded: list[Entry] = []
     brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
-        assert await brain.ask("fail", unasked) == BrainAnswered("p1", StopFailed("unknown", "API Error: 400 refused"))
+        assert await brain.ask("fail", unasked) == BrainAnswered("p1", StopFailed("unknown", None))
         # An asker that stops waiting leaves the turn to run to its end, and its event still says what failed it.
         asking = asyncio.create_task(brain.ask("fail", unasked))
         await watch.until(lambda: sum(line[0] == "prompt" for line in typed(tmp_path)) == 2)
@@ -1561,13 +1561,30 @@ async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_fa
 
 
 @pytest.mark.outside
+@pytest.mark.usefixtures("fake_claude")
+async def test_expiry_is_classified_before_the_registry_and_its_effects_enter_the_audit(tmp_path: Path) -> None:
+    recorded: list[Entry] = []
+    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    try:
+        assert await brain.ask("fail private", unasked) == BrainAnswered(
+            "p1", LoginExpired(StopFailed("authentication_failed", None))
+        )
+    finally:
+        await brain.stop()
+    assert events(recorded, "applied")
+    assert "private@example.org" not in json.dumps([encoded(entry) for entry in recorded])
+
+
+@pytest.mark.outside
 async def test_a_stop_failure_whose_kind_or_text_is_missing_empty_or_not_text_still_ends_its_turn(
     tmp_path: Path, fake_claude: Path, errors: list[str]
 ) -> None:
     # Both only narrate the failure: refusing the hook over either would leave the turn waiting on an end already posted.
     brain = await launched_brain(SYSTEM, launch(tmp_path), list[Entry]().append)
     try:
-        assert await brain.ask("fail blank", unasked) == BrainAnswered("p1", StopFailed("authentication_failed", None))
+        assert await brain.ask("fail blank", unasked) == BrainAnswered(
+            "p1", LoginExpired(StopFailed("authentication_failed", None))
+        )
         assert await brain.ask("fail odd", unasked) == BrainAnswered("p2", StopFailed("server_error", None))
         assert await brain.ask("fail unnamed", unasked) == BrainAnswered("p3", StopFailed(None, None))
     finally:

@@ -49,7 +49,18 @@ from hands.core.place import ClientCall, Modality
 from hands.core.playback import InterruptedReadings
 from hands.core.runningon import FoundOn
 from hands.core.session import Runnable, SessionId
-from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
+from hands.core.wire import (
+    UPSTREAM,
+    Answering,
+    Exchanged,
+    Heard,
+    Observed,
+    Reached,
+    Received,
+    Sent,
+    ThroughProxy,
+    Unkept,
+)
 from hands.daemon import preflight
 from hands.daemon.backend import backend
 from hands.daemon.config import OwnModel, SampleLines, Settings
@@ -1070,6 +1081,10 @@ def wire_to(record: Record) -> Callable[[Observed], None]:
 
     def observe(observed: Observed) -> None:
         match observed:
+            case Exchanged(reply=Reached(status=status) as response) if status >= 400:
+                # [LAW:effects-at-boundaries] The brain still gets the failure as sent. The audit keeps status
+                # and timing without a provider error body that could identify the account.
+                record(replace(observed, reply=replace(response, body=Unkept())))
             case Exchanged():
                 record(observed)
             case Sent() | Heard() | Answering():
