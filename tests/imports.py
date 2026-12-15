@@ -40,21 +40,24 @@ def imported(tree: ast.Module, package: str) -> dict[str, str]:
     return named
 
 
-def annotations(tree: ast.Module) -> list[ast.expr]:
-    """Every annotation in `tree`: of a parameter, a return, or a variable."""
-    found: list[ast.expr] = []
+def typed(tree: ast.Module) -> set[int]:
+    """The id of every node of `tree` in a type, which names what a value is and makes nothing: an annotation, of a
+    parameter, a return or a variable, a type alias's value, and the class an `isinstance` or `issubclass` tests against."""
+    types: list[ast.expr] = []
     for node in ast.walk(tree):
         match node:
             case (
-                ast.arg(annotation=ast.expr() as annotation)
-                | ast.AnnAssign(annotation=ast.expr() as annotation)
-                | ast.FunctionDef(returns=ast.expr() as annotation)
-                | ast.AsyncFunctionDef(returns=ast.expr() as annotation)
+                ast.arg(annotation=ast.expr() as named)
+                | ast.AnnAssign(annotation=ast.expr() as named)
+                | ast.FunctionDef(returns=ast.expr() as named)
+                | ast.AsyncFunctionDef(returns=ast.expr() as named)
+                | ast.TypeAlias(value=ast.expr() as named)
+                | ast.Call(func=ast.Name(id="isinstance" | "issubclass"), args=[_, ast.expr() as named])
             ):
-                found.append(annotation)
+                types.append(named)
             case _:
                 pass
-    return found
+    return {id(inner) for named in types for inner in ast.walk(named)}
 
 
 def qualified(node: ast.expr, named: dict[str, str]) -> str:

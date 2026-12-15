@@ -7,7 +7,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from imports import annotations, imported, package, qualified
+from imports import imported, package, qualified, typed
 from test_processes_boundary import EXCEPTION, marked
 
 import hands
@@ -29,12 +29,12 @@ def names(root: Path, adapter: str) -> dict[str, list[int]]:
         named = imported(tree, package(root, path))
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         # A type names what a value is, and makes nothing.
-        typed = {id(node) for annotation in annotations(tree) for node in ast.walk(annotation)}
+        types = typed(tree)
         uses = (
             node
             for node in ast.walk(tree)
             if isinstance(node, ast.Name | ast.Attribute)
-            and id(node) not in typed
+            and id(node) not in types
             and qualified(node, named) == adapter
         )
         return sorted(use.lineno for use in uses if not marked(use, parents, source.splitlines()))

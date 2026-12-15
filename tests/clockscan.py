@@ -15,7 +15,7 @@ from functools import cache
 from pathlib import Path
 from typing import override
 
-from imports import annotations, imported, package, qualified, written
+from imports import imported, package, qualified, typed, written
 
 import hands
 
@@ -155,7 +155,7 @@ def reached(source: str, package: str = "hands") -> set[str]:
     # A wait is read for its seconds where it is called, and anywhere else it is handed on as a value, which may wait.
     called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     # A type names what a value is, and makes nothing.
-    typed = {id(node) for annotation in annotations(tree) for node in ast.walk(annotation)}
+    types = typed(tree)
     # Importing the machine's clock binds it, so the module may hand it on by that name, used here or not.
     found = {name for name in named.values() if name in SYSTEM}
     for node in ast.walk(tree):
@@ -171,7 +171,7 @@ def reached(source: str, package: str = "hands") -> set[str]:
             case ast.ImportFrom(module=str(module), names=[ast.alias(name="*")], level=0) if module in STARRED:
                 found.add(f"{module}.*")
             # A name read, not one bound (`asyncio.sleep = fake`) or a type.
-            case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()) if id(node) not in typed and (
+            case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()) if id(node) not in types and (
                 (name := qualified(node, named)) in MENTIONED or (name in WAITS and id(node) not in called)
             ):
                 found.add(name)

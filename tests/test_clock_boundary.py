@@ -70,8 +70,9 @@ def test_a_name_read_is_a_reach_and_one_bound_is_none() -> None:
 
 
 def test_no_module_hands_on_the_machines_clock_by_a_name_but_its_own() -> None:
-    """[LAW:one-source-of-truth] the clock is reached by its own name or not at all: the scan charges every module but the
-    adapters and the roots that names or imports it, and none of those binds it where its importers see it under another."""
+    """[LAW:one-source-of-truth] hands' clock is reached by its own name or through no module of hands: the scan charges every
+    module but the adapters and the roots that names or imports it, and none of those binds it where its importers see it
+    under another."""
     bound: set[str] = set()
     for path in (*ADAPTERS, *ROOTS):
         module = importlib.import_module(f"hands.{path.removesuffix('.py').replace('/', '.')}")
@@ -94,6 +95,7 @@ def test_importing_the_machines_clock_is_a_reach_used_or_not() -> None:
 def test_a_wait_named_as_a_type_is_none_and_one_handed_on_is_a_reach() -> None:
     typed = (
         "import threading\ndef f(t: threading.Timer) -> threading.Timer:\n    x: threading.Timer = t\n    return x\n"
+        "type Waits = threading.Timer\nisinstance(t, threading.Timer) or issubclass(k, (threading.Timer, object))\n"
     )
     assert reached(typed) == set()
     assert reached("import threading\nmake(threading.Timer)\n") == {"threading.Timer"}
