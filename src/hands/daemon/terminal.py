@@ -18,10 +18,11 @@ from pathlib import Path
 
 from hands.brain import pinned
 from hands.brain.pinned import install as download_release
-from hands.sessions import wrapper
+from hands.sessions import loginshell, wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children, Ran
 from hands.sessions.home import Home
+from hands.sessions.loginshell import Conflict as Conflict
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.waitstatus import Exited
 
@@ -61,10 +62,6 @@ builtin printf '%s\000' "${ZDOTDIR-$HOME}" "$hands_kind" "$hands_path"
 )
 
 
-class Conflict(Exception):
-    """A problem the guide can explain without revealing terminal output or changing the user's command."""
-
-
 @dataclass(frozen=True)
 class Install:
     """The ordinary command is missing. Installation requires a distinct click."""
@@ -98,26 +95,8 @@ class Login:
 
     @classmethod
     def of(cls, inherited: Mapping[str, str], home: Home) -> "Login":
-        account = Path(inherited["HOME"])
-        shell = inherited.get("SHELL", "/bin/zsh")
-        # Finder's PATH, a venv and the packaged interpreter's environment all differ from a new Terminal.
-        env = {
-            key: inherited[key]
-            for key in ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "LC_ALL", "LC_CTYPE", "TZ")
-            if key in inherited
-        }
-        return cls(
-            shell,
-            account,
-            {
-                **env,
-                "SHELL": shell,
-                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-                "TERM_PROGRAM": "Apple_Terminal",
-                "TERM": "xterm-256color",
-            },
-            home,
-        )
+        env = loginshell.environment(inherited)
+        return cls(env["SHELL"], Path(env["HOME"]), env, home)
 
     def ordinary(self, path: Path) -> Path:
         if path.resolve().is_relative_to(self.home.brain.resolve()):
@@ -131,7 +110,7 @@ class Login:
         return self.ordinary(self.account / ".local/bin/claude")
 
     def run(self, children: Children, script: str) -> tuple[int, bytes]:
-        if self.shell not in ("/bin/zsh", "/bin/bash"):
+        if self.shell not in loginshell.SUPPORTED:
             raise Conflict(f"Hands can check Apple’s zsh or bash login shell. Your login shell is {self.shell}.")
         result = children.run_blocking(
             "/usr/bin/script",

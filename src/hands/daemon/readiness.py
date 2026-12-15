@@ -411,7 +411,7 @@ def app_check(
 def project_connection(children: Children, home: Home, path: str) -> Finding:
     # [LAW:one-source-of-truth] Only the wheel depends on user registration. For a checkout,
     # sessions() reports which projects actually joined and whether we can type into them.
-    if (folder := marketplace.project_plugin(home)) is None:
+    if (folder := marketplace.CHECKOUT_PLUGIN) is None:
         return plugin(children, home, path)
     return Ready(
         "session-only plugin for voice starts",

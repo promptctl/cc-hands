@@ -2,9 +2,9 @@
 
 The session runs `claude` in a tmux window of the tmux session named for its folder, made when there is none, so it has a
 terminal the user can attach to from any terminal app, and hands can find and type into as it does any session's. It is
-started by the daemon, in the environment hands was started in, which is the user's: never from the brain's shell, whose
-environment hands made the brain's and holds none of the user's credentials. What a session the daemon itself was started
-inside gave it is left out. The start returns once the session joined hands, naming it, or says why it did not.
+started by the daemon, never from the brain's private shell. The CLI already has the user's environment. A Finder
+launch needs the user's login shell inside the new window. The start returns once the session joined hands, naming it,
+or says why it did not.
 """
 
 import json
@@ -17,7 +17,7 @@ from pathlib import Path
 from hands.clock import Clock
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Unanswered
-from hands.sessions import audit, marketplace, wide
+from hands.sessions import audit, loginshell, marketplace, wide
 from hands.sessions.child import said
 from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.files import Unread
@@ -126,6 +126,49 @@ def as_from_a_terminal_script(claude: Path) -> str:
     return f'{restore_script()}unset {shlex.join(TERMINAL_WITHHELD)}\nexec {shlex.quote(str(claude))} "$@"\n'
 
 
+def project_window(
+    home: Home, folder: Path, model: str | None, terminal: Mapping[str, str]
+) -> tuple[list[str], dict[str, str]]:
+    """The command and window-local settings for a new project, even on an existing tmux server."""
+    command = [
+        "/bin/sh",
+        "-c",
+        as_from_a_terminal_script(home.shim),
+        "claude",
+        "--settings",
+        SETTINGS,
+        *(() if model is None else (f"--model={model}",)),
+    ]
+    if home.application:
+        # [LAW:effects-at-boundaries] The app's PATH finds its private tmux. Only this window
+        # needs the ordinary Terminal account, including settings the login files export.
+        login = loginshell.environment(terminal)
+        shell = login["SHELL"]
+        if shell not in loginshell.SUPPORTED:
+            raise NotStarted("Open Hands setup to check your Terminal login shell.")
+        try:
+            exports = loginshell.project_exports(home, marketplace.app_plugin(home))
+        except loginshell.Conflict as error:
+            raise NotStarted(str(error)) from error
+        # Startup files can change directory. Bind the chosen project and run the app's own
+        # wrapper after those files, just as in Project Terminal. Keep model arguments as argv.
+        script = f'builtin cd -- {shlex.quote(str(folder))} || exit 1\n{exports}\nexec "$@"'
+        return [
+            "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in login.items()),
+            shell, "-ilc", script, "hands-project", *command,
+        ], {}
+
+    # [LAW:no-ambient-temporal-coupling] Select the checkout's hooks for this window alone.
+    window = {HOME_VARIABLE: str(home.root)}
+    if (plugin := marketplace.CHECKOUT_PLUGIN) is not None:
+        if ":" in str(plugin):
+            raise NotStarted(f"Claude Code cannot load a session plugin from a path containing a colon: {plugin}")
+        extra = terminal.get("CLAUDE_CODE_PLUGIN_DIRS")
+        window["CLAUDE_CODE_PLUGIN_DIRS"] = f"{plugin}:{extra}" if extra else str(plugin)
+        window["CLAUDE_CODE_PLUGIN_DIR_WATCH"] = "0"
+    return command, window
+
+
 def joined(members: Iterable[Membership], root: int, table: Mapping[int, Process]) -> Membership | None:
     """The session among `members` whose process is `root` or one it started, by the process `table`: a session already
     running when `root` was started is never one."""
@@ -161,29 +204,7 @@ async def start(
         where = await off_loop(working_directory, "resolving the session folder")
         terminal = as_from_a_terminal(environment)
         name = tmux_name(where)
-        # [LAW:single-enforcer] the window runs `claude` as from a terminal outside any session whatever the tmux server
-        # it opens in holds: one already running gives a window its own environment, which a server started inside a
-        # session holds that session's in. Through sh, never the user's shell, whose startup files would set a PATH of
-        # their own. hands' own `claude`, its shim, whatever comes first on the window's PATH: the session runs under
-        # fritter, so hands can type into it.
-        claude = [
-            "/bin/sh",
-            "-c",
-            as_from_a_terminal_script(home.bin / "claude"),
-            "claude",
-            "--settings",
-            SETTINGS,
-            *(() if model is None else (f"--model={model}",)),
-        ]
-        # [LAW:no-ambient-temporal-coupling] A previous tmux window may have started the server with
-        # different plugins. Bind this project's hooks to its window alone, even on an existing server.
-        window = {HOME_VARIABLE: str(home.root)}
-        if (plugin := marketplace.project_plugin(home)) is not None:
-            if ":" in str(plugin):
-                raise NotStarted(f"Claude Code cannot load a session plugin from a path containing a colon: {plugin}")
-            extra = terminal.get("CLAUDE_CODE_PLUGIN_DIRS")
-            window["CLAUDE_CODE_PLUGIN_DIRS"] = f"{plugin}:{extra}" if extra else str(plugin)
-            window["CLAUDE_CODE_PLUGIN_DIR_WATCH"] = "0"
+        claude, window = project_window(home, where, model, terminal)
         match await terminals.open(name, where, claude, window, terminal):
             case Unopened(reason=reason):
                 raise NotStarted(f"hands starts a session in a tmux window, and none was opened: {reason}")

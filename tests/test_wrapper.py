@@ -15,7 +15,7 @@ from fakeparties import main_on_fakes
 from hands.brain import process
 from hands.clock import SYSTEM
 from hands.core.wire import ThroughProxy
-from hands.sessions import wrapper
+from hands.sessions import startsession, wrapper
 from hands.sessions.audit import segment
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
@@ -72,6 +72,31 @@ def on_a_terminal(argv: Sequence[str], path: str, env: dict[str, str] | None = N
     process.wait(timeout=10)
     os.close(controller)
     return printed.decode().replace("\r\n", "\n")
+
+
+@pytest.mark.outside
+@pytest.mark.parametrize(("shell", "profile"), [("/bin/zsh", ".zlogin"), ("/bin/bash", ".bash_profile")])
+def test_app_voice_project_loads_its_terminal_login_then_selects_its_own_hooks(
+    root: Path, shell: str, profile: str
+) -> None:
+    home = Home(root / "Hands Data", application=True)
+    project = root / "Shop's project"
+    project.mkdir()
+    _ = (root / profile).write_text(
+        'cd "$HOME"\nexport PATH="$HOME/.local/bin:/usr/bin:/bin"\n'
+        'export CLAUDE_CONFIG_DIR="$HOME/ordinary" CLAUDE_CODE_PLUGIN_DIRS="$HOME/extra"\n'
+    )
+    _ = executable(home.shim, shim_script(home.fritter, guarded=True))
+    _ = executable(home.fritter, '#!/bin/sh\n[ "$1" = --guarded ] || exit 2\nshift 2\nexec "$@"\n')
+    _ = executable(
+        root / ".local/bin/claude",
+        '#!/bin/sh\nprintf "project=%s\\naccount=%s\\nplugins=%s\\nmodel=%s\\n" '
+        '"$PWD" "$CLAUDE_CONFIG_DIR" "$CLAUDE_CODE_PLUGIN_DIRS" "$3"\n',
+    )
+    runtime = {"HOME": str(root), "SHELL": shell, "PATH": "/private/runtime/bin:/usr/bin:/bin"}
+    command, window = startsession.project_window(home, project, "opus", runtime)
+    output = on_a_terminal(command, runtime["PATH"], {**runtime, **window})
+    assert f"project={project}\naccount={root}/ordinary\nplugins={home.marketplace}/plugin:{root}/extra\nmodel=--model=opus\n" in output
 
 
 @pytest.mark.outside

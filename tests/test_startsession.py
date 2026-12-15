@@ -157,13 +157,13 @@ def test_a_terminal_outside_any_session_has_nothing_of_one_and_keeps_the_users_o
     assert as_from_a_terminal({**inside, **users}) == {**users, "HTTPS_PROXY": "http://proxy.lan:3128"}
 
 
-@pytest.mark.parametrize("installation", ["checkout", "app", "wheel"])
+@pytest.mark.parametrize("installation", ["checkout", "wheel"])
 async def test_a_session_is_started_in_a_window_of_the_tmux_session_named_for_its_folder_and_named_once_it_joins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installation: str
 ) -> None:
     checkout = tmp_path / "Development source" / "plugin"
     monkeypatch.setattr(marketplace, "CHECKOUT_PLUGIN", None if installation == "wheel" else checkout)
-    home = Home(tmp_path / "Working data", application=installation == "app")
+    home = Home(tmp_path / "Working data")
     starts = Starts(home, lambda starts, pane, _command, _environment: starts.joins(pane))
     folder = folder_in(tmp_path)
     inside = {"PATH": "/usr/bin", "CLAUDECODE": "1", "HF_TOKEN": "a-hub-token"}
@@ -179,8 +179,7 @@ async def test_a_session_is_started_in_a_window_of_the_tmux_session_named_for_it
     for pane, suffix in zip(server.panes, ("", ":/user/plugins"), strict=True):
         expected = {"HANDS_HOME": str(home.root)}
         if installation != "wheel":
-            selected = home.marketplace / "plugin" if home.application else checkout
-            expected["CLAUDE_CODE_PLUGIN_DIRS"] = f"{selected}{suffix}"
+            expected["CLAUDE_CODE_PLUGIN_DIRS"] = f"{checkout}{suffix}"
             expected["CLAUDE_CODE_PLUGIN_DIR_WATCH"] = "0"
         assert pane.environment == expected
     assert list(command[-4:]) == ["claude", "--settings", '{"enableAllProjectMcpServers": true}', "--model=opus"]
