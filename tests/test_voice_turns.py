@@ -1482,6 +1482,7 @@ async def test_two_sessions_finishing_during_one_push_to_talk_turn_are_told_asks
 ) -> None:
     """What a session waits on the user for is told before what a session did; a session's turns that finished while
     the user talked are one telling; and a request answered at the keyboard meanwhile is not told at all."""
+    rig.live[API] = replace(waiting_on(API, "previous"), dialogs=())
     rig.live[WEB] = waiting_on(WEB, "w2")
     await rig.clip(["down", "down"])
     await rig.until(lambda: rig.out.started == 1)

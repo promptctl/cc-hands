@@ -26,6 +26,7 @@ from hands.sessions.overlays import Overlays
 from hands.sessions.tail import Tails, TurnSummary
 from hands.voice.floor import Announcements, AnnouncementsReady
 from hands.voice.narrator import narrate
+from hands.voice.readback import spoken_name
 from hands.voice.speech import Narrated, Unprompted
 from hands.voice.utterance import Utterance, Utterances
 
@@ -387,8 +388,8 @@ async def test_watch_starts_at_the_next_finish_even_behind_compare_and_another_r
         assert HOW in words
         assert OTHER not in words
         assert not pending
-        await desk.sessions.apply(stop(SHOP, "new", HOW, again=True))
-        await quiet(notices, SHOP)
+        detail = await call(desk, "expand", session=SHOP, part="the tests", answer_id=answer.answer_id)
+        assert "No test result" in str(detail["error"])
         muted = await call(desk, "set_overlay", session="Shop", overlay="muted")
         assert "Shop is muted" in str(muted["says"])
         await shop_reply(desk, "later", "A different answer.")
@@ -398,6 +399,17 @@ async def test_watch_starts_at_the_next_finish_even_behind_compare_and_another_r
         assert "A different answer" in str((await call(desk, "tell_turn", session=SHOP))["turn"])
         assert not desk.children.asked
         assert not desk.writes
+
+
+async def test_duplicate_stop_does_not_repeat_a_watched_result(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    _ = await call(desk, "set_overlay", session=SHOP, overlay="watched")
+    async with listening(desk) as notices:
+        await shop_reply(desk, "first", HOW)
+        _ = await announced(notices)
+        await desk.sessions.apply(stop(SHOP, "first", HOW, again=True))
+        await quiet(notices, SHOP)
 
 
 async def test_overview_names_both_decisions_without_moving_a_draft_or_answering(tmp_path: Path) -> None:
@@ -440,11 +452,25 @@ async def test_reused_name_cannot_inherit_or_redirect_a_watch(tmp_path: Path) ->
     desk.report()
     _ = await call(desk, "session_overview", include_quiet=True)
     assert "says" in await call(desk, "set_overlay", session="Shop", overlay="watched")
+    async with listening(desk) as notices:
+        await shop_reply(desk, "old", HOW)
+        old = await announced(notices)
+    pending = Announcements(
+        AnnouncementsReady((old,), lambda id: spoken_name(desk.sessions, id), desk.sessions.live_sessions), 0
+    )
     await desk.sessions.apply(Ended(SHOP, "other"))
     await desk.sessions.apply(Joined(replace(desk.bill, cwd=desk.shop.cwd), "startup"))
     desk.report()
     stale = await call(desk, "set_overlay", session="Shop", overlay="watched")
     assert stale["kind"] == "absent"
+    assert spoken_name(desk.sessions, BILL) == "Shop"
+    result = pending.take(Attention())
+    assert result
+    frame, _ = result
+    assert isinstance(frame, Narrated)
+    assert frame.session == SHOP
+    assert "Shop (now closed)" in frame.text
+    assert "Shop (now closed)" in frame.fallback
     persisted = Overlays(desk.home)
     assert persisted.of(SHOP) == "watched"
     assert persisted.of(BILL) == "normal"

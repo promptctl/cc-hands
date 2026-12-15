@@ -20,7 +20,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.clock import Clock
 from hands.core.attention import Attention
-from hands.core.pending import coalesce
+from hands.core.pending import Finished, Unread, coalesce
 from hands.core.session import Session, SessionId
 from hands.voice.clips import Clip
 from hands.voice.speech import Aloud, Names, Narrated, Unprompted, frames, sent
@@ -139,7 +139,8 @@ class Announcements:
         # sources separate until their own turn, since the listener may change a watch meanwhile.
         held = self._waiting
         eligible = [i for i, (notice, _) in enumerate(held) if notice.current is None or notice.current(attention)]
-        told = coalesce([held[i][0].pending for i in eligible], self._live())
+        live = self._live()
+        told = coalesce([held[i][0].pending for i in eligible], live)
         retained = {eligible[i] for item in told for i in item.sources}
         for i, (notice, _) in enumerate(held):
             if i not in retained:
@@ -153,5 +154,14 @@ class Announcements:
         utterances = tuple(u for i in next_up.sources for u in held[eligible[i]][0].utterances)
         for utterance in utterances:
             utterance.annotate(told=type(next_up.pending).__name__, folded=len(next_up.sources))
-        (frame,) = sent(frames(next_up.pending, self._names), utterances)
+
+        def name(session: SessionId) -> str:
+            label = self._names(session)
+            # A final turn can still be heard after its terminal closes. Another open
+            # session may already be using that project name.
+            if isinstance(next_up.pending, Finished | Unread) and session not in live:
+                return f"{label} (now closed)"
+            return label
+
+        (frame,) = sent(frames(next_up.pending, name), utterances)
         return frame, held[eligible[next_up.sources[0]]][1]

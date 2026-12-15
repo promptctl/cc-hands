@@ -3658,9 +3658,9 @@ class SessionSpeech(Protocol):
     def heard(self) -> Awaitable[SessionEvent]: ...
 
 
-@pytest.mark.parametrize("disturb", [False, True])
+@pytest.mark.parametrize("quiet", ["never", "before", "during"])
 async def test_waiting_announcements_follow_the_watch_and_decisions_come_first(
-    rig: Rig, tmp_path: Path, disturb: bool
+    rig: Rig, tmp_path: Path, quiet: str
 ) -> None:
     desk = Conversation(tmp_path)
     await start_conversation(desk)
@@ -3692,16 +3692,23 @@ async def test_waiting_announcements_follow_the_watch_and_decisions_come_first(
         await queue.queue_frame(released(Unprompted(request, (unasked(),))))
         await queue.queue_frame(TTSSpeakFrame("decision ready"))
         await control.until(lambda: "decision ready" in rig.out.said())
+        if quiet == "before":
+            rig.attention.append(Attention(do_not_disturb="on"))
         rig.brain.end()
         await control.until(lambda: len(rig.brain.asked) == 2)
         assert "Billing is waiting for permission" in rig.brain.asked[-1]
         assert not waiting.done()
         assert old.utterances[0].settled.result() == "dropped"
         assert rig.refocused == [(BILL, 1)]
-        if disturb:
+        question = "Billing wants to list the files. Allow that?"
+        exchange, _ = rig.request()
+        rig.stream(exchange, question)
+        await control.until(lambda: question in rig.out.said())
+        assert not waiting.done()
+        if quiet == "during":
             rig.attention.append(Attention(do_not_disturb="on"))
         rig.brain.end()
-        if disturb:
+        if quiet != "never":
             assert await new.utterances[0].settled == "dropped"
             assert rig.refocused == [(BILL, 1)]
         else:
