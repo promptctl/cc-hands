@@ -63,7 +63,11 @@ while True:
     if key==b"\r":
         Path("received").write_bytes(record)
         prompt=record[:-1].removeprefix(b"\x1b[200~").removesuffix(b"\x1b[201~")
-        hook("UserPromptSubmit",prompt.decode())
+        # Reproduce the altered shape Claude reports on queued and long pastes.
+        kept=prompt.decode().strip()
+        if "\n" in kept:
+            kept='\n\n<pasted_content id="sample">\n'+kept+'\n</pasted_content id="sample">\n'
+        hook("UserPromptSubmit",kept)
         if name=="Pane":
             subprocess.run([os.environ["TEST_TMUX"],"wait-for","-S","received"],check=True)
         print("RECEIVED",end="",flush=True)
@@ -248,6 +252,11 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
         send(other, "Billing", "billing only")
         _ = until(second, b"READY")
         assert (billing / "received").read_bytes() == b"\x1b[200~ billing only\x1b[201~\r"
+        send(other, "Billing", "one\ntwo\nthree\ncafé")
+        _ = until(second, b"READY")
+        send(other, "Billing", "after multiline")
+        _ = until(second, b"READY")
+        assert (billing / "received").read_bytes() == b"\x1b[200~ after multiline\x1b[201~\r"
     if developer:
         output = subprocess.check_output([shell, "-ilc", "hands recall"], env=login.environment, cwd=root)
         assert b"development-command" in output

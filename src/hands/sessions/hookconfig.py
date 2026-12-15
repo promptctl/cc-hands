@@ -128,9 +128,13 @@ fi
 {body}"""
 
 
+# [LAW:one-source-of-truth] The brain and the app hook read the same four-line paste envelope.
+PASTE = re.compile(r'\n\n<pasted_content id="(\w+)">\n(.*)</pasted_content id="\1">\n', re.DOTALL)
+
 # Bind the guard to the current conversation, even across /clear in the same process.
-# A submission can come from Claude itself. Send only a digest of its prompt to the
-# local keyboard owner. The shell and the helper both discard it after use.
+# A submission can come from Claude itself. Pass only two digests to the local keyboard
+# owner. The first matches unedited keyboard input. The second matches what Claude
+# keeps of a queued or pasted app prompt, as brain.process.kept reads it.
 _ACCEPTANCE = r"""
 case $event in
     SessionStart) accepted=started ;;
@@ -141,12 +145,19 @@ esac
 if [ -n "$accepted" ] && [ -S "${FRITTER_SOCKET-}" ]; then
     digest=
     if [ "$accepted" = submitted ]; then
-        digest=$(printf '%s' "$payload" | /usr/bin/plutil -extract prompt raw -n -o - - | /usr/bin/shasum -a 256)
+        digest=$(printf '%s' "$payload" | /usr/bin/plutil -extract prompt raw -n -o - - |
+            /usr/bin/perl -CS -0777 -MDigest::SHA=sha256_hex -MEncode=encode -ne '
+                print sha256_hex(encode("UTF-8", $_)), ":";
+                $_ = $2 if m{\A@paste@\z}s;
+                s/\A\s+|\s+\z//g;
+                print sha256_hex(encode("UTF-8", $_));
+            ')
     fi
-    printf '{"pid":%s,"kind":"%s","session":"%s","digest":"%s"}\n' "$PPID" "$accepted" "$session" "${digest%% *}" |
+    printf '{"pid":%s,"kind":"%s","session":"%s","digest":"%s","kept":"%s"}\n' \
+        "$PPID" "$accepted" "$session" "${digest%%:*}" "${digest#*:}" |
         /usr/bin/nc -w 1 -U "$FRITTER_SOCKET" >/dev/null
 fi
-"""
+""".replace("@paste@", PASTE.pattern)
 
 
 def script(spool_name: str = spool.SPOOL, *, acceptance: str = "") -> str:

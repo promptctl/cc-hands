@@ -7,6 +7,7 @@ import (
 	"hash"
 	"io"
 	"regexp"
+	"strings"
 	"sync"
 
 	"charm.land/cvt"
@@ -29,6 +30,7 @@ type guard struct {
 	startupText bool
 	line        hash.Hash
 	expected    string
+	injected    bool
 }
 
 func observe() *guard {
@@ -83,6 +85,7 @@ func (g *guard) keyboard(input []byte) {
 	g.generation++
 	g.pending = true
 	g.expected = ""
+	g.injected = false
 	if !g.started {
 		// Sign-in and the trust menu precede the first session. Never hash a
 		// login response. A final menu selection can include navigation.
@@ -129,7 +132,11 @@ func (g *guard) acknowledge(asked request) {
 			g.generation++
 		}
 	case "submitted":
-		if g.session == asked.Session && g.expected != "" && asked.Digest == g.expected {
+		digest := asked.Digest
+		if g.injected {
+			digest = asked.Kept
+		}
+		if g.session == asked.Session && g.expected != "" && digest == g.expected {
 			g.pending = false
 			g.expected = ""
 		}
@@ -195,7 +202,8 @@ func (w *Wrapped) guarded(asked request) response {
 	g.generation++
 	if asked.Kind == "text" {
 		g.pending = true
-		g.expected = fmt.Sprintf("%x", sha256.Sum256([]byte(asked.Text)))
+		g.injected = true
+		g.expected = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(asked.Text))))
 	}
 	return w.typeIn(keys)
 }

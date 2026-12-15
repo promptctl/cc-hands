@@ -19,6 +19,7 @@ import (
 // kind, and the kind says which, so there is no request that names both and no reader
 // that has to guess.
 type request struct {
+	Kept    string `json:"kept,omitempty"`
 	Session string `json:"session,omitempty"`
 	Digest  string `json:"digest,omitempty"`
 	Token   string `json:"token,omitempty"`
