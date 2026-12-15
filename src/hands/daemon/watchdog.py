@@ -6,10 +6,10 @@ not responding; each beat kicks the watchdog, so the two cannot disagree about w
 """
 
 import faulthandler
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Protocol, TextIO
 
@@ -28,7 +28,8 @@ class WatchdogTimer(Protocol):
 
     def arm(self, after: timedelta, dump: TextIO) -> None:
         """Count `after` down afresh, in place of any countdown already running: once it runs out, every thread's
-        traceback is written to `dump` and the process ends with exit 1."""
+        traceback is written to `dump` and the process ends with exit 1. The countdown writes through `dump`'s
+        descriptor, so `dump` stays open until it is disarmed; a closed one is refused with ValueError."""
         ...
 
     def disarm(self) -> None:
@@ -36,11 +37,11 @@ class WatchdogTimer(Protocol):
         ...
 
 
-@dataclass(frozen=True)
 class Faulthandler:
     """The WatchdogTimer hands runs on. faulthandler's timer is a C thread that takes no GIL: a hang that holds it, as a
     regex backtracking in a worker thread once did, runs no Python thread and no Python signal handler, SIGTERM's
-    included, but this still fires. A second dump_traceback_later replaces the first's countdown, as `arm` says."""
+    included, but this still fires. Its countdown is the process's one: a dump_traceback_later from anywhere replaces
+    it, as `arm` says, and a cancel from anywhere stops it."""
 
     def arm(self, after: timedelta, dump: TextIO) -> None:
         faulthandler.dump_traceback_later(after.total_seconds(), exit=True, file=dump)
@@ -49,32 +50,22 @@ class Faulthandler:
         faulthandler.cancel_dump_traceback_later()
 
 
-# [LAW:single-enforcer] the one Faulthandler: the composition root hands it on.
+# [LAW:single-enforcer] the one adapter that reaches the process's countdown, named only by the composition root, which
+# hands it on (tests/test_watchdog_boundary.py).
 FAULTHANDLER = Faulthandler()
 
 
-@dataclass(frozen=True)
-class Watchdog:
-    after: timedelta
-    dump: TextIO  # where the tracebacks go as it ends the run
-    timer: WatchdogTimer
-
-    def kick(self) -> None:
-        """Push the deadline `after` from now."""
-        self.timer.arm(self.after, self.dump)
-
-
 @contextmanager
-def watching(path: Path, after: timedelta, timer: WatchdogTimer) -> Generator[Watchdog]:
-    """The watchdog for one run on `timer`, dumping into `path`, emptied for it; armed as the run begins, and disarmed as
-    it ends.
+def watching(path: Path, after: timedelta, timer: WatchdogTimer) -> Generator[Callable[[], None]]:
+    """The watchdog for one run on `timer`, dumping into `path`, emptied for it: armed as the run begins, disarmed as it
+    ends, and kicked by what it yields, which counts `after` down afresh.
 
     [LAW:nothing-unseen] a run its watchdog ended wrote nothing else as it went: what it dumped is logged as an error, on
     the terminal and in the audit log, before the file is emptied for this run, so a run that hangs before it is ready
     still leaves the hang before it on the log. [LAW:no-ambient-temporal-coupling] the timer is the process's, so its
     life is bound to the run that owns it: armed as the run begins, so a run stuck before its first beat ends too, and
-    disarmed as it ends. A restart execs inside it, which ends the timer's thread and closes the dump with the process
-    image it belonged to.
+    disarmed as it ends, inside the dump's `with`, since the countdown writes through the dump until it is disarmed. A
+    restart execs inside it, which ends the timer's thread and closes the dump with the process image it belonged to.
     """
     try:
         # The run before's tracebacks where its watchdog ended it, and nothing where it did not.
@@ -86,9 +77,9 @@ def watching(path: Path, after: timedelta, timer: WatchdogTimer) -> Generator[Wa
             f"the run before stopped beating, and its watchdog ended it; where every thread was:\n{tracebacks}"
         )
     with path.open("w", encoding="utf-8") as dump:
-        watchdog = Watchdog(after, dump, timer)
+        kick = partial(timer.arm, after, dump)
         try:
-            watchdog.kick()
-            yield watchdog
+            kick()
+            yield kick
         finally:
             timer.disarm()

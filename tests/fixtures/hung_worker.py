@@ -3,7 +3,7 @@ a regex, which holds the GIL, so no Python thread runs and only the timer's own 
 
     python hung_worker.py <dump> <deadline seconds>
 
-It arms the timer for HUNG, as a run's start does, then re-arms it for the deadline from the frame the hang holds, and is
+From the frame the hang holds, it arms the timer for HUNG, as a run's start does, then at once for the deadline, and is
 ended by it, with every thread's traceback in <dump>.
 """
 
@@ -23,10 +23,11 @@ def main() -> None:
     dump_at, deadline = Path(sys.argv[1]), timedelta(seconds=float(sys.argv[2]))
     timer = cli.parties_on(UNMANAGED).watchdog_timer
     with dump_at.open("w", encoding="utf-8") as dump:
-        timer.arm(HUNG, dump)
 
         def stuck_in_a_regex() -> None:
-            # Armed from inside the frame the hang holds, so the dump names it however late the worker is scheduled.
+            # Armed from inside the frame the hang holds, so the dump names it however late the worker is scheduled, and
+            # twice in a row, so only a stall of HUNG between the two arms could let the first one fire.
+            timer.arm(HUNG, dump)
             timer.arm(deadline, dump)
             _ = re.search(r"(a+)+$", "a" * 40 + "b")
 

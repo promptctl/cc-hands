@@ -271,8 +271,8 @@ class Parties:
     the children each command runs, what makes the pseudo-terminals a command runs a program on, what the brain's
     hooks are heard through, and the countdown a run's watchdog ends it on.
 
-    [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `entry`, and
-    only what reaches it changes."""
+    [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `parties_on`,
+    and only what reaches it changes."""
 
     processes: Processes
     indicators: Indicators
@@ -725,9 +725,9 @@ def run_daemon(
     held: heartbeat.Heart | None = None
     with (
         run_start.ending(audit_log.record),
-        watchdog.watching(home.hang, watchdog.HUNG, parties.watchdog_timer) as watched,
+        watchdog.watching(home.hang, watchdog.HUNG, parties.watchdog_timer) as kick_watchdog,
     ):
-        heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, watched.kick, clock)
+        heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, kick_watchdog, clock)
         try:
             held = None if handover is None else heart
             # Read once the home is this run's, before its first heartbeat replaces it. A restart's run before it was
