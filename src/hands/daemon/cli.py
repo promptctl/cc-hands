@@ -1088,6 +1088,16 @@ def holder(descriptor: int) -> int | None:
     return None if kind == fcntl.F_UNLCK else pid
 
 
+def recording_health(log: audit.AuditLog, exports: Exports) -> tuple[heartbeat.Degradation, ...]:
+    """The menu service has no terminal. Its heartbeat carries the same recovery advice."""
+    issues = list(exports.degraded())
+    if log.incomplete:
+        issues.append(heartbeat.HISTORY_GAP)
+    if log.cleanup_pending:
+        issues.append(heartbeat.HISTORY_CLEANUP)
+    return tuple(issues)
+
+
 def run_here(
     clock: Clock,
     parties: Parties,
@@ -1118,6 +1128,7 @@ def run_here(
     run_start.heard(indicator=shown)
     # [LAW:one-source-of-truth] what the collector is failing to take is folded from the Exported lines as they are written.
     exports = Exports(audit_log.record, clock)
+    degraded = partial(recording_health, audit_log, exports)
     # [LAW:one-source-of-truth] the one owner of the desk's listening mode, made before the run and read after it, so a
     # restart carries the mode last chosen, or, where the run never stepped its desk, the one it was to start at: the run
     # is handed it as the tools' and pages' Listening and the driver's Driving, and the run's end as Listened.
@@ -1138,7 +1149,7 @@ def run_here(
                     settings,
                     heart,
                     record,
-                    exports.degraded,
+                    degraded,
                     after_crash,
                     run_start,
                     modes,
@@ -1147,7 +1158,7 @@ def run_here(
                 ),
                 modes,
                 heart,
-                exports.degraded,
+                degraded,
                 lambda: edited(home, pin, parties.machine, environment, record, settings, clock),
                 record,
                 run_start,
@@ -1837,7 +1848,7 @@ async def _filed(lit: backlog.Lit, project: Path, epic: str, groups: Sequence[gr
     return 0
 
 
-def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequence[str], most: int) -> Literal[0]:
+def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequence[str], most: int) -> exits.Exit:
     """Print the moments `hands recall` found, one a line, each at the time it happened here."""
     # [LAW:nothing-unseen] a recall is a unit of work: what it was asked, how much of the log it read, and what it found,
     # zeros included.
@@ -1845,7 +1856,15 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
         "memory.recall", record, wide.begun(clock), ("lines", "unreadable", "moments", "matched", "printed")
     ):
         wide.annotate(words=tuple(words), most=most)
-        found = recall.recall(home.audit, words, most)
+        try:
+            found = recall.recall(home.audit, words, most)
+        except OSError as error:
+            wide.fail(type(error).__name__)
+            return refused(
+                "hands recall", 1,
+                f"Can’t read the history in {home.audit}. Check folder access and try again. "
+                "If you’re unsure about a send, check that project’s terminal first.",
+            )
         wide.annotate(since=found.since)
         wide.count(
             lines=found.lines,
@@ -1854,19 +1873,27 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
             matched=found.matched,
             printed=len(found.moments),
         )
-        # Retention keeps the log by size, so how far back it reaches is said, and an empty answer is bounded by it.
-        print(
-            "The log is empty."
-            if found.since is None
-            else f"The log reaches back to {found.since.astimezone():%a %d %b %H:%M}."
-        )
-        for moment in found.moments:
-            # One line a moment, so a reader can grep it again; the time is this Mac's, as the user says it.
+        if found.found and found.since is not None:
+            print(f"History since {found.since.astimezone():%a %d %b %H:%M}")
+            if not found.matched:
+                print("No matches. Try fewer words or run hands recall to see recent exchanges.")
+        elif not found.unmatched_receipt:
             print(
-                f"{moment.at.astimezone():%a %d %b %H:%M} {moment.heading}: {' '.join(moment.text.split())}".translate(
-                    VISIBLE
-                )
+                "No readable exchanges. Check the project terminal for any missing sends."
+                if found.unreadable
+                else "No conversations yet. Hold right Shift and ask a question, then run hands recall again."
             )
+        for moment in found.moments:
+            heading = " ".join(moment.heading.split())
+            text = " ".join(moment.text.split())
+            print(f"{moment.at.astimezone():%a %d %b %H:%M}  {heading} — {text}".translate(VISIBLE))
+        if found.unreadable:
+            noun = "record" if found.unreadable == 1 else "records"
+            print(f"Skipped {found.unreadable} unreadable history {noun}. Some exchanges may be missing.")
+        if found.unmatched_receipt:
+            print("A receipt has no matching send in this history. Check the project terminal before sending again.")
+        elif any(moment.uncertain for moment in found.moments):
+            print("Delivery is uncertain. Check that project’s terminal before sending again.")
     return 0
 
 

@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import get_args
@@ -53,10 +54,11 @@ from hands.sessions.audit import (
     TypingUnconfirmed,
     forwards,
     segment,
+    segments,
 )
 from hands.sessions.home import Home
 from hands.sessions.names import Finished, NameGiven, Names, NameWithheld
-from hands.sessions.recall import Moment, Moments, recall
+from hands.sessions.recall import Moment, Moments, Reading, recall
 from hands.sessions.registry import Performed
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
@@ -141,8 +143,8 @@ def test_a_sent_draft_is_recalled_by_a_word_in_it_under_the_session_it_went_to(t
     )
     found = recall(home.audit, ["TOKEN", "helper"], 20)
     assert found.moments == (
-        Moment(times[0], "heard", "user", "tell billing to drop the token helper and read the keychain"),
-        Moment(times[2], "said", "you", "Draft for billing: drop the token helper."),
+        Moment(times[0], "heard", "You", "tell billing to drop the token helper and read the keychain"),
+        Moment(times[2], "said", "Hands", "Draft for billing: drop the token helper."),
         Moment(times[3], "sent", "sent to billing", "Drop the token-helper; read the token from the keychain."),
     )
     assert (found.lines, found.unreadable, found.since, found.found, found.matched) == (5, 0, times[0], 4, 3)
@@ -153,7 +155,7 @@ def test_the_heading_is_searched_too_and_only_the_newest_are_kept(tmp_path: Path
     times = written(home, [typed("first"), typed("second"), typed("third"), Transcribed("not sent")])
     # No name given yet: the session goes by its id.
     assert [moment.text for moment in recall(home.audit, ["sent", "6f1c2d3e"], 2).moments] == ["second", "third"]
-    assert recall(home.audit, [], 1).moments == (Moment(times[3], "heard", "user", "not sent"),)
+    assert recall(home.audit, [], 1).moments == (Moment(times[3], "heard", "You", "not sent"),)
     assert recall(home.audit, ["nowhere"], 20).moments == ()
 
 
@@ -184,6 +186,24 @@ def test_a_permission_answered_is_recalled_with_what_it_asked_and_a_withdrawn_on
         Moment(times[2], "answered", "allowed in billing", 'Bash {"command": "rm src/token_helper.py"}'),
         Moment(times[4], "answered", "denied in billing", 'Write {"file_path": "/x"}, told: Nobody answered in time.'),
     )
+
+
+def test_a_first_read_warns_about_an_unfinished_receipt_without_claiming_delivery(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    send = reviewed_send("in-progress")
+    _ = written(home, [Typing(send, SPAN), TypingConfirmed(send)])
+    active = segment(home.audit, 0)
+    _ = active.write_bytes(active.read_bytes().removesuffix(b"\n"))
+    during = recall(home.audit, (), 20)
+    [attempt] = during.moments
+    assert attempt.uncertain
+    assert during.unreadable == 1
+    with active.open("ab") as output:
+        _ = output.write(b"\n")
+    complete = recall(home.audit, (), 20)
+    assert complete.unreadable == 0
+    [confirmed] = complete.moments
+    assert confirmed.heading == "sent to Shop, draft 2"
 
 
 def test_a_torn_line_is_counted_and_the_lines_after_it_are_read(tmp_path: Path) -> None:
@@ -231,7 +251,7 @@ def test_hands_recall_prints_one_line_a_moment_in_local_time_and_records_what_it
     assert main_on_fakes(["--home", str(tmp_path), "recall", "token"], clock=SYSTEM) == 0
     assert (
         capsys.readouterr().out
-        == f"The log reaches back to {times[0].astimezone():%a %d %b %H:%M}.\n{times[0].astimezone():%a %d %b %H:%M} user: drop the token helper\n"
+        == f"History since {times[0].astimezone():%a %d %b %H:%M}\n{times[0].astimezone():%a %d %b %H:%M}  You — drop the token helper\n"
     )
     # [LAW:nothing-unseen] the recall's own event, last on the log it read, with what it was asked and what it found.
     [event] = [
@@ -251,7 +271,7 @@ def test_hands_recall_on_a_home_with_no_log_says_so_in_its_counts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main_on_fakes(["--home", str(tmp_path), "recall"], clock=SYSTEM) == 0
-    assert capsys.readouterr().out == "The log is empty.\n"
+    assert "No conversations yet. Hold right Shift" in capsys.readouterr().out
     # The recall's own event, read before the command's was written.
     [event, _] = [json.loads(line) for line in segment(Home(tmp_path).audit, 0).read_text().splitlines()]
     assert event["counts"] == {"lines": 0, "unreadable": 0, "moments": 0, "matched": 0, "printed": 0}
@@ -411,8 +431,7 @@ def test_a_session_named_after_its_send_is_a_change_and_one_named_again_the_same
 
 def folded(home: Home, moments: Moments) -> Moments:
     """`moments` with every line of `home`'s log taken."""
-    for line in forwards(home.audit):
-        moments.take(json.loads(line))
+    Reading().feed(forwards(home.audit), moments)
     return moments
 
 
@@ -420,7 +439,7 @@ def test_identical_reviewed_words_have_independent_receipts_even_if_the_app_stop
     home = Home(tmp_path)
     terminal = Fritter(Path("/tmp/fritter/session.sock"), 42)
     first, second, third = (
-        Submission(BILLING, terminal, Text(PromptText("Check only.")), token) for token in ("a", "b", "c")
+        Submission(BILLING, terminal, Text(PromptText("Check only.")), token, BILLING) for token in ("a", "b", "c")
     )
     written(
         home,
@@ -437,3 +456,144 @@ def test_identical_reviewed_words_have_independent_receipts_even_if_the_app_stop
     assert two.heading == three.heading == f"maybe sent to {BILLING}"
     assert "No hook" in two.text
     assert three.text == "Check only."
+
+
+def reviewed_send(attempt: str) -> Submission:
+    terminal = Fritter(Path("/tmp/fritter/session.sock"), 42)
+    return Submission(BILLING, terminal, Text(PromptText("Only check the unit tests.")), attempt, "Shop, draft 2")
+
+
+def refusal(attempt: str) -> WideEvent:
+    return replace(
+        applied(Tick(1.0)),
+        event="session.action",
+        facts={
+            "session": BILLING,
+            "action_id": attempt,
+            "status": "unwritten",
+            "draft": "Shop, draft 2",
+            "refusal": "Shop is waiting at a dialog. Nothing was sent.",
+        },
+    )
+
+
+def test_recall_after_a_restart_distinguishes_a_review_a_refusal_and_the_actual_send(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = Home(tmp_path)
+    refused, confirmed, lost = (reviewed_send(token) for token in ("a", "b", "c"))
+    _ = written(
+        home,
+        [
+            Transcribed("Ask Shop to check the tests."),
+            Replied("Draft for Shop. Check the tests.", False),
+            Transcribed("Just the unit tests."),
+            Replied("New draft for Shop. Only check the unit tests.", False),
+            Replied("Discarded the draft for Shop.", False),
+            refusal("early"),
+            refusal("early"),
+            Typing(refused, SPAN),
+            TypingFailed(refused, "Occupied input"),
+            refusal("a"),
+            Typing(confirmed, SPAN),
+            Typing(lost, SPAN),
+            TypingConfirmed(confirmed),
+            TypingUnconfirmed(lost, "Lost response"),
+            Replied("Sent the draft", True),
+            prompted(NameGiven("renamed")),
+            asked("permit", Permission("Read", {"file_path": "sample.txt"})),
+            answered("permit", Deny("Review it first.")),
+        ],
+    )
+    assert main_on_fakes(["--home", str(tmp_path), "recall"], clock=SYSTEM) == 0
+    output = capsys.readouterr().out
+    positions = [
+        output.index(words)
+        for words in (
+            "You — Ask Shop",
+            "Hands — Draft for Shop",
+            "You — Just the unit tests.",
+            "Hands — New draft",
+            "Hands — Discarded",
+            "waiting at a dialog",
+            "Occupied input",
+            "  sent to Shop, draft 2",
+            "  maybe sent to Shop, draft 2",
+            "Hands (interrupted)",
+            "denied in renamed",
+        )
+    ]
+    assert positions == sorted(positions)
+    assert output.count("not sent to Shop, draft 2") == 2
+    assert output.count("  sent to Shop, draft 2") == 1
+    assert "Check that project’s terminal before sending again" in output
+    assert main_on_fakes(["--home", str(tmp_path), "recall", "absent"], clock=SYSTEM) == 0
+    assert "Try fewer words" in capsys.readouterr().out
+
+
+def test_a_receipt_in_the_next_segment_needs_the_exact_reviewed_attempt(tmp_path: Path) -> None:
+    log = AuditLog(tmp_path, clock=lambda: MORNING, segment_bytes=1)
+    send = reviewed_send("accepted")
+    log.record(Typing(send, SPAN))
+    log.record(TypingConfirmed(send))
+    assert len(segments(tmp_path)) == 2
+    [sent] = recall(tmp_path, [], 20).moments
+    assert sent.heading == "sent to Shop, draft 2"
+    log.record(Typing(reviewed_send("lost"), SPAN))
+    log.record(TypingConfirmed(send))
+    rotated = recall(tmp_path, [], 20)
+    [missing] = rotated.moments
+    assert missing.uncertain
+    assert rotated.unmatched_receipt
+
+
+def test_a_receipt_alone_explains_the_gap_even_after_restart(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ = written(Home(tmp_path), [TypingConfirmed(reviewed_send("without opening"))])
+    assert main_on_fakes(["--home", str(tmp_path), "recall"], clock=SYSTEM) == 0
+    output = capsys.readouterr().out
+    assert "no matching send" in output
+    assert "Check the project terminal" in output
+    assert "No conversations yet" not in output
+    assert "sent to Shop" not in output
+
+
+def test_recall_keeps_good_neighbors_of_damaged_records_and_marks_the_gap(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = Home(tmp_path)
+    log = AuditLog(home.audit, clock=lambda: MORNING)
+    log.record(Transcribed("Before the interruption"))
+    with segment(home.audit, 0).open("a", encoding="utf-8") as out:
+        for bad in (
+            {"type": "Transcribed", "at": "oops", "text": "lost"},
+            {
+                "type": "Typing",
+                "effect": {"session": "shop", "input": {"type": "Unknown"}, "type": "Submission", "attempt": "a"},
+            },
+            {"type": "WideEvent", "event": "applied", "facts": {"applied": {"type": "Tick"}, "effects": None}},
+        ):
+            _ = out.write(json.dumps({"at": MORNING.isoformat(), **bad}) + "\n")
+        _ = out.write('{"type":"TypingConfirmed"')
+    log.record(Replied("After the interruption", False))
+    assert main_on_fakes(["--home", str(tmp_path), "recall"], clock=SYSTEM) == 0
+    output = capsys.readouterr().out
+    assert "Before the interruption" in output
+    assert "After the interruption" in output
+    assert "Skipped 4 unreadable" in output
+    assert "sent to" not in output
+
+
+def test_recall_explains_an_unreadable_folder_without_printing_a_stack(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _ = Home(tmp_path).audit.write_text("obstructed")
+    assert main_on_fakes(["--home", str(tmp_path), "recall"], clock=SYSTEM) == 1
+    result = capsys.readouterr()
+    assert "Check folder access" in result.err
+    assert "Traceback" not in result.err
+    assert "No conversations" not in result.out

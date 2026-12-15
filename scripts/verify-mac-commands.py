@@ -130,9 +130,10 @@ async def send_reviewed(home: Home, controller: int, shop: Path, billing: Path) 
     fritters: Fritters = FritterSockets(guard=SYSTEM)
     typist: Callable[[Type[Input]], Awaitable[None]] = untyped
     keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = unread
+    record = AuditLog(home.audit, SYSTEM.wall).record
     sessions = Sessions(
         SYSTEM,
-        lambda _: None,
+        record,
         typist=typist,
         keyboards=keyboards,
         prepare_prompt=fritters.prepare,
@@ -140,7 +141,7 @@ async def send_reviewed(home: Home, controller: int, shop: Path, billing: Path) 
     )
     reader = Reader(sessions, Tails(sessions), sessions.apply)
     names = SessionNames(home.spool, SYSTEM, sessions.live_session, lambda: None)
-    hearing: HookReader = Hearing(KERNEL, home, sessions, names, lambda _: None, reader, lambda: None)
+    hearing: HookReader = Hearing(KERNEL, home, sessions, names, record, reader, lambda: None)
     drafts: Drafts = sessions
 
     async def consume(name: str, *, start: int = 0) -> None:
@@ -159,8 +160,8 @@ async def send_reviewed(home: Home, controller: int, shop: Path, billing: Path) 
     corrected = Staged(PromptText("How do I run just the unit tests? Don't run them."), ())
     _ = await drafts.draft(StageDraft(target, question, DraftName("Shop", frozenset({"Shop"}))))
     _ = await drafts.draft(AmendDraft(target, corrected))
-    with unit("session.action", lambda _: None, begun(SYSTEM)):
-        review = Reviewed(sessions.pending_drafts[target], SYSTEM.uuid())
+    with unit("session.action", record, begun(SYSTEM)):
+        review = Reviewed(sessions.pending_drafts[target], SYSTEM.uuid(), "Shop")
         result = await drafts.draft(SendDraft(target, review))
     assert isinstance(result, Typed), result
     _ = until(controller, b"READY")
@@ -244,11 +245,12 @@ def existing_pane(login: terminal.Login, program: Path) -> None:
 
 def check(root: Path, shell: str, *, developer: bool) -> None:
     old = Home(root / ".hands")
+    development = [sys.executable, "-IB", "-c", "from hands.daemon.cli import entry; raise SystemExit(entry())"]
     original: tuple[bytes, bytes] | None = None
     if developer:
         _ = wrapper.install(old)
         helper = old.bin / "hands"
-        _ = helper.write_text("#!/bin/sh\necho development-command\n")
+        _ = helper.write_text(f'#!/bin/sh\nexec {shlex.join(development)} "$@"\n')
         helper.chmod(0o700)
         original = (old.shim.read_bytes(), old.fritter.read_bytes())
     home = desktop.application_home(root)
@@ -322,9 +324,27 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
         send(other, "Billing", "after multiline")
         _ = until(second, b"READY")
         assert (billing / "received").read_bytes() == b"\x1b[200~ after multiline\x1b[201~\r"
+    # [LAW:verifiable-goals] Read a real receipt after both sessions exit. An
+    # app-first installation may now share a parent directory with development.
+    env = {**login.environment, "CFFIXED_USER_HOME": str(root)}
+    command = [shell, "-ilc", "hands recall"]
+    development_history = subprocess.check_output(
+        command if developer else [*development, "recall"], env=env, cwd=root, timeout=20
+    )
+    assert b"development recording" in development_history
+    assert b"app recording" not in development_history
+    assert b"unit tests" not in development_history
+    app_history = subprocess.check_output(
+        [shell, "-ilc", f"exec {shlex.quote(str(separate))}"] if separate else command,
+        input=b"hands recall\nexit\n" if separate else None,
+        env=env,
+        cwd=root,
+        timeout=20,
+    ).decode()
+    assert "app recording" in app_history
+    assert "development recording" not in app_history
+    assert app_history.count("  sent to Shop — How do I run just the unit tests? Don't run them.") == 1, app_history
     if developer:
-        output = subprocess.check_output([shell, "-ilc", "hands recall"], env=login.environment, cwd=root)
-        assert b"development-command" in output
         assert (old.shim.read_bytes(), old.fritter.read_bytes()) == original
         assert profile.read_text() == original_login
         assert terminal.resolve(login, children) == found

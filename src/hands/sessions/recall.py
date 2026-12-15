@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Literal, cast
 
 from hands.core.session import identifier
-from hands.sessions.audit import forwards
+from hands.sessions.audit import batches
 
 # How much of a permission's tool input a moment shows: enough to know the command, never a whole file being written.
 INPUT_CHARS = 300
+UNCERTAIN = "maybe sent to"
 
 
 # What a moment is: the user's words, hands' words, words typed into a session, a session's request answered, or a tool
@@ -30,19 +31,20 @@ Kind = Literal["heard", "said", "sent", "answered", "called"]
 
 @dataclass(frozen=True)
 class Moment:
-    """One thing said, sent, answered, or called: when, what kind, who said it or where it went ("user", "you",
+    """One thing said, sent, answered, or called: when, what kind, who said it or where it went ("You", "Hands",
     "sent to billing", "allowed in billing", "called set_listening_mode"), and what."""
 
     at: datetime
     kind: Kind
     heading: str
     text: str
+    uncertain: bool = False
 
 
 @dataclass(frozen=True)
 class Recalled:
     """The newest moments that hold every word asked for, oldest first, and what the reading took: the log's lines, those
-    that were not JSON objects, the time of the oldest line read (None for an empty log), the moments they held, and how many of
+    that could not be read, the time of the oldest line read (None for an empty log), the moments they held, and how many of
     those held every word."""
 
     moments: tuple[Moment, ...]
@@ -51,6 +53,7 @@ class Recalled:
     since: datetime | None
     found: int
     matched: int
+    unmatched_receipt: bool
 
 
 @dataclass(frozen=True)
@@ -62,14 +65,24 @@ class _Said:
     verb: str
     session: str | None
     text: str
+    label: str | None = None
+    attempt: str | None = None
 
 
 def recall(directory: Path, words: Iterable[str], most: int) -> Recalled:
     """The `most` newest moments in the log at `directory` whose heading or text holds every one of `words`, in any case."""
     wanted = tuple(word.casefold() for word in words)
     reading = Reading()
+    folded = Moments()
+    for batch in batches(directory):
+        reading.feed(batch.lines, folded)
+        # [LAW:no-silent-failure] A fresh terminal cannot wait for a writer
+        # to finish. Never use an unterminated receipt as evidence.
+        if batch.incomplete:
+            reading.lines += 1
+            reading.unreadable += 1
     # What hands called is no part of what was said: its moments are the conversation page's.
-    found = [moment for moment in moments(reading.entries(forwards(directory))) if moment.kind != "called"]
+    found = [moment for moment in folded.moments() if moment.kind != "called"]
     matched = [
         moment for moment in found if all(word in f"{moment.heading} {moment.text}".casefold() for word in wanted)
     ]
@@ -80,41 +93,32 @@ def recall(directory: Path, words: Iterable[str], most: int) -> Recalled:
         reading.since,
         len(found),
         len(matched),
+        folded.unmatched_receipt,
     )
 
 
 class Reading:
-    """The log's lines as entries, one at a time, counting the lines, the ones that were not JSON objects, and the oldest time."""
+    """The log's lines as entries, one at a time, counting the lines, the ones that could not be read, and the oldest time."""
 
     def __init__(self) -> None:
         self.lines = 0
         self.unreadable = 0
         self.since: datetime | None = None
 
-    def entries(self, lines: Iterable[str]) -> Iterable[Mapping[str, object]]:
+    def feed(self, lines: Iterable[str], target: "Moments") -> None:
+        """Read each complete record independently, including after a torn write."""
         for line in lines:
             self.lines += 1
             try:
                 parsed: object = json.loads(line)
-            except json.JSONDecodeError:
-                # The fragment a write that failed partway leaves, ended by the next line.
-                parsed = None
-            if not isinstance(parsed, dict):
-                # Every line the log writes is an object: anything else is no line of its.
+                if not isinstance(parsed, dict):
+                    raise ValueError("Expected an audit record.")
+                at = target.take(cast(Mapping[str, object], parsed))
+            except ValueError:
                 self.unreadable += 1
                 continue
-            entry = cast(Mapping[str, object], parsed)
-            if self.since is None and isinstance(at := entry.get("at"), str):
-                self.since = datetime.fromisoformat(at)
-            yield entry
-
-
-def moments(entries: Iterable[Mapping[str, object]]) -> list[Moment]:
-    """The moments in a run of the log's lines, oldest first."""
-    folded = Moments()
-    for entry in entries:
-        folded.take(entry)
-    return folded.moments()
+            if self.since is None:
+                self.since = at
 
 
 class Moments:
@@ -136,10 +140,17 @@ class Moments:
         # The moment each send still kept and not yet seen to fail is, by the Typing line's effect, which a TypingFailed
         # or a TypingUnconfirmed repeats; oldest first, as they were taken.
         self._sending: dict[str, int] = {}
+        # The same spoken receipt can be replayed after its send has settled.
+        self._attempts: set[str] = set()
+        self.unmatched_receipt = False
         self.changes = 0
 
-    def take(self, entry: Mapping[str, object]) -> None:
-        """Fold one of the log's lines in."""
+    def take(self, entry: Mapping[str, object]) -> datetime:
+        """Fold one record and return the time it was written."""
+        stamp = entry.get("at")
+        if not isinstance(stamp, str):
+            raise ValueError("Missing audit time.")
+        when = datetime.fromisoformat(stamp)
         match entry:
             # A session goes by the title hands gave it, the one it was found with, or the user's own /rename.
             case {
@@ -154,9 +165,10 @@ class Moments:
             case {
                 "type": "WideEvent",
                 "event": "applied",
-                "at": str(at),
                 "facts": {"applied": object() as applied, "effects": object() as effects},
             }:
+                if not isinstance(effects, list):
+                    raise ValueError("Expected a list of applied effects.")
                 match applied:
                     # Every event that carries a session's membership says where it works.
                     case {"membership": {"id": str(session), "cwd": str(cwd)}}:
@@ -181,7 +193,7 @@ class Moments:
                                 verb, told = answer
                                 self._add(
                                     _Said(
-                                        datetime.fromisoformat(at),
+                                        when,
                                         "answered",
                                         f"{verb} in",
                                         session,
@@ -193,7 +205,6 @@ class Moments:
             case {
                 "type": "WideEvent",
                 "event": "tool.run",
-                "at": str(at),
                 "outcome": str(outcome),
                 "error": object() as error,
                 "facts": {
@@ -203,39 +214,59 @@ class Moments:
             }:
                 self._add(
                     _Said(
-                        datetime.fromisoformat(at),
+                        when,
                         "called",
                         f"called {tool}",
                         None,
                         _call(arguments, outcome, result, error),
                     )
                 )
-            case {"type": "Transcribed", "at": str(at), "text": str(text)}:
-                self._add(_Said(datetime.fromisoformat(at), "heard", "user", None, text))
+            case {"type": "Transcribed", "text": str(text)}:
+                self._add(_Said(when, "heard", "You", None, text))
             # A turn hands ended without a word said nothing.
-            case {"type": "Replied", "at": str(at), "text": str(text)} if text.strip():
-                self._add(_Said(datetime.fromisoformat(at), "said", "you", None, text))
+            case {"type": "Replied", "text": str(text)} if text.strip():
+                self._add(
+                    _Said(when, "said", "Hands (interrupted)" if entry.get("interrupted") else "Hands", None, text)
+                )
             # A reviewed attempt starts uncertain, including when the app exits
             # mid-write. Older logs recorded sends without an explicit confirmation.
             case {
                 "type": "Typing",
-                "at": str(at),
                 "effect": {"session": str(session), "input": object() as typed} as effect,
             }:
+                text = _typed(typed)
+                attempt, label = _reviewed(effect)
+                if attempt is not None and attempt in self._attempts:
+                    return when
                 sending = json.dumps(effect, sort_keys=True)
                 # Taken out first, so a send made again goes to the back, where the newest are.
                 self._sending.pop(sending, None)
                 self._sending[sending] = self._taken
-                verb = "maybe sent to" if effect.get("type") == "Submission" else "sent to"
-                self._add(_Said(datetime.fromisoformat(at), "sent", verb, session, _typed(typed)))
+                verb = UNCERTAIN if attempt is not None else "sent to"
+                self._add(_Said(when, "sent", verb, session, text, label, attempt))
+            case {
+                "type": "WideEvent",
+                "event": "session.action",
+                "facts": {
+                    "action_id": str(attempt),
+                    "session": str(session),
+                    "status": "unwritten",
+                    "draft": str(label),
+                    "refusal": str(reason),
+                },
+            } if attempt not in self._attempts:
+                # [LAW:one-source-of-truth] Only refusals before dispatch have no
+                # terminal attempt. A spoken status can never confirm a write.
+                self._add(_Said(when, "sent", "not sent to", session, reason, label, attempt))
             case {"type": "TypingConfirmed", "effect": object() as effect}:
                 self._settled(effect, "sent to", "")
             case {"type": "TypingFailed", "effect": object() as effect, "reason": str(reason)}:
                 self._settled(effect, "not sent to", f", because: {reason}")
             case {"type": "TypingUnconfirmed", "effect": object() as effect, "reason": str(reason)}:
-                self._settled(effect, "maybe sent to", f", which was never confirmed: {reason}")
+                self._settled(effect, UNCERTAIN, f", which was never confirmed: {reason}")
             case _:
                 pass
+        return when
 
     def _settled(self, effect: object, verb: str, why: str) -> None:
         """The send the Typing line of `effect` took, while it is kept, said again as `verb`, with `why` behind it."""
@@ -246,6 +277,12 @@ class Moments:
             if after != before:
                 self._said[index] = after
                 self.changes += 1
+        elif isinstance(effect, dict):
+            # [LAW:no-silent-failure] Rotation or a failed append can leave a
+            # receipt without its attempt. A duplicate for a known attempt is harmless.
+            attempt, _ = _reviewed(cast(Mapping[str, object], effect))
+            if attempt is not None and attempt not in self._attempts:
+                self.unmatched_receipt = True
 
     def moments(self) -> list[Moment]:
         """The moments kept, oldest first."""
@@ -255,13 +292,18 @@ class Moments:
                 each.kind,
                 each.verb
                 if each.session is None
-                else f"{each.verb} {_spoken(each.session, self._projects, self._names)}",
+                else f"{each.verb} {each.label or _spoken(each.session, self._projects, self._names)}",
                 each.text,
+                uncertain=each.verb == UNCERTAIN,
             )
             for each in self._said
         ]
 
     def _add(self, said: _Said) -> None:
+        if self._said and len(self._said) == self._said.maxlen and (old := self._said[0].attempt) is not None:
+            self._attempts.discard(old)
+        if said.attempt is not None:
+            self._attempts.add(said.attempt)
         self._said.append(said)
         self._taken += 1
         self.changes += 1
@@ -296,6 +338,17 @@ def _call(arguments: object, outcome: str, result: object, error: object) -> str
             return f"{given}\n{json.dumps(result, ensure_ascii=False)}"
 
 
+def _reviewed(effect: Mapping[str, object]) -> tuple[str | None, str | None]:
+    # A reviewed destination can include a spoken draft number. Renaming
+    # the session later must not rewrite what the listener authorized.
+    if effect.get("type") == "Type":
+        return None, None
+    attempt, label = effect.get("attempt"), effect.get("label")
+    if effect.get("type") != "Submission" or not isinstance(attempt, str) or not attempt:
+        raise ValueError("Unknown terminal operation or missing attempt ID.")
+    return attempt, label if isinstance(label, str) else None
+
+
 def _typed(typed: object) -> str:
     match typed:
         case {"type": "Text", "prompt": str(prompt)}:
@@ -314,8 +367,15 @@ def _blocker(on: object) -> str:
     match on:
         case {"type": "Permission", "tool": str(tool), "input": object() as tool_input}:
             return f"{tool} {json.dumps(tool_input, ensure_ascii=False)[:INPUT_CHARS]}"
-        case {"type": "Question", "asked": object() as asked}:
-            return " ".join(str(question["question"]) for question in cast(list[Mapping[str, object]], asked))
+        case {"type": "Question", "asked": list() as asked}:
+            questions: list[str] = []
+            for item in cast(list[object], asked):
+                match item:
+                    case {"question": str(question)}:
+                        questions.append(question)
+                    case _:
+                        raise ValueError("Missing question text.")
+            return " ".join(questions)
         case {"type": "Plan", "text": str(text)}:
             return f"the plan: {text[:INPUT_CHARS]}"
         case _:
@@ -331,7 +391,7 @@ def _answer(reply: object) -> tuple[str, str] | None:
         case {"type": "Approve"}:
             return "approved", ""
         # Only a question is answered with input, and what the user chose is its answers, one a question asked.
-        case {"type": "AllowWith", "input": {"answers": object() as answers}}:
+        case {"type": "AllowWith", "input": {"answers": dict() as answers}}:
             return (
                 "answered",
                 f", chose: {'; '.join(str(answer) for answer in cast(dict[str, object], answers).values())}",

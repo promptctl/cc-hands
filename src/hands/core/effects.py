@@ -446,6 +446,7 @@ class Submission(Type[Text]):
     """A reviewed prompt. Its receipt belongs to this attempt even when the same words are sent again."""
 
     attempt: str
+    label: str
 
 
 @dataclass(frozen=True)

@@ -287,18 +287,32 @@ import proves this works.
 
 ### 4. Review, correct and send a prompt
 
-[Drafts](../src/hands/core/drafts.py) already support editing and discarding.
-The [local send tool](../src/hands/voice/tools.py) takes a session ID. The
-instruction to wait for “Send it” lives in the
-[voice instructions](../src/hands/voice/brain_instruction.py). A send can
-also have an [uncertain outcome](../src/hands/voice/readback.py) if Hands
-loses contact while typing.
+In the development app, listen for the destination and the whole draft
+before saying “Send it.” If you started talking too early, ask Hands to
+read the draft again. The [local confirmation](../src/hands/voice/directed.py)
+applies to the version you heard. You can change projects on screen
+without redirecting the send.
 
-**Ready when** the first example works with two sessions open, including
-after a change of focus. Try discarding, correcting, interrupting the
-readback and repeating the confirmation. An unconfirmed or superseded
-draft must never reach either terminal. A confirmed correction should
-appear once. If delivery is uncertain, say so before offering a retry.
+If you missed the reply, run `hands recall` in a fresh project terminal.
+Read the last exchange for that session. **You** marks what Hands heard.
+**Hands** includes drafts and corrections. A readback alone leaves the
+draft unsent.
+
+- **sent to Shop** means Hands received confirmation for that send.
+- **not sent to Shop** includes the reason the write failed.
+- **maybe sent to Shop** means the write could have reached Shop.
+  Check Shop’s terminal before trying again. Do the same if history is
+  missing or unreadable.
+
+**History incomplete** in the menu means Hands couldn’t save a record
+during this run. Check free space and folder access. Later writes can
+succeed, but they can’t restore the missing record. Check the project
+terminal before sending again.
+
+The [command rehearsal](../scripts/verify-mac-commands.py) checks the
+corrected prompt in two controlled terminals and reads it back after
+both close. Live verification still needs two real projects, a spoken
+interruption, a correction, a discard and a missed receipt.
 
 ### 5. Check setup, quit and reopen from the menu bar
 
@@ -379,6 +393,27 @@ The [desk controls](../src/hands/voice/desk.py) support hold-to-talk, a
 five-second follow-up, the wake word and conversation mode. [Attention
 settings](../src/hands/core/attention.py) keep routine summaries quiet by
 default. Questions, permission requests and plans still need an answer.
-The [recorder](../src/hands/voice/recorder.py) and [audit log](../src/hands/sessions/audit.py)
-keep local records that can contain sensitive material. `hands recall`
-reads recent exchanges from the log.
+
+### What stays on your Mac
+
+Setup downloads speech models. The microphone check plays back your
+sample and discards it. During normal use Hands transcribes speech on
+the Mac and sends Claude the words and relevant session context.
+
+- [Recordings](../src/hands/voice/recorder.py) go in `~/.hands/clips/app`.
+  An opened clip can be saved even if the turn is discarded. Each run
+  keeps WAV audio after echo cancellation, speaker audio when available
+  and a JSON record of the clip. Hands removes the oldest complete runs
+  first to stay near 2 GiB. The current run can exceed that limit.
+- [History](../src/hands/sessions/audit.py) goes in `~/.hands/audit/app`.
+  It includes speech, replies, tool activity and delivery records. Hands
+  keeps the two newest log segments, normally up to 32 MiB each.
+  `hands recall` shows up to 20 recent exchanges, oldest first. Try
+  `hands recall -n 50 Shop` to look further back for one project.
+
+If `~/.hands` already exists at setup, the app creates its own folder under
+`~/Library/Application Support/com.promptctl.hands/`. The voice check
+shows the actual location. New app data folders allow only the owning
+account to enter. Other programs running as you can read these files.
+Treat both folders as private project data. When development owns your
+usual terminal, use **Project Terminal…** for the app’s history.

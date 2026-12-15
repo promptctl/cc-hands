@@ -12,14 +12,16 @@ from test_draft_review import BILL, CORRECTED, QUESTION, SHOP, Conversation, cal
 from hands.core.events import Ended, Joined, StatusReported
 from hands.core.place import ClientCall
 from hands.core.status import Report, Stamp, Waiting
-from hands.sessions.audit import Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
+from hands.sessions.audit import AuditLog, Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed, segment
+from hands.sessions.recall import recall
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.wide import begun, unit
+from hands.virtualclock import VirtualClock
 from hands.voice.directed import ActionResult, Receipt, SpokenActions
 
 
-async def corrected(directory: Path, *, played: bool = True) -> Conversation:
-    desk = Conversation(directory)
+async def corrected(directory: Path, *, played: bool = True, record: Record | None = None) -> Conversation:
+    desk = Conversation(directory, record=record)
     await start(desk)
     _ = await call(desk, "session_overview", include_quiet=True)
     _ = await call(desk, "stage_draft", session="Shop", text=QUESTION, resolutions=[])
@@ -145,6 +147,29 @@ async def test_refusal_is_definitely_unsent_in_speech_and_history(tmp_path: Path
     assert "occupied" in answer.message
     assert not desk.terminal.read
     assert [type(e) for e in desk.events if isinstance(e, Typing | TypingFailed)] == [Typing, TypingFailed]
+
+
+async def test_a_lost_history_write_cannot_repeat_a_confirmed_send(tmp_path: Path) -> None:
+    path = tmp_path / "audit"
+    log = AuditLog(path, VirtualClock().wall)
+    desk = await corrected(tmp_path, record=log.record)
+    desk.answered = asyncio.Future()
+    sending = dispatch(desk, confirm(desk))
+    await desk.written
+    # The prompt is in Shop. Only the audit append of its receipt will fail.
+    active = segment(path, 0)
+    saved = active.rename(tmp_path / "earlier")
+    active.mkdir()
+    desk.answered.set_result(None)
+    answer = await sending
+    active.rmdir()
+    _ = saved.rename(active)
+    assert answer.status == "written"
+    assert log.incomplete
+    assert await apply(desk, confirm(desk)) == answer
+    assert desk.terminal.recipients == [SHOP]
+    [attempt] = [m for m in recall(path, (), 20).moments if m.kind == "sent"]
+    assert attempt.uncertain
 
 
 async def test_a_lost_acknowledgement_never_retries(tmp_path: Path) -> None:

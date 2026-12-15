@@ -18,7 +18,7 @@ from hands.brain.mcp import CallSpans
 from hands.core.effects import Input, Text, Type
 from hands.core.events import Ended, Joined
 from hands.core.session import Membership, SessionId
-from hands.sessions.audit import Entry
+from hands.sessions.audit import Entry, Record
 from hands.sessions.focus import focused
 from hands.sessions.home import Home
 from hands.sessions.hostaction import Operation, Outcome
@@ -66,7 +66,7 @@ class NoHostActions:
 
 
 class Conversation:
-    def __init__(self, directory: Path, spans: CallSpans | None = None) -> None:
+    def __init__(self, directory: Path, spans: CallSpans | None = None, *, record: Record | None = None) -> None:
         self.clock = VirtualClock()
         self.home = Home(directory / "desk")
         self.writes: list[Type[Input]] = []
@@ -102,7 +102,9 @@ class Conversation:
             return submit
 
         adapter: Callable[[Type[Text]], Awaitable[SubmitPrompt]] = prepare
-        self.sessions = new_sessions(clock=self.clock, prepare_prompt=adapter, record=self.events.append)
+        self.sessions = new_sessions(
+            clock=self.clock, prepare_prompt=adapter, record=self.events.append if record is None else record
+        )
         self.hosts = HostRegistry()
         self.reporter = Reporter(self.sessions, asyncio.Event(), self.clock, 5)
         self.spans = spans or CallSpans()

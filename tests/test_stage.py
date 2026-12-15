@@ -111,7 +111,7 @@ from hands.core.wire import (
     unstreamed,
 )
 from hands.daemon.run import report_own
-from hands.sessions.audit import Entry
+from hands.sessions.audit import AuditLog, Entry
 from hands.sessions.delivery import Connecting
 from hands.sessions.model_facts import (
     ModelActedUntold,
@@ -123,6 +123,7 @@ from hands.sessions.model_facts import (
     ModelUnreachable,
 )
 from hands.sessions.overview import selected_reader
+from hands.sessions.recall import recall
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Delivering, Reporter, keep_reporting
 from hands.sessions.terminals import type_into
@@ -3579,3 +3580,12 @@ async def through_stage(tmp_path: Path, *, early: bool, opener: Trigger = "push-
         else:
             assert answer.text == "Sent the draft to Shop."
             assert desk.terminal.recipients == [SHOP]
+
+        # [LAW:verifiable-goals] A fresh reader gets the same outcome even
+        # when the listener never heard the receipt.
+        history = AuditLog(desk.home.audit, desk.clock.wall)
+        for entry in [*desk.events, *rig.recorded]:
+            history.record(entry)
+        [send] = [moment for moment in recall(desk.home.audit, (), 20).moments if moment.kind == "sent"]
+        assert send.heading == ("not sent to Shop" if early else "sent to Shop")
+        assert (answer.text if early else "just the unit tests") in send.text

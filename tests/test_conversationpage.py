@@ -80,9 +80,9 @@ async def test_the_conversation_is_what_the_user_and_hands_said_and_each_tool_ha
     assert read.status == 200
     body = await read.json()
     assert [(moment["kind"], moment["heading"], moment["text"]) for moment in body["shown"]["moments"]] == [
-        ("heard", "user", "switch to the wake word"),
+        ("heard", "You", "switch to the wake word"),
         ("called", "called set_trigger", '{"trigger": "wake word"}\n{"trigger": "wake word"}'),
-        ("said", "you", "Okay. Say Hey Hands, then what you want."),
+        ("said", "Hands", "Okay. Say Hey Hands, then what you want."),
     ]
     assert body["shown"]["moments"][0]["at"] == MORNING.isoformat()
     assert body["seen"] == 3

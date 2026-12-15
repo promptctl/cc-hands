@@ -276,7 +276,8 @@ class Setup:
                     "Download speech for this Mac",
                     f"{amount(required)} left. First up is {missing[0].component}. "
                     "Hands uses these files to hear English, speak, reduce echo and detect “Hey Hands”. "
-                    "Other voices are optional.\n\nHands keeps each file as it finishes.",
+                    "Other voices are optional.\n\nHands downloads each file once and keeps it here. "
+                    "Transcription runs on this Mac. Claude needs an internet connection to answer.",
                     "Download speech",
                     lambda: self.page(required),
                 )
