@@ -204,8 +204,9 @@ async def listening(
     tasks: set[asyncio.Task[None]] = set()
 
     async def answer(request: ReadRequest) -> None:
-        detail = await read(request.session)
         try:
+            # A stale read sends a corrected inventory on this same connection before its answer.
+            detail = await read(request.session)
             await channel.send(request.answer(detail))
         except Ended:
             # The hub has already settled this connection's pending reads.

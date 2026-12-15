@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
-from hands.core.spoken import spoken
+from hands.core.spoken import spoken, spoken_count
 from hands.sessions.hostregistry import HostView
 from hands.sessions.hostreport import HostSession
 from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
@@ -34,7 +34,11 @@ class Choice:
         return self.session.name or ""
 
     def names(self) -> set[str]:
-        return {_as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
+        aliases = {_as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
+        number = f"choice {self.position}"
+        if self.label.startswith(f"{number}, "):
+            aliases.add(number)
+        return aliases
 
     def current(self, hosts: tuple[HostView, ...]) -> bool:
         ref = self.row["ref"]
@@ -51,10 +55,7 @@ class Choice:
         return (not host or _as_heard(self.row["ref"]["host"]) == host) and (not name or name in self.names())
 
 
-_NUMBERS = {
-    word: str(i)
-    for i, word in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"])
-}
+_NUMBERS = {"zero": "0", **{spoken_count(i): str(i) for i in range(1, 13)}}
 
 
 def _as_heard(words: str) -> str:
@@ -76,12 +77,12 @@ def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
     counts = Counter(alias for choice in choices for alias in choice.names())
     occupied = set(counts)
     presented: list[Choice] = []
-    for position, choice in enumerate(choices, start=1):
+    for choice in choices:
         label = choice.label
         if not _as_heard(label) or counts[_as_heard(label)] > 1:
-            label = f"choice {position}, {label or choice.row['ref']['host']}"
+            label = f"choice {choice.position}, {label or choice.row['ref']['host']}"
             while _as_heard(label) in occupied:
-                label = f"choice {position}, {label}"
+                label = f"choice {choice.position}, {label}"
             occupied.add(_as_heard(label))
         presented.append(replace(choice, label=label))
     return tuple(presented)
@@ -92,6 +93,22 @@ class Picked:
     ref: SessionRef
     choice: Choice | None = None
     observed: tuple[str, str] | None = None
+
+    def accepts(self, detail: Result, hosts: tuple[HostView, ...]) -> bool:
+        if detail.get("kind") in ("gone", "absent"):
+            return False
+        if self.choice is not None and not self.choice.current(hosts):
+            return False
+        # A legacy listing may omit the generation, but after a read we know both
+        # the continuous appearance at the hub and the membership on the host.
+        generation = self.choice.session.generation if self.choice else None
+        if self.observed:
+            membership, generation = self.observed
+            if detail.get("membership") != membership:
+                return False
+        if generation is not None and detail.get("kind") in ("standing", "dialog", "update"):
+            return detail.get("host_membership") == generation
+        return True
 
 
 class Selection:
@@ -170,15 +187,17 @@ class Selection:
             and isinstance(generation, str)
             and (picked.choice is None or picked.choice.row["membership"] == membership)
         ):
-            # A view can follow an id across a restart. A selection used to write stays bound to its first read.
+            # Further reads and proposals refer to the session that answered the first time.
             self._selected = replace(picked, observed=(membership, generation))
         return detail
 
     def changed(self, hosts: tuple[HostView, ...]) -> Result:
         """Retire a stale reference. The new choices become usable only once heard."""
         self._selected = None
-        self._overview_at = self._clarification_at = self._next()
-        self._clarifying = self._offered = ()
+        # A newer inventory can have played during this read. Only playback can
+        # replace its ordinals. Every pick is checked against live membership.
+        self._clarification_at = self._next()
+        self._clarifying = ()
         shown = self.present(overview(hosts, include_quiet=True), hosts, True)
         return {**shown, "kind": "absent", "says": f"That session changed or closed. {shown['says']}"}
 
@@ -226,8 +245,8 @@ class Selection:
         return self.select(choices[0].row["ref"], choices[0])
 
     def _question(self, choices: tuple[Choice, ...]) -> Result:
-        if len(choices) <= 3:
-            choices = _spoken_choices(choices)
+        # [LAW:one-source-of-truth] A clarification repeats labels from the list. Renumbering
+        # a subset would let the same spoken name refer to two different sessions.
         version = self._next()
 
         def remember() -> None:
@@ -312,9 +331,9 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
 
         Args:
             which: selected for “there” or “that session”, waiting for a current wait, last_seen_waiting for an offline wait, listed for a choice from the list or clarification.
-            name: Project, work name or spoken label named by the user.
+            name: Project, work name or spoken label, including “choice two” when given.
             host: Host named by the user.
-            position: One-based spoken ordinal, only when supplied by the user.
+            position: Spoken ordinal such as “the second one” in the last list or question.
         """
         selection = current()
         if selection is None:
@@ -325,20 +344,12 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
             return picked
         offered = picked.choice
         detail = await read(picked.ref)
+        now = hosts()
+        if not picked.accepts(detail, now):
+            if selection.chosen is not picked:
+                return {"kind": "absent", "error": "The previous session is no longer available."}
+            return selection.changed(now)
         if offered is not None:
-            now = hosts()
-            if (
-                not offered.current(now)
-                or detail.get("kind") in ("gone", "absent")
-                or (
-                    offered.session.generation is not None
-                    and detail.get("kind") in ("standing", "dialog", "update")
-                    and detail.get("host_membership") != offered.session.generation
-                )
-            ):
-                if selection.chosen is not picked:
-                    return {"kind": "absent", "error": "The previous session is no longer available."}
-                return selection.changed(now)
             detail = {**detail, "project": offered.project, "label": offered.label}
         return selection.observed(picked, detail)
 

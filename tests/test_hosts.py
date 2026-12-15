@@ -76,7 +76,7 @@ from hands.sessions.enrollment import (
 from hands.sessions.files import place_new
 from hands.sessions.hearing import Hearing
 from hands.sessions.home import Home
-from hands.sessions.hostdetail import MAX_READS, Detail, request_from
+from hands.sessions.hostdetail import MAX_READS, Detail, ReadRequest, request_from
 from hands.sessions.hostlink import unadmitted
 from hands.sessions.hostlistener import (
     ConnectionId,
@@ -883,6 +883,21 @@ async def test_a_missing_action_receipt_is_uncertain_and_never_replayed_on_recon
             assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "unwritten"
             legacy_epoch = hub.heard.orders(A)[-1].epoch
             assert (await route.act_at(A, FIRST, legacy_epoch, operation, member)).status == "unwritten"
+
+
+async def test_a_link_lost_sending_a_rename_before_a_detail_answer_ends_normally() -> None:
+    channel = InProcess()
+
+    async def refresh(session: SessionId) -> Detail:
+        updated = HostSession(session, Path("/work/Shop"), "cart", AtRest())
+        channel.drop("lost during rename")
+        await channel.host.send(encoded(SessionUpdate(updated)))
+        return Detail("gone", "The name changed.")
+
+    resolve: Callable[[SessionId], Awaitable[Detail]] = refresh
+    await channel.hub.request(ReadRequest("1" * 32, FIRST).frame())
+    closed = await listening(channel.host, resolve)
+    assert closed == dropped("lost during rename")
 
 
 async def test_a_retry_while_timed_out_reads_still_run_leaves_the_host_reporting(tmp_path: Path) -> None:
