@@ -12,8 +12,10 @@ from __future__ import annotations
 import asyncio
 import queue
 import secrets
+import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Collection
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
@@ -79,10 +81,43 @@ class Clock(Protocol):
         """Blocks the calling thread until `seconds` have passed: the wait of code that runs off any event loop."""
         ...
 
-    def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
-        """The next item of `source`, waited for on the calling thread at most `seconds`; raises `queue.Empty` once
-        they have passed with nothing taken."""
+    def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
+        """A wait on a condition variable, timed on this clock: blocks the calling thread, which holds `condition`, until
+        `predicate` holds or `seconds` have passed, None never, and says whether it held, as `threading.Condition.wait_for`
+        does. Whatever makes it hold notifies `condition`."""
         ...
+
+
+class Queue[T]:
+    """Items handed from thread to thread, first in first out, waited for on `clock`.
+
+    [LAW:one-source-of-truth] the one queue a wait bounded by a Clock takes from: its wait is its clock's `wait_on`, so a
+    VirtualClock ends it as its time is moved, as it ends a sleep, and a queue the clock cannot wake is no wait on it."""
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self._items: deque[T] = deque()
+        self._put = threading.Condition()
+
+    def put(self, item: T) -> None:
+        with self._put:
+            self._items.append(item)
+            self._put.notify()
+
+    def get(self, seconds: float | None = None) -> T:
+        """The first item, waited for at most `seconds` on the queue's clock, or for as long as it takes where None;
+        raises `queue.Empty` once they have passed with nothing to take."""
+        with self._put:
+            if not self._clock.wait_on(self._put, lambda: bool(self._items), seconds):
+                raise queue.Empty
+            return self._items.popleft()
+
+    def drained(self) -> list[T]:
+        """Every item queued, taken at once, with no wait."""
+        with self._put:
+            taken = list(self._items)
+            self._items.clear()
+            return taken
 
 
 def stamp(clock: Clock) -> Stamp:
@@ -129,8 +164,8 @@ class SystemClock:
     def sleep_blocking(self, seconds: float) -> None:
         time.sleep(seconds)
 
-    def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
-        return source.get(timeout=seconds)
+    def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
+        return condition.wait_for(predicate, seconds)
 
 
 class _SystemTimeout:

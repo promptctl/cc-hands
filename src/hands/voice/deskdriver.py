@@ -22,9 +22,9 @@ from abc import ABC
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
-from typing import Any, Literal, cast, get_args, override
+from typing import Any, Literal, Protocol, cast, get_args, override
 
 import numpy as np
 import numpy.typing as npt
@@ -36,11 +36,13 @@ from pipecat.metrics.metrics import TurnMetricsData
 
 from hands.clock import Clock
 from hands.sessions import wide
+from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, annotate, count, unit
 from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
-from hands.voice.clips import Trigger
+from hands.voice.clips import PRE_ROLL_SECONDS, RATE, Trigger
 from hands.voice.desk import (
+    Act,
     ByHand,
     Chosen,
     Closer,
@@ -48,26 +50,30 @@ from hands.voice.desk import (
     Event,
     FollowUpWindowClosed,
     FollowUpWindowOpened,
+    FollowUpWindowOver,
+    HeldAnswer,
+    InputChanged,
     Made,
     ModeChanged,
     ModelReset,
     ModelsLoaded,
     NoFollowUpWindow,
+    Resting,
     Served,
     Unopened,
     Woken,
-    hears,
+    changes_source,
     model_reset,
     step,
     turn_of,
 )
 from hands.voice.floorcontrol import Move
-from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
-from hands.voice.hubmodels import SMART_TURN
+from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import KeyEvent
-from hands.voice.turnlife import Life, TurnDetector, TurnMetrics, Verdict
+from hands.voice.pushtotalk import Arming, KeyEvent, Talking, TapInterrupted
+from hands.voice.speechfiles import TURN
+from hands.voice.turnlife import Detected, Life, TurnDetector, TurnMetrics, Verdict
 from hands.voice.voiceturn import Judging, TurnEnded
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
@@ -76,12 +82,20 @@ from hands.voice.voiceturn import Judging, TurnEnded
 # long after the speech does, before Smart Turn is asked. It sets when Smart Turn is asked, not what it judges.
 STOP_SECS = 0.8
 
+# A confirmed wake can arrive partway into a short request. "Hey Hands stop" leaves five
+# voiced Silero frames. Require four new frames after the wake, never the wake alone.
+WAKE_START_SECS = 0.128
+
 # The most of the silence after the speech that Smart Turn judges a pause with, however long the detector waited before
 # asking: its makers run it once their VAD has heard 200 ms of silence, and want its training samples to end with about
 # that much (smart-turn's docs/data_generation_contribution_guide.md). Shown the whole wait, it hears the silence as an end.
 MAX_JUDGED_SILENCE_SECS = 0.2
 
 
+# Smart Turn v3.2 ported to MLX, fetched from the Hugging Face hub into its cache on the first load, at the revision
+# measured for it.
+SMART_TURN = TURN.repo
+SMART_TURN_REVISION = TURN.revision
 # The port's weights, under the name its repository gives them: in the hub's cache once the port is fetched.
 SMART_TURN_WEIGHTS = "model.safetensors"
 
@@ -95,18 +109,15 @@ def fetched() -> Callable[[OnMLX], Any]:
     from the directory fetched, on the MLX thread, which a download never holds up. [LAW:types-are-the-program] a load
     given a directory reads it alone, so the load never asks the hub."""
     # mlx-audio ships no types.
-    from mlx_audio.utils import get_model_name_parts, get_model_path
+    from mlx_audio.utils import get_model_name_parts
     from mlx_audio.vad import load
 
-    # [LAW:one-source-of-truth] the files the pin names, which are all the load reads.
-    port = _unported(
-        lambda: get_model_path(SMART_TURN.repo, revision=SMART_TURN.revision, allow_patterns=list(SMART_TURN.patterns))
-    )
+    port = _unported(TURN.mlx_path)
     # [LAW:no-silent-failure] strict: a weight the port's loader no longer maps fails the load, where it would be left at
     # random and every verdict after it noise. [LAW:one-source-of-truth] the port's class is told by its repository's
     # name, as a load by that name tells it.
     return lambda on: _unported(
-        lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(SMART_TURN.repo)))
+        lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(SMART_TURN)))
     )
 
 
@@ -117,7 +128,7 @@ def _unported[T](got: Callable[[], T]) -> T:
     try:
         return got()
     except Exception as error:
-        raise Unported(f"Smart Turn, {SMART_TURN.repo} at {SMART_TURN.revision}: {error}") from error
+        raise Unported(f"Smart Turn, {SMART_TURN} at {SMART_TURN_REVISION}: {error}") from error
 
 
 class TrimmingSmartTurn(BaseSmartTurn, ABC):
@@ -231,11 +242,37 @@ def detector(sample_rate: int) -> SileroVADAnalyzer:
     return vad
 
 
+class DetectorFrames:
+    """[LAW:one-source-of-truth] Hold Silero's incomplete frame here so it can be
+    flushed at the deadline and cleared on a change of input or mode."""
+
+    def __init__(self, samples: int) -> None:
+        self._size = 2 * samples
+        self._pending = b""
+
+    @property
+    def pending_samples(self) -> int:
+        return len(self._pending) // 2
+
+    def take(self, audio: bytes) -> bytes:
+        buffered = self._pending + audio
+        end = len(buffered) - len(buffered) % self._size
+        self._pending = buffered[end:]
+        return buffered[:end]
+
+    def finish(self) -> bytes:
+        """Only the detector sees the added silence. Smart Turn and the recording retain the original samples."""
+        pending, self._pending = self._pending, b""
+        return pending.ljust(self._size, b"\x00") if pending else b""
+
+
 class Models:
     """Silero's voice activity detector and Smart Turn, on MLX at the desk and on a Mac hub, on the CPU on a CPU hub."""
 
     def __init__(self, vad: SileroVADAnalyzer, turn: TrimmingSmartTurn) -> None:
         self._vad = vad
+        self._ordinary = vad.params
+        self._frames = DetectorFrames(vad.num_frames_required())
         self._turn = turn
         # As Pipecat syncs it at each start: the speech Silero takes to be sure of is kept before the segment judged.
         self._turn.update_vad_start_secs(self._vad.params.start_secs)
@@ -248,8 +285,16 @@ class Models:
     def warmup_secs(self) -> float | None:
         return self._turn.warmup_secs
 
+    @property
+    def pending_samples(self) -> int:
+        return self._frames.pending_samples
+
     async def detect(self, audio: bytes) -> VADState:
-        return await self._vad.analyze_audio(audio)
+        return await self._vad.analyze_audio(self._frames.take(audio))
+
+    async def finish_detection(self) -> VADState | None:
+        last = self._frames.finish()
+        return await self._vad.analyze_audio(last) if last else None
 
     def heard(self, audio: bytes, speech: bool) -> bool:
         """Give Smart Turn the audio as it is heard; True once the silence after speech has run past `stop_secs`."""
@@ -259,12 +304,17 @@ class Models:
         return await self._turn.judge()
 
     def clear(self) -> None:
-        self._turn.clear()
+        if self._vad.params != self._ordinary:
+            self.reset()
+        else:
+            self._turn.clear()
 
-    def reset(self) -> None:
+    def reset(self, *, after_wake: bool = False) -> None:
         """Hear on as if nothing came before: Silero is quiet until sure of speech again, and Smart Turn holds none."""
         # Setting the detector's parameters puts it back to quiet, with no speech counted toward starting or stopping.
-        self._vad.set_params(self._vad.params)
+        self._frames = DetectorFrames(self._vad.num_frames_required())
+        params = self._ordinary.model_copy(update={"start_secs": WAKE_START_SECS}) if after_wake else self._ordinary
+        self._vad.set_params(params)
         self._turn.clear()
 
     async def close(self) -> None:
@@ -307,7 +357,7 @@ async def loaded(
         with loads.loading(clock, name, emit):
             # [LAW:nothing-unseen] the Smart Turn being loaded, before the load, so one that fails says which; and the
             # pause the detector ends speech at, as it was loaded with it, and how long Smart Turn's warm-up took.
-            annotate(smart_turn=SMART_TURN.repo, smart_turn_revision=SMART_TURN.revision)
+            annotate(smart_turn=SMART_TURN, smart_turn_revision=SMART_TURN_REVISION)
             # Smart Turn fetched, and Silero loaded, off the MLX thread, so a download holds up only this load, and Smart
             # Turn then loaded and warmed up on it, as every model's load is; all inside the unit, so the load's time and
             # growth are all on it, the wait behind other models' MLX work included.
@@ -367,13 +417,43 @@ _COUNTED: tuple[str, ...] = (
 WakeWordDetector = Callable[[bytes, bool], Awaitable[Woken | None]]
 
 
+class Finishing(Protocol):
+    def finish_detection(self) -> Awaitable[Detected]: ...
+
+
 @dataclass(frozen=True)
 class Overheard:
     """A buffer of the desk's microphone, with the life of the models it is heard with."""
 
-    audio: bytes
+    sample: RoomAudio
     life: Life
-    woken: WakeWordDetector
+    woken: WakeWordDetector | None
+    source: object
+
+    def split(self, until: float) -> tuple["Overheard", "Overheard"] | None:
+        """Keep samples from opposite sides of a deadline in separate detector inputs."""
+        # Find the first sample at or after the deadline, even when the nearest
+        # sample is still inside it. Compare timestamps to preserve exact boundaries.
+        index = round((until - self.sample.at) * RATE)
+        if self.sample.at + index / RATE < until:
+            index += 1
+        cut = index * 2
+        if 0 < cut < len(self.sample.audio):
+            return (
+                replace(self, sample=RoomAudio(self.sample.audio[:cut], self.sample.at)),
+                replace(self, sample=RoomAudio(self.sample.audio[cut:], self.sample.at + index / RATE)),
+            )
+        return None
+
+
+@dataclass(frozen=True)
+class Transition:
+    """A committed desk step. The one model owner processes its consequences in order."""
+
+    was: Desk
+    now: Desk
+    event: Event
+    acts: tuple[Act, ...]
 
 
 def _models(life: Life | None) -> Life:
@@ -387,25 +467,76 @@ def _models(life: Life | None) -> Life:
 
 async def drive(
     clock: Clock,
-    tapped: Callable[[Callable[[KeyEvent], None]], AbstractAsyncContextManager[None]],
-    overheard: Callable[[], AbstractAsyncContextManager[AsyncIterator[bytes]]],
+    tapped: Callable[[Callable[[KeyEvent | InputChanged], None]], AbstractAsyncContextManager[None]],
+    overheard: Callable[[], AbstractAsyncContextManager[AsyncIterator[RoomAudio]]],
     hearing: Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector]]],
     spoken: Callable[[], AbstractAsyncContextManager[AsyncIterator[HandsVoice]]],
     modes: Driving,
     served: Callable[[Served], Awaitable[None]],
     emit: Callable[[WideEvent], None],
+    *,
+    commit: Callable[[Made], tuple[Move, ...]] = lambda made: (made.move,),
 ) -> None:
     """Hand everything the desk does to `served`, in the order it does it, until cancelled, the desk made in the listening
     mode `modes` says the run starts in, and `modes` told the desk after every step. `spoken` says each time hands starts
     and stops speaking.
 
-    One task steps the desk, in the order things were heard, so the speech, push-to-talk, the taps, the wake word, the
-    tools' choices, and Smart Turn's verdicts never race each other: a verdict is stepped as it is given, before any
+    Key and device edges step the desk immediately on the loop, even during a verdict. One task owns the models,
+    including every reset. A verdict is stepped as it is given, before any
     audio heard while the model thought, so it ends the turn it judged and no other. Push-to-talk is read from the start;
     the room is heard once `hearing` has loaded the models it is heard with, and one that cannot be loaded fails the
     drive. A listening mode chosen before then, by the start or anyone, is listened in, with its cue, from then.
     """
-    events: asyncio.Queue[Event | Overheard | Choice] = asyncio.Queue()
+    events: asyncio.Queue[Event | Overheard | Choice | Transition] = asyncio.Queue()
+    queue: Incoming[Event | Overheard | Choice | Transition] = events
+    source = object()
+    # The desk may have fallen quiet before the sender confirmed the end of the response. Retain
+    # the same pre-roll for the detector that the gate retains for the transcriber.
+    quiet: deque[Overheard] = deque()
+    ready: deque[Overheard] = deque()
+    delayed_input = False
+
+    def advance(event: Event) -> Transition:
+        nonlocal desk, source, delayed_input
+        was = desk
+        desk, acts = step(was, event)
+        modes.stepped(desk)
+        # A detector started under a hold cannot open another turn once that key comes up. A tap
+        # over a voice turn leaves its owner alone, so speech can continue uninterrupted there.
+        held = ByHand | HeldAnswer
+        changed = changes_source(was.phase, desk.phase) and not isinstance(event, ModelsLoaded)
+        if changed or isinstance(event, InputChanged) or isinstance(was.phase, held) != isinstance(desk.phase, held):
+            source = object()
+            quiet.clear()
+            ready.clear()
+            delayed_input = False
+        if isinstance(was.phase, Resting) and was.phase.quiet and was.phase != desk.phase:
+            if desk.window is not None:
+                ready.extend(quiet)
+            quiet.clear()
+        # [LAW:no-ambient-temporal-coupling] a phone press may vacate the desk at the next await. The gate
+        # has to see a real release or an interruption now, even if the model is still judging the last pause.
+        effects: list[Act] = []
+        for act in acts:
+            if isinstance(act, Made):
+                if act.move in ("arm", "start"):
+                    # [LAW:one-source-of-truth] An arm deferred under a voice turn still belongs to
+                    # the original press. Speech can start before the follow-up window opens.
+                    press = desk.phase.push_to_talk
+                    at = life.speech_at if life is not None and act.by != "push-to-talk" else None
+                    if isinstance(press, Arming | Talking):
+                        at = press.since if at is None else min(at, press.since)
+                    act = replace(act, captured_at=at)
+                effects.extend(Made(move, act.by) for move in commit(act))
+            else:
+                effects.append(act)
+        return Transition(was, desk, event, tuple(effects))
+
+    def physical(event: KeyEvent | InputChanged) -> None:
+        transition = advance(event)
+        if transition.acts or transition.was != transition.now:
+            events.put_nowait(transition)
+
     # What has been told and is yet to be stepped, in the order it is stepped.
     heard: deque[Event] = deque()
 
@@ -416,8 +547,8 @@ async def drive(
             # Ahead of the first buffer, so the listening mode chosen while the models loaded is heard from it on.
             events.put_nowait(ModelsLoaded())
             life = Life(clock, turn_detector, events.put_nowait, heard.appendleft, emit, "desk")
-            async for audio in room:
-                events.put_nowait(Overheard(audio, life, woken))
+            async for sample in room:
+                events.put_nowait(Overheard(sample, life, woken, source))
 
     async def choosing() -> None:
         while True:
@@ -435,25 +566,61 @@ async def drive(
     life: Life | None = None
     # How the models are reset before the next buffer, where the desk has moved since the last in a way that resets them.
     pending_reset: ModelReset | None = None
+    restart_word = False
     # [LAW:no-ambient-temporal-coupling] hands' speech is subscribed to as the drive starts, before anything it says can be missed.
-    async with tapped(events.put_nowait), spoken() as edges, asyncio.TaskGroup() as group:
+    async with tapped(physical), spoken() as edges, asyncio.TaskGroup() as group:
         group.create_task(overhearing(), name="the desk's microphone, overheard")
         group.create_task(choosing(), name="the listening modes the tools chose")
         group.create_task(telling(edges), name="hands' speech starting and stopping")
+        mode = desk.mode
         while True:
             # [LAW:nothing-unseen] one event for each stint in a listening mode, counting every move, trigger, and change
             # of mode in it, emitted as the mode changes.
             with unit("desk", emit, wide.begun(clock), _COUNTED):
-                mode = desk.mode
                 annotate(listening_mode=mode)
-                while desk.mode == mode:
-                    if not heard:
-                        match await events.get():
+                while True:
+                    if heard:
+                        change = advance(heard.popleft())
+                    else:
+                        if ready:
+                            incoming: Event | Overheard | Choice | Transition = ready.popleft()
+                        else:
+                            incoming = await queue.get()
+                        match incoming:
                             # [LAW:types-are-the-program] the stream is open whatever the desk hears: what it is deaf
                             # to, off between turns, its phase says.
-                            case Overheard() if not hears(desk.phase):
+                            case Transition() as change:
                                 pass
-                            case Overheard(audio=audio, life=life, woken=woken):
+                            case Overheard(source=origin) if origin is not source or desk.listening is None:
+                                continue
+                            case Overheard(sample=sample, life=life, source=origin) as buffer if (
+                                desk.window is not None and sample.at >= desk.window.until
+                            ):
+                                # A 20 ms callback can leave samples in the detector's 32 ms frame.
+                                # Resolve only those samples before considering the next callback.
+                                ready.appendleft(buffer)
+                                end = FollowUpWindowOver(desk.window.until)
+                                if pending_reset is None:
+                                    detector_at_end: Finishing = life
+                                    last = await detector_at_end.finish_detection()
+                                    if origin is source:
+                                        heard.extend(last.changes)
+                                if origin is source:
+                                    heard.append(end)
+                                continue
+                            case FollowUpWindowOver() if delayed_input:
+                                # The device is still delivering the last samples from inside the window.
+                                # The first buffer beyond the deadline closes it before detection.
+                                continue
+                            case Overheard(sample=sample, life=life, woken=woken, source=origin) as buffer:
+                                if desk.window is not None and (parts := buffer.split(desk.window.until)):
+                                    first, after = parts
+                                    sample = first.sample
+                                    ready.appendleft(after)
+                                # Only the audio already processed when the deadline arrives can say
+                                # whether the microphone clock has caught up.
+                                delayed_input = sample.at < clock.now()
+                                audio = sample.audio
                                 count(heard=1)
                                 match pending_reset:
                                     case "full":
@@ -462,28 +629,38 @@ async def drive(
                                         life.reset_speech_state()
                                     case None:
                                         pass
-                                begun, pending_reset = pending_reset == "full", None
+                                begun = restart_word or pending_reset == "full"
+                                restart_word, pending_reset = False, None
+                                if isinstance(desk.phase, Resting) and desk.phase.quiet:
+                                    # The sender can pause between sentences. Keep listening for an explicit
+                                    # wake immediately. Replay only to the turn detector if the reply ended.
+                                    quiet.append(replace(buffer, woken=None))
+                                    while quiet[0].sample.at < sample.at - PRE_ROLL_SECONDS:
+                                        _ = quiet.popleft()
+                                    if desk.mode == "wake word" and woken is not None:
+                                        wake = await woken(audio, begun)
+                                        if origin is source and wake is not None:
+                                            heard.append(wake)
+                                    continue
                                 # Smart Turn hears speech only with no push-to-talk down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
-                                    audio, not isinstance(desk.phase, ByHand), turn_of(desk.phase)
+                                    audio, not isinstance(desk.phase, ByHand | HeldAnswer), turn_of(desk.phase), captured_at=sample.at
                                 )
                                 # The wake word's model is run only where it can open a turn.
-                                wake = await woken(audio, begun) if desk.mode == "wake word" else None
-                                heard.extend(detected.told(() if wake is None else (wake,)))
+                                wake = None
+                                if origin is source and desk.mode == "wake word" and woken is not None:
+                                    wake = await woken(audio, begun)
+                                if origin is source:
+                                    heard.extend(detected.told(() if wake is None else (wake,)))
+                                continue
                             case Choice(mode=chose, by=asker) as choice:
                                 modes.answer(choice)
-                                heard.append(Chosen(chose, asker))
+                                change = advance(Chosen(chose, asker))
                             case event:
-                                heard.append(event)
-                        continue
-                    each = heard.popleft()
-                    was = desk
-                    desk, acts = step(desk, each)
-                    # [LAW:no-ambient-temporal-coupling] the owner is told before any act is awaited, so a drive cancelled
-                    # inside one leaves the owner in the mode the desk is in, which a restart then carries.
-                    modes.stepped(desk)
-                    was_turn, turn = turn_of(was.phase), turn_of(desk.phase)
+                                change = advance(event)
+                    was, each, acts = change.was, change.event, change.acts
+                    was_turn, turn = turn_of(was.phase), turn_of(change.now.phase)
                     if was_turn != turn:
                         _models(life).moved(was_turn, turn)
                         if (
@@ -493,8 +670,13 @@ async def drive(
                         ):
                             count(ended_on_silence=1)
                     # A full reset resets the speech state too, and more.
-                    if pending_reset != "full":
-                        pending_reset = model_reset(was.phase, desk.phase) or pending_reset
+                    if isinstance(each, InputChanged) or (isinstance(each, TapInterrupted) and acts):
+                        pending_reset = "full"
+                    elif pending_reset != "full":
+                        pending_reset = model_reset(was.phase, change.now.phase) or pending_reset
+                    if was.mode != change.now.mode:
+                        # A follow-up can outlive a mode change. Wake-word features cannot.
+                        restart_word = True
                     if isinstance(each, HandsStoppedSpeaking):
                         count(hands_stopped_speaking=1)
                     for act in acts:
@@ -522,3 +704,6 @@ async def drive(
                                 with unit("desk.mode_changed", emit, wide.begun(clock)):
                                     annotate(was=was_mode, now=now, by=chooser)
                                 await served(act)
+                    if change.now.mode != mode:
+                        mode = change.now.mode
+                        break

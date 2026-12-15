@@ -32,13 +32,10 @@ from hands.voice import loads
 from hands.voice.desk import Woken
 from hands.voice.wakemodels import Files
 from hands.voice.wakeword import THRESHOLD, Word
+from hands.voice.wakeword import Unheard as Unheard
 
 # The only rate openWakeWord's models hear.
 SAMPLE_RATE = 16_000
-
-
-class Unheard(Exception):
-    """A model the wake word cannot be heard with, and why."""
 
 
 class WakeWord:

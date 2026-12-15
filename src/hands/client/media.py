@@ -3,15 +3,28 @@
 import asyncio
 import queue
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Protocol, cast
 
 import pyaudio  # pyrefly: ignore[untyped-import]  # PortAudio calls are typed by Hardware and Stream.
 
-from hands.client.controller import Audio
 from hands.clock import Clock
 from hands.threads import tell
 from hands.voice.clips import RATE
+
+
+class Samples(Protocol):
+    def __len__(self) -> int: ...
+    def __getitem__(self, segment: slice, /) -> bytes: ...
+
+
+class Playable(Protocol):
+    """Client playback owns immutable bytes. Setup reads a recording that Close can clear."""
+
+    @property
+    def pcm(self) -> Samples: ...
+    @property
+    def rate(self) -> int: ...
 
 
 class Stream(Protocol):
@@ -25,23 +38,45 @@ class Hardware(Protocol):
 
 
 class Devices:
-    def __init__(self, clock: Clock, hardware: Hardware | None = None) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        hardware: Hardware | None = None,
+        *,
+        microphone: int | None = None,
+        speaker: int | None = None,
+        active: Callable[[], bool] = lambda: True,
+    ) -> None:
+        self.active = active
+        self.input_index = microphone
+        self.output_index = speaker
         self.clock = clock
         self.audio = hardware if hardware is not None else cast(Hardware, pyaudio.PyAudio())
 
-    @contextmanager
-    def microphone(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
+    def microphone(self, capture: Callable[[bytes], None]) -> AbstractContextManager[Callable[[], None]]:
+        """The call controller runs on the asyncio loop."""
         loop = asyncio.get_running_loop()
-        last = self.clock.now()
+
+        def deliver(data: bytes) -> None:
+            _ = tell(loop, capture, data)
+
+        return self.record(deliver)
+
+    @contextmanager
+    def record(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
+        """Deliver synchronously on the input thread so the receiver controls sample lifetime."""
+        last: float | None = None
         fault: str | None = None
 
         def hear(data: bytes, frames: int, _timing: object, flags: int) -> tuple[None, int]:
             nonlocal last, fault
+            if not self.active():
+                return None, pyaudio.paAbort
             if flags & pyaudio.paInputOverflow or len(data) != frames * 2:
                 fault = "The microphone lost part of the recording."
                 return None, pyaudio.paAbort
             last = self.clock.now()
-            _ = tell(loop, capture, data)
+            capture(data)
             return None, pyaudio.paContinue
 
         stream = self.audio.open(
@@ -49,12 +84,15 @@ class Devices:
             channels=1,
             rate=RATE,
             input=True,
+            input_device_index=self.input_index,
             frames_per_buffer=RATE // 50,
             stream_callback=hear,
         )
 
+        opened = self.clock.now()
+
         def healthy() -> None:
-            if fault or not stream.is_active() or self.clock.now() - last > 1.0:
+            if fault or not stream.is_active() or self.clock.now() - (opened if last is None else last) > 1.0:
                 raise RuntimeError(fault or "The microphone stopped delivering audio.")
 
         try:
@@ -62,25 +100,37 @@ class Devices:
         finally:
             stream.close()
 
-    async def play(self, audio: Audio) -> float:
+    async def play(self, audio: Playable) -> float:
+        size = len(audio.pcm)
         offset = 0
         failed = False
 
         def take(_data: bytes | None, frames: int, _timing: object, flags: int) -> tuple[bytes, int]:
             nonlocal offset, failed
+            # [LAW:single-enforcer] The last point before samples cross the device boundary.
+            if not self.active():
+                failed = True
+                return b"", pyaudio.paAbort
             failed |= bool(flags & pyaudio.paOutputUnderflow)
             chunk = audio.pcm[offset : offset + 2 * frames]
             offset += len(chunk)
-            return chunk, pyaudio.paComplete if offset == len(audio.pcm) else pyaudio.paContinue
+            return chunk, pyaudio.paComplete if offset == size else pyaudio.paContinue
 
-        if not audio.pcm:
+        if not size:
             return 0.0
-        stream = self.audio.open(format=pyaudio.paInt16, channels=1, rate=audio.rate, output=True, stream_callback=take)
+        stream = self.audio.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=audio.rate,
+            output=True,
+            output_device_index=self.output_index,
+            stream_callback=take,
+        )
         try:
             # PortAudio becomes inactive after the final callback's buffer has finished playing.
             while stream.is_active():
                 await self.clock.sleep(0.01)
-            return offset / (2 * audio.rate) if offset == len(audio.pcm) and not failed else 0.0
+            return offset / (2 * audio.rate) if offset == size and not failed else 0.0
         finally:
             # Closing an active PortAudio stream discards pending output on interruption or call loss.
             stream.close()

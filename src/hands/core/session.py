@@ -278,6 +278,8 @@ class Opened:
     gathering: Gathering | None = None
     # The call the turn made last, for anyone asking what the session is doing; None before it has made one.
     latest: Doing | None = None
+    # The process that opened it. An idle turn waiting for Stop can outlive that process.
+    generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,7 @@ class Untold:
     by: Stamp
     # As on Opened.
     waiting: tuple[str, ...] = ()
+    generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -304,6 +307,7 @@ class Told:
     others: frozenset[PromptId] = frozenset()
     # As on Opened, past the turn's end: what Claude Code runs after it, each as a turn no hook opens, oldest first.
     waiting: tuple[str, ...] = ()
+    generation: int = 0
 
 
 Turn = Opened | Untold | Told
@@ -441,16 +445,36 @@ class Staged:
     resolutions: tuple[Resolution, ...]
 
 
+@dataclass(frozen=True, eq=False)
+class DraftName:
+    """The destination as named at dictation. Edits retain it, a fresh dictation gets its own even for the same project."""
+
+    label: str
+    aliases: frozenset[str]
+
+
+@dataclass(frozen=True)
+class PendingDraft:
+    """One reviewable version, addressed to the run and name the listener heard."""
+
+    words: Staged
+    generation: int
+    name: DraftName
+
+    def belongs_to(self, session: Known | None) -> bool:
+        return isinstance(session, Session) and session.generation == self.generation
+
+
 @dataclass(frozen=True)
 class Registry:
     sessions: Mapping[SessionId, Known]
     # [LAW:types-are-the-program] a session with no entry has nothing staged; there is no empty draft.
-    drafts: Mapping[SessionId, Staged]
+    drafts: Mapping[SessionId, PendingDraft]
 
     def put(self, session: Known) -> Self:
         return replace(self, sessions={**self.sessions, session.membership.id: session})
 
-    def stage(self, session: SessionId, draft: Staged) -> Self:
+    def stage(self, session: SessionId, draft: PendingDraft) -> Self:
         return replace(self, drafts={**self.drafts, session: draft})
 
     def unstage(self, session: SessionId) -> Self:

@@ -13,9 +13,18 @@ stack who called, in one of two ways:
   the test's module in `OWNER`, and what that work starts in its context, which asyncio's tasks and callbacks,
   `asyncio.to_thread` and pytest-asyncio's runs of async tests and fixtures copy as they are made.
 
+A module held to move or for good is held, facility by facility, to what the scan reads its source reach, which is the
+same on every run of a tree, and whole for what its run reaches, as a library reaches some only on a race. So a held
+module whose source reaches one more facility fails every run, and so does an entry holding one its source no longer
+reaches. A module held for its run's reaches alone, with no facility of its source's, is found stale by a run of the whole
+suite that passed and saw it reach nothing, and every other run says it could not tell, and why. That finding rests on
+the run: a module whose one reach is a library's race is found stale by a run the race did not come in.
+
 Outside both, nothing is charged and nothing is proven: a library's read of the clock, a wait `WAITS` does not name, the
-hooks around a test's phases, a package's or the session's fixture, collection, and a thread's work, which starts in a
-context of its own.
+hooks around a test's phases, a package's or the session's fixture, collection, a thread's work, which starts in a
+context of its own, and a child process's run. The scan charges the code under tests/ a child runs, as every module's
+own, but not what that code reaches through hands or a library as it runs: tests/fixtures/hung_worker.py arms
+faulthandler's countdown, on the machine's time, through the watchdog timer `cli.parties_on` binds, and no one is charged.
 What the watch sees reached there is no test's, and the summary names it by where the run was, so a run that sees a held
 module reach nothing says only that the watch saw none. A wait bound before the watch installs, by a `from time import
 sleep` in a module imported before it, a default argument or a class attribute, escapes the runtime half.
@@ -28,6 +37,7 @@ import inspect
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,102 +52,98 @@ from hands.clock import SystemClock
 CLOCK_TESTS = ("test_clock.py", "test_clock_boundary.py", "test_clockwatch.py")
 
 # [LAW:no-ambient-temporal-coupling] exception: test modules whose verdict still waits on the machine's time, struck off as
-# each moves onto a VirtualClock it advances. Which facilities a module reaches is not recorded: a library reaches some
-# only on a race, as subprocess's communicate sleeps only while its child still runs, and a module is moved whole or not
-# at all.
-TO_MOVE = frozenset({
-    "conftest.py",
-    "fixtures/standin_daemon.py",
-    "fixtures/watched_run.py",
-    "test_answer_permission.py",
-    "test_asides.py",
-    "test_atdesk.py",
-    "test_attention.py",
-    "test_audit.py",
-    "test_backlogpage.py",
-    "test_brain.py",
-    "test_brain_turns.py",
-    "test_brainpage.py",
-    "test_catch_up.py",
-    "test_child.py",
-    "test_clipowner.py",
-    "test_command_event.py",
-    "test_command_imports.py",
-    "test_conversation.py",
-    "test_conversationpage.py",
-    "test_cues.py",
-    "test_daemon_config.py",
-    "test_delta.py",
-    "test_devices.py",
-    "test_display.py",
-    "test_echoscore.py",
-    "test_filing.py",
-    "test_focus.py",
-    "test_front.py",
-    "test_gallerypage.py",
-    "test_hermetic.py",
-    "test_input_tools.py",
-    "test_library.py",
-    "test_liveness.py",
-    "test_microphone.py",
-    "test_naming.py",
-    "test_narrator.py",
-    "test_npm_registry.py",
-    "test_occurrences.py",
-    "test_offline.py",
-    "test_otlp.py",
-    "test_own_model.py",
-    "test_patience.py",
-    "test_phone.py",
-    "test_phone_listening.py",
-    "test_phonepage.py",
-    "test_phonewake.py",
-    "test_pinned.py",
-    "test_pinnedfile_served.py",
-    "test_playback.py",
-    "test_progress.py",
-    "test_proxy.py",
-    "test_read_session.py",
-    "test_readiness.py",
-    "test_recall.py",
-    "test_recorded_turns.py",
-    "test_recorder.py",
-    "test_refocus.py",
-    "test_render.py",
-    "test_restart.py",
-    "test_sentences.py",
-    "test_pushtotalk.py",
-    "test_smoke.py",
-    "test_spoken.py",
-    "test_spotify.py",
-    "test_stage.py",
-    "test_start.py",
-    "test_startsession.py",
-    "test_status.py",
-    "test_steps.py",
-    "test_streaming.py",
-    "test_subagents.py",
-    "test_summary_store.py",
-    "test_system.py",
-    "test_tail.py",
-    "test_talking_over.py",
-    "test_tool_runs.py",
-    "test_transcript.py",
-    "test_transcription_weights.py",
-    "test_typing.py",
-    "test_update.py",
-    "test_usage.py",
-    "test_utterance.py",
-    "test_vocabulary.py",
-    "test_voice_turns.py",
-    "test_voiceprints.py",
-    "test_voices.py",
-    "test_wake.py",
-    "test_watchdog.py",
-    "test_whisper.py",
-    "test_wide.py",
-    "test_wrapper.py",
-})  # fmt: skip
+# each moves onto a VirtualClock it advances, each with every facility its source reaches, by the code scan's name, held
+# as the module's docstring says. A module is moved whole or not at all.
+TO_MOVE: Mapping[str, AbstractSet[str]] = {
+    "conftest.py": {".time", "asyncio.sleep", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM", "time", "time.sleep", "uuid"},
+    "fixtures/standin_daemon.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_answer_permission.py": {"asyncio.wait_for"},
+    "test_asides.py": set(),
+    "test_atdesk.py": {"asyncio.sleep", "hands.clock.SYSTEM", "time"},
+    "test_attention.py": {"asyncio.timeout", "asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_audit.py": {"asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_backlogpage.py": {"asyncio.wait_for", "hands.clock.SYSTEM", "uuid"},
+    "test_brain.py": {"asyncio.sleep", "asyncio.timeout", "asyncio.wait_for", "hands.clock.SYSTEM", "hands.clock.SystemClock"},
+    "test_brain_turns.py": set(),
+    "test_brainpage.py": {"asyncio.sleep", "hands.clock.SYSTEM"},
+    "test_catch_up.py": set(),
+    "test_child.py": {".join", ".wait", "asyncio.sleep", "concurrent.futures.*", "hands.clock.SYSTEM", "os.*", "time"},
+    "test_clipowner.py": {"asyncio.sleep", "asyncio.timeout", "hands.clock.SYSTEM"},
+    "test_command_event.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_command_imports.py": set(),
+    "test_conversation.py": set(),
+    "test_conversationpage.py": {"asyncio.sleep", "hands.clock.SYSTEM"},
+    "test_cues.py": set(),
+    "test_daemon_config.py": {"asyncio.sleep", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_delta.py": {".time", "asyncio.sleep", "asyncio.wait", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM", "time"},
+    "test_devices.py": {"asyncio.sleep", "hands.clock.SYSTEM"},
+    "test_display.py": set(),
+    "test_echoscore.py": set(),
+    "test_filing.py": {"hands.clock.SYSTEM"},
+    "test_focus.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_front.py": set(),
+    "test_gallerypage.py": set(),
+    "test_hermetic.py": set(),
+    "test_input_tools.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_library.py": {".wait", "hands.clock.SYSTEM"},
+    "test_liveness.py": {".time", "asyncio.wait_for", "time"},
+    "test_microphone.py": {".join", "asyncio.sleep", "hands.clock.SYSTEM"},
+    "test_naming.py": set(),
+    "test_narrator.py": {"asyncio.timeout", "asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_npm_registry.py": set(),
+    "test_occurrences.py": {"hands.clock.SYSTEM"},
+    "test_offline.py": set(),
+    "test_otlp.py": {"datetime.datetime.now", "hands.clock.SYSTEM", "time", "time.sleep"},
+    "test_own_model.py": {"asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_patience.py": {".call_later", "time", "time.sleep"},
+    "test_phone.py": {"hands.clock.SYSTEM"},
+    "test_phone_listening.py": {"hands.clock.SYSTEM"},
+    "test_phonepage.py": {"asyncio.sleep", "hands.clock.SYSTEM", "time"},
+    "test_phonewake.py": set(),
+    "test_pinned.py": {"hands.clock.SYSTEM"},
+    "test_pinnedfile_served.py": {"asyncio.sleep", "hands.clock.SYSTEM"},
+    "test_playback.py": {"asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_progress.py": {"asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_proxy.py": {"asyncio.sleep", "asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_pushtotalk.py": {".time", "asyncio.timeout", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_read_session.py": set(),
+    "test_readiness.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_recall.py": {"hands.clock.SYSTEM"},
+    "test_recorded_turns.py": set(),
+    "test_recorder.py": set(),
+    "test_refocus.py": set(),
+    "test_render.py": set(),
+    "test_restart.py": {".time", ".wait", "asyncio.sleep", "datetime.datetime.now", "hands.clock.SYSTEM", "os.urandom", "time", "time.sleep"},
+    "test_sentences.py": set(),
+    "test_smoke.py": {"asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_spoken.py": set(),
+    "test_spotify.py": set(),
+    "test_stage.py": set(),
+    "test_start.py": {"hands.clock.SYSTEM"},
+    "test_startsession.py": {"datetime.datetime.now"},
+    "test_status.py": {"asyncio.sleep", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM", "time", "time.sleep"},
+    "test_steps.py": set(),
+    "test_streaming.py": {"hands.clock.SYSTEM"},
+    "test_subagents.py": set(),
+    "test_summary_store.py": {"asyncio.sleep", "asyncio.wait_for", "hands.clock.SYSTEM"},
+    "test_system.py": {"asyncio.timeout", "datetime.datetime.now", "hands.clock.SYSTEM", "time"},
+    "test_tail.py": {"asyncio.wait_for"},
+    "test_talking_over.py": {"hands.clock.SYSTEM", "time"},
+    "test_tool_runs.py": {"hands.clock.SYSTEM"},
+    "test_transcript.py": set(),
+    "test_transcription_weights.py": set(),
+    "test_typing.py": {".join", "time", "time.sleep"},
+    "test_update.py": {".wait", "datetime.datetime.now", "hands.clock.SYSTEM", "time", "time.sleep"},
+    "test_usage.py": {"hands.clock.SYSTEM"},
+    "test_utterance.py": {".wait", "asyncio.sleep", "asyncio.timeout", "hands.clock.SYSTEM"},
+    "test_voice_turns.py": {".wait", "asyncio.sleep", "hands.clock.SYSTEM"},
+    "test_voiceprints.py": set(),
+    "test_voices.py": set(),
+    "test_wake.py": {"asyncio.timeout", "hands.clock.SYSTEM"},
+    "test_whisper.py": {"hands.clock.SYSTEM"},
+    "test_wide.py": {"datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_wrapper.py": {".wait", "hands.clock.SYSTEM"},
+}  # fmt: skip
 
 REAL_CLAUDE_CODE = "it runs a real Claude Code, and nothing tells it when Claude Code has done what it waits on"
 REAL_CHROME = (
@@ -148,34 +154,45 @@ REAL_WHISPER = (
     "numba compiles the real Whisper's word timing as the model loads, and times each compile by the machine's clock"
 )
 
+
+@dataclass(frozen=True)
+class Permanent:
+    """A module held for good: why a clock the test advances cannot stand in for the party it reaches, and each facility its
+    source reaches, by the code scan's name, held as TO_MOVE holds them."""
+
+    why: str
+    reaches: AbstractSet[str]
+
+
 # [LAW:no-ambient-temporal-coupling] exception: test modules that test hands against a real party that runs on the
 # machine's time, and the modules the suite reaches one through, each with why a clock the test advances cannot stand in
 # for it. They are never moved, and a run that collects a test of one not marked outside fails: the unit layer would run it,
 # off the watch.
-PERMANENT = {
-    "drain.py": PYTEST_TIMEOUT,
-    "test_timeouts_contract_spawned.py": "it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires",
-    "timeouts.py": PYTEST_TIMEOUT,
-    "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started",
-    "fixtures/lifeline_dies.py": "it arms a real lifeline, waiting on the machine's clock for the real shell to say its trap is set, as a hands that dies before it asks tmux for the session, and only the lifeline's read, ended as the real terminal hands held closes, takes the claim",
-    "test_children_contract_spawned.py": "its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time",
-    "fetches.py": "it fetches the files the suite runs on from the network before any test, and says how long each took by the machine's clock",
-    "pagefixtures.py": REAL_CHROME,
-    "pinnedbrain.py": REAL_CLAUDE_CODE,
-    "test_deskdriver_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
-    "test_native_call.py": "the real aiortc peers exchange ICE, DTLS and RTP on the event loop on the machine clock",
-    "test_hostlink.py": "aiohttp pings each end of a host's websocket, and finds a silent one dead, on the loop's time, the machine's",
-    "test_launchservices_lsappinfo.py": "it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs",
-    "test_pages.py": REAL_CHROME,
-    "test_phonewakepage.py": REAL_CHROME,
-    "test_pinned_brain.py": REAL_CLAUDE_CODE,
-    "test_proxy_connect.py": "its clients verify the certificate the proxy's authority signs against the machine's own time, so the authority is made on it",
-    "test_pseudoterminals_contract_spawned.py": "its programs run on real terminals, and SpawnedChildren stops one within its grace, on the machine's time",
-    "test_session_contract_pinned.py": "it shows a real Claude Code waits on an end's reply by holding the reply for seconds of the machine's time, the time Claude Code waits on",
-    "test_terminal_contract_pinned.py": REAL_CLAUDE_CODE,
-    "test_terminals_contract_tmux.py": "its tmux server and programs say only by what they leave that they are up",
-    "test_whisper_recorded.py": REAL_WHISPER,
-    "test_whisper_takes.py": REAL_WHISPER,
+PERMANENT: Mapping[str, Permanent] = {
+    "drain.py": Permanent(PYTEST_TIMEOUT, {"time"}),
+    "test_timeouts_contract_spawned.py": Permanent("it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires", {"time", "time.sleep"}),
+    "timeouts.py": Permanent(PYTEST_TIMEOUT, {"time"}),
+    "fixtures/brain_dies.py": Permanent("it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started", {"hands.clock.SYSTEM"}),
+    "fixtures/lifeline_dies.py": Permanent("it arms a real lifeline, waiting on the machine's clock for the real shell to say its trap is set, as a hands that dies before it asks tmux for the session, and only the lifeline's read, ended as the real terminal hands held closes, takes the claim", {"hands.clock.SYSTEM"}),
+    "test_children_contract_spawned.py": Permanent("its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time", {".wait", "hands.clock.SystemClock"}),
+    "fetches.py": Permanent("it fetches the files the suite runs on from the network before any test, and says how long each took by the machine's clock", {"hands.clock.SYSTEM", "time"}),
+    "pagefixtures.py": Permanent(REAL_CHROME, {"hands.clock.SYSTEM"}),
+    "pinnedbrain.py": Permanent(REAL_CLAUDE_CODE, {"asyncio.sleep", "asyncio.timeout", "asyncio.wait_for", "hands.clock.SYSTEM"}),
+    "test_deskdriver_models.py": Permanent("Smart Turn's own code reads the machine's time as it takes audio", set()),
+    "test_native_call.py": Permanent("the real aiortc peers exchange ICE, DTLS and RTP on the event loop on the machine clock", {"asyncio.timeout", "hands.clock.SYSTEM"}),
+    "test_hostlink.py": Permanent("aiohttp pings each end of a host's websocket, and finds a silent one dead, on the loop's time, the machine's", {"asyncio.timeout", "hands.clock.SYSTEM"}),
+    "test_launchservices_lsappinfo.py": Permanent("it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs", {"hands.clock.SYSTEM"}),
+    "test_pages.py": Permanent(REAL_CHROME, {"hands.clock.SYSTEM"}),
+    "test_phonewakepage.py": Permanent(REAL_CHROME, {"asyncio.sleep", "hands.clock.SYSTEM"}),
+    "test_pinned_brain.py": Permanent(REAL_CLAUDE_CODE, set()),
+    "test_wifi_listener.py": Permanent("OpenSSL checks the test issuer and listener chain against the machine date supplied by RealWall", set()),
+    "test_proxy_connect.py": Permanent("its clients verify the certificate the proxy's authority signs against the machine's own time, so the authority is made on it", {"hands.clock.SYSTEM"}),
+    "test_pseudoterminals_contract_spawned.py": Permanent("its programs run on real terminals, and SpawnedChildren stops one within its grace, on the machine's time", {"hands.clock.SystemClock"}),
+    "test_session_contract_pinned.py": Permanent("it shows a real Claude Code waits on an end's reply by holding the reply for seconds of the machine's time, the time Claude Code waits on", {"asyncio.sleep"}),
+    "test_terminal_contract_pinned.py": Permanent(REAL_CLAUDE_CODE, set()),
+    "test_terminals_contract_tmux.py": Permanent("its tmux server and programs say only by what they leave that they are up", {"hands.clock.SYSTEM"}),
+    "test_whisper_recorded.py": Permanent(REAL_WHISPER, set()),
+    "test_whisper_takes.py": Permanent(REAL_WHISPER, set()),
 }  # fmt: skip
 
 
@@ -244,24 +261,31 @@ class Watch:
         self,
         tests: Path,
         patch: pytest.MonkeyPatch,
-        to_move: frozenset[str],
-        permanent: Mapping[str, str],
+        to_move: Mapping[str, AbstractSet[str]],
+        permanent: Mapping[str, Permanent],
         outside: Callable[[pytest.Item], bool],
     ) -> None:
         self.tests = tests
-        # Every module that may reach the machine's time, held to move or for good: a run that sees any other reach it fails.
-        self.held = to_move.union(permanent)
+        # [LAW:single-enforcer] a module is held one way, to move or for good.
+        if both := sorted(to_move.keys() & permanent.keys()):
+            raise pytest.UsageError(f"held both to move and for good (tests/clockwatch.py): {both}")
+        # Every module that may reach the machine's time, held to move or for good, with what its source is held to reach.
+        self.held: Mapping[str, AbstractSet[str]] = {
+            **to_move,
+            **{module: entry.reaches for module, entry in permanent.items()},
+        }
         self.permanent = permanent
         self.outside = outside
         # Each module held for good with the tests collected from it that are not marked outside, which the unit layer runs.
         self.unmarked: defaultdict[str, list[str]] = defaultdict(list)
         self._patch = patch
-        self.record: defaultdict[str, set[str]] = defaultdict(set)
+        # What each module's tests' own work was seen to reach as the run went, which `verdict` takes apart from what the code
+        # scan reads in its source, by name: only the scan's reads are the same on every run.
+        self.seen: defaultdict[str, set[str]] = defaultdict(set)
         # [LAW:nothing-unseen] what was reached as no test's own work, by where the run was: outside what the watch proves,
         # and named for it.
         self.unowned: defaultdict[str, set[str]] = defaultdict(set)
-        self.new: dict[str, set[str]] = {}
-        self.stale: set[str] = set()
+        self.verdict = Verdict({}, frozenset(), {}, Unchecked(("the session has not finished",)), {})
         self._ran: set[str] = set()
         self._skipped = False
         self._deselected = False
@@ -279,7 +303,7 @@ class Watch:
         match OWNER.get():
             case Own(module=module):
                 if module not in CLOCK_TESTS:
-                    self.record[module].add(facility)
+                    self.seen[module].add(facility)
             case Harness(where=where):
                 self.unowned[where].add(facility)
 
@@ -368,58 +392,197 @@ class Watch:
         self._deselected |= bool(items)
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        # The whole suite ran when every test module did, each test in it neither skipped nor deselected.
-        modules = {path.relative_to(self.tests).as_posix() for path in self.tests.rglob("test_*.py")}
-        whole = session.exitstatus == 0 and not self._skipped and not self._deselected and modules <= self._ran
-        for module, found in offenders(self.tests, (*CLOCK_TESTS, Path(__file__).name)).items():
-            self.record[module] |= found
-        self.new, self.stale = verdict(self.record, self.held, whole)
+        present = {path.relative_to(self.tests).as_posix() for path in self.tests.rglob("*.py")}
+        self.verdict = verdict(
+            present=present,
+            # The scan reads the whole of tests/, whatever this run ran.
+            scanned=offenders(self.tests, (*CLOCK_TESTS, Path(__file__).name)),
+            seen=self.seen,
+            held=self.held,
+            unmarked=self.unmarked,
+            ran=coverage(
+                passed=session.exitstatus == pytest.ExitCode.OK,
+                skipped=self._skipped,
+                deselected=self._deselected,
+                unran=len({module for module in present if Path(module).name.startswith("test_")} - self._ran),
+            ),
+        )
         # Only a run that would pass fails for the watch: an interrupted or empty one keeps its own status.
-        if (self.new or self.stale or self.unmarked) and session.exitstatus == pytest.ExitCode.OK:
+        if self.verdict.fails() and session.exitstatus == pytest.ExitCode.OK:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
-        if self.new:
-            terminalreporter.section(
-                "reached the machine's time, in neither TO_MOVE nor PERMANENT (tests/clockwatch.py)", red=True
-            )
-            for module, facilities in sorted(self.new.items()):
-                terminalreporter.line(f"{module}: {sorted(facilities)}")
-        if self.stale:
-            terminalreporter.section(
-                "in TO_MOVE or PERMANENT, reached nothing the watch sees of the machine's time (tests/clockwatch.py)",
-                red=True,
-            )
-            terminalreporter.line(", ".join(sorted(self.stale)))
-        if self.unmarked:
-            terminalreporter.section("in PERMANENT, not marked outside (tests/clockwatch.py)", red=True)
-            for module, tests in sorted(self.unmarked.items()):
-                terminalreporter.line(f"{module}, held for good: {self.permanent[module]}")
-                terminalreporter.line("\n".join(tests))
-        if self.unowned:
-            terminalreporter.section(
-                "reached as no test's own work, outside what the watch proves (tests/clockwatch.py)"
-            )
-            for where, facilities in sorted(self.unowned.items()):
-                terminalreporter.line(f"{where}: {sorted(facilities)}")
+        _section(
+            terminalreporter,
+            "reached the machine's time beyond what TO_MOVE or PERMANENT hold",
+            _reaches(self.verdict.unheld),
+        )
+        _section(
+            terminalreporter,
+            "in TO_MOVE or PERMANENT, and no module under tests/ by that name",
+            sorted(self.verdict.absent),
+        )
+        _section(
+            terminalreporter,
+            "in TO_MOVE or PERMANENT for a reach its source no longer makes",
+            _reaches(self.verdict.stale_reaches),
+        )
+        match self.verdict.stale:
+            case Unchecked(why=why):
+                # [LAW:nothing-unseen] a run that could not tell says so, so it never reads as one that checked and found none.
+                _section(
+                    terminalreporter,
+                    "not checked: whether each module TO_MOVE or PERMANENT holds for its run's reaches alone still reaches anything",
+                    [f"this run could not tell: {'; '.join(why)}"],
+                    red=False,
+                )
+            case Checked(stale=stale):
+                _section(
+                    terminalreporter,
+                    "checked by the whole suite's run: each module TO_MOVE or PERMANENT holds for its run's reaches alone that it saw reach nothing",
+                    sorted(stale) or ["none"],
+                    red=bool(stale),
+                )
+        _section(
+            terminalreporter,
+            "in PERMANENT, not marked outside",
+            [
+                line
+                for module, tests in sorted(self.verdict.unmarked.items())
+                for line in (f"{module}, held for good: {self.permanent[module].why}", *tests)
+            ],
+        )
+        _section(
+            terminalreporter,
+            "reached as no test's own work, outside what the watch proves",
+            _reaches(self.unowned),
+            red=False,
+        )
 
 
-def verdict(record: dict[str, set[str]], held: frozenset[str], whole: bool) -> tuple[dict[str, set[str]], set[str]]:
-    """Each module a run saw reach the machine's time that is not `held`, with what it reached, and, from a run of the
-    whole suite, each held that never did. A part of the suite sees only its part's reaches, so only the whole
-    can prove an entry stale."""
-    return {module: found for module, found in record.items() if module not in held}, set(
-        held - record.keys()
-    ) if whole else set()
+def _reaches(found: Mapping[str, AbstractSet[str]]) -> list[str]:
+    """A line for each module, or place in the run, with the facilities found for it."""
+    return [f"{where}: {sorted(facilities)}" for where, facilities in sorted(found.items())]
+
+
+def _section(reporter: pytest.TerminalReporter, heading: str, lines: Sequence[str], *, red: bool = True) -> None:
+    """A section of the watch's summary, there when it has a line to say."""
+    if lines:
+        reporter.section(f"{heading} (tests/clockwatch.py)", red=red)
+        reporter.line("\n".join(lines))
+
+
+@dataclass(frozen=True)
+class Whole:
+    """A run of the whole suite that passed, every test module run with no test in it skipped or deselected: it sees every
+    run's reaches."""
+
+
+@dataclass(frozen=True)
+class Checked:
+    """A run that could tell, as it ran the whole suite and passed: each module held for its run's reaches alone that it saw
+    reach nothing."""
+
+    stale: AbstractSet[str]
+
+    def fails(self) -> bool:
+        return bool(self.stale)
+
+
+@dataclass(frozen=True)
+class Unchecked:
+    """A run that could not tell whether a module held for its run's reaches alone still reaches anything, with each reason:
+    it sees only the reaches of the tests it ran through."""
+
+    why: tuple[str, ...]
+
+    def fails(self) -> bool:
+        return False
+
+
+def coverage(*, passed: bool, skipped: bool, deselected: bool, unran: int) -> Whole | Unchecked:
+    """How much of the suite a run saw: the whole of it, or not, with each reason it cannot tell whether a module held for
+    its run's reaches alone still reaches anything."""
+    # [LAW:dataflow-not-control-flow] each fact that keeps a run from telling is a row, read alike.
+    why = tuple(
+        reason
+        for reason, holds in (
+            ("it did not pass", not passed),
+            ("a test was skipped", skipped),
+            ("tests were deselected", deselected),
+            (f"{unran} test modules did not run", unran > 0),
+        )
+        if holds
+    )
+    return Unchecked(why) if why else Whole()
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What a run's watch finds wrong with TO_MOVE and PERMANENT.
+
+    [LAW:types-are-the-program] each fact in its own shape: each module with what it reached beyond its entry, each entry
+    whose module is gone, each module with what its entry holds that its source no longer reaches, whether the run could
+    tell which modules held for their run's reaches alone reached nothing, and each module held for good with its tests
+    the unit layer would run."""
+
+    unheld: Mapping[str, AbstractSet[str]]
+    absent: AbstractSet[str]
+    stale_reaches: Mapping[str, AbstractSet[str]]
+    stale: Checked | Unchecked
+    unmarked: Mapping[str, Sequence[str]]
+
+    def fails(self) -> bool:
+        """[LAW:single-enforcer] whether the run fails for the watch."""
+        return bool(self.unheld or self.absent or self.stale_reaches or self.unmarked) or self.stale.fails()
+
+
+def verdict(
+    *,
+    present: AbstractSet[str],
+    scanned: Mapping[str, AbstractSet[str]],
+    seen: Mapping[str, AbstractSet[str]],
+    held: Mapping[str, AbstractSet[str]],
+    unmarked: Mapping[str, Sequence[str]],
+    ran: Whole | Unchecked,
+) -> Verdict:
+    """The verdict on what the code scan read each module `present` under tests/ reach, and what the run saw each module's
+    tests' own work reach, against the facilities each `held` module's source is held to, as the module's docstring says."""
+    nothing: AbstractSet[str] = frozenset()
+    charged = scanned.keys() | seen.keys()
+
+    def beyond(module: str) -> AbstractSet[str]:
+        source = scanned.get(module, nothing) - held.get(module, nothing)
+        return source | (nothing if module in held else seen.get(module, nothing))
+
+    # [LAW:one-source-of-truth] a gone module is a fact of the tree, the same on every run, as the scan's reads are.
+    kept = {module: reaches for module, reaches in held.items() if module in present}
+    match ran:
+        case Whole():
+            stale: Checked | Unchecked = Checked(
+                frozenset(module for module, reaches in kept.items() if not reaches and module not in charged)
+            )
+        case Unchecked():
+            stale = ran
+    return Verdict(
+        unheld={module: found for module in charged if (found := beyond(module))},
+        absent=frozenset(held.keys() - present),
+        stale_reaches={
+            module: gone for module, reaches in kept.items() if (gone := reaches - scanned.get(module, nothing))
+        },
+        stale=stale,
+        unmarked=unmarked,
+    )
 
 
 def register(
-    config: pytest.Config, to_move: frozenset[str], permanent: Mapping[str, str], outside: Callable[[pytest.Item], bool]
+    config: pytest.Config,
+    to_move: Mapping[str, AbstractSet[str]],
+    permanent: Mapping[str, Permanent],
+    outside: Callable[[pytest.Item], bool],
 ) -> None:
-    """The watch on this run, holding the modules `to_move` and the ones `permanent` holds for good, whose tests must each be
-    one `outside` says needs the outside."""
-    if both := sorted(to_move & permanent.keys()):
-        raise pytest.UsageError(f"held both to move and for good (tests/clockwatch.py): {both}")
+    """The watch on this run, holding the modules `to_move` and the ones `permanent` holds for good, each to what its source
+    reaches, whose tests must each be one `outside` says needs the outside."""
     patch = pytest.MonkeyPatch()
     config.add_cleanup(patch.undo)
     watch = Watch((config.rootpath / "tests").resolve(), patch, to_move, permanent, outside)

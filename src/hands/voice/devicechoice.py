@@ -36,6 +36,15 @@ class Choices:
 
 
 @dataclass(frozen=True)
+class Endpoint:
+    """A particular audio device and port. Moving from headphones to speakers can keep the device ID."""
+
+    device: int
+    name: str
+    source: int | None
+
+
+@dataclass(frozen=True)
 class DefaultDevices:
     """CoreAudio's ids for the default input and output devices."""
 

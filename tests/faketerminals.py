@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fakeprocesses import USER
 
-from hands.core.effects import Command, Fritter, Input, Key, Text
+from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.front import FrontUnread
 from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
@@ -22,7 +22,9 @@ from hands.sessions.terminals import (
     Dead,
     Opened,
     PaneState,
+    PromptStatus,
     SessionEnd,
+    SubmitPrompt,
     Unconfirmed,
     Unended,
     Unkept,
@@ -405,8 +407,28 @@ class FakeFritters:
         self.listening = dict(listening or {})
         self.wedged: set[Path] = set()
         self.read: dict[Path, str] = {}
+        self.recipients: list[str] = []
+        self.prompts: dict[str, PromptStatus] = {}
 
-    async def type(self, fritter: Fritter, input: Input) -> None:
+    def inspect(self, fritter: Fritter, session: str) -> PromptStatus:
+        if self.listening.get(fritter.socket) != fritter.pid:
+            return "lost"
+        return self.prompts.get(session, "unknown" if fritter.socket in self.wedged else "available")
+
+    async def prepare(self, effect: Type[Text]) -> SubmitPrompt:
+        writer = effect.writer
+        if not isinstance(writer, Fritter):
+            raise Untyped("Open a connected terminal.")
+
+        async def submit() -> None:
+            self._write(writer, effect.input, effect.session)
+
+        return submit
+
+    async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:
+        self._write(fritter, input, session)
+
+    def _write(self, fritter: Fritter, input: Input, session: str) -> None:
         if self.listening.get(fritter.socket) != fritter.pid:
             raise Untyped(
                 f"cannot talk to the fritter wrapping {fritter.pid} at {fritter.socket}: [Errno 2] No such file or directory"
@@ -415,6 +437,7 @@ class FakeFritters:
             raise Unconfirmed(
                 f"the fritter wrapping {fritter.pid} at {fritter.socket} was asked to type and never said whether it did: timed out"
             )
+        self.recipients.append(session)
         self.read[fritter.socket] = self.read.get(fritter.socket, "") + keyed(input)
 
 

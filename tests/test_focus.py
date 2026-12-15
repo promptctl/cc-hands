@@ -13,15 +13,15 @@ from served import every_act
 
 from hands.brain.mcp import CallSpans, serve_mcp
 from hands.clock import SYSTEM
-from hands.core.effects import Input, Text, Type
+from hands.core.effects import Input, Type
 from hands.core.events import Joined
-from hands.core.session import Membership, PromptText, SessionId
+from hands.core.session import Membership, SessionId
 from hands.sessions.audit import AuditLog, Record
 from hands.sessions.audit import tail as audit_tail
 from hands.sessions.focus import Unreadable, focused, set_focus
 from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
-from hands.voice.braindoor import ServedTool, brain_door
+from hands.voice.braindoor import ServedTool, brain_door, silent
 from hands.voice.briefing import as_sent
 from hands.voice.modelswitch import Switches
 from hands.voice.player import Player
@@ -82,47 +82,42 @@ async def test_only_stay_silent_ends_a_reply_on_nothing_and_each_reply_hands_say
     """The brain's stage reads `then` to tell a turn that acted from one closing on nothing, so the tools as the daemon
     gives them carry it: a turn closing on any of these but stay_silent is heard."""
     given = served(await two_sessions(tmp_path, []), Home(tmp_path / "home"))
-    whole = {"stage_draft", "amend_draft", "resume", "skip", "repeat", "use_model"}
+    whole = {"stage_draft", "amend_draft", "resume", "skip", "repeat", "use_model", "hear_voices", "use_voice"}
     assert {name: served_tool.then for name, served_tool in given.items() if served_tool.then != "reply"} == {
         "stay_silent": "nothing",
         **dict.fromkeys(whole, "silence"),
     }
-    assert given["send_draft"].then == "reply"
+    assert "send_draft" not in given
 
 
-async def say(given: dict[str, Tool[Answer]], text: str, **session: str) -> dict[str, object]:
-    """One dictated turn, staged and sent, naming the session only where `session` does."""
-    staged = result_of(await given["stage_draft"].body(text=text, resolutions=[], **session))
-    assert "error" not in staged, staged
-    return dict(result_of(await given["send_draft"].body(**session)))
+async def test_only_a_successful_voice_tool_finishes_the_reply(tmp_path: Path) -> None:
+    given = served(await two_sessions(tmp_path, []), Home(tmp_path / "home"))
+    preview, choose = given["hear_voices"], given["use_voice"]
+    assert silent(preview, {"heard": ["alba"], "speaking_in": "charles"})
+    assert silent(choose, {"speaking_in": "alba"})
+    for action, refusal in (
+        (preview, await preview.tool.body(names=["No such voice"])),
+        (choose, await choose.tool.body(name="No such voice")),
+    ):
+        assert not silent(action, result_of(refusal))
 
 
-def typed_to(typed: list[Type[Input]]) -> list[tuple[str, Input]]:
-    return [(effect.session, effect.input) for effect in typed]
-
-
-async def test_unnamed_turns_reach_the_focus_and_one_call_moves_it_while_a_named_turn_reaches_the_one_named(
-    tmp_path: Path,
-) -> None:
+async def test_unnamed_turns_follow_the_focus_and_a_named_draft_stays_independent(tmp_path: Path) -> None:
     typed: list[Type[Input]] = []
     sessions = await two_sessions(tmp_path, typed)
     given = tools(sessions, Home(tmp_path / "home"))
-
+    stage = given["stage_draft"].body
     assert await given["focus_session"].body(session=HANDS) == {"readback": "Now on cc-hands."}
     for text in ("run the tests", "fix what failed", "commit it"):
-        assert await say(given, text) == {"readback": "Sent the draft to cc-hands.", "focused_session": HANDS}
+        _ = await stage(text=text, resolutions=[])
+        assert sessions.pending_drafts[HANDS].words.text == text
     assert await given["focus_session"].body(session=LAWS) == {"readback": "Now on laws."}
-    await say(given, "read the new law")
-    # Focused on laws, a turn that names cc-hands reaches cc-hands: the focus is a default, never a lock.
-    assert await say(given, "and push it", session=HANDS) == {"readback": "Sent the draft to cc-hands."}
-
-    assert typed_to(typed) == [
-        (HANDS, Text(PromptText("run the tests"))),
-        (HANDS, Text(PromptText("fix what failed"))),
-        (HANDS, Text(PromptText("commit it"))),
-        (LAWS, Text(PromptText("read the new law"))),
-        (HANDS, Text(PromptText("and push it"))),
-    ]
+    _ = await stage(text="read the new law", resolutions=[])
+    _ = await stage(text="and push it", session=HANDS, resolutions=[])
+    assert {id: draft.words.text for id, draft in sessions.pending_drafts.items()} == {
+        HANDS: "and push it", LAWS: "read the new law",
+    }
+    assert not typed
 
 
 async def test_the_focus_outlives_a_restart_and_is_what_the_brain_is_told_with_every_request(tmp_path: Path) -> None:
@@ -134,7 +129,7 @@ async def test_the_focus_outlives_a_restart_and_is_what_the_brain_is_told_with_e
     again = Home(tmp_path / "home")
     assert focused(again) == LAWS
     assert (
-        f'The focused session, the one the user\'s words go to when they name none, is "laws" (id {LAWS}).'
+        f'The focused session for new prompts is "laws" (id {LAWS}).'
         in as_sent(sessions, again)
     )
     assert result_of(await tools(sessions, again)["list_sessions"].body())["focus"] == LAWS
@@ -201,7 +196,7 @@ async def test_every_tool_that_acts_on_a_session_takes_the_focus_for_one_left_un
     }
     assert defaulted == {
         "read_session", "read_turn", "tell_turn", "expand", "read_backlog", "read_ticket",
-        "stage_draft", "amend_draft", "discard_draft", "send_draft", "send_command", "interrupt_session", "read_screen", "set_overlay",
+        "stage_draft", "send_command", "interrupt_session", "read_screen", "set_overlay",
     }  # fmt: skip
     assert all(
         str(given[name].properties["session"]["description"]).endswith("Empty for the focused session.")

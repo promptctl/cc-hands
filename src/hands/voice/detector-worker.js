@@ -4,9 +4,9 @@
 // audio it had been given by then, `waiting` with why each time it asks hands again (and with none once the wait is over), and `failed` with
 // why when it cannot listen. Nothing it loads comes from any site but hands.
 //
-// The phone's token reaches it in its address's fragment, as it reaches a page, so it asks hands through hands.js as a page does.
+// The first message carries the same access as the page that opened the detector.
 
-import { PAGE_OPEN, asked, fileAsks, patiently, unanswered, wording } from "/hands.js";
+import { PAGE_OPEN, asked, detectorAccess, fileAsks, patiently, unanswered, wording } from "/hands.js";
 import { BANDS, EMBEDDING_SIZE, MEL_WINDOW, RATE, resampler, wakeStream } from "/wakestream.js";
 
 // The models by the role each plays in wakeStream's steps, which is the name hands serves each by.
@@ -110,16 +110,17 @@ function inbox() {
 // message of audio in turn. Whatever ends it ends it said, once.
 async function run() {
   const messages = inbox();
-  const { value: { rate } } = await messages.next();
+  const { value: { rate, token } } = await messages.next();
+  detectorAccess(token);
   const resample = resampler(rate);
   const { settings, stream } = await load();
   postMessage({ kind: "ready", phrase: settings.phrase, threshold: settings.threshold, preRollSeconds: settings.preRollSeconds });
   let samples = 0;
-  for await (const { audio } of messages) {
+  for await (const { audio, capturedAt } of messages) {
     const heard16k = resample.push(audio);
     samples += heard16k.length;
     const { heard } = await stream.feed(heard16k);
-    if (heard !== null) postMessage({ kind: "heard", score: heard, at: samples / RATE });
+    if (heard !== null) postMessage({ kind: "heard", score: heard, at: samples / RATE, capturedAt });
   }
 }
 

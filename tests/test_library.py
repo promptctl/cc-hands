@@ -141,8 +141,8 @@ async def test_a_bare_name_in_the_library_is_not_offered_by_search_since_no_choi
     files = ["Charles.wav", "vctk/p225_023_enhanced.wav"]
     found = await Voices(
         Home(tmp_path),
-        Player(lambda _: None).lines,
-        voices.fetched,
+        Player(lambda _: None),
+        voices.prepare,
         Library(SYSTEM, listing(files)),
         voicechoice.DEFAULT,
         SampleLines(Home(tmp_path), Settings(None, Config())),
@@ -198,8 +198,8 @@ async def test_a_library_voice_that_cannot_be_fetched_is_never_kept(
     home = Home(tmp_path)
     voices_owner = Voices(
         home,
-        Player(lambda _: None).lines,
-        voices.fetched,
+        Player(lambda _: None),
+        voices.prepare,
         Library(SYSTEM, listing([])),
         voicechoice.DEFAULT,
         SampleLines(home, Settings(None, Config())),
@@ -285,8 +285,8 @@ async def test_the_find_voices_tool_returns_matches_and_when_they_were_listed(tm
     recorded: list[Any] = []
     owner = Voices(
         Home(tmp_path),
-        Player(lambda _: None).lines,
-        voices.fetched,
+        Player(lambda _: None),
+        voices.prepare,
         Library(VirtualClock(datetime.fromtimestamp(7.0, UTC)), listing(LIBRARY_FILES)),
         voicechoice.DEFAULT,
         SampleLines(Home(tmp_path), Settings(None, Config())),

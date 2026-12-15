@@ -12,9 +12,8 @@ from test_deskdriver import Rig, stopped
 
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
-from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, STOP_SECS, loaded
+from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
 from hands.voice.dtln import pretrained
-from hands.voice.hubmodels import SMART_TURN
 
 pytestmark = [pytest.mark.outside, pytest.mark.loads(caches.SMART_TURN)]
 
@@ -25,7 +24,7 @@ class _Ticking(VirtualClock):
 
     @override
     def now(self) -> float:
-        self.at += 0.1
+        self.advance(0.1)
         return self.at
 
 
@@ -43,8 +42,8 @@ async def test_loading_the_models_is_its_own_unit_of_work() -> None:
         "desk.loaded",
         "ok",
         {
-            "smart_turn": SMART_TURN.repo,
-            "smart_turn_revision": SMART_TURN.revision,
+            "smart_turn": SMART_TURN,
+            "smart_turn_revision": SMART_TURN_REVISION,
             "vad_stop_secs": STOP_SECS,
             "smart_turn_max_judged_silence_secs": MAX_JUDGED_SILENCE_SECS,
         },

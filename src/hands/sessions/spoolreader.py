@@ -11,7 +11,7 @@ import contextlib
 import os
 import select
 import sys
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, override
@@ -141,8 +141,8 @@ def _fold(spool: Path, path: Path, size: int, past: Past) -> Position:
         past(Torn(path, f"how far it was read cannot be read, so it is read again from its start: {error}", b""), 0.0)
         at = Position()
     read = _read_on(path, at, size)
-    for line in _whole(read):
-        past(_parsed(spool, path, line), read.written_at)
+    for record in _records(spool, path, read, at):
+        past(record, read.written_at)
     write_position(spool, _session(path), read.at)
     return read.at
 
@@ -230,8 +230,8 @@ async def _read(spool: Path, path: Path, at: Position, grown: asyncio.Event, liv
         except FileNotFoundError:
             # Pruned before its reader got to it; the follower ends this reader as it sees it gone.
             continue
-        for line in _whole(read):
-            await live(_parsed(spool, path, line), read.written_at)
+        for record in _records(spool, path, read, at):
+            await live(record, read.written_at)
         if read.at != at:
             at = read.at
             # Once the hooks have been delivered, a restart must see their position.
@@ -248,11 +248,16 @@ def _session(path: Path) -> str:
     return path.name.removesuffix(EVENTS)
 
 
-def _parsed(spool: Path, path: Path, line: bytes) -> Read:
-    try:
-        return parse_record(spool, line)
-    except Rejected as error:
-        return Torn(path, str(error), line[:200])
+def _records(spool: Path, path: Path, read: Appended, at: Position) -> Iterator[Read]:
+    offset = at.offset if read.restarted is None else 0
+    for line in read.lines:
+        if line:
+            try:
+                yield parse_record(spool, line, Position(offset, read.at.file))
+            except Rejected as error:
+                yield Torn(path, str(error), line[:200])
+        # Empty separators count toward the position of the next hook too.
+        offset += len(line) + 1
 
 
 def _read_on(path: Path, at: Position, through: int | None = None) -> Appended:
@@ -266,8 +271,3 @@ def _read_on(path: Path, at: Position, through: int | None = None) -> Appended:
             raise ValueError(f"{path} is shorter than the {at.offset} bytes hands read of it")
         case "is not the file read so far" | None:
             return read
-
-
-def _whole(read: Appended) -> list[bytes]:
-    """The lines read, but the empty ones the script writes between records."""
-    return [line for line in read.lines if line]

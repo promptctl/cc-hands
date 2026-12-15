@@ -225,10 +225,12 @@ def test_a_command_on_a_home_whose_log_cannot_be_made_still_runs(
         logger.remove(sink)
         home.root.chmod(0o700)
     assert capsys.readouterr().out.startswith("hands has not run")
-    assert [("cannot be made" in warning, "failed at a WideEvent line" in warning) for warning in warnings] == [
-        (True, False),
-        (False, True),
-    ]
+    setup, lost = warnings
+    assert "cannot be made" in setup
+    assert str(home.audit) in setup
+    assert "WideEvent" in lost
+    assert str(home.audit) in lost
+    assert "folder access" in lost
     assert not home.audit.exists()
 
 

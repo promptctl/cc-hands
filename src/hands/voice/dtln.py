@@ -81,7 +81,15 @@ class Stages:
 
 # Where the model's files are kept. A test run points it at a directory of its own (tests/conftest.py), fetched once for
 # the run, because each test has a HOME of its own that holds nothing.
-CACHE = Path.home() / ".cache" / "hands" / "dtln-aec" / REVISION
+MODEL_DIRECTORY = Path("hands") / "dtln-aec" / REVISION
+CACHE = Path.home() / ".cache" / MODEL_DIRECTORY
+
+
+def pins() -> tuple[Pin, ...]:
+    return tuple(
+        Pin(name, f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}", digest, REVISION)
+        for name, digest in PARTS
+    )
 
 
 def fetched(directory: Path) -> dict[str, Kept]:
@@ -92,19 +100,7 @@ def fetched(directory: Path) -> dict[str, Kept]:
     nothing to say why, so a file that is not the one pinned is refused by name (`hands.voice.pinnedfile`, Unserved)."""
     # The desk's load is not given up on, so nothing sets this.
     stop = threading.Event()
-    return {
-        name: pinnedfile.fetched(
-            directory,
-            Pin(
-                name,
-                f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}",
-                digest,
-                REVISION,
-            ),
-            stop,
-        )
-        for name, digest in PARTS
-    }
+    return {pin.name: pinnedfile.fetched(directory, pin, stop) for pin in pins()}
 
 
 def _part(path: Path) -> tuple[Part, tuple[int, ...]]:
@@ -145,9 +141,9 @@ class Model:
     stages: Callable[[], Stages]
 
 
-def pretrained() -> Model:
-    """The 512-unit model as pinned at REVISION, its files in `CACHE`, fetched if they are not there."""
-    parts = fetched(CACHE)
+def pretrained(directory: Path | None = None) -> Model:
+    """The 512-unit model as pinned at REVISION, fetched into the caller's cache if missing."""
+    parts = fetched(CACHE if directory is None else directory)
     first, second = (kept.path for kept in parts.values())
     return Model({name: kept.how for name, kept in parts.items()}, lambda: tflite_stages(first, second))
 

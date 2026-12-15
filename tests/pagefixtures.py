@@ -3,13 +3,13 @@ Google Chrome, and the pages a test opens, which fail the test for any error the
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import BaseTestServer, TestServer
 from conftest import consuming, spawned_on
 from doorbell import Doorbell
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright, expect
@@ -18,25 +18,30 @@ from served import no_session_detail
 from test_brainpage import Brain
 from test_conversationpage import a_log
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
+from yarl import URL
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import AuditLog, Entry
+from hands.sessions.audit import AuditLog, Entry, forwards
+from hands.sessions.connect import host_port
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
+from hands.sessions.onloopback import on_loopback
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
 from hands.voice.bearerroute import Handler
 from hands.voice.floorcontrol import FloorControl, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
 from hands.voice.modelswitch import Switches
+from hands.voice.pairing import Pairing
 from hands.voice.phone import Phone
 from hands.voice.phoneaddress import address_with_token, phone_token
-from hands.voice.phonepage import phone_pages
+from hands.voice.phonepage import phone_pages, phone_runner
 from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS, Word
+from hands.voice.wifi import Wifi
 
 # The deadline Playwright gives an `expect` of its own accord (`self._timeout or 5_000` in playwright/_impl/assertions.py),
 # which no page test's wait has.
@@ -67,12 +72,21 @@ ERROR_MARK = "page error:"
 MARKED = f"const said = console.error; console.error = (...args) => said({ERROR_MARK!r}, ...args);"
 
 
+class Evaluating(Protocol):
+    """A page as a test asks it what an expression comes to, which is unknown until the test narrows it: Playwright types
+    the answer Any (docs/typechecking.md). A Page is one."""
+
+    def evaluate(self, expression: str, arg: object = None) -> Awaitable[object]: ...
+
+
 @dataclass
 class Hands:
-    """hands as its pages reach it: the routes it serves the phone, on a port of the test's own, and the fakes behind them."""
+    """hands as its pages reach it: the routes it serves the phone, run as hands runs them, on a port of the test's own,
+    and the fakes behind them."""
 
-    server: BaseTestServer
+    origin: URL
     token: str
+    pairing: Pairing
     phone: Phone
     brain: Brain
     typed: list[str]
@@ -92,6 +106,7 @@ class Hands:
     received: asyncio.Queue[GateWritten | GatedAudio]
     # Rung by everything a test waits on: what hands records and types, and what the pipeline receives.
     bell: Doorbell
+    quit: Callable[[], Awaitable[None]]
 
     async def until(self, check: Callable[[], bool]) -> None:
         """Until `check` holds of hands, looked at again as hands records, types or receives: one that never does is
@@ -100,7 +115,7 @@ class Hands:
 
     def address(self, path: str, **query: str) -> str:
         """`path` on this server, carrying the phone's token as `hands phone` prints it."""
-        return address_with_token(str(self.server.make_url(path).with_query(query)), self.token)
+        return address_with_token(str(self.origin.join(URL(path)).with_query(query)), self.token)
 
 
 @pytest.fixture
@@ -122,11 +137,22 @@ def wake_word(request: pytest.FixtureRequest) -> Word:
 
 
 @pytest.fixture
-async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_runtime: Path) -> AsyncGenerator[Hands]:
+async def hands(
+    tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_runtime: Path, request: pytest.FixtureRequest
+) -> AsyncGenerator[Hands]:
     home = Home(tmp_path / "hands")
     token = phone_token(SYSTEM, home)
     bell, recorded = Doorbell(), list[Entry]()
-    record = bell.after(recorded.append)
+    # Each entry kept for the test's asserts, and written to an audit log as hands writes its own, each at its time, for the
+    # test's report: a log of the test's own, so the history the pages read from `home` holds only what the test wrote there.
+    audited = tmp_path / "audit"
+    log = AuditLog(audited, SYSTEM.wall)
+
+    def recording(entry: Entry) -> None:
+        recorded.append(entry)
+        log.record(entry)
+
+    record = bell.after(recording)
     gate = FloorControl(SYSTEM, lambda _: None)
     phone = Phone(
         SYSTEM, gate, audio_in_sample_rate=16000, audio_out_sample_rate=24000, record=record, speaking=lambda: False
@@ -146,6 +172,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         wake=wake_word,
     )
     # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
+    wifi = Wifi(SYSTEM, home.phone, 'connect.hands.test', addresses=lambda: [])
     pages = phone_pages(
         SYSTEM,
         HostRegistry(),
@@ -161,7 +188,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         gallery,
         wake_models,
         PinnedCache(onnx_runtime, SYSTEM),
-        read_detail=no_session_detail,
+        read_detail=no_session_detail, wifi=wifi,
     )
     requests = list[str]()
 
@@ -188,23 +215,44 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         await received.put(item)
         bell.ring()
 
-    async with consuming(gate, kept), TestServer(pages) as server:
-        yield Hands(
-            server,
-            token,
-            phone,
-            brain,
-            typed,
-            a_log(home.audit),
-            voices,
-            requests,
-            faults,
-            recorded,
-            gate,
-            received,
-            bell,
-        )
-        await phone.stop()
+    async with consuming(gate, kept):
+        runner = phone_runner(pages)
+        host, port = await on_loopback(runner)
+
+        def quit_service() -> Awaitable[None]:
+            return runner.cleanup()
+
+        try:
+            yield Hands(
+                URL(f"http://{host_port(host, port)}/"),
+                token,
+                wifi.pairing,
+                phone,
+                brain,
+                typed,
+                a_log(home.audit),
+                voices,
+                requests,
+                faults,
+                recorded,
+                gate,
+                received,
+                bell,
+                quit_service,
+            )
+        finally:
+            try:
+                # Waits on every handler still running, as hands' server does as it stops (promptctl-phone-app-9d9y.hnz): a
+                # fixture that opens pages takes `hands`, so they have closed by now and hold no read.
+                await runner.cleanup()
+            finally:
+                # Everything hands recorded, its calls' ends among it, on the test's report beside what the pages showed,
+                # however the server stopped: a wait the suite's timeout ends says where the test waited, and not what hands
+                # did meanwhile, such as a wake it refused or a call that ended.
+                lost = (
+                    ["the log lost lines it could not encode or write: its errors say which"] if log.incomplete else []
+                )
+                request.node.add_report_section("teardown", "hands", "\n".join([*forwards(audited), *lost]))
 
 
 @dataclass

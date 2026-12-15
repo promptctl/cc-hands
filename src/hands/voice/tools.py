@@ -12,34 +12,32 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from loguru import logger
 
 from hands import spotify
-from hands.spotify import osascript
 from hands.brain.usage import Usage
 from hands.clock import Clock
-from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld
+from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld, delivery
 from hands.core.delta import Delta
-from hands.core.drafts import AmendDraft, DiscardDraft, DraftAmended, DraftOutcome, DraftStaged, SendDraft, StageDraft
-from hands.core.drilldown import drill
 from hands.core.effects import Allow, Answers, Approve, Command, Decision, Deny, KeepPlanning, ModeAfterPlan
 from hands.core.keyboard import Interrupt, SendCommand
+from hands.core.permissions import Undelivered
 from hands.core.place import Modality
 from hands.core.session import (
     CommandName,
     Membership,
     PromptText,
     RequestId,
-    Resolution,
     Session,
     SessionId,
-    Staged,
 )
 from hands.core.standing import phase, spoken_state, standing_of
 from hands.core.summaries import Due, cut, turn_digest
+from hands.core.summarytree import THE_TESTS
 from hands.core.tmux import InPane, NotInTmux, Pane, PaneUnread, Unanswered
 from hands.core.turn import Budget, Happening, Opening, body, describe, turns
 from hands.sessions import attention as settings
@@ -66,25 +64,37 @@ from hands.sessions.backlog import (
 from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
+from hands.sessions.hostreport import HostName
 from hands.sessions.overlays import Overlays
 from hands.sessions.overview import ReadDetail, ReadHosts
 from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
+from hands.spotify import osascript
+from hands.voice.answers import CompletedAnswer
 from hands.voice.directed import ActionTools, directed_tools, host_start_tool
+from hands.voice.drafts import draft_tools
 from hands.voice.listening import Listening, ListeningMode
 from hands.voice.modelswitch import OwnModel, chosen
-from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
+from hands.voice.narrator import HeldSummaries, set_to
 from hands.voice.offeredmodels import OfferedModel
-from hands.voice.readback import identifier, keyboard_readback, readback, spoken_mode, spoken_name
-from hands.voice.selection import Selection, follow_session_tool, session_detail_tool, session_overview_tool
-from hands.voice.speech import answer_readback, told
+from hands.voice.readback import identifier, keyboard_readback, spoken_mode, spoken_name
+from hands.voice.selection import (
+    Choice,
+    CompletedQuestion,
+    Selection,
+    follow_session_tool,
+    local_choice,
+    session_detail_tool,
+    session_overview_tool,
+)
+from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
-from hands.voice.tool import Answer, Result, Tool, read_back, tool
+from hands.voice.tool import Answer, Body, Result, Tool, read_back, tool
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
-from hands.voice.voicechoice import VOICES, parse_voice, spoken
-from hands.voice.voices import Voices
+from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, Voice, parse_voice
+from hands.voice.voices import InterruptedPreview, Voices
 from hands.voice.wakeword import Word
 
 # How much of a session one reading hands over. A session that has run for an hour has hundreds of steps, and
@@ -133,6 +143,7 @@ def acts(
     record: Record,
     directed: ActionTools | None = None,
     *,
+    local_host: HostName,
     local_sessions: bool = True,
 ) -> list[Tool[Answer]]:
     """hands' own tools, in the order its schema lists them, each the act alone: [LAW:types-are-the-program] built with
@@ -145,6 +156,19 @@ def acts(
     (tests/test_brain_eval.py) judges the prompt against them served the same way, so a tool added here is one the
     eval's model is offered too.
     """
+
+    def completed(choice: Choice, question: CompletedQuestion, answer_id: str) -> Result | None:
+        ref = choice.row["ref"]
+        if ref["host"] != local_host:
+            return {"error": "This session is on another host. Hands cannot read its completed turn here."}
+        session = ref["session_id"]
+        if not choice.matches_local(sessions.listing(session)):
+            return None
+        answer = CompletedAnswer.read(sessions, held_summaries, session)
+        if question == "answer":
+            return answer.tell(sessions, answer_id)
+        return answer.expand(held_summaries, THE_TESTS.name, answer_id)
+
     local: list[Tool[Answer]] = []
     launch: list[Tool[Answer]] = []
     if local_sessions:
@@ -155,11 +179,13 @@ def acts(
             tell_turn_tool(sessions, held_summaries),
             expand_tool(sessions, held_summaries),
             *backlog_tools(sessions, store, Lit(children, environment)),
-            *draft_tools(sessions),
+            *draft_tools(sessions, local_host, hosts, current_selection, directed.offer_draft if directed else None),
             *keyboard_tools(sessions),
             read_screen_tool(sessions, terminals, processes, environment),
-            set_overlay_tool(sessions, overlays),
-            *permission_tools(sessions),
+            set_overlay_tool(
+                sessions, overlays, lambda name: local_choice(name, sessions, local_host, hosts, current_selection())
+            ),
+            *permission_tools(sessions, directed),
             catch_up_tool(sessions, home),
         ])
         launch.extend([
@@ -174,7 +200,7 @@ def acts(
     )
     return [
         session_overview_tool(hosts, current_selection),
-        follow_session_tool(read_detail, current_selection),
+        follow_session_tool(read_detail, current_selection, hosts, completed if local_sessions else None),
         session_detail_tool(read_detail, current_selection),
         *directed_tools(directed),
         host_start_tool(directed),
@@ -660,41 +686,20 @@ def tell_turn_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Re
     async def tell_turn(session: str) -> Result:
         """What a session's last finished turn did, as hands tells a turn when it finishes, and how it stands now.
 
-        Call this when the user asks what a session just did or how its last turn went. Tell them as the returned turn
-        says to. `now` is how the session stands at this moment, as list_sessions says it: a question the turn ended
+        This moves working focus to the session whose turn you tell. For a question about a session from the
+        spoken list use follow_session. Give the conclusion briefly. Keep answer_id for follow-up questions. `now` is how the session stands at this moment, as list_sessions says it: a question the turn ended
         on may have been answered at the keyboard since, and a session working again is no longer waiting on it.
 
         Args:
             session: The session's id, from list_sessions.
         """
-        id = SessionId(session)
-        live = sessions.live_session(id)
-        if live is None:
-            return {"error": f"no running session has the id {id!r}; take one from list_sessions"}
-        name = spoken_name(sessions, id)
-        now = spoken_state(live)
-        match held_summaries.of(id):
-            case None:
-                # [LAW:no-silent-failure] said as what it is, never as a turn that did nothing.
-                return {
-                    "error": f"no turn of {name} has finished since hands started; read_session reads what it did before"
-                }
-            case TurnSummaries(summaries=(), unread=False):
-                turn = f"[hands] The Claude Code session {name} finished a turn with nothing in it hands could tell. Tell the user so."
-            case TurnSummaries(summaries=summaries, unread=unread):
-                failed = (
-                    f"[hands] hands could not read {'the rest of ' if summaries else ''}the turn the Claude Code session {name} finished. Tell the user so.",
-                )
-                turn = "\n\n".join(
-                    (*(told(id, name, (summary,), "full") for summary in summaries), *(failed if unread else ()))
-                )
-        return {"turn": turn, "now": now}
+        return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).tell(sessions)
 
     return tool(tell_turn)
 
 
 def expand_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Result]:
-    async def expand(session: str, part: str = "") -> Result:
+    async def expand(session: str, part: str = "", answer_id: str = "") -> Result:
         """More of the last turn a session finished: with no part, the parts it opens into, such as the change, the
         tests, or the commit, each in a line; with a part, that part's records, at more length each time it is asked for.
 
@@ -703,32 +708,11 @@ def expand_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Resul
         Args:
             session: The id of the session whose turn you just told, from the [hands] message that told it or from list_sessions.
             part: The part the user wants more of, by the name a call with it empty gave, such as "the tests". Empty for the list of parts.
+            answer_id: Copy this from the answer for follow-ups about that same turn. Omit for a new question.
         """
-        id = SessionId(session)
-        name = spoken_name(sessions, id)
-        held = held_summaries.of(id)
-        if held is None or not held.parts:
-            # [LAW:no-silent-failure] said as what it is, never as a turn with nothing in it.
-            return {
-                "error": f"hands holds no finished turn of {name} to open; read_session and read_turn read what it did"
-            }
-        topic = part.strip().lower()
-        chosen = held.parts if not topic else tuple(segment for segment in held.parts if segment.topic.name == topic)
-        if not chosen:
-            named = ", ".join(dict.fromkeys(segment.topic.name for segment in held.parts))
-            return {"error": f"the last turn of {name} has no part {part!r}; its parts are {named}"}
-        # The turn as a whole is told only as its parts' lines, the first rung, however often it is asked for: told
-        # deeper, every part at once would be more than one answer can carry. A part asked for by name opens at the
-        # rung below its line, and a rung further each time it is asked for: [LAW:one-source-of-truth] its depth is
-        # counted by the part, so the list asked for between two askings neither moves nor repeats it.
-        depth = held_summaries.open(id, topic) + 1 if topic else 0
-        drilled = drill(chosen, depth)
-        # [LAW:nothing-unseen] the depth rides on the result, so the call's event says how far down this asking went.
-        return {
-            "parts": [{"part": topic, "told": told} for topic, told in drilled.told],
-            "deeper": drilled.deeper,
-            "depth": depth,
-        }
+        return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).expand(
+            held_summaries, part, answer_id
+        )
 
     return tool(expand)
 
@@ -930,48 +914,65 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
     so the call's event holds what was heard and what was kept.
     """
 
-    async def voices_on_offer() -> Result:
-        """The voices hands can speak in, and the one it speaks in now.
+    first = (DEFAULT, Voice("alba"), Voice("mary"))
+    groups = tuple(batched((*first, *(v for v in VOICES if v not in first)), 3))
 
-        Call this when the user asks what voice hands speaks in, or which voices there are. Say a voice's name as a person
-        would: bill_boerst is Bill Boerst. Voices in Kyutai's voice library are not listed here; find_voices searches them.
-        """
+    def refused(error: Exception) -> Result:
+        current = str(voices.speaking_in())
+        return {"error": str(error), "speaking_in": current, "alternatives": tuple(dict.fromkeys((current, DEFAULT)))}
+
+    def named(name: str) -> Chosen:
+        try:
+            return parse_voice(name)
+        except Rejected as error:
+            if voices.has_library:
+                raise
+            raise Rejected("I didn't recognize that name. Ask to hear the available voices.") from error
+
+    async def voices_on_offer() -> Result:
+        """Look up Hands' current voice and the available names. To play samples call hear_voices."""
         return {"speaking_in": str(voices.speaking_in()), "voices": VOICES}
 
-    async def hear_voices(names: list[str]) -> Result:
-        """Hands says a line in each voice named, one after another, each saying the line the user set for it or, where
-        they set none, its own name, then speaks on in the voice it was using.
-
-        Call this when the user wants to hear what voices sound like: a few at a time, at most five unless they ask for
-        more, since each takes a few seconds. Hearing a voice does not choose it; use_voice does. To hear voices again,
-        call this again.
+    async def hear_voices(names: list[str], group: int = 1) -> Result:
+        """Play named samples without changing the selected voice. For "Let me hear the available voices"
+        call with names=[] and group=1. For more use next_group. Repeat the same call to hear them again.
 
         Args:
-            names: the voices to hear, as voices_on_offer lists them.
+            names: Specific voices in order, or [] for a group.
+            group: Group number for an empty names list. Starts at 1.
         """
+        if not names and not 1 <= group <= len(groups):
+            return refused(Rejected("That's the end of the voices. Ask for the first group again."))
         try:
-            heard = tuple(parse_voice(name) for name in names)
-            return {"heard": [str(voice) for voice in heard], "speaking_in": str(await voices.hear(heard))}
+            samples = tuple(named(name) for name in names) if names else groups[group - 1]
+            current = await voices.hear(samples, named=True)
+        except InterruptedPreview:
+            return {"interrupted": True, "speaking_in": str(voices.speaking_in())}
         except (Rejected, OSError) as error:
-            return {"error": str(error)}
+            return refused(error)
+        heard = {"heard": [str(voice) for voice in samples], "speaking_in": str(current)}
+        if names:
+            return heard
+        more = group < len(groups)
+        ask = "Say a name to choose it, ask for a repeat" + (", or ask for more." if more else ", or start over.")
+        return {
+            **heard, "group": group, "next_group": group + 1 if more else None,
+            **read_back(ask, "how to choose or hear more voices"),
+        }
 
     async def use_voice(name: str) -> Result:
-        """Hands speaks in this voice from now on. It lasts until the user chooses another, across restarts.
-
-        Call this when the user picks a voice. Say the returned readback.
+        """Choose a voice for this and future runs. Hands confirms in that voice.
+        If the choice is unclear, ask which name they meant before calling.
 
         Args:
-            name: the voice, as voices_on_offer lists it.
+            name: The exact name they picked.
         """
         try:
-            voice = parse_voice(name)
-            await voices.use(voice)
+            voice = named(name)
+            await voices.use(voice, confirm=True)
         except (Rejected, OSError) as error:
-            return {"error": str(error)}
-        return {
-            "speaking_in": str(voice),
-            "readback": f"This is {spoken(voice)}, and I'll speak in this voice from now on.",
-        }
+            return refused(error)
+        return {"speaking_in": str(voice)}
 
     async def find_voices(query: str, limit: int = 10) -> Result:
         """Search Kyutai's voice library for voices whose paths contain the words given. Each name it returns is a voice
@@ -990,7 +991,11 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
             return {"error": str(error)}
         return {"voices": list(found.names), "listed_at": found.listed_at, "from_cache": found.from_cache}
 
-    return [tool(voices_on_offer), tool(hear_voices), tool(use_voice), tool(find_voices)]
+    choices: tuple[Body[Result], ...] = (voices_on_offer, hear_voices, use_voice)
+    offered = [tool(choice) for choice in choices]
+    if voices.has_library:
+        offered.append(tool(find_voices))
+    return offered
 
 
 def model_tools(own: OwnModel) -> list[Tool[Answer]]:
@@ -1217,38 +1222,41 @@ def close_session_tool(processes: Processes, home: Home, record: Record, session
     return tool(close_session)
 
 
-def set_overlay_tool(sessions: Sessions, overlays: Overlays) -> Tool[Result]:
+def set_overlay_tool(
+    sessions: Sessions, overlays: Overlays, resolve: Callable[[str], Choice | Result | None] = lambda _: None
+) -> Tool[Result]:
     async def set_overlay(session: str, overlay: Overlay) -> Result:
-        """Set how the user hears a session's finished turns: watched, normal, or muted.
+        """Choose which results the listener hears from one local session.
 
-        `watched` tells them each turn it finishes, as it finishes, even with finished turns off. `normal` tells its
-        turns as finished turns are set to be told (attention), and otherwise when they ask (tell_turn); every session is
-        normal until they change it. `muted` tells its turns only when they ask. Whatever its overlay, a session's
-        permission requests, questions, and plans are said: they need an answer. Call this with watched when the user
-        asks to be told when a session finishes, with muted when they ask to stop hearing about it or to mute it, and
-        with normal when they unmute or unwatch it. It lasts until they change it, across restarts. Say the returned
-        readback to the user: it says how the session's turns now reach them, what is set considered.
+        Use watched for “Tell me when Shop finishes a turn”, muted for “Stop announcing Shop” and normal to
+        restore the usual settings. The choice survives a restart. Requests for a decision still come through.
+        Hands speaks the confirmation or asks which session they meant. Wait for their reply.
 
         Args:
-            session: The session's id, from list_sessions.
+            session: The spoken name from the last overview, or a local session ID from the briefing.
             overlay: watched, normal, or muted.
         """
-        try:
+        choice = resolve(session)
+        if choice is None:
             id = SessionId(session)
-            # [LAW:single-enforcer] the registry is the one judge of which sessions are running.
-            live = sessions.live_session(id)
-            if live is None:
-                raise Rejected(f"no running session has the id {id!r}; take one from list_sessions")
-            await asyncio.to_thread(overlays.set, id, overlay)
-        except (Rejected, OSError) as error:
-            return {"error": str(error)}
-        # [LAW:one-source-of-truth] the delivery the narrator computes, from what is set as it reads it, so the readback
-        # says what will happen to the session's next turn.
-        return {
-            "readback": _overlay_readback(
-                spoken_name(sessions, id), await set_to(lambda: settings.attention(overlays.home)), overlay
-            )
-        }
+            label = spoken_name(sessions, id)
+        elif isinstance(choice, Choice):
+            id = choice.row["ref"]["session_id"]
+            label = choice.label
+        else:
+            return choice
+        live = sessions.live_session(id)
+        if live is None:
+            return {"error": f"no running session has the id {id!r}. Take one from list_sessions"}
+        try:
+            await sessions.watches.change(overlays, id, overlay)
+        except OSError as error:
+            return {"error": f"Could not save the announcement setting for {label}. {error}"}
+        attention = await set_to(lambda: settings.attention(overlays.home))
+        owner = sessions.live_session(id)
+        if owner is None or owner.generation != live.generation:
+            return {"error": f"The setting was saved for the previous session. {label} changed or closed."}
+        return read_back(_overlay_readback(label, attention, overlay), f"the announcement setting for {label}")
 
     return tool(set_overlay)
 
@@ -1268,71 +1276,6 @@ def _overlay_readback(name: str, attention: Attention, overlay: Overlay) -> str:
                 "off": f"I'll hold {name}'s turns until you ask for one.",
                 "muted": f"{name} is muted: I'll hold its turns until you ask. It still speaks when it needs your answer.",
             }[why]
-
-
-class Resolved(TypedDict):
-    heard: str
-    meant: str
-
-
-def draft_tools(sessions: Sessions) -> list[Tool[Result]]:
-    """stage_draft, amend_draft, discard_draft, send_draft: a prompt dictated for a session, read back until it is right, then sent."""
-
-    def aloud(outcome: DraftOutcome, name: str) -> Result:
-        """A staged or amended draft is read back by hands, as written: what the user checks it by is spelled for the
-        ear, and a model asked to say it would say it in its own words. Any other outcome changed nothing, so it is the
-        model's to answer, as a refusal: to retry, as with the session's id, or to say what went wrong."""
-        match outcome:
-            case DraftStaged():
-                return read_back(readback(outcome, name), f"the draft for {name} read back")
-            case DraftAmended():
-                return read_back(readback(outcome, name), f"the amended draft for {name} read back")
-            case _:
-                return {"error": readback(outcome, name)}
-
-    async def stage_draft(session: str, text: str, resolutions: list[Resolved]) -> Result:
-        """Stage a prompt the user dictated for a session. It is not sent until the user says to send it.
-
-        Args:
-            session: The session's id, from list_sessions.
-            text: The prompt.
-            resolutions: Each spoken phrase you turned into something exact, such as a file name, with what you made of it. Empty when you resolved nothing.
-        """
-        return await _answer(
-            sessions, session, lambda id: StageDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud
-        )
-
-    async def amend_draft(session: str, text: str, resolutions: list[Resolved]) -> Result:
-        """Replace a session's staged draft with a corrected one when the user changes it.
-
-        Args:
-            session: The session's id, from list_sessions.
-            text: The whole corrected prompt, not only the changed words.
-            resolutions: Every resolution the corrected prompt relies on.
-        """
-        return await _answer(
-            sessions, session, lambda id: AmendDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud
-        )
-
-    async def discard_draft(session: str) -> Result:
-        """Throw away a session's staged draft without sending it.
-
-        Args:
-            session: The session's id, from list_sessions.
-        """
-        return await _answer(sessions, session, DiscardDraft, sessions.draft, _for_the_model(readback))
-
-    async def send_draft(session: str) -> Result:
-        """Type a session's staged draft into it and press Return. Call it only once the user has said to send it.
-
-        Say the returned readback to the user.
-
-        Args:
-            session: The session's id, from list_sessions.
-        """
-        return await _answer(sessions, session, SendDraft, sessions.draft, _for_the_model(readback))
-
-    return [tool(stage_draft), tool(amend_draft), tool(discard_draft), tool(send_draft)]
 
 
 def _for_the_model[O](say: Callable[[O, str], str]) -> Callable[[O, str], Result]:
@@ -1392,54 +1335,76 @@ def keyboard_tools(sessions: Sessions) -> list[Tool[Result]]:
     return [tool(body) for body in (send_command, interrupt_session)]
 
 
-def permission_tools(sessions: Sessions) -> list[Tool[Result]]:
+def permission_tools(sessions: Sessions, directed: ActionTools | None = None) -> list[Tool[Result]]:
     """answer_permission, answer_question, answer_plan: the only ways a voice answer reaches a session waiting on its dialog."""
 
     async def answer_permission(request: str, decision: str, message: str = "") -> Result:
         """Answer a session's permission request with what the user decided. Call it only after the user has said to allow or deny.
 
-        Say the returned readback to the user.
+        Hands speaks the result.
 
         Args:
             request: The request id given with the permission request.
             decision: "allow" to let the tool run, or "deny" to refuse it.
             message: Only when denying: what the user wants the session to know or do instead, in their words.
         """
-        return await _decide(sessions, request, lambda: parse_decision(decision, message))
+        return await _decide(sessions, request, lambda: parse_decision(decision, message), directed)
 
     async def answer_question(request: str, answers: list[str]) -> Result:
         """Answer the questions a session asked with what the user chose. Call it only once the user has answered every one.
 
-        Say the returned readback to the user.
+        Hands speaks the result.
 
         Args:
             request: The request id given with the questions.
             answers: One answer per question, in the order they were asked: the label of the option the user chose, or their own words when no option fits. Where more than one may be chosen, join the labels with ", ". An empty answer when the user chose none.
         """
-        return await _decide(sessions, request, lambda: Answers(tuple(answers)))
+        return await _decide(sessions, request, lambda: Answers(tuple(answers)), directed)
 
     async def answer_plan(request: str, decision: str, message: str = "") -> Result:
         """Answer a session's plan with what the user decided. Call it only after the user has approved the plan or asked for changes.
 
-        Say the returned readback to the user.
+        Hands speaks the result.
 
         Args:
             request: The request id given with the plan.
             decision: "approve" to approve the plan and go on in the mode the session had before it planned; "auto-accept edits" or "manually approve edits" only when the user says how edits should go; or "keep planning" to send it back.
             message: Only when it keeps planning: what the user wants changed, in their words.
         """
-        return await _decide(sessions, request, lambda: parse_plan_decision(decision, message))
+        return await _decide(sessions, request, lambda: parse_plan_decision(decision, message), directed)
 
-    return [tool(body) for body in (answer_permission, answer_question, answer_plan)]
+    async def repeat_decision(request: str) -> Result:
+        """Read a pending question, including one the listener missed. Wait for an answer in another turn.
+
+        Args:
+            request: The request id given with the permission, question or plan.
+        """
+        if directed is not None and (result := directed.resolve_decision(RequestId(request), None)) is not None:
+            return result
+        return {"error": "No pending question to repeat."}
+
+    bodies: list[Body[Result]] = [answer_permission, answer_question, answer_plan, repeat_decision]
+    return [tool(body) for body in bodies]
 
 
-async def _decide(sessions: Sessions, request: str, decision: Callable[[], Decision]) -> Result:
+async def _decide(
+    sessions: Sessions, request: str, decision: Callable[[], Decision], directed: ActionTools | None
+) -> Result:
     # [LAW:no-silent-failure] the model hears a refused answer and says it; the tool's event keeps it.
     try:
-        outcome = sessions.answer(_request_id(request), decision())
+        identity, choice = _request_id(request), decision()
+        if directed is not None and (refusal := directed.resolve_decision(identity, choice)) is not None:
+            return refusal
+        outcome = await sessions.deliver(identity, choice)
+        if isinstance(outcome, Undelivered):
+            label = spoken_name(sessions, outcome.session)
+            return read_back(
+                f"Your answer didn’t reach {label}. Check its terminal.", f"the failed answer to {label}"
+            )
     except Rejected as error:
         return {"error": str(error)}
-    return {"readback": answer_readback(outcome, lambda id: spoken_name(sessions, id))}
+    line = answer_readback(outcome, lambda id: spoken_name(sessions, id))
+    return read_back(line, "the result of the decision") if directed is not None else {"readback": line}
 
 
 def parse_decision(decision: str, message: str) -> Decision:
@@ -1479,15 +1444,6 @@ def _request_id(request: str) -> RequestId:
     if not request:
         raise Rejected(f"request should be the request id string, got {request!r}")
     return RequestId(request)
-
-
-def parse_draft(text: str, resolutions: list[Resolved]) -> Staged:
-    """The model's arguments, parsed once into a draft whose text is safe to type."""
-    # [LAW:parse-dont-validate] PromptText is made here and nowhere else.
-    return Staged(
-        prompt_text(text, "the draft text"),
-        tuple(Resolution(heard=item["heard"], meant=item["meant"]) for item in resolutions),
-    )
 
 
 def parse_command(name: str, args: str) -> Command:

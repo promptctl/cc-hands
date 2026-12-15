@@ -76,16 +76,19 @@ class Narrated(DataFrame, UninterruptibleFrame):
     fallback: str
     session: SessionId
     utterances: tuple[Utterance, ...]
+    question: Asking | None = None
 
 
 @dataclass
 class Unprompted(DataFrame, UninterruptibleFrame):
-    """Something hands has to tell of the sessions, on its way to the floor, which makes the frames that tell it as it
-    lets it go. Kept through a barge-in: none of it has started to play. `utterances` is what hands heard that it tells,
+    """Something hands has to tell of the sessions, held through the user's turn until the brain can take it.
+    Kept through a barge-in: none of it has started to play. `utterances` is what hands heard that it tells,
     none for what hands has to tell of its own."""
 
     pending: Pending
     utterances: tuple[Utterance, ...]
+    # Checked separately on every original notice, before folding finished turns.
+    current: Callable[[Attention], bool] | None = None
 
 
 @dataclass
@@ -112,21 +115,22 @@ class InOwnWords:
     text: str
     fallback: str
     session: SessionId
+    question: Asking | None = None
 
 
 # How something hands tells is said. [LAW:one-type-per-behavior] `sent` is the one place that decides the frames each makes.
 Saying = AsWritten | InOwnWords
 
 
-def sent(saying: Saying, utterances: tuple[Utterance, ...]) -> Sequence[Frame]:
+def sent(saying: Saying, utterances: tuple[Utterance, ...]) -> tuple[Aloud | Narrated]:
     """The frames that say `saying`, sent with what tells which of `utterances` was heard."""
     match saying:
         case AsWritten(spoken=spoken):
             # In hands' queue, in order with what it hands the brain: the brain's stage sends it with what tells it was heard.
             return (Aloud(spoken, utterances),)
-        case InOwnWords(text=text, fallback=fallback, session=session):
+        case InOwnWords(text=text, fallback=fallback, session=session, question=question):
             # The brain's stage puts the user's words ahead of hands', so it moves the focus itself as it takes the telling.
-            return (Narrated(text, fallback, session, utterances),)
+            return (Narrated(text, fallback, session, utterances, question),)
 
 
 # How a session is attended to as its progress is relayed: what hands is set to say unprompted, whether the session is
@@ -207,6 +211,7 @@ def frames(pending: Pending, names: Names) -> Saying:
                 narration(moment, names),
                 f"{names(moment.session)} is waiting on you about {_what(moment.on)}.",
                 moment.session,
+                moment,
             )
         case Finished(session=session, news=news, amount=amount):
             name = names(session)
@@ -241,7 +246,10 @@ def _doer(name: str, of: frozenset[PromptId] | AgentTask) -> str:
             return name
 
 
-def told(session: SessionId, name: str, news: Sequence[News], amount: Amount) -> str:
+MISSING_REPORTS = "Hands could not read all of the subagents’ work."
+
+
+def told(session: SessionId, name: str, news: Sequence[News], amount: Amount, *, answer_id: str = "") -> str:
     """Finished turns as the model is handed them: the last thing the session said in each, what hands read of each
     that those words may not say, what it is waiting on, which the model ends by asking, and how much of it to say.
 
@@ -253,6 +261,15 @@ def told(session: SessionId, name: str, news: Sequence[News], amount: Amount) ->
     accounts = _account(news[0], shown) + "".join(
         f"{_then(before, each)}{_account(each, shown)}" for before, each in pairwise(news)
     )
+    # [LAW:one-source-of-truth] A follow-up to a watched turn uses the same reference
+    # as a direct answer, even when another turn finishes before the listener speaks.
+    # A repeat with no new steps has a new reference but keeps the previous account.
+    if not answer_id and (source := news[-1].source):
+        answer_id = source.answer_id
+    if answer_id:
+        accounts += f"Latest answer ID for follow-up tools: {answer_id}. "
+    if any(each.missing_reports for each in news):
+        accounts += MISSING_REPORTS + " "
     asked = news[-1].asked
     ending = (
         f"It is waiting on the user's answer to this, so end by asking it, with what it refers to, so they can answer without looking at the screen: {asked}"
@@ -286,7 +303,18 @@ def _turns(news: Sequence[News]) -> str:
 
 
 def narration(moment: Asking, names: Names) -> str:
-    return f"[hands] The Claude Code session {names(moment.session)} {asks(moment.on)} Request id: {moment.request}. {_ask_user(moment.on)}"
+    return f"[hands] The Claude Code session {names(moment.session)} {asks(moment.on)} Request id: {moment.request}. Name the session aloud. {_ask_user(moment.on)} Wait for the user before calling a tool."
+
+
+def missed_question(name: str, on: Blocker) -> str:
+    """A complete reading when the original narration never reached this listener."""
+    match on:
+        case Permission():
+            return f"{name} wants to use {_use(on, lambda command: command)}. Allow it?"
+        case Question():
+            return f"{name} {asks(on)}"
+        case Plan():
+            return f"{name} {asks(on)}Approve this plan?"
 
 
 def brain_asks(on: Permission) -> str:
@@ -330,7 +358,7 @@ def _ask_user(on: Blocker) -> str:
             )
         case Question():
             return (
-                "Put the questions to the user as a person would, with their options, one at a time. "
+                "Read all the questions with their options together, in order, so the user can replay the full set. "
                 "When they have answered all of them, call answer_question with that request id."
             )
         case Plan():

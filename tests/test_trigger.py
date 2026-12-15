@@ -25,7 +25,7 @@ def listening_at(mode: ListeningMode) -> Desk:
     return Desk(Loaded(Resting(mode)))
 
 
-OFF = "The microphone is off between turns, but for a few seconds after each reply, so you can answer. Hold Right Shift to talk, and let go to send. Triple tap Right Command for the wake word, or Right Shift for conversation mode."
+OFF = "Push-to-talk. Hold right Shift to talk and release it to send. You can follow up for five seconds after each reply. Triple-tap right Command for the wake word or right Shift for conversation."
 
 
 async def test_the_listening_mode_is_said_and_starts_off() -> None:
@@ -63,9 +63,9 @@ async def test_a_listening_mode_chosen_goes_to_the_desk_and_is_said_once_the_des
     driving = asyncio.create_task(driver())
     chosen = await choose.body(mode="wake word")
     assert (chosen["mode"], chosen["was"]) == ("wake word", "off")
-    assert str(chosen["readback"]).startswith("Okay. The wake word: say Hey Hands, then what you want;")
+    assert str(chosen["readback"]).startswith("Okay. Say Hey Hands, then your question.")
     assert (await said.body())["mode"] == "wake word"
-    assert str((await choose.body(mode="wake word"))["readback"]).startswith("Already. The wake word")
+    assert str((await choose.body(mode="wake word"))["readback"]).startswith("Already. Say Hey Hands")
     assert asked == ["wake word by tool", "wake word by tool"]
     driving.cancel()
 
@@ -78,7 +78,7 @@ async def test_the_wake_word_the_settings_name_is_the_one_said(tmp_path: Path) -
         modes = ListeningModes("off")
         modes.stepped(listening_at("wake word"))
         said, _ = listening_tools(modes, lambda: None, word)
-        assert str((await said.body())["readback"]).startswith(f"The wake word: say {phrase}, then what you want;")
+        assert str((await said.body())["readback"]).startswith(f"Say {phrase}, then your question.")
 
 
 @pytest.mark.outside

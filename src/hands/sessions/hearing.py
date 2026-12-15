@@ -17,6 +17,7 @@ from hands.clock import Clock
 from hands.core.effects import HookReply
 from hands.core.events import Abandoned, Prompted, Stopped
 from hands.core.session import Membership, RequestId
+from hands.sessions.appended import Position
 from hands.sessions.audit import Record
 from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook, hook_output, parse_display, parse_hook
@@ -42,7 +43,7 @@ class _Held:
     hands the reply to the hook."""
 
     replying: "asyncio.Future[HookReply]"
-    answering: "asyncio.Task[None]"
+    answering: "asyncio.Task[bool]"
 
 
 class Hearing:
@@ -61,6 +62,7 @@ class Hearing:
         record: Record,
         reader: Reader,
         undelivered: Callable[[], str | None],
+        submitted: Callable[[Prompted, Position], None] | None = None,
     ) -> None:
         self._processes = processes
         self._home = home
@@ -69,6 +71,7 @@ class Hearing:
         self._record = record
         self._reader = reader
         self._undelivered = undelivered
+        self._submitted = submitted
         # [LAW:no-shared-mutable-globals] each permission request held, by the FIFO its hook waits on, until its answer
         # reaches the hook or the hook is gone: added as the request is heard (`_heard`), and taken out by the task
         # answering it as it ends, only while it is still that task's (`_answered`).
@@ -179,14 +182,28 @@ class Hearing:
                     case reply:
                         # Held as it is read, before the session's next record is heard (Reader.asked), and waited on
                         # beside them.
-                        replying = self._reader.asked(said)
+                        delivered: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+                        replying = self._reader.asked(said, delivered=delivered)
                         answering = asyncio.create_task(
                             self._asked(said, reply, replying, begun(self._sessions.clock)),
                             name=f"the answer to {reply.name}",
                         )
-                        held = self._held[reply] = _Held(replying, answering)
-                        answering.add_done_callback(lambda _: self._answered(reply, held))
+                        pending = self._held[reply] = _Held(replying, answering)
+
+                        def done(task: asyncio.Task[bool]) -> None:
+                            # Includes cancellation before the writer started and a failed FIFO open.
+                            delivered.set_result(not task.cancelled() and task.exception() is None and task.result())
+                            self._answered(reply, pending)
+
+                        answering.add_done_callback(done)
             case said:
+                if (
+                    self._submitted is not None
+                    and isinstance(said.happened, Prompted)
+                    and (current := self._sessions.live_session(named.id)) is not None
+                    and current.membership.pid == named.pid
+                ):
+                    self._submitted(said.happened, heard.start)
                 held = await self._reader.hooked(said)
                 match said.happened:
                     case Stopped() as stopped:
@@ -201,7 +218,7 @@ class Hearing:
 
     async def _asked(
         self, said: PermissionHook, reply: Path, replying: "asyncio.Future[HookReply]", began: Begun
-    ) -> None:
+    ) -> bool:
         """Wait for a held request's reply, and hand it to the hook waiting on `reply`."""
         # [LAW:nothing-unseen] one event for each request held, as long as hands held it.
         with unit("permission", self._record, began):
@@ -212,6 +229,8 @@ class Hearing:
                 # [LAW:no-silent-failure] the hook was killed in the instant before its answer reached it.
                 fail(f"the hook of request {said.asked.request} was gone before its reply {decided} reached it")
                 await self._sessions.apply(Abandoned(said.session, said.asked.request, self._sessions.clock.now()))
+                return False
+            return True
 
     def ended(self, path: Path) -> None:
         """A session's file gone while hands read it: pruned by the script, a week unwritten."""

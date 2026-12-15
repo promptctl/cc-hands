@@ -58,8 +58,7 @@ class Conversation:
         try:
             while True:
                 lines, offset = past(self._directory, self._offset)
-                for entry in self._reading.entries(lines):
-                    self._moments.take(entry)
+                self._reading.feed(lines, self._moments)
                 # A segment read to its end that a later one follows goes on at the later one; one that does not is the end.
                 moved, self._offset = offset != self._offset, offset
                 if not moved:

@@ -9,8 +9,8 @@ alone opens each turn. In every mode Right Shift held alone opens a turn and its
 mode (`hands.voice.taps`); either switches straight from the other, and the brain's tools and the pages' mode
 buttons choose a mode as a tap does.
 
-Off and in wake word mode, hands stopping speaking at the desk, with a microphone there to hear a follow-up, opens the
-follow-up window, cued: until `FOLLOW_UP_WINDOW_SECONDS` have passed, speech alone opens a turn, so the user can follow up with no
+Finishing a reply at the desk opens a follow-up window. In conversation mode it is silent, so leaving that mode
+keeps the same deadline without an extra cue. Until `FOLLOW_UP_WINDOW_SECONDS` have passed, speech alone opens a turn, so the user can follow up with no
 push-to-talk and no wake word. Hands speaking again closes it, and so does its time; speech that started in it goes on past either, to the
 turn it opens or to nothing. A turn the voice opened is closed by end-of-turn detection, by the rules of any voice turn's
 end (`hands.voice.voiceturn`).
@@ -27,9 +27,9 @@ from typing import Literal
 from hands.voice import voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.floorcontrol import Move
-from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import Asker, ListeningMode, Listens
-from hands.voice.pushtotalk import Arming, Idle, Instant, KeyEvent, PushToTalk, Talking, Typing
+from hands.voice.pushtotalk import Arming, Idle, Instant, KeyEvent, Pressed, PushToTalk, Talking, TapInterrupted, Typing
 from hands.voice.pushtotalk import (
     step as push_to_talk_step,
 )
@@ -82,6 +82,13 @@ class ModelsLoaded:
 
 
 @dataclass(frozen=True)
+class InputChanged:
+    """A stream detached before teardown, or its replacement is ready for a new press."""
+
+    attached: bool
+
+
+@dataclass(frozen=True)
 class FollowUpWindowOver:
     """The follow-up window open until `until` is due to close."""
 
@@ -91,7 +98,7 @@ class FollowUpWindowOver:
 # What the desk hears and is told beside push-to-talk and the modes: the user's speech and the wake word, the deadlines a turn
 # the voice opened set itself, hands' own voice, and the follow-up window's end.
 VoiceEvent = Woken | Told | HandsVoice | FollowUpWindowOver
-Event = KeyEvent | VoiceEvent | Chosen | ModelsLoaded
+Event = KeyEvent | VoiceEvent | Chosen | ModelsLoaded | InputChanged
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,8 @@ class Resting:
     """No turn open and push-to-talk up: deaf under "off", listening under the other two."""
 
     mode: ListeningMode
+    # Last speech sample out, sender still deciding whether another sentence follows.
+    quiet: bool = False
 
     @property
     def push_to_talk(self) -> "PushToTalkUnderVoice":
@@ -112,10 +121,9 @@ PushToTalkUnderVoice = Idle | Arming | Typing
 
 @dataclass(frozen=True)
 class FollowUpWindow:
-    """The window after hands stopped speaking at the desk, in `mode`, where speech alone opens no turn between turns: in it,
-    speech alone opens one, until `until`."""
+    """Speech can open a turn until this deadline, even across mode changes."""
 
-    mode: Literal["off", "wake word"]
+    mode: ListeningMode
     until: Instant
 
 
@@ -123,7 +131,7 @@ class FollowUpWindow:
 class FollowUp:
     """The user's follow-up to hands, in `mode`, begun in the follow-up window: it goes on once the window has closed."""
 
-    mode: Literal["off", "wake word"]
+    mode: ListeningMode
 
 
 # What lets the voice open a turn: the mode's own listening, the follow-up window while it is open, and the follow-up begun in it.
@@ -180,7 +188,16 @@ class ByHand:
     push_to_talk: PushToTalkDown
 
 
-Phase = Resting | InWindow | Starting | Woke | ByVoice | ByHand
+@dataclass(frozen=True)
+class HeldAnswer:
+    """Shift now ends the voice clip that was recording when the hold was recognized."""
+
+    mode: ListeningMode
+    push_to_talk: Talking
+    opener: Trigger
+
+
+Phase = Resting | InWindow | Starting | Woke | ByVoice | ByHand | HeldAnswer
 
 
 @dataclass(frozen=True)
@@ -212,6 +229,11 @@ class Desk:
     models: Loading | Loaded
     taps: Taps = field(default_factory=Taps)
     turns: TurnId = field(default_factory=lambda: TurnId(0))
+    attached: bool = True
+
+    @property
+    def listening(self) -> VoiceOpener | None:
+        return listening(self.phase) if self.attached else None
 
     @classmethod
     def starting(cls, mode: ListeningMode) -> "Desk":
@@ -231,6 +253,10 @@ class Desk:
                 return phase
 
     @property
+    def window(self) -> FollowUpWindow | None:
+        return _window(self.phase)
+
+    @property
     def mode(self) -> ListeningMode:
         """The mode the desk is in, which it hears the room in between turns."""
         return mode_of(self.phase)
@@ -247,7 +273,7 @@ class Desk:
 
 def mode_of(phase: Phase) -> ListeningMode:
     match phase:
-        case Resting(mode=mode) | ByHand(mode=mode) | InWindow(window=FollowUpWindow(mode=mode)):
+        case Resting(mode=mode) | ByHand(mode=mode) | HeldAnswer(mode=mode) | InWindow(window=FollowUpWindow(mode=mode)):
             return mode
         case Starting(by=by) | Woke(by=by) | ByVoice(by=by):
             return _mode(by)
@@ -279,6 +305,8 @@ def listening(phase: Phase) -> VoiceOpener | None:
     match mode_of(phase), phase:
         case "wake word" | "conversation" as mode, _:
             return mode
+        case "off", HeldAnswer() | Resting(quiet=True):
+            return FollowUp("off")
         case "off", InWindow(window=window):
             return window
         case "off", Starting(by=FollowUpWindow() | FollowUp() as by) | ByVoice(by=FollowUp() as by):
@@ -298,6 +326,7 @@ class Made:
 
     move: Move
     by: Trigger
+    captured_at: Instant | None = None
 
 
 @dataclass(frozen=True)
@@ -314,11 +343,12 @@ class FollowUpWindowOpened:
     """The follow-up window opened: its cue plays, and `end` is to be told as it is due."""
 
     end: FollowUpWindowOver
+    cue: bool = True
 
 
 # What closed the follow-up window: speech in it opening a turn, the wake word said in it, its time, hands speaking again,
 # push-to-talk, or a change of mode.
-Closer = Literal["answered", "wake word", "time", "hands", "push-to-talk", "mode"]
+Closer = Literal["answered", "wake word", "time", "hands", "push-to-talk", "mode", "input lost"]
 
 
 @dataclass(frozen=True)
@@ -351,16 +381,22 @@ Act = Served | Judging | FollowUpWindowClosed | NoFollowUpWindow
 def step(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
     """The desk after `event`, and what it does."""
     stepped, acts = _stepped(desk, event)
-    return stepped, (*_gated(desk.phase, stepped.phase, acts), *_closed(desk.phase, stepped.phase, event))
+    # A lost hold retires the pre-roll even in a mode that normally keeps the last second between presses.
+    lost_hold = isinstance(event, TapInterrupted) and bool(acts)
+    gated = _gated(desk.listening, stepped.listening, acts, lost_hold)
+    return stepped, (*gated, *_closed(desk.phase, stepped.phase, event))
 
 
-def _gated(was: Phase, now: Phase, acts: tuple[Act, ...]) -> tuple[Act, ...]:
+def _gated(
+    heard: VoiceOpener | None, hearing: VoiceOpener | None, acts: tuple[Act, ...], lost_hold: bool
+) -> tuple[Act, ...]:
     """`acts`, with the gate told the desk hears the room as it starts to, ahead of anything it arms, and that it no longer
     does as it stops, after whatever ended what it heard for.
 
     [LAW:single-enforcer] the one rule that keeps the gate hearing the desk's room exactly while the desk does, however its
     phase moved: a mode chosen, the follow-up window opening or closing, push-to-talk, or a turn's end."""
-    heard, hearing = listening(was), listening(now)
+    if lost_hold and heard is not None and hearing is not None:
+        return (*acts, Made("deafen", _trigger(heard)), Made("listen", _trigger(hearing)))
     if heard is None and hearing is not None:
         return (Made("listen", _trigger(hearing)), *acts)
     if heard is not None and hearing is None:
@@ -382,7 +418,7 @@ def model_reset(was: Phase, now: Phase) -> ModelReset | None:
     turn's of what it is to be told later."""
     if not hears(now):
         return None
-    if not hears(was) or mode_of(was) != mode_of(now):
+    if not hears(was) or changes_source(was, now):
         return "full"
     if (isinstance(was, ByHand) and not isinstance(now, ByHand)) or (_window(was) is None and _window(now) is not None):
         return "speech_state"
@@ -398,17 +434,29 @@ def _window(phase: Phase) -> FollowUpWindow | None:
             return None
 
 
+def _same_window(was: Phase, now: Phase) -> bool:
+    previous, current = _window(was), _window(now)
+    return previous is not None and current is not None and previous.until == current.until
+
+
+def changes_source(was: Phase, now: Phase) -> bool:
+    """[LAW:one-source-of-truth] Changing modes inside a follow-up keeps hearing the same answer.
+    Its recording, in-flight speech detection and first sample have the same lifetime."""
+    return mode_of(was) != mode_of(now) and not _same_window(was, now)
+
+
 def _closed(was: Phase, now: Phase, event: Event) -> tuple[FollowUpWindowClosed, ...]:
     """What closed the follow-up window open at `was`, if `event`, moving the desk to `now`, closed it.
 
     [LAW:nothing-unseen] the one place a window's close is said, however the step closed it, so each window opened is
     accounted for once, by what closed it."""
-    window = _window(was)
-    if window is None or _window(now) == window:
+    if _window(was) is None or _same_window(was, now):
         return ()
     if mode_of(now) != mode_of(was):
         return (FollowUpWindowClosed("mode"),)
     match event:
+        case InputChanged():
+            return (FollowUpWindowClosed("input lost"),)
         case SpeechStarted():
             return (FollowUpWindowClosed("answered"),)
         case Woken():
@@ -425,6 +473,18 @@ def _closed(was: Phase, now: Phase, event: Event) -> tuple[FollowUpWindowClosed,
 
 
 def _stepped(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
+    if isinstance(event, InputChanged):
+        if event.attached:
+            return replace(desk, attached=True), ()
+        # [LAW:no-ambient-temporal-coupling] retire the old recording before deafen can vacate it as sent.
+        match desk.models:
+            case Loading() as loading:
+                reset: Loading | Loaded = replace(loading, push_to_talk=Idle())
+            case Loaded():
+                reset = Loaded(Resting(desk.mode))
+        return replace(desk, models=reset, attached=False, taps=Taps()), _abandon(desk.phase)
+    if not desk.attached and isinstance(event, KeyEvent | VoiceEvent):
+        return desk, (NoFollowUpWindow("deaf desk"),) if isinstance(event, HandsStoppedSpeaking) else ()
     if isinstance(event, VoiceEvent):
         return _told(desk, event)
     match event, desk.models:
@@ -451,7 +511,9 @@ def _stepped(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
                     phase, acts = _key_event(was, event)
                     stepped = Loaded(phase)
             # [LAW:one-source-of-truth] a press held to a turn is no tap: push-to-talk, which opened it, is the one judge.
-            if any(act == Made("start", "push-to-talk") for act in acts):
+            if (isinstance(stepped, Loaded) and isinstance(stepped.phase, HeldAnswer)) or any(
+                act == Made("start", "push-to-talk") for act in acts
+            ):
                 taps = Taps()
             pressed = replace(desk, models=stepped, taps=taps)
             if tapped is None:
@@ -479,16 +541,33 @@ def toggled(mode: ListeningMode, key: TapKey) -> ListeningMode:
     return "off" if mode == own else own
 
 
+def _abandon(phase: Phase) -> tuple[Act, ...]:
+    match phase:
+        case Starting(by=by):
+            return (Made("disarm", _trigger(by)),)
+        case Woke() | ByVoice():
+            return (Made("drop", _trigger(phase.by)),)
+        case Resting() | InWindow() | ByHand() | HeldAnswer():
+            return _key_event(phase, TapInterrupted())[1]
+
+
 def _key_event(phase: Phase, event: KeyEvent) -> tuple[Phase, tuple[Act, ...]]:
     mode = mode_of(phase)
     match phase:
+        case Resting(quiet=True) if not isinstance(event, Pressed):
+            return phase, ()
         case InWindow() | Starting() | Woke() | ByVoice():
             return _over_voice(phase, event)
         case Resting():
             push_to_talk, moves = push_to_talk_step(Idle(), event)
-        case ByHand(push_to_talk=down):
+        case HeldAnswer(push_to_talk=down) | ByHand(push_to_talk=down):
             push_to_talk, moves = push_to_talk_step(down, event)
-    made = tuple(Made(move, "push-to-talk") for move in moves)
+            if isinstance(phase, HeldAnswer) and isinstance(push_to_talk, Talking):
+                return phase, ()
+    made = tuple(
+        Made(move, phase.opener if isinstance(phase, HeldAnswer) and move != "arm" else "push-to-talk")
+        for move in moves
+    )
     match push_to_talk:
         case Idle():
             return Resting(mode), made
@@ -498,12 +577,15 @@ def _key_event(phase: Phase, event: KeyEvent) -> tuple[Phase, tuple[Act, ...]]:
 
 def _over_voice(phase: InWindow | Starting | Woke | ByVoice, event: KeyEvent) -> tuple[Phase, tuple[Act, ...]]:
     """Right Shift under what the voice has open: nothing until it is held long enough to mean talk, so Shift typing a
-    capital leaves the voice's turn as it is; held so long, it takes the desk for push-to-talk. [LAW:single-enforcer] the gate
-    sends the turn the voice opened and takes the arming it made, so the desk only arms and starts."""
+    capital leaves the voice's turn as it is. A hold continues an answer already in progress as the same clip."""
     push_to_talk, _ = push_to_talk_step(phase.push_to_talk, event)
     match push_to_talk:
+        case Talking() if isinstance(phase, ByVoice):
+            return HeldAnswer(mode_of(phase), push_to_talk, _trigger(phase.by)), ()
         case Talking():
-            return ByHand(mode_of(phase), push_to_talk), (Made("arm", "push-to-talk"), Made("start", "push-to-talk"))
+            # A wake with no question is still waiting. Arming over it directly would send an empty request.
+            leave = _left(phase) if isinstance(phase, Woke) else ()
+            return ByHand(mode_of(phase), push_to_talk), (*leave, Made("arm", "push-to-talk"), Made("start", "push-to-talk"))
         case Idle() | Arming() | Typing():
             return replace(phase, push_to_talk=push_to_talk), ()
 
@@ -542,20 +624,25 @@ def _change_mode(phase: Phase, now: ListeningMode, by: Chooser) -> tuple[Phase, 
         case Resting():
             return Resting(now), (changed,)
         # A push-to-talk turn goes on as it is, in the new mode.
-        case ByHand(push_to_talk=push_to_talk):
-            return ByHand(now, push_to_talk), (changed,)
-        # What the voice had open is the mode's: leaving it, the window closes, an armed start is disarmed and a turn is sent.
-        case InWindow() | Starting() | Woke() | ByVoice():
+        case ByHand() | HeldAnswer():
+            return replace(phase, mode=now), (changed,)
+        case InWindow(window=window):
+            return replace(phase, window=replace(window, mode=now)), (changed,)
+        case Starting(by=FollowUpWindow() as window):
+            return replace(phase, by=replace(window, mode=now)), (changed,)
+        case Starting() | Woke() | ByVoice():
             rest, left = _rest(now, phase.push_to_talk, *_left(phase))
             return rest, (*left, changed)
 
 
 def _left(phase: Resting | InWindow | Starting | Woke | ByVoice) -> tuple[Act, ...]:
-    """What leaving what the voice has open at `phase` takes back: an armed start's arming, or a turn, sent."""
+    """Send only a turn with speech. Drop a wake still waiting for a question."""
     match phase:
         case Starting(by=by):
             return (Made("disarm", _trigger(by)),)
-        case Woke() | ByVoice():
+        case Woke():
+            return (Made("drop", "wake word"),)
+        case ByVoice():
             return (Made("stop", _trigger(phase.by)),)
         case Resting() | InWindow():
             return ()
@@ -605,11 +692,23 @@ def _heard(phase: Phase, heard: VoiceEvent, next_turn: TurnId) -> tuple[Phase, t
                 Made("arm", "conversation mode"),
                 Made("start", "conversation mode"),
             )
+        case Resting(mode="off" | "wake word" as mode), DeskQuiet():
+            return Resting(mode, quiet=True), ()
+        case Resting(mode=mode, quiet=True), HandsStartedSpeaking():
+            return Resting(mode), ()
+        case Resting(mode=mode, quiet=True), HandsStoppedSpeaking(to="phone" | "deaf desk" | "undelivered" as to):
+            return Resting(mode), (NoFollowUpWindow(to),)
         case _, HandsStoppedSpeaking(to="phone" | "deaf desk" | "undelivered" as to):
             return phase, (NoFollowUpWindow(to),)
-        case Resting(mode="off" | "wake word" as mode), HandsStoppedSpeaking(at=at):
-            window = FollowUpWindow(mode, at + FOLLOW_UP_WINDOW_SECONDS)
-            return InWindow(window), (FollowUpWindowOpened(FollowUpWindowOver(window.until)),)
+        case Resting() | ByHand() as free, HandsStoppedSpeaking(at=at):
+            # A short Shift press spanning the last sample can still be part of the exit gesture.
+            down = free.push_to_talk
+            if isinstance(down, Talking):
+                return phase, (NoFollowUpWindow("busy"),)
+            window = FollowUpWindow(free.mode, at + FOLLOW_UP_WINDOW_SECONDS)
+            disarm = (Made("disarm", "push-to-talk"),) if isinstance(down, Arming) else ()
+            opened = FollowUpWindowOpened(FollowUpWindowOver(window.until), cue=free.mode != "conversation")
+            return InWindow(window, down), (*disarm, opened)
         case _, HandsStoppedSpeaking() if mode_of(phase) == "conversation":
             return phase, (NoFollowUpWindow("conversation"),)
         case _, HandsStoppedSpeaking():

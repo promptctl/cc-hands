@@ -39,18 +39,32 @@ from hands.brain.context import EVERY, LINE_TIME, Keeper, Kept, Store
 from hands.brain.fork import Newest
 from hands.brain.mcp import CallSpans, serve_mcp
 from hands.brain.process import Brain, BrainStart, Launch, Station, brain_ended, conversation, workdir
-from hands.brain.session import BrainSession
+from hands.brain.session import BrainSession, SessionView
 from hands.brain.stage import BrainStage
 from hands.brain.usage import Usage
 from hands.clock import Clock, dashed
 from hands.core.attention import Attention
+from hands.core.effects import Input, Type
 from hands.core.front import FrontUnread, InFront
 from hands.core.place import ClientCall, Modality
 from hands.core.playback import InterruptedReadings
 from hands.core.runningon import FoundOn
 from hands.core.session import Runnable, SessionId
-from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
-from hands.daemon import preflight
+from hands.core.wire import (
+    UPSTREAM,
+    Answered,
+    Answering,
+    CountTokens,
+    Exchanged,
+    Heard,
+    Observed,
+    Reached,
+    Received,
+    Sent,
+    ThroughProxy,
+    Unkept,
+)
+from hands.daemon import preflight, speech
 from hands.daemon.backend import backend
 from hands.daemon.config import OwnModel, SampleLines, Settings
 from hands.daemon.notify import post_notification
@@ -60,13 +74,14 @@ from hands.daemon.starting import (
     Failed,
     Failing,
     QuitKey,
+    Remedy,
     Start,
     Stop,
     invocation,
     keep_beating,
     start,
 )
-from hands.sessions import hoststart, heartbeat, panes
+from hands.sessions import heartbeat, hoststart, panes
 from hands.sessions.attention import attention
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable
@@ -95,9 +110,10 @@ from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Reporter
 from hands.sessions.screen import Screen
+from hands.sessions.submissions import HookReceipts
 from hands.sessions.summaries import Summaries
 from hands.sessions.tail import Tails
-from hands.sessions.terminals import Fritters, Terminals, type_into
+from hands.sessions.terminals import Fritters, PromptWriter, Terminals, type_into
 from hands.sessions.upkeep import keeping
 from hands.spotify import Catalogue, credentials
 from hands.tasks import cancel_and_wait
@@ -110,8 +126,10 @@ from hands.voice.briefing import as_sent
 from hands.voice.clientfront import ClientViews
 from hands.voice.clips import Trigger
 from hands.voice.conversation import cue_receipt, record_turns
+from hands.voice.cpuwhisper import cpu_whisper
 from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import cpu_models, loaded
+from hands.voice.devicechoice import Choices, Off
 from hands.voice.directed import DirectedActions
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import FloorControl, Move
@@ -125,12 +143,11 @@ from hands.voice.phoneaddress import phone_token, tailnet
 from hands.voice.phonepage import phone_pages, serve_phone
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import BuiltVoice, Voice, VoiceConfig, build_remote_voice, build_voice
-from hands.voice.remoteaudio import RemoteAudio
-from hands.voice.cpuwhisper import cpu_whisper
 from hands.voice.player import Player
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
 from hands.voice.readback import identifier, spoken_name
 from hands.voice.refocus import Refocus
+from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.selection import ConversationSelections
 from hands.voice.speech import relay
 from hands.voice.summaries import SummaryStore
@@ -143,6 +160,8 @@ from hands.voice.tools import acts, usage_tool
 from hands.voice.utterance import Utterances
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word
+from hands.voice.wifi import Wifi
+from hands.voice.wifiname import ZONE
 from hands.voice.working import Playing, keep_playing
 
 
@@ -159,20 +178,23 @@ def configured_from(children: Children, home: Home, settings: Settings, checked:
     the environment it weighed, which the login is asked in, typed configuration out; CannotStart where hands cannot run
     on them, naming every refusal of the home's files and the environment at once."""
     match checked.verdict:
-        case preflight.Refused(refusals=refusals, brain=brain):
+        case preflight.Refused(refusals=refusals, brain=brain, account=account):
             raise CannotStart(
-                preflight.start_refusal((*refusals, *_unlogged(children, settings, home, checked.environment, brain)))
+                preflight.start_refusal((*refusals, *_unlogged(children, settings, home, checked.environment, brain))),
+                remedy=Remedy.ACCOUNT if account else Remedy.INSTALLATION,
             )
         case preflight.Startable(brain=brain, voice=kept):
             pass
     try:
         llm = backend(children, settings.config.llm, home, checked.environment, brain)
-    except (Rejected, Unstartable) as error:
-        raise CannotStart(str(error)) from error
+    except Rejected as error:
+        raise CannotStart(str(error), remedy=Remedy.ACCOUNT) from error
+    except Unstartable as error:
+        raise CannotStart(str(error), remedy=Remedy.ACCOUNT_UNAVAILABLE) from error
     return Configured(
         VoiceConfig(
             llm=llm,
-            voice=_fetched(kept),
+            voice=speech.local_voice(home, kept) if home.application else _fetched(kept),
             personality=settings.config.personality,
             wake=settings.config.wake,
             devices=settings.config.devices,
@@ -273,6 +295,7 @@ async def mind(
     environment: Mapping[str, str],
     next_barge_in: Callable[[], asyncio.Future[InterruptedReadings]],
     aloud: Callable[[], Attention],
+    newest: Callable[[SessionView], Newest],
     when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
     call_spans: CallSpans | None = None,
     client_front: Callable[[ClientCall], InFront] | None = None,
@@ -320,7 +343,9 @@ async def mind(
         held.push_async_callback(brain.stop)
         # [LAW:single-enforcer] everything hands asks in the background is asked here, as a /btw forked from the
         # brain's newest main turn: nothing but the user's turns is ever typed into the brain.
-        asides = Asides(clock, through, Newest(session), record)
+        # The brain's newest main turn from the one the run before a restart handed until the brain sends one, and what this
+        # run hands on: the newest heard while `Kept` is joined to the wire (`Carried.newest`).
+        asides = Asides(clock, through, newest(session), record)
         held.push_async_callback(asides.close)
         stage = BrainStage(
             brain,
@@ -362,6 +387,11 @@ async def outlived(brain: Brain) -> None:
     raise RuntimeError(f"{brain_ended(await brain.exited())} while hands was running")
 
 
+def echo_cache(home: Home) -> Path:
+    """[LAW:effects-at-boundaries] keep the checkout's existing model even under a custom XDG cache."""
+    return home.root / "cache" / dtln.MODEL_DIRECTORY if home.application_marker.is_file() else dtln.CACHE
+
+
 async def run(
     configure: Callable[[preflight.Preflight], Configured],
     survey: Callable[[Configured | CannotStart], None],
@@ -384,6 +414,7 @@ async def run(
     own: OwnModel,
     listening: Listening,
     driving: Driving,
+    newest: Callable[[SessionView], Newest],
 ) -> Ended:
     """[LAW:effects-at-boundaries] `children` runs the run's children, and its clock is the one clock every part of the
     run reads time, ids, and randomness from: the run's clock is its children's, the parties handed in built on them,
@@ -406,12 +437,18 @@ async def run(
         # Set by the registry as it changes: the hub's own host reports how its sessions stand then.
         changed = asyncio.Event()
         names = SessionNames(home.spool, clock, lambda sid: sessions.live_session(sid), changed.set)
+        typist: Callable[[Type[Input]], Awaitable[None]] = partial(
+            type_into, terminals, fritters, require_wrapper=home.application
+        )
+        receipts = None if home.application else HookReceipts(clock, home.spool, lambda sid: sessions.live_session(sid), typist)
+        writer: PromptWriter = fritters if receipts is None else receipts
         sessions = Sessions(
             clock=clock,
             record=record,
             changes=deltas,
             names=names,
-            typist=partial(type_into, terminals, fritters),
+            typist=typist,
+            prepare_prompt=writer.prepare,
             keyboards=partial(panes.keyboards, terminals, processes, environment=environment),
             changed=changed.set,
         )
@@ -423,7 +460,10 @@ async def run(
         # held as this began is past, and is never told.
         hearing = None
         if screen is not None:
-            hearing = hear(home, Hearing(processes, home, sessions, names, record, reader, lambda: None))
+            hearing = hear(home, Hearing(
+                processes, home, sessions, names, record, reader, lambda: None,
+                submitted=receipts.submitted if receipts is not None else None,
+            ))
             # [LAW:no-silent-failure] a daemon that hears no hooks would run deaf to every session.
             hearing.task.add_done_callback(stopping(stop))
             _ = held.push_async_callback(cancel_and_wait, hearing.task)
@@ -468,8 +508,6 @@ async def run(
         # and the brain's stage reads it.
         floor_control = FloorControl(clock, record)
         client_views = ClientViews(registry, listener.admitted_at, lambda: floor_control.gate.phone_call, clock)
-        # [LAW:one-source-of-truth] one holder of where playback is: the pipeline's taps move it, the playback tools read it.
-        player = Player(record, call_spans.reply_address, floor_control.when_gone)
         # [LAW:one-source-of-truth] one queue of the cues owed to silence: the tools, the relay, and the turn's receipt owe
         # them, and the run plays them once its speaker is up and idle.
         idle_cues = IdleCues(clock)
@@ -503,13 +541,9 @@ async def run(
                 reporting.add_done_callback(stopping(stop))
                 held.push_async_callback(cancel_and_wait, reporting)
             config = read.voice
-            # [LAW:single-enforcer] one chooser of the voice: the voice tools and the phone's page share its lock, so a
-            # hearing or a choice on one never interleaves with the other's in the speaker.
-            voice_choices = voices.Voices(
-                home, player.lines, voices.fetched, Library(clock), config.voice, SampleLines(home, read.settings)
-            )
             selections = ConversationSelections(
-                lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_readback
+                lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_selection,
+                application=home.application,
             )
             directed = DirectedActions(
                 call_spans.reply_address,
@@ -521,6 +555,17 @@ async def run(
                 listener,
                 clock,
                 starts=listener,
+                sessions=sessions,
+                listener=lambda: floor_control.gate.listener,
+            )
+            player = Player(
+                record, call_spans.reply_address, floor_control.when_gone, replaying=directed.replaying
+            )
+            # [LAW:single-enforcer] one chooser of the voice: the voice tools and the phone's page share its lock, so a
+            # hearing or a choice on one never interleaves with the other's in the speaker.
+            voice_choices = voices.Voices(
+                home, player, partial(speech.fetch_voice, home, clock) if home.application else voices.prepare,
+                None if home.application else Library(clock), config.voice, SampleLines(home, read.settings)
             )
             tools = acts(
                 sessions,
@@ -543,6 +588,7 @@ async def run(
                 environment,
                 record,
                 directed,
+                local_host=this_host,
                 local_sessions=hearing is not None,
             )
             # The page's own reads and choices, each the one its tool makes: the same chooser, listening mode, key, model, and speaker.
@@ -580,6 +626,7 @@ async def run(
                 environment,
                 player.next_barge_in,
                 lambda: attention(home),
+                newest,
                 when_gone=floor_control.when_gone,
                 call_spans=call_spans,
                 client_front=client_views.front,
@@ -589,8 +636,10 @@ async def run(
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
 
                 # [LAW:one-source-of-truth] one source of what degrades hands, for every beat from here on: the brain's own beside the rest.
+                disabled = local_audio(config.devices) if home.application else ()
+
                 def degrading() -> tuple[heartbeat.Degradation, ...]:
-                    return (*minded.degraded(), *degraded())
+                    return (*minded.degraded(), *disabled, *degraded())
 
                 async def build() -> Voice | BuiltVoice[RemoteAudio]:
                     if screen is None:
@@ -608,7 +657,7 @@ async def run(
                     return await off_loop(
                         lambda: build_voice(
                             clock, config, minded.llm, floor_control, player, floor, vocabulary,
-                            home.clips, record, dtln.pretrained, session_opened=client_views.opened,
+                            home.clips, record, partial(dtln.pretrained, echo_cache(home)), session_opened=client_views.opened,
                         ),
                         "the voice load",
                     )
@@ -623,6 +672,8 @@ async def run(
                 )
                 if voice is not None:
                     voice.phone.on_physical_press(directed.capture_press)
+                    floor_control.on_desk_capture(directed.desk_capture)
+                    floor_control.on_departure(directed.departed)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     listener.name = minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS)
                     await converse(
@@ -735,7 +786,7 @@ async def configured(
         collector=read.settings.config.collector,
         backend=type(config.llm).__name__,
         model=config.llm.model,
-        account=config.llm.account,
+        account=config.llm.account.billing,
         voice=str(config.voice),
         personality=config.personality,
         wake_word=config.wake.phrase,
@@ -744,6 +795,15 @@ async def configured(
         output_device=config.devices.output,
     )
     return read
+
+
+def local_audio(devices: Choices) -> tuple[heartbeat.Degradation, ...]:
+    """The app promises both listening and audible replies on the Mac, even with a working phone."""
+    return tuple(
+        heartbeat.Degradation("audio-off", f"{device} off", f"the {device} is turned off in Hands audio settings")
+        for device, choice in (("microphone", devices.input), ("speaker", devices.output))
+        if isinstance(choice, Off)
+    )
 
 
 async def converse(
@@ -778,12 +838,16 @@ async def converse(
 ) -> None:
     """Run the pipeline and what feeds it until the run is told to stop, telling `stop` of whatever fails, the pipeline
     ending on its own among them. The start is ready, and ends, once the pipeline has started."""
-    pipeline = PipelineWatch(voice.worker)
     desk = None if isinstance(voice.audio, RemoteAudio) else voice.audio
+    pipeline = Startup(desk=desk is not None, packaged=home.application)
+    pipeline.watch(voice.worker)
     async def notify(text: str) -> bool:
         return await post_notification(text, children)
 
-    channel = SystemChannel(voice.tts, voice.lines, notify if desk is not None else None, record, clock)
+    channel = SystemChannel(
+        voice.tts, voice.lines, notify if desk is not None else None, record, clock,
+        guided=home.application,
+    )
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)
     cue_receipt(voice.user_turns, lambda reply_to: idle_cues.owe(replace(RECEIVED, reply_to=reply_to)))
@@ -792,17 +856,19 @@ async def converse(
     wake_models = WakeModels(home.wake_word, clock)
     runtime = PinnedCache(home.onnx_runtime, clock)
 
-    phone_listening: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-
     def beat() -> None:
         # A turn opened with no microphone hears nothing, so it is not listening.
-        deaf = desk is not None and desk.deaf and voice.floor_control.gate.place == "desk"
+        gate = voice.floor_control.gate
+        deaf = desk is not None and desk.deaf and gate.place == "desk"
         # [LAW:no-silent-failure] a microphone config.toml turned off is the user's choice, not a degradation.
         heart.beat(
-            "starting" if desk is None and not phone_listening.done() else pipeline.state,
+            pipeline.state,
             _wall(clock, voice.audio.output().sounded_at),
             sessions.live_count(),
-            listening=voice.floor_control.gate.turn_open and not deaf,
+            listening=gate.turn_open and not deaf,
+            at_phone=gate.at_phone,
+            mode=modes.mode,
+            desk_turn=minded.llm.desk_turn,
             degraded=(*((heartbeat.NO_MICROPHONE,) if desk is not None and desk.microphone_lost else ()), *degraded()),
         )
 
@@ -895,7 +961,6 @@ async def converse(
         beat()
 
     async def taken_at_desk(taken: Move) -> None:
-        after_move(taken)
         assert desk is not None
         for fact in told(taken, desk.devices):
             await channel.say(fact)
@@ -905,13 +970,14 @@ async def converse(
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
         from hands.voice.atdesk import serve_desk
-        from hands.voice.keys import desk_tapped
+        from hands.voice.keys import desk_tapped, tapped
 
         assert desk is not None
         await serve_desk(
             floor_control=voice.floor_control,
             modes=modes,
-            tapped=desk_tapped,
+            tapped=tapped if home.application else desk_tapped,
+            ready=pipeline.hearing.set,
             microphone=desk.input(),
             speaker=desk.output,
             over_hands=voice.stt.holds_hands,
@@ -919,6 +985,7 @@ async def converse(
             models=wake_models,
             word=wake_word,
             taken=taken_at_desk,
+            moved=after_move,
             beat=beat,
             record=record,
             clock=clock,
@@ -969,11 +1036,13 @@ async def converse(
                             wake_models,
                             runtime,
                             read_detail=read_detail,
+                            wifi=Wifi(clock, home.phone, zone, started=heart.started_at.isoformat())
+                            if (zone := environment.get(ZONE)) else None,
                         ),
                         home,
                         partial(tailnet, children, home),
                         record,
-                        listening=lambda: phone_listening.set_result(None),
+                        listening=pipeline.phone.set,
                     ),
                     name="the phone's page",
                 )
@@ -987,10 +1056,9 @@ async def converse(
         await idle_cues.keep_playing(voice.audio.output(), record)
 
     async def ready_once_started() -> None:
-        await pipeline.started.wait()
-        if desk is None:
-            await phone_listening
-            beat()
+        for event in pipeline.required:
+            await event.wait()
+        beat()
         run_start.ended(record, None)
 
     readying = asyncio.create_task(ready_once_started(), name="the start's end")
@@ -1062,6 +1130,14 @@ def wire_to(record: Record) -> Callable[[Observed], None]:
 
     def observe(observed: Observed) -> None:
         match observed:
+            case Exchanged(kind=CountTokens(), reply=Reached(status=200, body=Answered() as answer) as response) if (
+                isinstance(count := answer.field("input_tokens"), int)
+            ):
+                record(replace(observed, reply=replace(response, body=Answered({"input_tokens": count}))))
+            case Exchanged(reply=Reached() as response) if response.status >= 400 or isinstance(response.body, Answered):
+                # [LAW:effects-at-boundaries] The brain still gets the failure as sent. The audit keeps status
+                # and timing without a provider error body that could identify the account.
+                record(replace(observed, reply=replace(response, body=Unkept())))
             case Exchanged():
                 record(observed)
             case Sent() | Heard() | Answering():
@@ -1074,19 +1150,27 @@ def wire_to(record: Record) -> Callable[[Observed], None]:
     return observe
 
 
-class PipelineWatch:
-    """Whether Pipecat has reported the pipeline started, for the heartbeat."""
+class Startup:
+    """[LAW:one-source-of-truth] The first running heartbeat and the start event have one gate.
+    The packaged desk already owns the key. Its hearing opens inside the actual tap's lifetime."""
 
-    def __init__(self, worker: PipelineWorker) -> None:
-        # [LAW:single-enforcer] "stopped" is not the watch's to say: a pipeline also finishes while a failed run
-        # tears down, and only run() knows the run was told to stop.
-        self.state: Literal["starting", "running"] = "starting"
-        # Set once, with the state: what waits for the pipeline to have started waits on this.
+    def __init__(self, *, desk: bool, packaged: bool) -> None:
         self.started = asyncio.Event()
+        self.phone = asyncio.Event()
+        self.hearing = asyncio.Event()
+        self.required = [self.started]
+        if packaged or not desk:
+            self.required.append(self.phone)
+        if packaged and desk:
+            self.required.append(self.hearing)
 
+    @property
+    def state(self) -> Literal["starting", "running"]:
+        return "running" if all(event.is_set() for event in self.required) else "starting"
+
+    def watch(self, worker: PipelineWorker) -> None:
         @worker.event_handler("on_pipeline_started")
         async def started(_worker: PipelineWorker, _frame: Frame) -> None:
-            self.state = "running"
             self.started.set()
 
 

@@ -29,7 +29,6 @@ import httpx
 import huggingface_hub.constants
 import pytest
 from caches import MODELS, Cache, Model, keyed
-from huggingface_hub import snapshot_download
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
 from marks import models, needs_the_outside
@@ -164,23 +163,14 @@ class Fetch:
     fetch: Callable[[Fetches], object]
 
 
-def snapshots(model: Model, _fetches: Fetches) -> list[str]:
-    """`model` fetched as its load fetches it: the files each of its pins names, into the hub cache the process's
-    environment names."""
-    return [
-        snapshot_download(each.repo, revision=each.revision, allow_patterns=list(each.patterns))
-        for each in model.snapshots
-    ]
-
-
 def hub(model: Model) -> Fetch:
-    pins = ", ".join(f"{each.repo} at {each.revision[:12]}" for each in model.snapshots)
-    # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
+    """`model` fetched as its load fetches it, into the hub cache the process's environment names. The hub's failures are
+    its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache."""
     return Fetch(
         model.name,
-        f"the {model.name} model, {pins}, from the Hugging Face hub",
+        f"the {model.name} model, {', '.join(model.repositories)}, from the Hugging Face hub",
         (httpx.HTTPError, OSError, RevisionResolutionError),
-        partial(snapshots, model),
+        lambda _fetches: model.fetch(),
     )
 
 

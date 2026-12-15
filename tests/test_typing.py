@@ -9,14 +9,19 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from faketerminals import FakeFritters, FakeTerminals
 
-from hands.core.effects import Command, Fritter, Input, Key, Text
-from hands.core.session import CommandName, PromptText, SessionId
-from hands.sessions.terminals import Unconfirmed, Untyped
+from hands.core.effects import Command, Fritter, Input, Key, Text, Type
+from hands.core.session import CommandName, Membership, PromptText, SessionId
+from hands.core.tmux import Pane
+from hands.daemon import readiness
+from hands.sessions.terminals import Fritters, Unconfirmed, Untyped, type_into
 from hands.sessions.typing import FritterSockets, Typist
+from hands.virtualclock import VirtualClock
 
 SID = SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000001")
 
@@ -135,6 +140,7 @@ def test_a_no_is_raised_as_untyped_with_what_fritter_said(short_dir: Path) -> No
 @pytest.mark.parametrize(
     ("answer", "says"),
     [
+        (b'{"ok":false,"unconfirmed":true,"reason":"partial write"}\n', "partial write"),
         (b'{"ok":"sure"}\n', "answered {'ok': 'sure'}, which says neither"),
         (b"not json\n", "answered b'not json\\n', which says neither"),
         (b"", "hung up without saying whether it did"),
@@ -190,3 +196,103 @@ def test_a_fritter_that_never_answers_does_not_hold_the_daemon(short_dir: Path) 
             Typist(path, pid=4242, answer=0.3).type(PromptText("hello"), "enter")
     finally:
         fritter.close()
+
+
+async def test_the_writer_receives_the_intended_conversation_as_well_as_the_process() -> None:
+    recipient = Fritter(Path("/live"), 4242)
+    fritters = FakeFritters({recipient.socket: recipient.pid})
+    typed = Type(SID, recipient, Text(PromptText("hello")))
+    await type_into(FakeTerminals(), fritters, typed, require_wrapper=True)
+    assert fritters.recipients == [SID]
+
+
+async def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
+    typed = Type(SID, Pane(Path("/tmux"), "%2", "shop", 1), Text(PromptText("keep this draft")))
+    with pytest.raises(Untyped, match="new terminal"):
+        await type_into(FakeTerminals(), FakeFritters(), typed, require_wrapper=True)
+    installed: Fritters = FritterSockets(guard=VirtualClock())
+    with pytest.raises(Untyped, match="new terminal"):
+        _ = await installed.prepare(typed)
+
+
+@pytest.mark.parametrize("screen", ["────\n❯\u00a0private\n────", "────\n!\u00a0\n────", "❯ Yes"])
+def test_no_typing_into_a_draft_shell_or_dialog_and_no_screen_in_the_refusal(
+    screen: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reply(self: Typist, request: dict[str, object]) -> object:
+        assert request == {"pid": 4242, "kind": "screen", "session": ""}
+        return {"ok": True, "screen": screen, "token": "seen"}
+
+    monkeypatch.setattr(Typist, "_exchange", reply)
+    with pytest.raises(Untyped) as error:
+        _ = typist(Path("/socket")).screen()
+    assert "private" not in str(error.value)
+
+
+@pytest.mark.outside
+def test_read_only_probe_distinguishes_old_and_connected_helpers_at_the_same_address(short_dir: Path) -> None:
+    address = short_dir / "helper.sock"
+    request = {"pid": 4242, "kind": "screen", "session": SID}
+
+    def old(client: Typist) -> None:
+        with pytest.raises(Untyped, match="Start claude in a new window"):
+            _ = replace(client, session=SID).screen()
+
+    def ready(client: Typist) -> None:
+        box, token = replace(client, session=SID).screen()
+        assert not box.drafted
+        assert token == "visible"
+
+    rejected = {"ok": False, "reason": 'no request kind named "screen"'}
+    assert asked(address, (json.dumps(rejected) + "\n").encode(), old) == request
+    address.unlink(missing_ok=True)
+    rule = "─" * 40
+    answer = {"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "visible"}
+    assert asked(address, (json.dumps(answer) + "\n").encode(), ready) == request
+
+
+@pytest.mark.outside
+def test_a_draft_requires_the_hook_receipt_on_its_own_socket(short_dir: Path) -> None:
+    def submit(client: Typist) -> None:
+        replace(client, session=SID).guarded(Text(PromptText("Do not execute.")), "frame", draft=True)
+
+    sent = asked(short_dir / "taken", b'{"ok":true,"accepted":true}\n', submit)
+    assert sent == {
+        "kind": "guarded_draft",
+        "session": SID,
+        "pid": 4242,
+        "text": " Do not execute.",
+        "submit": "enter",
+        "token": "frame",
+    }
+    with pytest.raises(Unconfirmed, match="did not confirm"):
+        asked(short_dir / "bytes", b'{"ok":true}\n', submit)
+    with pytest.raises(Unconfirmed, match="hung up"):
+        asked(short_dir / "lost", b"", submit)
+    with pytest.raises(Untyped, match="occupied"):
+        asked(short_dir / "held", b'{"ok":false,"reason":"occupied"}\n', submit)
+
+
+@pytest.mark.outside
+def test_setup_rechecks_one_session_without_sending_input(short_dir: Path) -> None:
+    address = short_dir / "check.sock"
+    member = Membership(SID, 4242, Path("/project"), Path("/transcript"), address)
+    request = {"pid": 4242, "kind": "screen", "session": SID}
+    sockets = FritterSockets(answer=0.5)
+    assert "lost" in readiness.prompt(member, sockets.inspect).detail
+
+    def check(answer: dict[str, object], expected: str) -> None:
+        def inspect(_client: Typist) -> None:
+            finding = readiness.prompt(member, sockets.inspect)
+            assert expected in finding.said
+            assert "private" not in finding.said
+
+        address.unlink(missing_ok=True)
+        assert asked(address, (json.dumps(answer) + "\n").encode(), inspect) == request
+
+    check({"ok": False, "reason": 'no request kind named "screen"'}, "older")
+    check({"ok": False, "reason": "Finish the current input in Terminal. private"}, "unfinished keyboard")
+    check({"ok": False, "reason": "private reason"}, "Can’t verify")
+    rule = "─" * 40
+    check({"ok": True, "screen": f"{rule}\n❯\u00a0private\n{rule}\n  ? for shortcuts", "token": "seen"}, "Finish")
+    check({"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "seen"}, "available")

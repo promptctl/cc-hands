@@ -32,6 +32,7 @@ from pipecat.frames.frames import (
 from spoken import Received, Spoken
 
 from hands.brain import configdir, pinned
+from hands.brain.handover import Carried
 from hands.brain.mcp import SERVER_NAME
 from hands.brain.process import starting_settings, workdir
 from hands.brain.stage import BrainStage
@@ -166,7 +167,8 @@ class Hands:
     # What hands' voice pipeline is handed, as the user aggregator hands it on.
     queue: Callable[[Frame], Awaitable[None]]
     recorded: list[Entry]
-    # Every request the brain sent, as it left hands' proxy for the mock, and each exchange's end as the proxy recorded it.
+    # Sent is the brain's request before routing. The proxy's Received event
+    # carries the edited bytes. Exchanged says whether the provider answered.
     sent: list[Sent]
     exchanged: list[Exchanged]
     # What the run keeps beside the pipeline: the brain itself, its turns, its context.
@@ -367,6 +369,7 @@ async def hands(tmp_path: Path, mock_api: MockApi, mock_binary: Path, claude_cod
                 environment,
                 out.next_barge_in,
                 Attention,
+                Carried(None).newest,
             ) as minded,
             running([minded.llm, out]) as run,
         ):

@@ -40,6 +40,26 @@ def imported(tree: ast.Module, package: str) -> dict[str, str]:
     return named
 
 
+def typed(tree: ast.Module) -> set[int]:
+    """The id of every node of `tree` in a type, which names what a value is and makes nothing: an annotation, of a
+    parameter, a return or a variable, a type alias's value, and the class an `isinstance` or `issubclass` tests against."""
+    types: list[ast.expr] = []
+    for node in ast.walk(tree):
+        match node:
+            case (
+                ast.arg(annotation=ast.expr() as named)
+                | ast.AnnAssign(annotation=ast.expr() as named)
+                | ast.FunctionDef(returns=ast.expr() as named)
+                | ast.AsyncFunctionDef(returns=ast.expr() as named)
+                | ast.TypeAlias(value=ast.expr() as named)
+                | ast.Call(func=ast.Name(id="isinstance" | "issubclass"), args=[_, ast.expr() as named])
+            ):
+                types.append(named)
+            case _:
+                pass
+    return {id(inner) for named in types for inner in ast.walk(named)}
+
+
 def qualified(node: ast.expr, named: dict[str, str]) -> str:
     """The dotted name `node` reads, with the import its first part was bound by written out."""
     match node:

@@ -162,7 +162,7 @@ def selected_reader(registry: HostRegistry, hosts: DetailHost, clock: Clock) -> 
         link, observed = current
         if link.epoch != connection.epoch:
             detail = Unavailable("The host reconnected during the read.")
-        elif original.membership != observed.membership:
+        elif original.membership != observed.membership or not original.session.same_choice(observed.session):
             return absent
         stale = isinstance(link, Disconnected)
         result: dict[str, object] = {

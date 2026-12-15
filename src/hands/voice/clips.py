@@ -16,12 +16,13 @@ clip changes for it.
 
 import math
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 import numpy as np
 import numpy.typing as npt
 
+from hands.core.permissions import SpokenAnswer
 from hands.core.place import ClientCall, ReplyTo
 from hands.sessions.audit import Levels
 from hands.sessions.wide import Begun
@@ -93,6 +94,8 @@ class ReplyAddress:
     destination: ReplyTo | None = None
     turn_id: str | None = None
     clip: Clip | None = None
+    answer: SpokenAnswer | None = field(default=None, compare=False, repr=False)
+    on_speech: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
 
 # What the gate did with a clip of its own as it ended: sent it to be transcribed, or threw it away.

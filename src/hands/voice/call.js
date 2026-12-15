@@ -1,7 +1,7 @@
 // The call: the shell's own (app.html), run once as the document loads and never mounted or unmounted, so a move between
 // the app's views is no move of the call's. It takes the elements of the shell's hero by id, and the transcript the Call view
 // (views/call.js) shows: the call writes it whether that view is shown or not.
-import {PAGE_OPEN, asked, carriesToken, wording} from "/hands.js";
+import {asked, carriesToken, paired, pairingProblem, retirePairing, wording} from "/hands.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
@@ -51,7 +51,7 @@ const transcript = document.getElementById("transcript");
 const TAP = `
 registerProcessor("tap", class extends AudioWorkletProcessor {
   constructor() { super(); this.port.onmessage = ({data}) => this.port.postMessage(data); }
-  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage({samples: ch.slice(0), capturedAt: currentTime}); return true; }
 });`;
 
 // The microphone, opened at the first Connect pressed and kept across every call made again after it, which no press
@@ -59,6 +59,7 @@ registerProcessor("tap", class extends AudioWorkletProcessor {
 let media = null;  // {stream, audio, tap}
 let call = null;  // {pc, channel, ended, presses, tell, turn, listening (the detector's phase), listen, retire, unlisten, press, release, close}
 let held = false;
+let opening = null;
 // Whether the page means to be on a call: from its first call's opening after Connect is pressed until hands gives the
 // phone to another page, the page cannot call at all, or it goes. While it does, a call that drops is made again; a
 // press whose call never opens is said, for the user there to press again.
@@ -240,6 +241,14 @@ function turnTold(made, message) {
 // Everything hands tells the page over `made`'s channel, by its kind: a clip opened, a milestone of the clip shown, or a line
 // of the transcript.
 function told(made, message) {
+  if (message.kind === "disconnected") {
+    if (made === call) retirePairing();
+    return;
+  }
+  if (message.kind === "pcm" || message.kind === "play" || message.kind === "retire") {
+    made.readback.receive(message);
+    return;
+  }
   turnTold(made, message);
   if (message.kind === "milestone") { milestone(message.milestone, message.clip); return; }
   if (message.kind === "opened") { opened(message); return; }
@@ -273,7 +282,7 @@ const BROWSER = navigator.userAgent;
 // The line that says how the call stands between turns: said again as that changes, and no other line is.
 function sayIdle() {
   const listening = call?.listening;
-  say(listening?.phase === "ready" ? `Connected. Say "${listening.phrase}", or hold the button.` : "Connected. Hold the button and speak.");
+  say(listening?.phase === "ready" ? `Connected. Replies play here. Say "${listening.phrase}" or hold the button.` : "Connected. Replies play here. Hold the button and speak.");
   idle = true;
 }
 
@@ -358,26 +367,120 @@ function setWake(on) {
   syncLock();
 }
 
-async function open() {
-  const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
-  const audio = new AudioContext();
-  await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], {type: "text/javascript"})));
-  const tap = new AudioWorkletNode(audio, "tap");
-  const mute = audio.createGain();
-  mute.gain.value = 0;
-  // Connected through to the output, silent, so the browser keeps pulling the microphone through the tap.
-  audio.createMediaStreamSource(stream).connect(tap).connect(mute).connect(audio.destination);
-  // A microphone taken away (unplugged, or by another app) sends nothing again: no call made over it would be heard.
-  stream.getAudioTracks().forEach((track) => { track.onended = () => end("The microphone was taken away. Press Connect to open it again."); });
-  return {stream, audio, tap};
+function releaseMicrophone({stream, audio}) {
+  for (const track of stream.getTracks()) track.stop();
+  audio?.close();
 }
 
-async function connect(claim) {
+async function open(signal) {
+  const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  // Permission and worklet loading can finish after pagehide. The attempt owns the stream
+  // until the call can take it, including when audio setup fails.
+  let audio;
+  try {
+    signal.throwIfAborted();
+    audio = new AudioContext();
+    await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], {type: "text/javascript"})));
+    signal.throwIfAborted();
+    const tap = new AudioWorkletNode(audio, "tap");
+    const mute = audio.createGain();
+    mute.gain.value = 0;
+    // A silent output keeps the browser pulling microphone samples through the tap.
+    audio.createMediaStreamSource(stream).connect(tap).connect(mute).connect(audio.destination);
+    stream.getAudioTracks().forEach((track) => { track.onended = () => end("The microphone was taken away. Press Connect to open it again."); });
+    return {stream, audio, tap};
+  } catch (error) {
+    releaseMicrophone({stream, audio});
+    throw error;
+  }
+}
+
+// The ordered channel carries sentences whose playback controls resume or a spoken choice.
+// The WebRTC track alone cannot report what reached this call's speaker.
+function readbacks(audio, tell) {
+  const pending = new Map();
+  let lastPlayback = -Infinity;
+
+  function retire(id) {
+    const part = pending.get(id);
+    if (!part) return;
+    pending.delete(id);
+    clearTimeout(part.timer);
+    if (part.source) {
+      part.source.onended = null;
+      part.source.stop();
+      part.source.disconnect();
+    }
+  }
+
+  function receive(message) {
+    const {kind, utterance} = message;
+    if (kind === "retire") return retire(utterance);
+    const part = pending.get(utterance) || {samples: []};
+    pending.set(utterance, part);
+    function finish(seconds) {
+      if (pending.get(utterance) !== part) return;
+      retire(utterance);
+      if (seconds > 0) lastPlayback = audio.currentTime;
+      tell({kind: "played", utterance, seconds});
+    }
+    try {
+      if (kind === "pcm") {
+        const bytes = atob(message.samples);
+        for (let i = 0; i < bytes.length; i += 2) {
+          const sample = bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8);
+          part.samples.push((sample << 16 >> 16) / 32768);
+        }
+        return;
+      }
+      if (message.bytes !== 2 * part.samples.length || !part.samples.length) return finish(0);
+      const buffer = audio.createBuffer(1, part.samples.length, message.rate);
+      buffer.getChannelData(0).set(part.samples);
+      const source = part.source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      const start = audio.currentTime;
+      // [LAW:one-source-of-truth] Rendering can finish ahead of playout.
+      // Use the browser's device position while there are samples in flight.
+      function drained() {
+        if (audio.state !== "running") return finish(0);
+        const position = audio.getOutputTimestamp?.().contextTime;
+        if (position === undefined) {
+          part.timer = setTimeout(() => finish(buffer.duration), 1000 * (audio.outputLatency || 0));
+        } else if (position >= start + buffer.duration) {
+          finish(buffer.duration);
+        } else {
+          part.timer = setTimeout(drained, Math.max(10, 1000 * (start + buffer.duration - position)));
+        }
+      }
+      source.onended = drained;
+      source.start(start);
+    } catch (error) {
+      finish(0);
+      say(`Could not play the audio. ${wording(error)}`, true);
+    }
+  }
+  return {
+    receive,
+    overlapped: capturedAt => capturedAt < lastPlayback,
+    close() { for (const id of pending.keys()) retire(id); },
+  };
+}
+
+async function connect(claim, signal) {
   talk.disabled = true;
-  if (!media) media = await open();
+  if (paired && !media) {
+    // A code can be withdrawn while this tab sits at Connect, even after a reload.
+    const permission = await asked(signal, "GET", "/phone/paired", undefined, OFFER_MS);
+    signal.throwIfAborted();
+    if (!carriesToken) return;
+    if (permission.kind !== "answered") { end("Check your Wi-Fi and try Connect again."); return; }
+  }
+  if (!media) media = await open(signal);
   const {audio, tap} = media;
   // A page brought back from the background may find its microphone asleep: a call over it would send nothing.
   await audio.resume();
+  signal.throwIfAborted();
   const pc = new RTCPeerConnection();
   pc.addTransceiver("audio", {direction: "recvonly"});
   pc.ontrack = (event) => { out.srcObject = new MediaStream([event.track]); out.play(); };
@@ -398,10 +501,10 @@ async function connect(claim) {
     // for as long as that takes, while the ring a wake sends from exists only once the detector has said how long it is.
     const listening = made.listening;
     if (listening?.phase === "ready") {
-      listening.started.feed(data);
-      if (made.turn.kind === "waiting") listening.ring.push(data);
+      listening.started.feed(data.samples, data.capturedAt);
+      if (made.turn.kind === "waiting") listening.ring.push(data.samples);
     }
-    pending.push(data); count += data.length;
+    pending.push(data.samples); count += data.samples.length;
     if (count >= per) flush();
   };
   // [LAW:single-enforcer] everything the page sends goes out here: a channel no longer open is a call that is ending, which
@@ -436,13 +539,15 @@ async function connect(claim) {
   // The word the detector heard, at `score`. If no turn is open the page sends the pre-roll before it, the wake, then the
   // microphone as it comes; else it tells hands it heard the word and sent none, so every hearing is in hands' record while the
   // page's own turn state alone decides what leaves the phone.
-  function heardWord(score) {
+  function heardWord(score, _elapsed, capturedAt) {
     if (made.turn.kind !== "waiting" || edges > 0) { tell({kind: "ignored", score}); return; }
     const listening = made.listening;
     // What was gathered since the last message is in the ring, so it goes ahead of the wake and is not sent again.
     for (const preRoll of cut(listening.ring.empty(), per)) send(preRoll);
     pending = []; count = 0;
-    tell({kind: "wake", score});
+    // [LAW:no-ambient-temporal-coupling] The worker can report an earlier block
+    // after the speaker drains. Both positions come from this call's AudioContext.
+    tell({kind: "wake", score, overlapped: made.readback.overlapped(capturedAt)});
     // A wake is a press hands numbers, in the order it hears them.
     const press = ++made.presses;
     made.turn = {kind: "waking", press};
@@ -508,22 +613,29 @@ async function connect(claim) {
     leave({phase: "failed", stop() {}, why});
   }
   // Each press is numbered in the call, as hands numbers the presses it hears over the ordered channel.
-  const made = call = {pc, channel, ended: false, presses: 0, tell,
+  const made = call = {pc, channel, ended: false, presses: 0, tell, readback: readbacks(audio, tell),
     // What the microphone is going to: `waiting` for a turn, `waking` and `wake` for the wake's, or the button's.
     turn: {kind: "waiting"},
     listening: null,
     listen,
     // The detector ended with the call, which says nothing: hands is at the desk again as the call goes.
-    retire() { this.listening?.stop(); this.listening = null; },
+    retire() { this.readback.close(); this.listening?.stop(); this.listening = null; },
     // The wake word turned off: no detector, while the call goes on.
     unlisten() { if (this.listening !== null) leave(null); },
-    press() { edge(() => { send("press"); made.turn = {kind: "button"}; }); return ++this.presses; },
+    press() {
+      // Capture what was already audible before waiting for the microphone's mark.
+      send("arm");
+      edge(() => { send("press"); made.turn = {kind: "button"}; });
+      return ++this.presses;
+    },
     release() { edge(() => { send("release"); waiting(); }); },
     // The wake's turn is over on hands' word, unless a press has taken it over in the meantime.
     close() { const turn = this.turn; edge(() => { if (made.turn === turn) waiting(); }); },
   };
   channel.onopen = () => {
-    if (call === made) dispatchEvent(new Event("hands-call-changed"));
+    if (call !== made) return;
+    for (const track of media.stream.getAudioTracks()) track.enabled = true;
+    dispatchEvent(new Event("hands-call-changed"));
     wanted = true; tries = 0;
     talk.disabled = false; talk.textContent = "Hold to talk"; sayIdle();
     watch(made);
@@ -542,7 +654,9 @@ async function connect(claim) {
       if (pc.iceGatheringState === "complete") return done();
       pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && done());
     });
-    const outcome = await asked(PAGE_OPEN, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device: await deviceId()}, OFFER_MS);
+    const device = await deviceId();
+    signal.throwIfAborted();
+    const outcome = await asked(signal, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device, readback: "pcm", gesture: "arm"}, OFFER_MS);
     if (made.ended) return;
     // hands declines a call made again while another page has the phone: that page is the one in the user's hand. What may
     // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's token or its offer never passes.
@@ -552,7 +666,8 @@ async function connect(claim) {
         await pc.setRemoteDescription(outcome.body);
         break;
       case "refused":
-        if (outcome.status === 409) end("Another page has hands' phone. Press Connect to take it here.");
+        if (paired && outcome.status === 409) end(outcome.text);
+        else if (outcome.status === 409) end("Another page has hands' phone. Press Connect to take it here.");
         else if (outcome.transient) dropped(made, `hands could not answer: ${outcome.text}.`);
         else end(`Could not connect: ${outcome.text}`);
         break;
@@ -584,6 +699,8 @@ async function watch(made) {
 
 // What a call that ended leaves behind: the microphone, kept for the next, and nothing else.
 function hangUp() {
+  opening?.abort();
+  opening = null;
   clearTimeout(retry); retry = null;
   if (call) { call.ended = true; call.retire(); call.channel.close(); call.pc.close(); call = null; dispatchEvent(new Event("hands-call-changed")); }
   held = false;
@@ -598,12 +715,14 @@ function hangUp() {
 // The call `made` dropped: made again, after exponential backoff, while the page means to be on one.
 function dropped(made, why) {
   if (made !== call || made.ended) return;
-  if (!wanted) { end(`Could not connect: ${why}`); return; }
+  const help = "Wake your Mac and use the same Wi-Fi. If you changed networks, scan a new code. Guest Wi-Fi may block calls.";
+  if (!wanted) { end(`Could not connect: ${why} ${help}`); return; }
   hangUp();
+  for (const track of media.stream.getAudioTracks()) track.enabled = false;
   const wait = Math.min(FIRST_RETRY_MS * 2 ** tries, LAST_RETRY_MS);
   tries += 1;
   talk.disabled = true; talk.textContent = "Reconnecting";
-  say(`${why} Calling again in ${Math.round(wait / 1000)} s…`, true);
+  say(`${why} Calling again in ${Math.round(wait / 1000)} s… ${help}`, true);
   retry = setTimeout(() => { retry = null; place("resume"); }, wait);
 }
 
@@ -611,23 +730,33 @@ function dropped(made, why) {
 function end(why) {
   wanted = false; tries = 0;
   hangUp();
-  if (media) { media.stream.getTracks().forEach((t) => t.stop()); media.audio.close(); media = null; }
-  talk.disabled = false; talk.textContent = "Connect";
-  say(why, true);
+  if (media) { releaseMicrophone(media); media = null; }
+  talk.disabled = Boolean(pairingProblem); talk.textContent = "Connect";
+  say(pairingProblem || why, true);
 }
+
+addEventListener("hands-disconnected", () => end(pairingProblem));
 
 function place(claim) {
   say(claim === "take" ? "Connecting…" : "Calling hands again…");
   // What fails here failed before there was a call to make again: the microphone could not be opened or woken.
-  connect(claim).catch((error) => end(`Could not connect: ${error.message}`));
+  const {signal} = opening = new AbortController();
+  connect(claim, signal).catch((error) => {
+    if (signal.aborted) return;
+    if (error.name === "NotAllowedError") {
+      end("Allow Microphone in this site’s browser settings, then tap Connect again.");
+    } else {
+      end(`Could not connect: ${error.message}`);
+    }
+  });
 }
 
 function down(event) {
   event.preventDefault();
   // A page whose address carries no token never takes the microphone for a call hands would refuse; whether a token it
   // carries is the phone's is hands' to say.
-  if (!carriesToken) { say("Open this page from the address `hands phone` prints.", true); return; }
-  if (!call && !retry) { place("take"); return; }
+  if (!carriesToken) { say(pairingProblem || "Choose Connect phone on your Mac and scan the code.", true); return; }
+  if (!call && !retry && !opening) { place("take"); return; }
   if (!call || call.channel.readyState !== "open" || held) return;
   talk.setPointerCapture(event.pointerId);
   held = true;
@@ -647,6 +776,7 @@ function up() {
 talk.addEventListener("pointerdown", down);
 talk.addEventListener("pointerup", up);
 talk.addEventListener("pointercancel", up);
+talk.addEventListener("lostpointercapture", up);
 talk.addEventListener("contextmenu", (event) => event.preventDefault());
 // A page put away mid-press lets go of the button; brought back, a call that dropped while it was away is made again at
 // once rather than after the wait.
@@ -658,5 +788,6 @@ document.addEventListener("visibilitychange", () => {
 wakeButton.addEventListener("click", () => setWake(!wakeOn));
 drawWake();
 drawNote();
+if (pairingProblem) { talk.disabled = true; say(pairingProblem, true); }
 // One closed hangs up.
 addEventListener("pagehide", () => end("This page hung up."));

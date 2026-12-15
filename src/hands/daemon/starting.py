@@ -11,16 +11,17 @@ from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from enum import IntEnum
+from pathlib import Path
 from typing import Literal, NoReturn
 
 from hands import footprint
 from hands.clock import Clock
 from hands.daemon.restart import RESTART_SIGNAL
+from hands.daemon.sharedmemory import Descriptor
 from hands.sessions import heartbeat, wide
 from hands.sessions.home import Home
-from hands.sessions.processes import Pid
 from hands.sessions.wide import Fact, WideEvent, begun
-from hands.voice.listening import ListeningMode
 
 # The signals that stop a run as the q key does: closing its terminal is how a run in a terminal is most often ended.
 QUIT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -34,27 +35,28 @@ STOP_SIGNALS: dict[signal.Signals, Ending] = {**dict.fromkeys(QUIT_SIGNALS, "qui
 LAST_BEAT: dict[Ending, heartbeat.Lifecycle] = {"quit": "stopped", "restart": "starting"}
 
 
-@dataclass(frozen=True)
-class Handover:
-    """What a run that restarts hands the next across the exec: the menu-bar indicator it showed, which the next ends for
-    one of its own, and the listening mode its desk was in, which the next one's starts in."""
+class Remedy(IntEnum):
+    """[LAW:types-are-the-program] The supervised child's exit tells the guide which step can repair the failure."""
 
-    indicator: Pid | None
-    mode: ListeningMode
-
-    def arguments(self) -> tuple[str, ...]:
-        """The handover as `hands run` reads it back, each one argument (`hands.daemon.cli`)."""
-        return ("--restarted", str(self.indicator) if self.indicator is not None else "headless", f"--listening-mode={self.mode}")
-
-
-def starts_at(handover: Handover | None) -> ListeningMode:
-    """[LAW:one-source-of-truth] the listening mode a run's desk starts in: off on a start that is no restart, and on a
-    restart the mode its handover names."""
-    return "off" if handover is None else handover.mode
+    START = 1
+    BUSY = 20
+    AUDIO = 21
+    KEY = 22
+    ACCESS = 23
+    PORT = 24
+    SPEECH = 25
+    ACCOUNT = 26
+    ACCOUNT_UNAVAILABLE = 27
+    INSTALLATION = 28
+    WAKE = 29
 
 
 class CannotStart(Exception):
-    """A start hands will not make: a setting, a key, or a grant it cannot start without. The message is the reason."""
+    """The reason stays in the service. The Finder guide sees only the corresponding recovery step."""
+
+    def __init__(self, reason: str, *, remedy: Remedy = Remedy.START) -> None:
+        super().__init__(reason)
+        self.remedy = remedy
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,11 @@ class Signalled:
 @dataclass(frozen=True)
 class QuitKey:
     """`q`, typed in the run's own terminal."""
+
+
+@dataclass(frozen=True)
+class ParentGone:
+    """The Finder controller exited while this service was up."""
 
 
 @dataclass(frozen=True)
@@ -86,7 +93,7 @@ class Failing:
 
 
 # [LAW:types-are-the-program] every way a run stops, each told to its Stop by whatever knows it happened.
-type Cause = Signalled | QuitKey | SettingsEdited | Failing
+type Cause = Signalled | QuitKey | ParentGone | SettingsEdited | Failing
 
 
 @dataclass(frozen=True)
@@ -113,6 +120,8 @@ def _meaning(cause: Cause) -> tuple[str, Failed | Ending]:
             return number.name, STOP_SIGNALS[number]
         case QuitKey():
             return "q key", "quit"
+        case ParentGone():
+            return "controller exited", "quit"
         case SettingsEdited():
             return "settings edited", "restart"
         case Failing(name=name, error=error):
@@ -148,14 +157,16 @@ class Stop:
 
     @property
     def end(self) -> Failed | Ending:
-        """Failed, where any cause failed, with every failing cause's error; otherwise the first cause's quit or restart:
-        a restart asked while a quit winds the run down is not one. Raises for a run no cause was told: every way out of
+        """Failed, where any cause failed, with every failing cause's error; otherwise a deliberate quit wins even during
+        teardown for a configuration restart. Raises for a run no cause was told: every way out of
         a run tells one."""
         if not self._causes:
             raise LookupError("the run ended with no cause told it to stop")
         ends: list[Failed | Ending] = [_meaning(cause)[1] for cause in self._causes]
         errors = tuple(error for end in ends if isinstance(end, Failed) for error in end.errors)
-        return Failed(errors) if errors else ends[0]
+        if errors:
+            return Failed(errors)
+        return "quit" if "quit" in ends else "restart"
 
 
 class Start:
@@ -245,13 +256,18 @@ class Ended:
 
 def invocation(home: Home, *arguments: str) -> list[str]:
     """The command line that runs `hands --home <home> <arguments>` on this Python and this code, whichever `hands` is on PATH."""
+    # [LAW:one-source-of-truth] The app launcher hands the command its own session receiver.
+    # A development restart naming the very same directory must still use the development receiver.
+    if home.application:
+        app = Path(sys.prefix).parents[1] / "MacOS/Hands"
+        return [str(app), "hands", "--home", str(home.root), *arguments]
     # -P: the working directory is kept off the path.
     return [sys.executable, "-P", "-m", "hands.daemon", "--home", str(home.root), *arguments]
 
 
-def execv(argv: list[str]) -> NoReturn:
-    """Start the run again as `argv`, in this process: the same pid, terminal, and children, with the code on disk now.
-    The start after it says it was restarted.
+def execv(argv: list[str], *kept: Descriptor) -> NoReturn:
+    """Start the run again as `argv`, in this process: the same pid, terminal, and children, with the code on disk now,
+    and the shared memory `kept` names still open. The start after it says it was restarted.
 
     [LAW:one-source-of-truth] the pid stays the run's, so the menu-bar indicator watching it waits out the start until
     the run after ends it for its own, and the sessions a run lists are read again from the home, where they outlive any one run.
@@ -259,6 +275,10 @@ def execv(argv: list[str]) -> NoReturn:
     # exec replaces the process without running Python's exit: what is buffered for the terminal is written first.
     sys.stdout.flush()
     sys.stderr.flush()
+    # [LAW:no-ambient-temporal-coupling] shared memory is close-on-exec from its making (`sharedmemory.write`), and
+    # inheritable only as the exec's last act: no child started before it ever holds it.
+    for descriptor in kept:
+        os.set_inheritable(descriptor.number, True)
     # [LAW:single-enforcer] exception: no child, but this process run again in its own place, its children with it.
     os.execv(argv[0], argv)
 

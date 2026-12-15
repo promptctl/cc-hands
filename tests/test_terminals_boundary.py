@@ -11,10 +11,10 @@ import hands
 
 PACKAGE = Path(hands.__file__).parent
 # The root that builds the run, and `hands status`'s check of which pane a session's keys reach.
-ROOT = "daemon/cli.py"
+ROOT = "hands.daemon.cli"
 # The brain types into its own pane through fritter past Fritters, marked as the exception it is;
 # promptctl-testing-c3u.fhu hands it Fritters and deletes it from here.
-BRAIN = "brain/process.py"
+BRAIN = "hands.brain.process"
 
 
 def test_only_the_root_reaches_tmux() -> None:

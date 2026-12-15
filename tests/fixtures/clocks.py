@@ -1,6 +1,6 @@
 """Clocks a test and a child process it starts alike run a command on."""
 
-import queue
+import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
@@ -51,6 +51,6 @@ class Interrupting:
         self._wait()
         self._clock.sleep_blocking(seconds)
 
-    def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
+    def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
         self._wait()
-        return self._clock.take(source, seconds)
+        return self._clock.wait_on(condition, predicate, seconds)

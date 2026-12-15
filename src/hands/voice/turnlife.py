@@ -21,6 +21,7 @@ from hands.clock import Clock
 from hands.sessions import wide
 from hands.sessions.wide import WideEvent, annotate, unit
 from hands.voice import voiceturn
+from hands.voice.clips import RATE
 from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded
 
 
@@ -48,11 +49,14 @@ class Verdict:
 class TurnDetector(Protocol):
     """What a turn's life asks of the models that listen: Silero's detector and Smart Turn, in one."""
 
+    @property
+    def pending_samples(self) -> int: ...
     async def detect(self, audio: bytes) -> VADState: ...
+    async def finish_detection(self) -> VADState | None: ...
     def heard(self, audio: bytes, speech: bool) -> bool: ...
     async def judge(self) -> Verdict: ...
     def clear(self) -> None: ...
-    def reset(self) -> None: ...
+    def reset(self, *, after_wake: bool = False) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,10 @@ class Life:
         self._name = name
         # The silence the last buffer was heard in, as the detector said it.
         self._detected = VADState.QUIET
+        # First captured sound of an ongoing utterance. Reopening detection
+        # for a follow-up can report that same utterance a second time.
+        self.speech_at: float | None = None
+        self._pending_at: float | None = None
         # The use of the models in flight, if one is.
         self._in_use: str | None = None
 
@@ -112,11 +120,13 @@ class Life:
         finally:
             self._in_use = None
 
-    def reset(self) -> None:
+    def reset(self, *, after_wake: bool = False) -> None:
         """Hear on as if nothing came before: Silero is quiet until sure of speech again, and Smart Turn holds none."""
         with self._using("reset"):
-            self._turn_detector.reset()
+            self._turn_detector.reset(after_wake=after_wake)
+        self._pending_at = None
         self._detected = VADState.QUIET
+        self.speech_at = None
 
     def reset_speech_state(self) -> None:
         """Forget the silence the last buffer was heard in, so the speech the next buffer says starts as any speech does."""
@@ -133,20 +143,45 @@ class Life:
         # [LAW:types-are-the-program] the models are reset where the wake word opened the turn, so the question starts
         # like any speech and Smart Turn judges it without the wake word.
         if isinstance(voiceturn.opened(was, now), voiceturn.Waiting):
-            self.reset()
+            self.reset(after_wake=True)
         for at, told in voiceturn.asked(was, now):
             self._clock.call_at(at, partial(self._later, told))
 
-    async def hear(self, audio: bytes, speech_allowed: bool, turn: Turn | None) -> Detected:
+    async def hear(self, audio: bytes, speech_allowed: bool, turn: Turn | None, *, captured_at: float | None = None) -> Detected:
         """Hear a buffer: detect, and feed Smart Turn where the detector is sure of speech and `speech_allowed`, as Pipecat
         feeds it, so the room heard otherwise is trimmed as silence is. `turn` is the one open as it is heard: the silence
         that runs out in it ends it, and in no turn it ends nothing."""
         with self._using("hear a buffer"):
             state = await self._turn_detector.detect(audio)
             silent_too_long = self._turn_detector.heard(audio, speech_allowed and state == VADState.SPEAKING)
+        # [LAW:no-ambient-temporal-coupling] One detector frame can span multiple microphone
+        # callbacks and the end of a readback. Keep the first sample even across a delayed callback.
+        at = self._pending_at if self._pending_at is not None else captured_at
+        pending = self._turn_detector.pending_samples
+        if not pending or captured_at is None:
+            self._pending_at = None
+        elif pending <= len(audio) // 2:
+            self._pending_at = captured_at + (len(audio) // 2 - pending) / RATE
+        changes = self._observed(state, at, speech_allowed)
+        return Detected(changes, TurnEnded("silence", turn.id) if silent_too_long and turn is not None else None)
+
+    def _observed(self, state: VADState, at: float | None, speech_allowed: bool) -> tuple[Told, ...]:
+        if state == VADState.QUIET or not speech_allowed:
+            self.speech_at = None
+        elif self.speech_at is None:
+            self.speech_at = at
         changes = _changed(self._detected, state, self._clock)
         self._detected = state
-        return Detected(changes, TurnEnded("silence", turn.id) if silent_too_long and turn is not None else None)
+        return changes
+
+    async def finish_detection(self) -> Detected:
+        """Decide the last partial detector frame before closing the window to new speech."""
+        with self._using("finish detection"):
+            state = await self._turn_detector.finish_detection()
+        if state is None:
+            return Detected((), None)
+        at, self._pending_at = self._pending_at, None
+        return Detected(self._observed(state, at, True), None)
 
     async def judge(self, turn: Speaking) -> bool:
         """Ask Smart Turn whether the speech that just stopped ends `turn`: its own unit of work, with its verdict. Whether

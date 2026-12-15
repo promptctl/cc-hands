@@ -61,7 +61,7 @@ from hands.brain import pinned
 from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
 from hands.core.front import FrontUnread, InFront
-from hands.daemon import cli, watchdog
+from hands.daemon import cli
 from hands.sessions.audit import Entry, Logged, Record, SettingsEdited, Severity, logged_to
 from hands.sessions.child import ChildrenOn, SpawnedChildren
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
@@ -75,7 +75,6 @@ from hands.virtualclock import VirtualClock
 from hands.voice import dtln, memory, mlxthread, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
-from hands.voice.hubmodels import WHISPER
 from hands.voice.mlxthread import OnMLX
 from hands.voice.turnlife import TurnDetector, TurnMetrics, Verdict
 from hands.voice.whisper import Whisper
@@ -221,9 +220,10 @@ def quarantine(item: pytest.Item, marker: pytest.Mark, today: date) -> Quarantin
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """[LAW:single-enforcer] the one owner of a quarantined test's rule in a run: pytest's own expected failure, so the test
-    runs and reports, a failure in setup, call or teardown leaves the run green, and the summary below prints it. Each
-    marker is read from pytest's own lookup, nearest first, so a marker on a module, a class, or a parametrized test is
-    read as one on a function is, and one nearer does not hide the others. [LAW:nothing-unseen] Any refusal stops the run
+    runs and reports, a failure in setup, call or teardown leaves the run green, and the summary prints what it said as it
+    failed (`--xfail-tb`, pyproject.toml's addopts). Each marker is read from pytest's own lookup, nearest first, so a
+    marker on a module, a class, or a parametrized test is read as one on a function is, and one nearer does not hide the
+    others. [LAW:nothing-unseen] Any refusal stops the run
     before any test, and the one stop names every refusal, so a day when several quarantines end shows them all at once.
     It is the repository's state and not a test's: a quarantine cannot be left to rot or written for longer than its week.
     Today is the machine's date, in UTC."""
@@ -263,14 +263,6 @@ def layered(config: pytest.Config, items: list[pytest.Item], layer: str) -> None
                 ),
                 append=False,
             )
-
-
-def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
-    """[LAW:nothing-unseen] what a quarantined test said as it failed, which an expected failure's line does not carry: CI
-    keeps no report log, and a flake's cause is found only from the text it left."""
-    for report in terminalreporter.stats.get("xfailed", []):
-        terminalreporter.section(f"quarantined failure: {report.nodeid}", sep="-")
-        terminalreporter.line(str(report.longrepr))
 
 
 @pytest.hookimpl(wrapper=True)
@@ -529,21 +521,13 @@ async def patiently(done: Callable[[], bool], moved: Callable[[], object]) -> No
 
 
 @pytest.fixture(autouse=True)
-def watchdog_past_the_timeout(monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config) -> None:
-    """A `hands run` in the test's own process waits on no watchdog of its own: its timer ends the whole process, so a run
-    that stalls is failed by pytest-timeout, named, with its stack, and the watchdog ends only one that holds the GIL
-    past it. [LAW:single-enforcer] pytest-timeout is the one owner of a test that never finishes."""
-    monkeypatch.setattr(watchdog, "HUNG", timedelta(seconds=2 * float(pytestconfig.getini("timeout"))))
-
-
-@pytest.fixture(autouse=True)
 def no_whisper_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     """Building a Whisper transcribes nothing: its load would fetch 1.6 GB of weights, which no test is about."""
 
     def transcribe(_audio: object, **_options: object) -> dict[str, object]:
         return {"segments": []}
 
-    monkeypatch.setattr(transcription, "weights", lambda: Path(f"{WHISPER.repo}@{WHISPER.revision}"))
+    monkeypatch.setattr(transcription, "weights", lambda: Path(f"{transcription.MODEL}@{transcription.REVISION}"))
     monkeypatch.setattr(mlx_whisper, "transcribe", transcribe)
 
 
@@ -1044,7 +1028,9 @@ class Running:
 
 @asynccontextmanager
 async def running(processors: list[FrameProcessor], observers: Sequence[BaseObserver] = ()) -> AsyncGenerator[Running]:
-    """Runs the processors as one pipeline, watched by the observers, from its start until the block ends, then cancels it."""
+    """Runs the processors as one pipeline, watched by the observers, from its start until the block ends, then cancels it:
+    [LAW:no-ambient-temporal-coupling] a start that fails or is stopped is cancelled the same, so a test ended as its
+    pipeline starts leaves none running on a loop the next test shares."""
     worker = PipelineWorker(Pipeline(processors), observers=list(observers), idle_timeout_secs=None)
     started = asyncio.Event()
     errors: list[ErrorFrame] = []
@@ -1062,8 +1048,8 @@ async def running(processors: list[FrameProcessor], observers: Sequence[BaseObse
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     task = asyncio.create_task(runner.run())
-    await asyncio.wait_for(started.wait(), STARTUP_SECS)
     try:
+        await asyncio.wait_for(started.wait(), STARTUP_SECS)
         yield Running(worker, errors, bell)
     finally:
         await worker.cancel()
@@ -1170,8 +1156,9 @@ if sys.argv[1:3] == ["auth", "login"] or first_run:
 if sys.argv[1:3] == ["auth", "status"]:
     console = os.path.exists(login) and "--console" in json.load(open(login))["argv"]
     method = "api_key" if console else os.environ.get("AUTH_METHOD", "claude.ai")
-    print(auth_status(os.environ["LOGGED_IN"] == "1" or os.path.exists(login), method, os.environ.get("API_PROVIDER", "firstParty")))
-    sys.exit(0)
+    signed_in = os.environ["LOGGED_IN"] == "1" or os.path.exists(login)
+    print(auth_status(signed_in, method, os.environ.get("API_PROVIDER", "firstParty")))
+    sys.exit(0 if signed_in else 1)
 hooks = json.loads(sys.argv[sys.argv.index("--settings") + 1])["hooks"] if "--settings" in sys.argv else {{}}
 session = sys.argv[sys.argv.index("--session-id" if "--session-id" in sys.argv else "--resume") + 1]
 import turns
@@ -1390,6 +1377,9 @@ def submit(text):
         typed(["permission", stray["behavior"], stray.get("message", ""), stray.get("interrupt", False)])
     if said == "fail":
         ended("StopFailure", prompt, "API Error: 400 refused", error="unknown", last_assistant_message="API Error: 400 refused")
+    elif said == "fail private":
+        reason = "Login expired · private@example.org"
+        ended("StopFailure", prompt, reason, error="invalid_request", last_assistant_message=reason)
     elif said == "fail blank":
         ended("StopFailure", prompt, "", error="authentication_failed", last_assistant_message="")
     elif said == "fail odd":
@@ -1532,6 +1522,7 @@ class ScriptedEars:
         self._verdicts = list(verdicts)
         self.cleared = 0
         self.resets = 0
+        self.after_wake = False
         # Set to keep Smart Turn thinking until it is let go, as audio goes on being heard.
         self.thinking: asyncio.Event | None = None
         # Set once Smart Turn has been asked, so a test waits on that and not on time passing.
@@ -1539,8 +1530,15 @@ class ScriptedEars:
         # Each verdict given, in turn.
         self.given = list[Verdict]()
 
+    @property
+    def pending_samples(self) -> int:
+        return 0
+
     async def detect(self, audio: bytes) -> VADState:
         return {b"q": VADState.QUIET, b"s": VADState.STARTING, b"S": VADState.SPEAKING, b"x": VADState.QUIET}[audio]
+
+    async def finish_detection(self) -> VADState | None:
+        return None
 
     def heard(self, audio: bytes, speech: bool) -> bool:
         # b"x" is quiet run past Smart Turn's stop_secs.
@@ -1566,5 +1564,6 @@ class ScriptedEars:
     def clear(self) -> None:
         self.cleared += 1
 
-    def reset(self) -> None:
+    def reset(self, *, after_wake: bool = False) -> None:
         self.resets += 1
+        self.after_wake = after_wake

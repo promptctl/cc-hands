@@ -7,7 +7,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from imports import imported, package, qualified
+from imports import imported, package, qualified, typed
 from test_processes_boundary import EXCEPTION, marked
 
 import hands
@@ -29,31 +29,17 @@ def names(root: Path, adapter: str) -> dict[str, list[int]]:
         named = imported(tree, package(root, path))
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         # A type names what a value is, and makes nothing.
-        typed = {id(node) for annotation in annotations(tree) for node in ast.walk(annotation)}
+        types = typed(tree)
         uses = (
             node
             for node in ast.walk(tree)
             if isinstance(node, ast.Name | ast.Attribute)
-            and id(node) not in typed
+            and id(node) not in types
             and qualified(node, named) == adapter
         )
         return sorted(use.lineno for use in uses if not marked(use, parents, source.splitlines()))
 
     return {path.relative_to(root).as_posix(): lines for path in sorted(root.rglob("*.py")) if (lines := found(path))}
-
-
-def annotations(tree: ast.Module) -> list[ast.expr]:
-    """Every annotation in `tree`: of a parameter, a return, or a variable."""
-    found: list[ast.expr] = []
-    for node in ast.walk(tree):
-        match node:
-            case ast.arg(annotation=ast.expr() as annotation) | ast.AnnAssign(annotation=annotation):
-                found.append(annotation)
-            case ast.FunctionDef(returns=ast.expr() as returns) | ast.AsyncFunctionDef(returns=ast.expr() as returns):
-                found.append(returns)
-            case _:
-                pass
-    return found
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)

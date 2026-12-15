@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal, override
 
 import pytest
-from conftest import captured_under, events, model_facts, patiently, running, unprompted
+from conftest import captured_under, consuming, events, model_facts, patiently, running, unprompted
 from fakedtln import PASS_THROUGH, pass_through
 from pipecat.frames.frames import (
     Frame,
@@ -36,11 +36,15 @@ from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from speech import spoken as recording
+from test_deskdriver import Rig as Desktop
+from test_deskdriver import stopped as stop_desk
 from test_narrator import heard
 from test_playback import ended, spoken
 
 from hands.brain import pinned
 from hands.clock import SYSTEM, Clock
+from hands.core.attention import Attention
 from hands.core.effects import Asking, Narrate, SessionGone
 from hands.core.pending import Finished, News
 from hands.core.playback import hands_says
@@ -68,8 +72,9 @@ from hands.voice.clips import Clip, Playhead, Reference, Sound, Synthesis
 from hands.voice.conversation import AssistantTurns, UserTurns, UserWords, cue_receipt, record_turns
 from hands.voice.desk import Act
 from hands.voice.dtln import Model, Stages
-from hands.voice.floor import Floor
+from hands.voice.floor import Announcements, AnnouncementsReady, Floor
 from hands.voice.floorcontrol import Arming, FloorControl, Gate, GatedAudio, GateState, GateWritten, Move, Open, Resting
+from hands.voice.handsvoice import DeskQuiet, HandsStoppedSpeaking
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipMilestone, ClipOpened, ClipReleased, Told
 from hands.voice.mlxthread import OnMLX
@@ -93,6 +98,7 @@ class Recorded(FrameProcessor):
         self.stopped = 0
         self.clips: list[int] = []
         self.asked_from: list[Clip | None] = []
+        self.first_words: list[Clip | None] = []
         self.resolved: list[int] = []
         # How many interruptions the user's turns broadcast to what stands behind them.
         self.interrupted = 0
@@ -109,11 +115,21 @@ class Recorded(FrameProcessor):
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
+        self.record(frame)
+        await self.push_frame(frame, direction)
+
+    def record(self, frame: Frame) -> None:
         match frame:
+            case AnnouncementsReady():
+                ready = Announcements(frame, 0)
+                while announcement := ready.take(Attention()):
+                    self.record(announcement[0])
+                return
             case GatedAudio():
                 self.audio += 1
             case UserWords(words=words):
                 self.asked_from.append(frame.clip)
+                self.first_words.append(frame.first_clip)
                 self.sent.append(words)
                 self.order.append(f"sent: {words}")
             case UserStartedSpeakingFrame():
@@ -139,7 +155,6 @@ class Recorded(FrameProcessor):
                 self.interrupted += 1
             case _:
                 pass
-        await self.push_frame(frame, direction)
 
 
 async def until(out: Recorded, what: Callable[[], bool]) -> None:
@@ -538,6 +553,106 @@ async def test_a_turn_is_received_once_its_words_are_written_and_a_turn_with_non
     await rig.until(lambda: len(rig.received) == 2)  # the closing clip's
     await asyncio.sleep(0.05)
     assert len(rig.received) == 2
+
+
+@pytest.mark.parametrize("release_first", [False, True])
+async def test_the_real_desk_gate_delivers_only_finished_speech_to_one_brain(rig: Rig, release_first: bool) -> None:
+    driver = Desktop([True])
+    floor = FloorControl(driver.clock, rig.recorded.append)
+    first = "Hey Hands, what is the status of the build?"
+    last = "create a ticket to read session history."
+    question, request = recording(first), recording(last)
+    partial = bytes([71, 17]) * 320
+
+    def capture(audio: bytes) -> None:
+        for offset in range(0, len(audio), 640):
+            frame = audio[offset : offset + 640]
+            _ = floor.captured("desk", frame, frame, None, 16000, 1)
+
+    async def receive(frame: GateWritten | GatedAudio) -> None:
+        await rig.worker.queue_frame(frame)
+
+    forward: Callable[[GateWritten | GatedAudio], Awaitable[None]] = receive
+    async with consuming(floor, forward):
+        driving = driver.start(floor=floor)
+        try:
+            await driver.choose("conversation")
+            key = driver.keys[0]
+            key(Pressed(0))
+            capture(partial)
+            key(pushtotalk.TapInterrupted())
+            key(Released())
+            key(Pressed(1))
+            key(pushtotalk.LongPressed(1))
+            capture(question)
+            if release_first:
+                rig.texts.put_nowait(first)
+                key(Released())
+            key(pushtotalk.TapInterrupted())
+            key(Released())
+            await rig.until(lambda: len(rig.out.resolved) == 1)
+            expected = [first] if release_first else []
+            assert rig.heard == ([question] if release_first else [])
+            if release_first:
+                await rig.until(lambda: bool(rig.out.sent))
+            assert rig.out.sent == expected
+
+            await driver.choose("off")
+            key(Pressed(2))
+            key(pushtotalk.LongPressed(2))
+            capture(partial)
+            key(desk.InputChanged(False))
+            key(desk.InputChanged(True))
+            key(Released())
+            await rig.until(lambda: len(rig.out.resolved) == 2)
+            assert len(rig.heard) == len(expected)
+
+            rig.texts.put_nowait(first)
+            key(Pressed(3))
+            key(pushtotalk.LongPressed(3))
+            capture(question)
+            key(Released())
+            await rig.until(lambda: len(rig.out.sent) == len(expected) + 1)
+            assert rig.heard[-1] == question
+
+            # The desk falls quiet before the sender reports the response boundary. The opening
+            # words are already in the microphone. Shift takes over the rest of the same answer.
+            driver.clock.advance_to(4)
+            await driver.say(DeskQuiet())
+            await driver.until(lambda: floor.gate.state == "listening")
+            capture(request[:640])
+            await driver.hear(b"s", b"S")
+            await driver.drained()
+            driver.clock.advance_to(4.25)
+            await driver.say(HandsStoppedSpeaking(4, "desk"))
+            await driver.until(lambda: floor.gate.turn_open)
+            rig.texts.put_nowait(last)
+            capture(request[640:1280])
+            key(Pressed(5))
+            key(pushtotalk.LongPressed(5))
+            capture(request[1280:])
+            key(Released())
+            await rig.until(lambda: len(rig.out.sent) == len(expected) + 2)
+            assert rig.heard[-1] == request
+
+            await driver.say(HandsStoppedSpeaking(6, "desk"))
+            await driver.until(lambda: len(driver.windows) == 2)
+            driver.clock.advance_to(12)
+            await driver.hear(b"s", b"S", b"q")
+            await driver.drained()
+            await driver.choose("off")
+            assert not floor.gate.turn_open
+            rig.texts.put_nowait(first)
+            key(Pressed(12))
+            key(pushtotalk.LongPressed(12))
+            capture(question)
+            key(Released())
+            await rig.until(lambda: len(rig.out.sent) == len(expected) + 3)
+            assert rig.out.sent == [*expected, first, last, first]
+            assert rig.heard[-3:] == [question, request, question]
+            assert floor.gate.state == "up"
+        finally:
+            await stop_desk(driving)
 
 
 async def test_a_clip_hears_from_its_press_and_nothing_before_it(rig: Rig) -> None:
@@ -1207,6 +1322,7 @@ async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(ri
     await rig.texts.put("")
     await rig.until(lambda: rig.out.sent == ["what time is it"])
     assert rig.out.asked_from == [Clip(2, "push-to-talk")]
+    assert rig.out.first_words == [Clip(1, "push-to-talk")]
     assert rig.told == [
         *by_push_to_talk(1),
         ClipOpened(Clip(2, "push-to-talk"), 1),
@@ -1303,7 +1419,7 @@ CLIPS: list[tuple[Trigger, list[Captured], list[Captured]]] = [
 async def test_a_session_waiting_while_push_to_talk_is_held_is_said_after_the_users_turn_is_sent_and_not_before(
     rig: Rig, by: Trigger, opened: list[Captured], let_go_of: list[Captured], order: list[str]
 ) -> None:
-    rig.clock.at = 10.0
+    rig.clock.advance_to(10.0)
     # A turn the voice opens holds the floor from its opening, though it takes nothing over until its words are heard.
     await rig.clip(opened, by=by)
     await rig.until(lambda: rig.out.clips == [1])
@@ -1311,7 +1427,7 @@ async def test_a_session_waiting_while_push_to_talk_is_held_is_said_after_the_us
     await rig.worker.queue_frames([gone, TextFrame("marker")])
     # Frames keep their order, so the marker past the floor with the announcement not is the announcement held.
     await rig.until(lambda: "marker" in rig.out.order)
-    rig.clock.at = 13.5
+    rig.clock.advance_to(13.5)
     await rig.clip(let_go_of, by=by)
     await rig.texts.put("what time is it")
     await rig.until(lambda: "said: The session api is gone." in rig.out.order)
@@ -1369,16 +1485,17 @@ async def test_two_sessions_finishing_during_one_push_to_talk_turn_are_told_asks
 ) -> None:
     """What a session waits on the user for is told before what a session did; a session's turns that finished while
     the user talked are one telling; and a request answered at the keyboard meanwhile is not told at all."""
+    rig.live[API] = replace(waiting_on(API, "previous"), dialogs=())
     rig.live[WEB] = waiting_on(WEB, "w2")
     await rig.clip(["down", "down"])
     await rig.until(lambda: rig.out.started == 1)
     # web's first request was answered at the keyboard while push-to-talk was down; its second still waits.
     held = [finished(API, "Fixed the parser."), asking(WEB, "w1"), finished(API, "Pushed it."), asking(WEB, "w2")]
-    rig.clock.at = 2.0
+    rig.clock.advance_to(2.0)
     await rig.worker.queue_frames([*held, TextFrame("marker")])
     await rig.until(lambda: "marker" in rig.out.order)
     # Each is held from when it came, not from the press.
-    rig.clock.at = 5.0
+    rig.clock.advance_to(5.0)
     await rig.clip(["up"])
     await rig.texts.put("what time is it")
     await rig.until(lambda: len(rig.out.told) == 2)

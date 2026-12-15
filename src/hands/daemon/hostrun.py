@@ -17,15 +17,15 @@ import aiohttp
 
 from hands.clock import Clock
 from hands.daemon.starting import LAST_BEAT, STOP_SIGNALS, Ending, keep_beating
-from hands.sessions import hoststart, heartbeat
+from hands.sessions import heartbeat, hoststart
 from hands.sessions.audit import Record
 from hands.sessions.delivery import Connecting, Delivery, HubRestarting, HubStopped, undelivered
 from hands.sessions.enrollment import Joined, read_joined
 from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
 from hands.sessions.hostlink import connect
-from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.hostnaming import HostNames
+from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.panes import keyboards
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
@@ -147,7 +147,7 @@ async def serve_host(
     sessions = Sessions(
         clock=clock,
         record=record,
-        typist=partial(type_into, terminals, fritters),
+        typist=partial(type_into, terminals, fritters, require_wrapper=home.application),
         keyboards=partial(keyboards, terminals, processes, environment=environment),
         changed=changed.set,
         names=names,

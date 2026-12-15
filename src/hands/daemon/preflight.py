@@ -19,6 +19,7 @@ from hands.sessions.files import Unread
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.payload import Rejected
 from hands.voice import voicechoice
+from hands.voice.wifiname import ZONE
 
 # What the home's copy of fritter is to this hands, or why that cannot be told.
 type FritterState = wrapper.Copy | Unread
@@ -42,6 +43,7 @@ class Refused:
 
     refusals: tuple[str, ...]
     brain: Runnable | None
+    account: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,18 +92,20 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
     shim = _shim(home)
     brain = configdir.runnable(config)
     voice = _voice(home)
-    stray = _stray(environment)
+    stray = _stray(home, environment)
     unread_policy = configdir.unread_policy(config)
     # [LAW:dataflow-not-control-flow] every file and the environment are weighed every time: one refused hides none after it.
+    account = (
+        *(() if isinstance(brain, Runnable) else brain),
+        *configdir.around_proxy(config),
+        *configdir.first_screens(config),
+    )
     refusals = (
         # First: `hands install-fritter`, the fix of the two after it, cannot run until hands is rebuilt.
         *_unpackaged(),
         *_fritter_refusals(home, fritter),
         *_shim_refusals(home, shim),
-        *(() if isinstance(brain, Runnable) else brain),
-        # The brain a start runs reaches the API through hands' proxy.
-        *configdir.around_proxy(config),
-        *configdir.first_screens(config),
+        *account,
         *((voice.reason,) if isinstance(voice, Unread) else ()),
         *_environment_refusals(home, stray),
     )
@@ -116,7 +120,7 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
                 stray,
                 unread_policy,
                 environment,
-                Refused(refusals, brain if isinstance(brain, Runnable) else None),
+                Refused(refusals, brain if isinstance(brain, Runnable) else None, account=bool(account)),
             )
 
 
@@ -136,14 +140,15 @@ def start_refusal(refusals: Iterable[str]) -> str:
     return "; ".join((*refusals, "then run hands again"))
 
 
-def _stray(environment: Mapping[str, str]) -> tuple[str, ...]:
-    """The `HANDS_*` settings in `environment`: hands reads no setting from it, so each would be one silently not applied."""
-    return tuple(sorted(name for name in environment if name.startswith("HANDS_") and name != HOME_VARIABLE))
+def _stray(home: Home, environment: Mapping[str, str]) -> tuple[str, ...]:
+    """The packaged launcher supplies its own Wi-Fi zone from the installed resources."""
+    used = (HOME_VARIABLE, ZONE) if home.application else (HOME_VARIABLE,)
+    return tuple(sorted(name for name in environment if name.startswith("HANDS_") and name not in used))
 
 
 def _environment_refusals(home: Home, stray: tuple[str, ...]) -> tuple[str, ...]:
     # [LAW:no-silent-failure] a setting in the environment would be one silently not applied: settings are the home's
-    # config.toml, and HANDS_HOME, where that is, is the one variable of hands' own that is read.
+    # config.toml. The app also supplies its build’s phone service location.
     if names := ", ".join(stray):
         return (
             f"{names} set, and hands reads no setting from the environment: unset {names}, and put the setting in {home.config}",
@@ -170,6 +175,8 @@ def _fritter_refusals(home: Home, state: FritterState) -> tuple[str, ...]:
     # [LAW:no-silent-failure] every session this home's shim starts runs the home's copy of fritter, which updating hands
     # leaves as the older hands copied it, so this hands may ask it what it cannot do. No copy yet, or a hands that
     # carries none, is the survey's to say.
+    if home.application and (isinstance(state, Unread) or state == "stale"):
+        return ("Open Hands in Applications to repair the Terminal helper in setup.",)
     match state:
         case Unread(reason=reason):
             return (
@@ -199,6 +206,8 @@ def _shim_refusals(home: Home, state: ShimState) -> tuple[str, ...]:
     # The home's shim is the claude every session hands starts runs, and updating hands leaves it as the older hands wrote
     # it, without what this hands writes into it, its auto-updater switched off among the rest. A PATH whose claude is
     # not this home's shim is the survey's to say.
+    if home.application and (isinstance(state, Unread) or state == "stale"):
+        return ("Open Hands in Applications to repair the Terminal commands in setup.",)
     match state:
         case Unread(reason=reason):
             return (

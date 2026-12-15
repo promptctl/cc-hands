@@ -14,6 +14,8 @@ Listens = Literal["wake word", "conversation"]
 # One flat Literal, so a tool argument of it has a schema: "off" and every mode of Listens.
 ListeningMode = Literal["off", "wake word", "conversation"]
 LISTENING_MODES: tuple[ListeningMode, ...] = get_args(ListeningMode)
+PhoneListeningMode = Literal["off", "wake word"]
+PHONE_MODES: tuple[PhoneListeningMode, ...] = get_args(PhoneListeningMode)
 
 # Who asks the desk for a listening mode by naming it: the brain's tool, asked by voice, or a page's mode button, the phone's or
 # the gallery's.
@@ -74,6 +76,9 @@ class Driving(Protocol):
 
     @property
     def last_chosen(self) -> ListeningMode: ...
+
+    @property
+    def mode(self) -> ListeningMode: ...
 
     async def taken(self) -> Choice: ...
 

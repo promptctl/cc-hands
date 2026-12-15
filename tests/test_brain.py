@@ -4,6 +4,7 @@ side questions hands asks of a Claude Code of their own."""
 import asyncio
 import fcntl
 import json
+import math
 import os
 import pickle
 import plistlib
@@ -44,13 +45,14 @@ from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
 from loguru import logger
 from posts import client_without_timeouts
-from tmuxevents import tmux_at, tmux_events
+from tmuxevents import session_gone, tmux_at, tmux_events
 from turns import RECORDINGS, prompts, stops
 
 from hands.brain import configdir, lifeline, mcp, pane, pinned, process
 from hands.brain.asides import AsideFailed, Deadline, Unanswered, Within
 from hands.brain.configdir import Unstartable
 from hands.brain.fork import Turn, fork
+from hands.brain.handover import Carried
 from hands.brain.mcp import TOOL_USE_ID, CallSpans, McpServer, Request, Unanswerable, parse, serve_mcp
 from hands.brain.process import (
     BROKEN,
@@ -96,14 +98,14 @@ from hands.brain.process import (
 )
 from hands.brain.session import BrainSession
 from hands.brain.stage import BrainStage
-from hands.clock import SYSTEM, Clock, SystemClock
+from hands.clock import SYSTEM, Clock, SystemClock, Timeout
 from hands.core import loopback
 from hands.core.attention import Attention
 from hands.core.effects import Allow, Deny, Effect, Summarise
 from hands.core.permissions import heard
 from hands.core.playback import InterruptedReadings
 from hands.core.session import DenyAndInterrupt, Permission, PinnedClaude, Runnable, SessionId, pasted
-from hands.core.stopfailure import StopFailed
+from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.core.wire import (
     Direct,
     Exchanged,
@@ -122,7 +124,7 @@ from hands.core.wire import Text as Said
 from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
-from hands.sessions.audit import Entry, Record, segment
+from hands.sessions.audit import Entry, Record, encoded, segment
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
@@ -137,7 +139,7 @@ from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
 from hands.sessions.terminals import Terminals
-from hands.sessions.tmux import found_in
+from hands.sessions.tmux import found_in, says_no_server
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
 from hands.sessions.wrapper import MARK
@@ -1013,7 +1015,7 @@ async def test_a_turn_is_typed_behind_a_space_and_ends_at_its_stop_hook_and_the_
     assert (launched.event, launched.outcome, launched.parent_id) == ("brain.launch", "ok", None)
     assert launched.facts == {
         "session": "b1",
-        "account": Account("claude.ai", "brain@example.com"),
+        "account": "claude.ai",
         "model": "claude-sonnet-5-5",
         "config_dir": tmp_path / "brain",
         "cwd": tmp_path / "brain" / "cwd",
@@ -1544,7 +1546,7 @@ async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_fa
     recorded: list[Entry] = []
     brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
-        assert await brain.ask("fail", unasked) == BrainAnswered("p1", StopFailed("unknown", "API Error: 400 refused"))
+        assert await brain.ask("fail", unasked) == BrainAnswered("p1", StopFailed("unknown", None))
         # An asker that stops waiting leaves the turn to run to its end, and its event still says what failed it.
         asking = asyncio.create_task(brain.ask("fail", unasked))
         await watch.until(lambda: sum(line[0] == "prompt" for line in typed(tmp_path)) == 2)
@@ -1555,9 +1557,24 @@ async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_fa
         await brain.stop()
     failed, left, _ = events(recorded, "brain.turn")
     assert [(turn.outcome, turn.error, turn.facts["told"]) for turn in (failed, left)] == [
-        ("failed", "the brain's turn ended in error: unknown: API Error: 400 refused", "p1"),
-        ("failed", "the brain's turn ended in error: unknown: API Error: 400 refused", "p2"),
+        ("failed", "the brain's turn ended in error: unknown", "p1"),
+        ("failed", "the brain's turn ended in error: unknown", "p2"),
     ]
+
+
+@pytest.mark.outside
+@pytest.mark.usefixtures("fake_claude")
+async def test_expiry_is_classified_before_the_registry_and_its_effects_enter_the_audit(tmp_path: Path) -> None:
+    recorded: list[Entry] = []
+    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    try:
+        assert await brain.ask("fail private", unasked) == BrainAnswered(
+            "p1", LoginExpired(StopFailed("authentication_failed", None))
+        )
+    finally:
+        await brain.stop()
+    assert events(recorded, "applied")
+    assert "private@example.org" not in json.dumps([encoded(entry) for entry in recorded])
 
 
 @pytest.mark.outside
@@ -1567,7 +1584,9 @@ async def test_a_stop_failure_whose_kind_or_text_is_missing_empty_or_not_text_st
     # Both only narrate the failure: refusing the hook over either would leave the turn waiting on an end already posted.
     brain = await launched_brain(SYSTEM, launch(tmp_path), list[Entry]().append)
     try:
-        assert await brain.ask("fail blank", unasked) == BrainAnswered("p1", StopFailed("authentication_failed", None))
+        assert await brain.ask("fail blank", unasked) == BrainAnswered(
+            "p1", LoginExpired(StopFailed("authentication_failed", None))
+        )
         assert await brain.ask("fail odd", unasked) == BrainAnswered("p2", StopFailed("server_error", None))
         assert await brain.ask("fail unnamed", unasked) == BrainAnswered("p3", StopFailed(None, None))
     finally:
@@ -1944,7 +1963,7 @@ async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server
     finally:
         await brain.stop()
     # Stopped with nobody attached, it leaves no session behind.
-    assert tmux_at("has-session", "-t", f"={brain_session(tmp_path / 'brain')}").returncode != 0
+    assert session_gone(brain_session(tmp_path / "brain"))
 
 
 class OwnTmux:
@@ -2018,7 +2037,7 @@ class OwnTmux:
             os.close(primary)
         # The server ends with whatever the test left on it, the sessions a person was switched between among them.
         ended = tmux_at("kill-server")
-        assert ended.returncode == 0 or ended.stderr.startswith("no server running on "), ended.stderr
+        assert ended.returncode == 0 or says_no_server(ended.stderr.encode()), ended.stderr
 
 
 @asynccontextmanager
@@ -2227,7 +2246,7 @@ async def test_the_brains_end_is_seen_with_a_window_open_beside_it_and_its_stop_
     finally:
         await running.stop()
         shutil.rmtree(workspace)
-    assert tmux_at("has-session", "-t", f"={session}").returncode != 0
+    assert session_gone(session)
 
 
 @pytest.mark.outside
@@ -2254,7 +2273,7 @@ async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_sta
             await running.stop()
             # Stopped by hands, with the status what it ran ended with as the hangup reached it.
             assert running.exit.result() == StoppedByHands(FritterEnded(Exited(7)))
-            assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
+            assert session_gone(brain_session(station.config_dir))
     finally:
         shutil.rmtree(workspace)
 
@@ -2286,7 +2305,7 @@ async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out
         stopping = asyncio.ensure_future(running.stop())
         await clock.scheduled(STOP_SECONDS)
         assert (
-            tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0,
+            session_gone(brain_session(station.config_dir)),
             stopping.done(),
             _gone(group),
         ) == (True, False, False)
@@ -2323,7 +2342,7 @@ async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_a
         await running.stop()
         assert (
             started.exists(),
-            tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0,
+            session_gone(brain_session(station.config_dir)),
         ) == (False, True)
     finally:
         shutil.rmtree(workspace)
@@ -2522,7 +2541,7 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
             hands.stdin.close()
             assert await hands.wait() == 0
             _ = await asyncio.gather(*(watch.exited(pid) for pid in pids))
-            await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+            await tmux.bell.until(lambda: session_gone(session))
             # Its lifeline, at hands' end, found the claim the pane's, which went on to start fritter, and left it so.
             claimed = await asyncio.to_thread(
                 lambda: [os.readlink(workspace / pane.Told.CLAIMED) for workspace in temp.glob("hands-brain-*")]
@@ -2742,7 +2761,7 @@ def test_hands_login_sets_a_new_brain_home_up_with_its_settings_then_claude_code
                 "asked": "claudeai",
                 "settings_written": True,
                 "first_run": f"no {brain / '.claude.json'}",
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2776,7 +2795,7 @@ def test_hands_login_on_a_brain_home_logs_it_in_again_leaving_its_settings_as_th
                 "asked": "claudeai",
                 "settings_written": False,
                 "first_run": None,
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2802,7 +2821,7 @@ def test_hands_login_on_a_brain_home_claude_code_never_finished_its_first_run_on
                 "asked": "claudeai",
                 "settings_written": True,
                 "first_run": f"its onboarding unfinished; {brain.resolve() / 'cwd'} untrusted",
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2917,7 +2936,7 @@ def test_hands_login_console_logs_a_brain_in_with_an_anthropic_console_key(
                 "asked": "console",
                 "settings_written": False,
                 "first_run": None,
-                "account": {"type": "Account", "method": "api_key", "holder": "brain@example.com"},
+                "account": "api_key",
             },
         )
     ]
@@ -2926,7 +2945,10 @@ def test_hands_login_console_logs_a_brain_in_with_an_anthropic_console_key(
 @pytest.mark.outside
 @pytest.mark.parametrize(
     ("method", "account"),
-    [("api_key", Account("api_key", "brain@example.com")), ("oauth_token", Account("oauth_token", None))],
+    [
+        ("api_key", Account("api_key", "brain@example.com", "/login managed key")),
+        ("oauth_token", Account("oauth_token", None)),
+    ],
 )
 def test_a_brain_on_any_anthropic_login_starts(
     tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, method: str, account: Account
@@ -2952,9 +2974,21 @@ def test_hands_login_that_leaves_the_brain_on_another_login_than_asked_exits_1_n
     )
     assert (
         capsys.readouterr().err
-        == "hands login: the brain holds a token (oauth_token), not the claude.ai login asked for\n"
+        == "hands login: Claude Code reported oauth_token. Hands needs claude.ai.\n"
     )
     assert [(outcome, facts["asked"]) for outcome, facts in logins(tmp_path)] == [("failed", "claudeai")]
+
+
+@pytest.mark.outside
+def test_a_billing_mismatch_keeps_the_holder_out_of_both_login_and_command_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brain_pin: pinned.Pin
+) -> None:
+    monkeypatch.setenv("AUTH_METHOD", "api_key")
+    onboard(tmp_path / "brain")
+    assert main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 1
+    audit = segment(tmp_path / "audit", 0).read_text()
+    assert "brain@example.com" not in audit
+    assert "Claude Code reported api_key" in audit
 
 
 @pytest.mark.outside
@@ -3089,6 +3123,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         os.environ,
         never_barged_in,
         Attention,
+        Carried(None).newest,
     ) as minded:
         assert isinstance(minded.llm, BrainStage)
         assert [watch.name for watch in minded.watches] == ["the brain", "the brain's turns", "the brain's context"]
@@ -3097,7 +3132,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         [launched] = events(recorded, "brain.launch")
         assert (launched.facts["cwd"], launched.facts["account"]) == (
             tmp_path / "brain" / "cwd",
-            Account("claude.ai", "brain@example.com"),
+            "claude.ai",
         )
         # The stage speaks from the wire while the brain runs, so a second one cannot join it.
         with pytest.raises(RuntimeError, match="joined the wire"), wire.joined(minded.llm):
@@ -3129,6 +3164,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         os.environ,
         never_barged_in,
         Attention,
+        Carried(None).newest,
     ) as minded:
         # Its usage is heard under the session it resumed, not one begun for it.
         wire.observe(Sent("x", SessionId(str(launched.facts["session"])), MainTurn(None), None, {}))
@@ -3176,6 +3212,7 @@ async def test_the_brain_is_told_the_personality_the_run_was_configured_with(tmp
             os.environ,
             never_barged_in,
             Attention,
+            Carried(None).newest,
         )
 
     with pytest.raises(CannotStart, match=r"^seen$"):
@@ -3232,6 +3269,7 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
             {"PATH": str(tmp_path)},
             never_barged_in,
             Attention,
+            Carried(None).newest,
         ):
             pass
     # The launch that failed is one event, saying why; no brain ran, so there is no run.
@@ -3240,7 +3278,7 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
     assert launched.error == (
         f"Unstartable: tmux cannot end the brain's session at hands' end, so none is made: no tmux is on the PATH {tmp_path}"
     )
-    assert launched.facts["account"] == Account("claude.ai", "brain@example.com")
+    assert launched.facts["account"] == "claude.ai"
     assert "pid" not in launched.facts
     assert events(recorded, "brain.run") == []
 
@@ -3287,12 +3325,13 @@ async def test_a_hands_built_without_its_fritter_refuses_the_run_naming_the_rebu
             dict(os.environ),
             never_barged_in,
             Attention,
+            Carried(None).newest,
         ):
             pass
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed"
     assert launched.error == f"Unstartable: {refused}"
-    assert launched.facts["account"] == Account("claude.ai", "brain@example.com")
+    assert launched.facts["account"] == "claude.ai"
     assert "fritter" not in launched.facts
     assert "pid" not in launched.facts
     assert events(recorded, "brain.run") == []
@@ -3439,6 +3478,35 @@ class Held(SystemClock):
         return self._held + (now - self._went)
 
 
+class OnlyTheStartRunsOut(Held):
+    """The machine's clock held at its first read, on which no wait the launch or its stop makes on the loop runs out but
+    the brain's start's, at once as its launch waits on it: each other ends on what it waits for, however long the
+    machine takes. Held, the start's wait is a sleep of its whole bound (`Brain.started`); a pace is a sleep under a
+    second, run in real time so a poll goes on polling; every other sleep and every timeout is a bound. A wait told wrong
+    hangs where it waits, until the suite's timeout. Waits off the loop (`wait_on`, `sleep_blocking`) and `call_at` keep the
+    machine's time, and nothing this test asserts waits on them.
+
+    [LAW:no-ambient-temporal-coupling] exception: no Clock says what a wait is for, so this one tells a wait by its length,
+    as the file's other stand-in rigs do; the brain's launch on a fake terminal and the test's VirtualClock retires them
+    (promptctl-testing-c3u.fhu)."""
+
+    def __init__(self) -> None:
+        super().__init__(lambda: False)
+
+    @override
+    def sleep(self, seconds: float) -> asyncio.Future[None]:
+        if math.isclose(seconds, process.START_SECONDS):
+            return super().sleep(0)
+        if seconds < 1.0:
+            return super().sleep(seconds)
+        # Never out: its wait ends on what it waits for, which cancels this.
+        return asyncio.get_running_loop().create_future()
+
+    @override
+    def timeout(self, seconds: float | None) -> Timeout:
+        return super().timeout(None)
+
+
 class Sleeping(SystemClock):
     """The machine's clock, but its sleeps pass as `sleep` says: a test holds a bound open until what it waits on is
     done, and lets every other sleep run its real time."""
@@ -3494,20 +3562,33 @@ async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resume
 
 
 @pytest.mark.outside
-# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13, under promptctl-testing-fxnj.c5f; the marker is gone by 2026-12-20.
-@pytest.mark.quarantined("promptctl-testing-c3u.peh", until="2026-12-20")
+@pytest.mark.parametrize("starts_after", ["0", "2"], ids=["at once", "2s late in real time"])
 async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
-    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
+    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch, starts_after: str
 ) -> None:
-    # A start hands never hears is a brain whose conversation hands does not know it is in.
-    monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.0)
+    # A start hands never hears is a brain whose conversation hands does not know it is in. Its Claude Code refuses its
+    # start before it turns its input on, so by the time hands waits on the start none will come: the bound runs out
+    # then, and every wait before it ends on what it waits for. So the verdict is the same however long the machine takes.
+    # The bound is shorter than the 2s case's late start, so that case fails if anything of the launch reads the
+    # machine's time: its bound would run out first, naming an earlier wait.
+    monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.5)
+    monkeypatch.setenv("STARTS_AFTER", starts_after)
     monkeypatch.setenv("FAILING_HOOK", "SessionStart")
     recorded: list[Entry] = []
-    with pytest.raises(Unstartable, match="posted no start of its session after 1s"):
-        await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
+    refused = f"the brain's Claude Code had posted no start of its session after {process.START_SECONDS:g}s"
+    with pytest.raises(Unstartable, match=f"^{re.escape(refused)}"):
+        await launched_brain(OnlyTheStartRunsOut(), launch(tmp_path), watch.after(recorded.append))
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed"
     assert "let_go" in launched.facts
+    # Apart from the refusal, what its launch left: nothing its stop could not do, by its own account; no session on the
+    # server tmux picks from a terminal's environment; and no Claude Code still running.
+    # A stop that did all it does says only how it waited, so any other fact its event carries is a step it left
+    # undone, named with its reason.
+    [shutdown] = events(recorded, "brain.shutdown")
+    assert shutdown.facts.keys() <= {"interrupted", "waited_on", "waited_after_exit"}, shutdown.facts
+    session = brain_session(tmp_path / "brain")
+    assert session_gone(session), f"{session} was left on the terminal's server"
     await none_running(watch, tmp_path)
 
 

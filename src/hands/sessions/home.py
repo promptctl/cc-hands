@@ -12,6 +12,17 @@ from hands.sessions.spool import SPOOL
 @dataclass(frozen=True)
 class Home:
     root: Path
+    application: bool = False
+
+    @property
+    def application_marker(self) -> Path:
+        """Created only when Hands.app makes a new data directory for itself."""
+        return self.root / ".com.promptctl.hands"
+
+    @property
+    def marketplace(self) -> Path:
+        """The app's local source for Claude Code. The legacy updater removes the unrelated plugins folder."""
+        return self.root / "cc-hands-marketplace"
 
     @property
     def trust(self) -> Path:
@@ -39,7 +50,7 @@ class Home:
     def audit(self) -> Path:
         """Everything the daemon did, heard, said, and failed at, one JSON line each, written by the daemon alone: a
         segmented log, the directory of its segments."""
-        return self.root / "audit"
+        return self.root / "audit" / "app" if self.application else self.root / "audit"
 
     @property
     def attention(self) -> Path:
@@ -70,7 +81,7 @@ class Home:
     def clips(self) -> Path:
         """Each clip the desk or the phone heard, as hands heard it and with what hands was playing over it, one
         directory for each run, written by the daemon alone (hands.voice.recorder)."""
-        return self.root / "clips"
+        return self.root / "clips" / "app" if self.application else self.root / "clips"
 
     @property
     def focus(self) -> Path:
@@ -86,17 +97,28 @@ class Home:
     def memberships(self) -> Path:
         """One file per session, written by the daemon from what the session's hooks spooled: the set of sessions hands is
         attached to."""
-        return self.root / "sessions"
+        return self.root / ("app-sessions" if self.application else "sessions")
 
     @property
     def spool(self) -> Path:
         """Every working session's hooks, written by the plugin's hook script whether or not hands runs (hands.sessions.spool)."""
-        return self.root / SPOOL
+        # Development hooks may be installed before their first session ever creates ~/.hands.
+        # [LAW:one-source-of-truth] The app's hook and receiver share this distinct destination.
+        return self.root / (f"app-{SPOOL}" if self.application else SPOOL)
+
+    @property
+    def terminal(self) -> Path:
+        return self.root / "app-terminal"
+
+    @property
+    def commands(self) -> Path:
+        """Only these two names join the search path in the app's terminal."""
+        return self.terminal / "bin"
 
     @property
     def bin(self) -> Path:
         """fritter, and the claude that runs every interactive session under it, written by `hands install-fritter`."""
-        return self.root / "bin"
+        return self.terminal / "helpers" if self.application else self.root / "bin"
 
     @property
     def fritter(self) -> Path:

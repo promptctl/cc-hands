@@ -5,12 +5,13 @@ import asyncio
 import fcntl
 import os
 import platform
+import signal
 import socket
 import struct
 import sys
 import tempfile
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
@@ -20,13 +21,27 @@ from typing import TYPE_CHECKING, Literal, TextIO, cast
 from loguru import logger
 
 from hands.brain import configdir, pinned
+from hands.brain.handover import Carried, HandedIn, Handing, start_facts
 from hands.brain.hooklistener import Listen, listen_on_loopback
-from hands.clock import SYSTEM, Clock
+from hands.clock import Clock
 from hands.core.tmux import Keyboard
 from hands.daemon import exits, indicator, preflight, readiness, update, watchdog
 from hands.daemon.config import OwnModel, Settings, edited, load
+from hands.daemon.handover import (
+    BRAIN_HANDOVER,
+    LISTENING_MODE,
+    Handover,
+    arguments,
+    brain_of,
+    handed_over,
+    kept,
+    starts_at,
+    taken,
+    written,
+)
 from hands.daemon.indicatorprocess import Indicators, SpawnedIndicators
 from hands.daemon.restart import LOOK_SECONDS, NotBack, NotRunning, Outcome, Restarted, detach, restart, said
+from hands.daemon.sharedmemory import Descriptor, parsed
 from hands.daemon.starting import (
     LAST_BEAT,
     STOP_SIGNALS,
@@ -35,7 +50,8 @@ from hands.daemon.starting import (
     Ending,
     Failed,
     Failing,
-    Handover,
+    ParentGone,
+    Remedy,
     SettingsEdited,
     Signalled,
     Start,
@@ -44,16 +60,16 @@ from hands.daemon.starting import (
     invocation,
     refuse,
     start,
-    starts_at,
 )
 from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
-from hands.sessions.child import Children, ChildrenOn, SpawnedChildren
+from hands.sessions.bound import PortBusy
+from hands.sessions.child import Children, ChildrenOn, Probes, SpawnedChildren
 from hands.sessions.home import Home, default_home
 from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, Processes, parse_pid
 from hands.sessions.pseudoterminal import PseudoterminalsOn, SpawnedPseudoterminals
-from hands.sessions.terminals import Terminals, TerminalsOn
+from hands.sessions.terminals import InspectPrompt, Terminals, TerminalsOn
 from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
 from hands.visible import VISIBLE
@@ -69,6 +85,8 @@ from hands.voice.listening import (
 )
 from hands.voice.offeredmodels import OfferedModel, parse_model
 from hands.voice.portaudio import Listed, Lists, default_input, default_output, listing
+from hands.voice.talkkey import DeskAudio
+from hands.voice.wakeword import Unheard
 
 if TYPE_CHECKING:
     from loguru import Message, Record
@@ -208,7 +226,26 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     import segno
 
     from hands.voice.phoneaddress import Untailed, lan_addresses, page_urls, phone_token, tailnet_name
+    from hands.voice.wifi import SAME_WIFI, Unavailable, current
+    from hands.voice.wifiname import ZONE
 
+    if os.environ.get(ZONE):
+        from hands.voice.pairing import Invitation, Paired
+
+        try:
+            token = phone_token(children.clock, home)
+            checking: Coroutine[object, object, Invitation | Paired | None] = current(home, token)
+            invitation = asyncio.run(checking)
+        except (Rejected, Unavailable) as error:
+            return refused("hands", 1, str(error))
+        if not isinstance(invitation, Invitation):
+            print("A phone is paired. Choose Connect phone in the hand menu to disconnect and get a new code.")
+            return 0
+        segno.make(invitation.link).terminal(compact=True)
+        print(invitation.link)
+        print(f"Scan once before {invitation.expires.astimezone():%X}.")
+        print(f"Keep the code and link private. Anyone with the link can talk to your sessions. {SAME_WIFI}")
+        return 0
     # The name alone: the certificate is the daemon's to ask Tailscale for, as it serves the page.
     name = asyncio.run(tailnet_name(children))
     match name:
@@ -234,21 +271,28 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     return 0
 
 
+def spawned_children(
+    clock: Clock, emit: Callable[[wide.WideEvent], None], *, probes: Probes | None = None
+) -> SpawnedChildren:
+    """The process adapter at the root, also used for supervised children that outlive a single command."""
+    return SpawnedChildren(clock, emit, probes)
+
+
 def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]) -> SpawnedPseudoterminals:
     """The pseudo-terminals hands runs a program on, each on a process SpawnedChildren starts, on the unit's clock and
     with its events leaving through the unit's emit."""
-    return SpawnedPseudoterminals(SpawnedChildren(clock, emit))
+    return SpawnedPseudoterminals(spawned_children(clock, emit))
 
 
 @dataclass(frozen=True)
 class Parties:
     """[LAW:effects-at-boundaries] what every command reaches the world through, bound once by `entry`: the processes it
     reads and signals, what shows a run's indicator, the Mac whose Claude Code policy the brain runs under, what makes
-    the children each command runs, what makes the pseudo-terminals a command runs a program on, and what the brain's
-    hooks are heard through.
+    the children each command runs, what makes the pseudo-terminals a command runs a program on, what the brain's
+    hooks are heard through, and the countdown a run's watchdog ends it on.
 
-    [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `entry`, and
-    only what reaches it changes."""
+    [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `parties_on`,
+    and only what reaches it changes."""
 
     processes: Processes
     indicators: Indicators
@@ -256,10 +300,13 @@ class Parties:
     children_on: ChildrenOn
     pseudoterminals_on: PseudoterminalsOn
     terminals_on: TerminalsOn
+    inspect_prompt: InspectPrompt
     listen: Listen
+    watchdog_timer: watchdog.WatchdogTimer
+    probes: Probes | None = None
 
 
-def parties_on(machine: configdir.Machine) -> Parties:
+def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Parties:
     """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
     `entry` binds."""
     if sys.platform == "linux":
@@ -270,22 +317,40 @@ def parties_on(machine: configdir.Machine) -> Parties:
         from hands.sessions.kernel import KERNEL
 
         processes = KERNEL
+    from hands.sessions.typing import FritterSockets
+
     return Parties(
         processes=processes,
         indicators=SpawnedIndicators(),
         machine=machine,
-        children_on=SpawnedChildren,
+        children_on=partial(spawned_children, probes=probes),
+        probes=probes,
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
+        inspect_prompt=FritterSockets(answer=0.5).inspect,
         listen=listen_on_loopback,
+        watchdog_timer=watchdog.Faulthandler(),
     )
 
 
-def entry() -> int:
+def entry(application: Home | None = None) -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(parties=parties_on(configdir.this_machine()))
+    # [LAW:effects-at-boundaries] the process's arguments, the machine's clock every command is handed, the pin of the
+    # Claude Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command
+    # reaches the world through, each bound here for every command. The clock is imported here, where the process starts,
+    # so no importer of cli reaches it by another name.
+    from hands.clock import SYSTEM
+
+    return main(
+        sys.argv[1:],
+        SYSTEM,
+        pinned.PIN,
+        pinned.RELEASE,
+        parties=parties_on(configdir.this_machine(), Probes() if application else None),
+        application=application,
+    )
 
 
 def brain_start(parties: Parties) -> "BrainStart":
@@ -304,16 +369,16 @@ def brain_start(parties: Parties) -> "BrainStart":
     )
 
 
-# [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude
-# Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command reaches
-# the world through, each bound here for every command.
+# [LAW:effects-at-boundaries] the arguments, clock, pin, release source and parties a command runs on are its caller's to
+# name: the process's root binds each.
 def main(
-    argv: Sequence[str] | None = None,
-    clock: Clock = SYSTEM,
-    pin: pinned.Pin = pinned.PIN,
-    release: pinned.Source = pinned.RELEASE,
+    argv: Sequence[str],
+    clock: Clock,
+    pin: pinned.Pin,
+    release: pinned.Source,
     *,
     parties: Parties,
+    application: Home | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog="hands")
     parser.add_argument(
@@ -327,6 +392,7 @@ def main(
     )
     commands = parser.add_subparsers(dest="command", required=True)
     running = commands.add_parser("run", help="run the daemon in this terminal, with its menu-bar indicator beside it")
+    running.add_argument("--app-parent", type=int, help=argparse.SUPPRESS)
     running.add_argument(
         "--restarted",
         type=indicator_pid,
@@ -334,10 +400,16 @@ def main(
         help="this run is a restart, which only hands passes: it is no crash, and the menu-bar indicator INDICATOR_PID the run before showed is ended for one this run starts",
     )
     running.add_argument(
-        "--listening-mode",
+        LISTENING_MODE,
         type=listening_mode_flag,
         metavar="{" + ",".join(LISTENING_MODES) + "}",
         help="the listening mode the desk is in as a restart starts, which only hands passes, beside --restarted: the one the run before's desk was in; a start that is no restart starts with listening off",
+    )
+    running.add_argument(
+        BRAIN_HANDOVER,
+        type=descriptor_flag,
+        metavar="DESCRIPTOR",
+        help="the shared memory holding the brain's newest main turn and login, which only hands passes, beside --restarted: the run before's, which this run's side questions fork from until the brain sends one",
     )
     # [LAW:no-mode-explosion] exception: a hands from before the listening mode had its name restarts into this one with
     # --level, and "engaged" for conversation. promptctl-voice-oalb.5p3 deletes this flag.
@@ -431,7 +503,7 @@ def main(
     )
     commands.add_parser(
         "phone",
-        help="print the addresses a phone opens hands' talk page at, the tailnet's first as a QR code, each carrying the phone's token",
+        help="show a private QR code and link for the phone’s talk page",
     )
     filing_tickets = commands.add_parser(
         "file-tickets",
@@ -454,7 +526,13 @@ def main(
     try:
         # HANDS_HOME is read only when --home is not given, so a bad one never stands in the way of an explicit home.
         # A relative --home is this directory's, made absolute here, since the home is written into the shim.
-        home = default_home(os.environ) if arguments.home is None else Home(arguments.home.absolute())
+        named_home = cast(Path | None, vars(arguments)["home"])
+        if application is not None:
+            if named_home is not None and named_home.absolute() != application.root:
+                raise Rejected("The app uses its own data folder. Open Hands to check its location.")
+            home = application
+        else:
+            home = default_home(os.environ) if named_home is None else Home(named_home.absolute())
     except Rejected as error:
         print(f"hands: {error}", file=sys.stderr)
         return 2
@@ -462,15 +540,29 @@ def main(
     with logging_to(clock, home) as audit_log:
         match arguments.command:
             case "run":
-                handover = handed_over(parser, arguments.restarted, arguments.listening_mode)
+                crossed = handed_over(
+                    parser.error,
+                    arguments.restarted,
+                    arguments.listening_mode,
+                    arguments.brain_handover,
+                )
+                # [LAW:no-ambient-temporal-coupling] the brain's turn is taken at the door, its descriptor closed as it is
+                # read: it crossed the exec inheritable, and a child posix_spawned, as the indicator and fritter are,
+                # keeps every inheritable descriptor open.
+                handover = None if crossed is None else taken(crossed)
+                parent: int | None = arguments.app_parent
+                if parent is not None and (not home.application or parent <= 1 or parent != os.getppid()):
+                    print("Open Hands in Applications to start voice.", file=sys.stderr)
+                    return 1
                 # [LAW:no-ambient-temporal-coupling] before the run reads its configuration, which may fetch a library
                 # voice: the token is in the process's environment by then. The run's alone, as the one command that
                 # fetches a voice, so no other starts the keychain's reader; once there is a log, which tells of it.
                 from hands.voice.library import hub_token
 
-                if sys.platform == "darwin":
-                    if (token := hub_token(parties.children_on(clock, audit_log.record), os.environ)) is not None:
-                        os.environ["HF_TOKEN"] = token
+                if not home.application_marker.is_file() and sys.platform == "darwin" and (
+                    token := hub_token(parties.children_on(clock, audit_log.record), os.environ)
+                ) is not None:
+                    os.environ["HF_TOKEN"] = token
                 # [LAW:one-source-of-truth] the live environment, not a copy of it: a restart is execv in this process, so
                 # what the start and every weigh of an edit judge is what the restart runs in.
                 return run_daemon(
@@ -483,6 +575,7 @@ def main(
                     handover,
                     arguments.model,
                     arguments.listening_mode,
+                    parent,
                 )
             case "host":
                 return host_daemon(clock, parties, home, audit_log, restarted=arguments.restarted)
@@ -490,27 +583,6 @@ def main(
                 return show_segment(clock, parties.processes, home)
             case _:
                 return commanded(clock, parties, home, pin, release, audit_log.record, arguments)
-
-
-def handed_over(parser: argparse.ArgumentParser, indicator: Pid | Literal["headless"] | None, mode: ListeningMode | None) -> Handover | None:
-    """[LAW:parse-dont-validate] `hands run`'s --restarted and --listening-mode as the handover from the run before:
-    none on a start that is no restart, which starts with listening off. Exits 2 for a listening mode with no restart."""
-    match indicator, mode:
-        case None, None:
-            return None
-        case None, str():
-            parser.error(
-                "--listening-mode is a restart's, passed beside --restarted: a start that is no restart starts with listening off"
-            )
-        case "headless", _:
-            return Handover(None, mode or "off")
-        case int() as shown, None:
-            # [LAW:no-mode-explosion] exception: a restart exec'd by a hands from before the listening mode was carried
-            # names none, and comes back with listening off, as every restart did then; its start says
-            # listening_mode_flag None. promptctl-voice-oalb.5p3 deletes this arm.
-            return Handover(shown, "off")
-        case int() as shown, str() as named:
-            return Handover(shown, named)
 
 
 def indicator_pid(text: str) -> Pid | Literal["headless"]:
@@ -522,6 +594,15 @@ def indicator_pid(text: str) -> Pid | Literal["headless"]:
         return parse_pid(int(text))
     except (ValueError, Rejected) as error:
         raise argparse.ArgumentTypeError(f"{text!r} is not a process id") from error
+
+
+def descriptor_flag(text: str) -> Descriptor:
+    """[LAW:parse-dont-validate] --brain-handover's value as the descriptor of the shared memory the run before wrote the
+    brain's turn to."""
+    try:
+        return parsed(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def listening_mode_flag(text: str) -> ListeningMode:
@@ -570,7 +651,7 @@ def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.Aud
     try:
         terminals = parties.terminals_on(parties.children_on(clock, audit_log.record), os.environ)
         ended = host_here(
-            clock, parties.processes, home, heart, audit_log.record, terminals, FritterSockets(), os.environ
+            clock, parties.processes, home, heart, audit_log.record, terminals, FritterSockets(guard=clock if home.application else None), os.environ
         )
     except BaseException as error:
         wide.ended("hands.host", audit_log.record, began, error, pid=os.getpid())
@@ -609,6 +690,32 @@ def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.Aud
     return 0
 
 
+def reserve_desk(root: Path) -> None:
+    """The service owns the talk key for its process lifetime just like the audio and home locks."""
+    from hands.voice import talkkey
+    from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT
+
+    key = talkkey.claim(root, inherited(talkkey.key_file(root)))
+    if key is None:
+        raise CannotStart("Right Shift belongs to another Hands or Hands Client.", remedy=Remedy.KEY)
+    try:
+        os.set_inheritable(key, True)
+        check_port(PHONE_HOST, PHONE_PORT)
+    except BaseException:
+        os.close(key)
+        raise
+
+
+def check_port(host: str, port: int) -> None:
+    """Catch older development versions before starting the brain. Only the real listener proves readiness."""
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError as error:
+            raise CannotStart(f"Can't listen on phone port {port}.", remedy=Remedy.PORT) from error
+
+
 def run_daemon(
     clock: Clock,
     parties: Parties,
@@ -616,9 +723,10 @@ def run_daemon(
     pin: pinned.Pin,
     environment: Mapping[str, str],
     audit_log: audit.AuditLog,
-    handover: Handover | None,
+    handover: Handover[HandedIn] | None,
     model: str | None,
     mode_flag: ListeningMode | None,
+    parent: int | None = None,
 ) -> int:
     """`hands run`: the daemon, whose units of work are its start and every one it runs, never one command's.
 
@@ -630,20 +738,29 @@ def run_daemon(
             # Told where it was run, and nothing of the home touched: the heartbeat, the sockets, and the indicator
             # are the running daemon's. A run that never held the home was never a start, so it writes no hands.start.
             print(f"hands: {holding(home, pid)} is already running on {home.root}, as pid {pid}", file=sys.stderr)
-            return 1
+            return 1 if parent is None else Remedy.BUSY
         case None:
             pass
     run_start = Start(handover is not None, clock)
-    # [LAW:nothing-unseen] the --model that outranks the file's, and the --listening-mode, None where there was none, and
-    # the listening mode chosen for the desk to start in, said by a start refused first.
-    run_start.heard(model_flag=model, listening_mode_flag=mode_flag, listening_mode_chosen=starts_at(handover))
+    # [LAW:nothing-unseen] the --model that outranks the file's, and the --listening-mode, None where there was none, the
+    # listening mode chosen for the desk to start in, and what the run before handed of the brain's turn, said by a start
+    # refused first.
+    run_start.heard(
+        model_flag=model,
+        listening_mode_flag=mode_flag,
+        listening_mode_chosen=starts_at(handover),
+        **start_facts(brain_of(handover)),
+    )
     # Refused at the door, a run holds no heartbeat yet, and leaves the one there to what wrote it: a running hands,
     # or a crash the next run must read. A restart's run holds it already, since it holds the home: the run before it
     # beat starting under this pid, which it keeps. Before the settings are read there is no collector: the start ends
     # on the log alone. [LAW:nothing-unseen] so does a start anything else ends before the run's launch could end it.
     held: heartbeat.Heart | None = None
-    with run_start.ending(audit_log.record), watchdog.watching(home.hang, watchdog.HUNG) as watched:
-        heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, watched.kick, clock)
+    with (
+        run_start.ending(audit_log.record),
+        watchdog.watching(home.hang, parties.watchdog_timer) as kick_watchdog,
+    ):
+        heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, kick_watchdog, clock)
         try:
             held = None if handover is None else heart
             # Read once the home is this run's, before its first heartbeat replaces it. A restart's run before it was
@@ -651,14 +768,34 @@ def run_daemon(
             after_crash = handover is None and crashed_before(clock, parties.processes, home)
             run_start.heard(after_crash=after_crash)
             settings = door(home, pin, parties.machine, environment, model, run_start)
+            if sys.platform == "darwin":
+                from hands.voice import talkkey
+
+                if hold(clock, DeskAudio(talkkey.directory()), audit_log.record, restarted=handover is not None):
+                    raise CannotStart(
+                        "Another Hands installation is using audio. Quit it or finish its voice check first.",
+                        remedy=Remedy.AUDIO,
+                    )
+                if home.application:
+                    reserve_desk(talkkey.directory())
         except CannotStart as cannot:
             run_start.ended(audit_log.record, cannot)
             refuse(cannot, held)
-            return 1
+            return 1 if parent is None else cannot.remedy
         try:
-            ran: Literal["quit"] | Handover | CannotStart = run_here(
-                clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start
+            ran: Literal["quit"] | Handover[Handing] | CannotStart = run_here(
+                clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start, parent
             )
+        except* Unheard as unavailable:
+            if parent is None:
+                raise
+            ran = CannotStart(f"Couldn’t load the wake word. {unavailable}", remedy=Remedy.WAKE)
+            refuse(ran, heart)
+        except* PortBusy:
+            if parent is None:
+                raise
+            ran = CannotStart("Another app is using a Hands network port.", remedy=Remedy.PORT)
+            refuse(ran, heart)
         except* CannotStart as cannot:
             # The run's launch ended the start, failed with this reason, on the edge the settings chose. A start is
             # refused once, and said so even where another error raised with it is raised on past this block.
@@ -669,20 +806,25 @@ def run_daemon(
                 case _:
                     raise
         match ran:
-            case CannotStart():
-                return 1
+            case CannotStart() as refused_start:
+                return 1 if parent is None else refused_start.remedy
             case "quit":
                 return 0
             case Handover() as next_run:
+                # The brain's turn is written to shared memory as the step before the exec: its login is held in it only
+                # from here to the run after's door.
+                crossing = written(next_run, clock, audit_log.record)
                 # [LAW:one-source-of-truth] the run after a restart is this one again, on what this one hands over and
                 # the --model its settings hold.
                 execv(
                     invocation(
                         home,
                         "run",
-                        *next_run.arguments(),
+                        *arguments(crossing),
+                        *(() if parent is None else (f"--app-parent={parent}",)),
                         *(() if settings.model is None else (f"--model={settings.model}",)),
-                    )
+                    ),
+                    *kept(crossing),
                 )
 
 
@@ -769,12 +911,13 @@ def dispatch(
             )
         case "check":
             granted = None
-            if sys.platform == "darwin":
+            if sys.platform == "darwin" and not home.application:
                 from hands.voice import eventtap
 
                 granted = eventtap.granted()
             return check(
-                children, processes, parties.terminals_on, home, pin, machine, granted, arguments.verbose
+                children, processes, parties.terminals_on, home, pin, machine, granted, arguments.verbose,
+                parties.inspect_prompt,
             )
         case "log":
             return tail_log(clock, home, arguments.lines)
@@ -847,7 +990,13 @@ def door(
     if sys.platform == "darwin":
         from hands.voice import eventtap, talkkey
 
-        if not eventtap.granted():
+        if home.application:
+            from hands.daemon.audiosetup import Authorization, Permissions
+
+            access = Permissions.installed()
+            if access.microphone() != Authorization.AUTHORIZED or not access.keyboard():
+                raise CannotStart("Open Hands to check Microphone and Input Monitoring.", remedy=Remedy.ACCESS)
+        elif not eventtap.granted():
             with talkkey.ownership(talkkey.directory()) as desk_owns_key:
                 if desk_owns_key:
                     eventtap.ask()
@@ -869,8 +1018,8 @@ class Running:
     pid: int
 
 
-def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, restarted: bool) -> Running | None:
-    """Lock the home for the rest of this process, or the daemon that holds it; None once this process holds it.
+def hold(clock: Clock, home: Home | DeskAudio, record: Callable[[wide.WideEvent], None], *, restarted: bool) -> Running | None:
+    """Lock the home or desk audio for the rest of this process. A competing owner is identified by pid.
 
     [LAW:single-enforcer] the one test of whether a daemon runs on the home, made before anything of the home is
     written: a run that finds it held leaves the heartbeat, the socket, and the indicator to the daemon running.
@@ -881,20 +1030,47 @@ def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, 
     before the settings are read. A home a daemon holds is the lock's answer, not a failure, since hands is running;
     except to a restart's run, the process that held the home: it lost the lock, and hands ends with it.
     """
-    with wide.unit("hands.hold", record, wide.begun(clock), ("retries",)):
+    acquired = _acquire(clock, home, record, restarted=restarted)
+    return acquired if isinstance(acquired, Running) else None
+
+
+@contextmanager
+def during_setup(clock: Clock, home: Home | DeskAudio, record: Callable[[wide.WideEvent], None]) -> Generator[Running | None]:
+    """The same exclusion as a run, held for just one setup action by the serialized guide."""
+    if inherited(home.lock) is not None:
+        # POSIX closes release *all* of this process's locks on the same file.
+        yield Running(os.getpid())
+        return
+    acquired = _acquire(clock, home, record, restarted=False)
+    if isinstance(acquired, Running):
+        yield acquired
+        return
+    try:
+        os.set_inheritable(acquired, False)
+        yield None
+    finally:
+        os.close(acquired)
+
+
+def _acquire(
+    clock: Clock, target: Home | DeskAudio, record: Callable[[wide.WideEvent], None], *, restarted: bool
+) -> Running | int:
+    path = target.lock
+    event, resource = ("hands.hold", "home") if isinstance(target, Home) else ("hands.audio", "desk audio")
+    with wide.unit(event, record, wide.begun(clock), ("retries",)):
         wide.annotate(pid=os.getpid(), restarted=restarted)
-        home.root.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Never closed: closing any descriptor of the file would let the process's lock go. A restart's run locks again
         # through the one the run before it opened, so restarts open no more of them.
-        descriptor = inherited(home.lock)
+        descriptor = inherited(path)
         if descriptor is None:
-            descriptor = os.open(home.lock, os.O_RDWR | os.O_CREAT, 0o600)
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             os.set_inheritable(descriptor, True)
         while True:
             try:
                 fcntl.lockf(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 wide.annotate(holder=None)
-                return None
+                return descriptor
             except BlockingIOError:
                 # [LAW:one-source-of-truth] the lock names who holds it; the heartbeat may still be an earlier run's.
                 # None where the holder let go between the two asks, so the home is free to take, and is asked again.
@@ -903,7 +1079,7 @@ def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, 
                     os.close(descriptor)
                     wide.annotate(holder=Running(pid))
                     if restarted:
-                        wide.fail(f"a restart's run lost its home to pid {pid}")
+                        wide.fail(f"a restart's run lost its {resource} to pid {pid}")
                     return Running(pid)
                 wide.count(retries=1)
 
@@ -951,19 +1127,30 @@ def holder(descriptor: int) -> int | None:
     return None if kind == fcntl.F_UNLCK else pid
 
 
+def recording_health(log: audit.AuditLog, exports: Exports) -> tuple[heartbeat.Degradation, ...]:
+    """The menu service has no terminal. Its heartbeat carries the same recovery advice."""
+    issues = list(exports.degraded())
+    if log.incomplete:
+        issues.append(heartbeat.HISTORY_GAP)
+    if log.cleanup_pending:
+        issues.append(heartbeat.HISTORY_CLEANUP)
+    return tuple(issues)
+
+
 def run_here(
     clock: Clock,
     parties: Parties,
     home: Home,
     pin: pinned.Pin,
     environment: Mapping[str, str],
-    handover: Handover | None,
+    handover: Handover[HandedIn] | None,
     after_crash: bool,
     settings: Settings,
     heart: heartbeat.Heart,
     audit_log: audit.AuditLog,
     run_start: Start,
-) -> Literal["quit"] | Handover:
+    parent: int | None = None,
+) -> Literal["quit"] | Handover[Handing]:
     """hands run in this process, on what the run before handed over if it was one, until it is told to stop: a quit, or
     a restart and what it hands the next run.
     Raises CannotStart where it cannot start, once its heartbeat says starting."""
@@ -975,15 +1162,19 @@ def run_here(
     )
     # [LAW:dataflow-not-control-flow] every run shows itself through an indicator it started, on the code it runs: one
     # kept across a restart would judge this run's heartbeat by the code the run before had.
-    shown = parties.indicators.show(home) if sys.platform == "darwin" else None
+    shown = parties.indicators.show(home) if sys.platform == "darwin" and parent is None else None
     # [LAW:nothing-unseen] the pid a restart hands on to be retired, so the start says which indicator it showed.
     run_start.heard(indicator=shown)
     # [LAW:one-source-of-truth] what the collector is failing to take is folded from the Exported lines as they are written.
     exports = Exports(audit_log.record, clock)
+    degraded = partial(recording_health, audit_log, exports)
     # [LAW:one-source-of-truth] the one owner of the desk's listening mode, made before the run and read after it, so a
     # restart carries the mode last chosen, or, where the run never stepped its desk, the one it was to start at: the run
     # is handed it as the tools' and pages' Listening and the driver's Driving, and the run's end as Listened.
     modes = ListeningModes(starts_at(handover))
+    # [LAW:one-source-of-truth] the brain's newest main turn, made before the run from what the run before handed and read
+    # after it, as the modes are: the run's Newest holds the turn handed from its first moment, and what it hands on.
+    carried = Carried(brain_of(handover))
     with exporting(settings.config.collector, exports.record, clock) as exported:
         record = told_on_terminal(exported)
         ending = asyncio.run(
@@ -997,26 +1188,29 @@ def run_here(
                     settings,
                     heart,
                     record,
-                    exports.degraded,
+                    degraded,
                     after_crash,
                     run_start,
                     modes,
                     modes,
+                    carried,
                 ),
                 modes,
                 heart,
-                exports.degraded,
+                degraded,
                 lambda: edited(home, pin, parties.machine, environment, record, settings, clock),
                 record,
                 run_start,
                 clock,
+                parent=parent,
+                probes=parties.probes,
             )
         )
     match ending:
         case "quit":
             return "quit"
         case "restart":
-            return Handover(shown, modes.last_chosen)
+            return Handover(shown, modes.last_chosen, carried.handing())
 
 
 # hands' run, given the Stop that every cause of its end is told to; it ends saying what it knew last.
@@ -1032,6 +1226,9 @@ async def launch(
     record: audit.Record,
     run_start: Start,
     clock: Clock,
+    *,
+    parent: int | None = None,
+    probes: Probes | None = None,
 ) -> Ending:
     """The run `load` makes, with that load, which imports Pipecat, as the first step of its start; then how it was told
     to end, or, where it failed, every failing cause's error raised together as one group. `modes` is the listening mode
@@ -1061,6 +1258,16 @@ async def launch(
         record(watch.result())
         stop.tell(SettingsEdited())
 
+    async def follow_controller(pid: int) -> None:
+        # [LAW:no-ambient-temporal-coupling] An orphan cannot be adopted by another Finder launch.
+        while os.getppid() == pid:
+            await clock.sleep(0.25)
+        stop.tell(ParentGone())
+
+    controller: asyncio.Task[None] | None = None
+    if parent is not None:
+        monitor: Coroutine[object, object, None] = follow_controller(parent)
+        controller = asyncio.create_task(monitor)
     loop = asyncio.get_running_loop()
     for signal_number in STOP_SIGNALS:
         loop.add_signal_handler(signal_number, stop.tell, Signalled(signal_number))
@@ -1079,15 +1286,20 @@ async def launch(
                     # [LAW:no-ambient-temporal-coupling] the watch ends, and what it heard is told, before the end is read
                     # off the stop, however the run went.
                     await cancel_and_wait(watching)
+                    if probes is not None:
+                        await off_loop(probes.close, "stopping startup checks")
+                    if controller is not None:
+                        await cancel_and_wait(controller)
+                        # [LAW:no-ambient-temporal-coupling] Once all helpers are gone, a
+                        # late Quit must end the process even during the final beat or exec.
+                        _ = loop.remove_signal_handler(signal.SIGTERM)
                 match stop.end:
                     case Failed():
                         # A run that failed leaves its last heartbeat naming a pid that is gone, or, as it restarts, one
                         # that stops beating, and neither reads as stopped.
                         pass
                     case ending:
-                        # [LAW:no-ambient-temporal-coupling] it goes out while the handlers are in, so a restart is never
-                        # asked once they are out: the heartbeat no longer says running, and one asked before it reads
-                        # that is told after the first cause, which already decided.
+                        # Restart requests are heard until this beat. A supervised Quit is definitive even after it.
                         heart.beat(
                             LAST_BEAT[ending], last.last_audio_out, last.live_sessions, listening=False, degraded=()
                         )
@@ -1147,8 +1359,14 @@ def loaded(
     run_start: Start,
     listening: Listening,
     driving: Driving,
+    carried: Carried,
 ) -> Run:
     """hands' run, once the seconds it takes to import Pipecat have passed."""
+    if home.application:
+        # The home is locked and the heartbeat is running while we check the local models.
+        from hands.daemon.speech import for_voice
+
+        for_voice(home, clock, record)
     # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.daemon.run import Configured, configured_from, run
     from hands.sessions.typing import FritterSockets
@@ -1195,7 +1413,7 @@ def loaded(
         processes,
         children,
         terminals,
-        FritterSockets(),
+        FritterSockets(guard=clock if home.application else None),
         screen,
         start_brain,
         home,
@@ -1211,6 +1429,7 @@ def loaded(
         OwnModel(home, pin, machine, environment, settings),
         listening,
         driving,
+        carried.newest,
     )
 
 
@@ -1259,22 +1478,26 @@ def check(
     machine: configdir.Machine,
     granted: bool | None,
     verbose: bool,
+    inspect_prompt: InspectPrompt,
 ) -> exits.Exit:
     now = children.clock.wall()
     # [LAW:one-source-of-truth] one look at the heartbeat, for whether hands runs and what its brain said of its login.
     running = heartbeat.look(processes, home.status, now)
-    reached = readiness.configured(children, home, pin, machine, os.environ, running)
-    path = os.environ.get("PATH", "")
-    findings = readiness.check(
-        children,
-        processes,
-        home,
-        path,
-        granted,
-        reached,
-        readiness.daemon(running, now),
-        partial(keyboards, terminals_on(children, os.environ), processes),
-    )
+    if home.application:
+        findings = readiness.app_check(children, processes, home, machine, running, inspect_prompt)
+    else:
+        reached = readiness.configured(children, home, pin, machine, os.environ, running)
+        path = os.environ.get("PATH", "")
+        findings = readiness.check(
+            children,
+            processes,
+            home,
+            path,
+            granted,
+            reached,
+            readiness.daemon(running, now),
+            partial(keyboards, terminals_on(children, os.environ), processes),
+        )
     wide.annotate(findings=tuple(findings))
     print(checklist(findings, verbose))
     missing = [finding for finding in findings if isinstance(finding, readiness.Missing)]
@@ -1468,7 +1691,7 @@ def login(
 ) -> exits.Exit:
     # Imported here, so that no other command loads the brain's process and its aiohttp.
     from hands.brain.configdir import Unstartable
-    from hands.brain.process import LoginFailed, NotLoggedIn, starting_settings
+    from hands.brain.process import LoginFailed, NotLoggedIn, select_billing, starting_settings
     from hands.brain.process import login as brain_login
     from hands.core.wire import Direct
 
@@ -1477,17 +1700,22 @@ def login(
     with wide.unit("brain.login", record, wide.begun(children.clock)):
         wide.annotate(asked=method)
         try:
-            # Before any run of Claude Code on this home, so that none ever syncs the account's skills or plugins.
-            wide.annotate(settings_written=starting_settings(home.brain))
-            # Direct: this terminal's environment, os.environ, never carries hands' proxy, which only the brain is given.
-            signed = brain_login(children, home.brain, pin, machine, Direct(), os.environ, method)
+            packaged = home.application_marker.is_file()
+            with during_setup(children.clock, home, record) if packaged else nullcontext() as owner:
+                if owner:
+                    raise LoginFailed("Hands is busy. Finish setup or quit voice before changing its login.")
+                # Before any run of Claude Code on this home, so that none ever syncs the account's skills or plugins.
+                wide.annotate(settings_written=starting_settings(home.brain))
+                if packaged:
+                    select_billing(home.brain, method)
+                signed = brain_login(children, home.brain, pin, machine, Direct(), os.environ, method)
         except (LoginFailed, NotLoggedIn, Unstartable, OSError) as error:
-            wide.fail(str(error))
+            wide.fail(type(error).__name__)
             return refused("hands login", 1, str(error))
         except KeyboardInterrupt:
             wide.fail("interrupted")
             return refused("hands login", 1, "interrupted")
-        wide.annotate(first_run=signed.first_run, account=signed.account)
+        wide.annotate(first_run=signed.first_run, account=signed.account.billing)
     print(f"the brain at {home.brain} is logged in as {signed.account}")
     print("a hands already running started its brain on the login before: restart it to start the brain on this one")
     return 0
@@ -1498,6 +1726,10 @@ def install_fritter(clock: Clock, home: Home, record: audit.Record) -> exits.Exi
     # beside it, and whether PATH finds that claude.
     with wide.unit("fritter.install", record, wide.begun(clock)):
         wide.annotate(packaged=wrapper.PACKAGED)
+        if home.application:
+            detail = "Open Hands in Applications and connect Terminal commands in setup."
+            wide.fail(detail)
+            return refused("hands install-fritter", wrapper.Installing.BROKEN, detail)
         try:
             installed = wrapper.install(home)
         except (wrapper.Uninstallable, wrapper.Unpackaged) as error:
@@ -1658,7 +1890,7 @@ async def _filed(lit: backlog.Lit, project: Path, epic: str, groups: Sequence[gr
     return 0
 
 
-def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequence[str], most: int) -> Literal[0]:
+def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequence[str], most: int) -> exits.Exit:
     """Print the moments `hands recall` found, one a line, each at the time it happened here."""
     # [LAW:nothing-unseen] a recall is a unit of work: what it was asked, how much of the log it read, and what it found,
     # zeros included.
@@ -1666,7 +1898,15 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
         "memory.recall", record, wide.begun(clock), ("lines", "unreadable", "moments", "matched", "printed")
     ):
         wide.annotate(words=tuple(words), most=most)
-        found = recall.recall(home.audit, words, most)
+        try:
+            found = recall.recall(home.audit, words, most)
+        except OSError as error:
+            wide.fail(type(error).__name__)
+            return refused(
+                "hands recall", 1,
+                f"Can’t read the history in {home.audit}. Check folder access and try again. "
+                "If you’re unsure about a send, check that project’s terminal first.",
+            )
         wide.annotate(since=found.since)
         wide.count(
             lines=found.lines,
@@ -1675,19 +1915,27 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
             matched=found.matched,
             printed=len(found.moments),
         )
-        # Retention keeps the log by size, so how far back it reaches is said, and an empty answer is bounded by it.
-        print(
-            "The log is empty."
-            if found.since is None
-            else f"The log reaches back to {found.since.astimezone():%a %d %b %H:%M}."
-        )
-        for moment in found.moments:
-            # One line a moment, so a reader can grep it again; the time is this Mac's, as the user says it.
+        if found.found and found.since is not None:
+            print(f"History since {found.since.astimezone():%a %d %b %H:%M}")
+            if not found.matched:
+                print("No matches. Try fewer words or run hands recall to see recent exchanges.")
+        elif not found.unmatched_receipt:
             print(
-                f"{moment.at.astimezone():%a %d %b %H:%M} {moment.heading}: {' '.join(moment.text.split())}".translate(
-                    VISIBLE
-                )
+                "No readable exchanges. Check the project terminal for any missing sends."
+                if found.unreadable
+                else "No conversations yet. Hold right Shift and ask a question, then run hands recall again."
             )
+        for moment in found.moments:
+            heading = " ".join(moment.heading.split())
+            text = " ".join(moment.text.split())
+            print(f"{moment.at.astimezone():%a %d %b %H:%M}  {heading} — {text}".translate(VISIBLE))
+        if found.unreadable:
+            noun = "record" if found.unreadable == 1 else "records"
+            print(f"Skipped {found.unreadable} unreadable history {noun}. Some exchanges may be missing.")
+        if found.unmatched_receipt:
+            print("A receipt has no matching send in this history. Check the project terminal before sending again.")
+        elif any(moment.uncertain for moment in found.moments):
+            print("Delivery is uncertain. Check that project’s terminal before sending again.")
     return 0
 
 

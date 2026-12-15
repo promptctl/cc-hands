@@ -24,7 +24,7 @@ type ClientPlayback = Literal["hub", "played", "undelivered"]
 
 @dataclass
 class PlaybackReceipt:
-    """One private line whose listener must hear it before its caller can act."""
+    """Completion of one sentence at its destination."""
 
     played: bool = False
 
@@ -39,6 +39,10 @@ class PlaybackReceipt:
 
 class ReadbackReceipt(PlaybackReceipt):
     """The readback whose audible completion makes a spoken choice or proposed action available."""
+
+
+class SelectionReceipt(ReadbackReceipt):
+    """Hearing the rest of a list on replay can complete the listener's set of choices."""
 
 
 # Whether the user can see a screen: a hint the brain chooses by, never a limit on what hands does.

@@ -25,7 +25,7 @@ from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.devicechoice import DefaultDevices, Hardware
 from hands.voice.floorcontrol import FloorControl
-from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.microphone import GatedAudioTransport, Pull
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
 from hands.voice.utterance import Audible, Resumed, Utterance, Utterances, Uttered, Uttering, uttering
@@ -221,7 +221,8 @@ class Playing:
         assert self.pull is not None, "opened before it is started"
         while not self._stopped.wait(0.001):
             if not self.holding:
-                taken = self.pull(None, 320, {}, 0)[0]
+                timing = {"current_time": 1.0, "output_buffer_dac_time": 1.0}
+                taken = self.pull(None, 320, timing, 0)[0]
                 self.sounded += int(np.count_nonzero(np.frombuffer(taken, np.int16)))
 
 
@@ -291,17 +292,21 @@ async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_pl
     ).output()
     told: list[HandsVoice] = []
     async with speaker.spoken() as edges, running([speaker]) as run:
-        await run.worker.queue_frames(synthesized(1))
+        # One sender chunk. A gap between writes on this accelerated device would be a real pause.
+        await run.worker.queue_frames(_synthesized(_synthesis("alba"), 1, 1280))
         async with asyncio.timeout(5):
             async for edge in edges:
                 told.append(edge)
                 if isinstance(edge, HandsStoppedSpeaking):
                     break
-    assert [type(edge) for edge in told] == [HandsStartedSpeaking, HandsStoppedSpeaking]
+    assert [type(edge) for edge in told] in (
+        [HandsStartedSpeaking, HandsStoppedSpeaking],
+        [HandsStartedSpeaking, DeskQuiet, HandsStoppedSpeaking],
+    )
     # No microphone was set up beside the speaker, so none is said to be missing.
     assert isinstance(told[-1], HandsStoppedSpeaking)
     assert told[-1].to == "desk"
-    assert speakers.speaker.sounded
+    assert speakers.speaker.sounded == 640
 
 
 async def test_a_barge_in_while_the_output_transport_still_holds_an_utterance_s_audio_cuts_it_and_its_close_still_arrives() -> (

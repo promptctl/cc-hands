@@ -19,7 +19,7 @@ concurrency:
 
 permissions:
   contents: read
-  # The models job lists the caches runs have kept (`gh cache list`).
+  # The plan job lists the caches runs have kept (`gh cache list`).
   actions: read
 
 jobs:
@@ -36,6 +36,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       limit: ${{ steps.plan.outputs.limit }}
+      missing: ${{ steps.missing.outputs.missing }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,57 +49,46 @@ jobs:
           make outside-plan PLAN=outside-plan.json
           echo "matrix=$(jq -c '{include: [.jobs | to_entries[] | {job: (.key + 1), name: .value.name, restores: .value.restores}]}' outside-plan.json)" >> "$GITHUB_OUTPUT"
           echo "limit=$(jq .limit_minutes outside-plan.json)" >> "$GITHUB_OUTPUT"
+      # [LAW:one-source-of-truth] the speech models the plan's jobs restore whose caches no run this one can restore from
+      # has kept: a cache is kept by a run on this branch or on master.
+      - name: The models no run has kept
+        id: missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kept() {
+            { gh cache list --key "$1" --ref "$GITHUB_REF" --json key; gh cache list --key "$1" --ref refs/heads/master --json key; } \
+              | jq -s --arg key "$1" 'add | map(select(.key == $key)) | length'
+          }
+          missing=$(jq -c '[.jobs[].restores[]] | unique_by(.model)[]' outside-plan.json | while read -r model; do
+            [ "$(kept "$(jq -r .key <<< "$model")")" -gt 0 ] || echo "$model"
+          done | jq -sc .)
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: outside-plan
           path: outside-plan.json
           if-no-files-found: error
 
-  # The speech models whose caches no run this one can restore from has kept: a cache is kept by a run on this branch or on
-  # master. The standard library's Python on the checkout alone (tests/caches.py), with no environment built.
-  models:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env: *hub
-    outputs:
-      missing: ${{ steps.missing.outputs.missing }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: The models no run has kept
-        id: missing
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          PYTHONPATH=src python3 -s tests/caches.py > models.json
-          kept() {
-            { gh cache list --key "$1" --ref "$GITHUB_REF" --json key; gh cache list --key "$1" --ref refs/heads/master --json key; } \
-              | jq -s --arg key "$1" 'add | map(select(.key == $key)) | length'
-          }
-          missing=$(jq -c '.[]' models.json | while read -r model; do
-            [ "$(kept "$(jq -r .key <<< "$model")")" -gt 0 ] || echo "$model"
-          done | jq -sc .)
-          echo "missing=$missing" >> "$GITHUB_OUTPUT"
-
   # Each model no run has kept, fetched and kept before any test job restores it: never by a test job, since a job cancelled
-  # at its limit keeps nothing. No checkout: the commands that fetch it are the models job's (tests/caches.py).
+  # at its limit keeps nothing. Fetched by the fetch its load makes (tests/caches.py).
   fill:
-    needs: models
-    if: needs.models.outputs.missing != '[]'
+    needs: plan
+    if: needs.plan.outputs.missing != '[]'
     name: fill ${{ matrix.model.model }}
     runs-on: macos-15
     timeout-minutes: 5
     env: *hub
     strategy:
       matrix:
-        model: ${{ fromJSON(needs.models.outputs.missing) }}
+        model: ${{ fromJSON(needs.plan.outputs.missing) }}
     steps:
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/prepare
       - name: Fetch ${{ matrix.model.model }}
-        shell: bash
-        env:
-          DOWNLOADS: ${{ toJSON(matrix.model.downloads) }}
-        run: jq -r '.[]' <<< "$DOWNLOADS" | bash -eo pipefail
+        run: uv run --no-sync python tests/caches.py ${{ matrix.model.model }}
       - uses: actions/cache/save@v4
         with:
           path: ${{ matrix.model.path }}
@@ -288,7 +278,7 @@ jobs:
   # The verdict: every job passed, and the plan's tests each passed in exactly one of them. On ubuntu for the same reason as
   # test.yml's.
   outside:
-    needs: [plan, models, fill, tests, subprojects, linux-fill, linux]
+    needs: [plan, fill, tests, subprojects, linux-fill, linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -1188,7 +1188,7 @@ async def test_a_lit_that_does_not_answer_in_its_bound_fails_the_read(page: Page
     stub_lit(tmp_path, ls="exec sleep 600")
     read = asyncio.create_task(page.client.get("/backlog/tickets", params={"project": str(project)}, headers=BEARING))
     # The bound is waited out on the page's clock, so it comes due as the test moves the clock to it and no sooner.
-    waiting = asyncio.create_task(page.clock.sleeping(page.clock.at + LIT_TIMEOUT_SECONDS))
+    waiting = page.clock.sleeping(page.clock.at + LIT_TIMEOUT_SECONDS)
     await asyncio.wait({read, waiting}, return_when=asyncio.FIRST_COMPLETED)
     waiting.cancel()
     assert not read.done(), f"the read ended before lit's bound was waited on: {read}"

@@ -65,6 +65,7 @@ class Commands:
         self.environments = list[Mapping[str, str]]()
         # What `claude plugin list --json` prints: hands' plugin installed for the user, as the README installs it.
         self.listed = json.dumps([{"id": PLUGIN_ID, "scope": "user", "enabled": True}])
+        self.sources = [{"name": "cc-hands", "source": "github", "repo": "promptctl/cc-hands"}]
 
     def __call__(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], limit: float) -> child.Outcome:
         self.ran.append((tuple(argv), cwd))
@@ -81,6 +82,8 @@ class Commands:
                 )
             case ("git", "rev-parse", "--verify"):
                 return exited(0, f"{SHA}\n".encode(), b"warning: refname 'HEAD' is ambiguous.\n")
+            case ("claude", "plugin", "marketplace") if argv[3] == "list":
+                return exited(0, json.dumps(self.sources).encode())
             case ("claude", "plugin", "list"):
                 return exited(0, self.listed.encode())
             case _:
@@ -148,6 +151,7 @@ def expected(home: Home, work: Path) -> list[tuple[tuple[str, ...], Path]]:
         (tuple(invocation(home, "install-fritter")), work),
         (tuple(invocation(home, "install-brain")), work),
         (("claude", "plugin", "list", "--json"), work),
+        (("claude", "plugin", "marketplace", "list", "--json"), work),
         # The marketplace first: an install from before the plugin was a plain directory holds an entry whose source is
         # the removed command `hands plugin`, which updating the plugin would run.
         (("claude", "plugin", "marketplace", "update", "cc-hands"), work),
@@ -411,6 +415,8 @@ def run(children, argv, cwd, env, limit):
         return exited(tools + "\\n")
     if list(argv[:2]) == ["git", "rev-parse"]:
         return exited(sha + "\\n")
+    if list(argv[:4]) == ["claude", "plugin", "marketplace", "list"]:
+        return exited(json.dumps([{"name": "cc-hands", "source": "github", "repo": "promptctl/cc-hands"}]))
     if list(argv[:3]) == ["claude", "plugin", "list"]:
         return exited(json.dumps([{"id": "hands@cc-hands", "scope": "user", "enabled": True}]))
     return exited("")
@@ -753,10 +759,12 @@ def test_a_command_s_output_is_read_apart_from_its_errors(tmp_path: Path) -> Non
         json.dumps([]),
         json.dumps([{"id": "other@elsewhere", "scope": "user", "enabled": True}]),
         json.dumps([{"id": PLUGIN_ID, "scope": "project", "enabled": True}]),
+        json.dumps([{"id": PLUGIN_ID, "scope": "user", "enabled": False}]),
+        json.dumps([{"id": PLUGIN_ID, "scope": "user", "enabled": True, "readFromFolder": "/local/plugin"}]),
     ],
-    ids=["none", "another-plugin", "project-scope-only"],
+    ids=["none", "another-plugin", "project-scope-only", "disabled", "local-marketplace"],
 )
-def test_a_user_who_never_installed_the_plugin_is_not_blocked_by_it(listed: str, tmp_path: Path) -> None:
+def test_the_source_updater_leaves_other_registrations_alone(listed: str, tmp_path: Path) -> None:
     home, work = Home(tmp_path / "home"), tmp_path / "work"
     commands = Commands(tools_of_this_hands(tmp_path))
     commands.listed = listed
@@ -770,6 +778,25 @@ def test_a_user_who_never_installed_the_plugin_is_not_blocked_by_it(listed: str,
         for step in expected(home, work)
         if step[0][:3] not in (("claude", "plugin", "marketplace"), ("claude", "plugin", "update"))
     ]
+
+
+def test_a_fork_with_the_same_plugin_id_keeps_its_own_version(tmp_path: Path) -> None:
+    commands = Commands(tools_of_this_hands(tmp_path))
+    commands.sources[0]["repo"] = "my-fork/cc-hands"
+    result = update.install(Home(tmp_path), Path(sys.prefix), None, {}, tmp_path / "work", commands)
+    assert isinstance(result, Installed)
+    assert result.advised[0].step == Step.PLUGIN_SOURCE
+    assert all("update" not in argv for argv, _ in commands.ran)
+
+
+def test_the_app_never_runs_the_source_updater(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    home.application_marker.touch()
+    commands = Commands(tools_of_this_hands(tmp_path))
+    result = update.install(home, Path(sys.prefix), None, {}, tmp_path / "work", commands)
+    assert isinstance(result, update.Failed)
+    assert "Hands.pkg" in result.said
+    assert commands.ran == []
 
 
 @pytest.mark.parametrize(
@@ -855,7 +882,7 @@ def test_the_plugin_commands_run_under_the_callers_claude_config_not_the_brain_s
 
     steps = list(zip(commands.ran, commands.environments, strict=True))
     claudes = [env for (argv, _cwd), env in steps if argv[0] == "claude"]
-    assert len(claudes) == 3
+    assert len(claudes) == 4
     # The brain's directory is removed, not rewritten; a user's is passed through untouched.
     assert all(("CLAUDE_CONFIG_DIR" in env) == (name == "users") for env in claudes)
     assert all(env["CLAUDE_CONFIG_DIR"] == str(config) for env in claudes if name == "users")

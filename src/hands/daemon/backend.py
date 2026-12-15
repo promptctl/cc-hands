@@ -25,12 +25,16 @@ def backend(
     # [LAW:single-enforcer] where a setting meets its login: the brain's login is checked here, once, before the voice
     # loads, rather than once every turn has failed.
     # Imported here, so that only a check loads the brain's process, its MCP server, and Pipecat's tools.
-    from hands.brain.process import NotLoggedIn, logged_in
+    from hands.brain.process import AUTH_METHODS, NotLoggedIn, logged_in, selected_billing
 
     try:
         # Direct: asked in hands' environment as it stands, the one `hands check` runs in too, which holds no proxy of
         # hands': only a brain is given that.
         account = logged_in(children, brain.claude.path, home.brain, Direct(), environment)
+        if home.application:
+            choice = selected_billing(home.brain) or "claudeai"
+            if account.method != AUTH_METHODS[choice]:
+                raise Rejected("The Hands login differs from the billing choice. Reopen Hands to sign in again.")
     except NotLoggedIn as error:
         raise Rejected(str(error)) from error
     return ClaudeCodeBackend(model=llm.model, config_dir=home.brain, account=account, brain=brain)

@@ -29,13 +29,19 @@ async def tapped(
     event as `tap`, macOS's own unless another is given, hears it on a thread of its own."""
     loop = asyncio.get_running_loop()
 
+    watching = True
+
+    def deliver(event: KeyEvent) -> None:
+        if watching:
+            into(event)
+
     def arrived(event: KeyEvent) -> None:
-        into(event)
+        deliver(event)
         # [LAW:no-ambient-temporal-coupling] what each event asks to be told later is told at its instant on the clock the
         # press was stamped on; push-to-talk is the one owner of what that means, and ignores the
         # ones a release has made stale.
         for at, later in asked(event):
-            clock.call_at(at, partial(into, later))
+            clock.call_at(at, partial(deliver, later))
 
     def heard_on_the_tap(event: KeyEvent) -> None:
         # A key pressed once the loop has closed is let go of with the run.
@@ -45,6 +51,7 @@ async def tapped(
     try:
         yield
     finally:
+        watching = False
         stop()
 
 

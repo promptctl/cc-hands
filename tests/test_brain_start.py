@@ -5,7 +5,6 @@ import asyncio
 import errno
 import shlex
 import signal
-import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -24,7 +23,6 @@ from hands.brain import lifeline, pane, pinned
 from hands.brain.configdir import Unstartable
 from hands.brain.hooklistener import HookListener, Posting
 from hands.brain.process import (
-    PANE_PROCESS,
     BrainUp,
     Fresh,
     InTmux,
@@ -440,19 +438,8 @@ async def test_a_start_makes_the_brains_session_as_from_a_terminal_once_its_life
         ROWS,
     )
     assert "HF_TOKEN" not in environment
-    # Its pane runs the pane's process on the workspace, in hands' own Python, isolated, by a shell that puts its stderr on
-    # the workspace's ERR before that Python starts.
-    assert launched == (
-        "/bin/sh",
-        "-c",
-        'exec 2>>"$1" && shift && exec "$@"',
-        "sh",
-        str(workspace / pane.ERR),
-        sys.executable,
-        "-I",
-        str(PANE_PROCESS),
-        str(workspace),
-    )
+    # The launch command is visible to every account on the Mac.
+    assert all(parties.inherited["HF_TOKEN"] not in word for word in launched)
     _ = starting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await starting
@@ -483,13 +470,16 @@ async def test_a_failed_start_whose_session_tmux_did_not_end_says_so_on_its_laun
         monkeypatch,
         made=Unanswered("tmux did not answer new-session: timed out"),
         pane=None,
-        unended="server exited unexpectedly",
+        unended="error connecting to /tmp/tmux-501/default (Permission denied)",
     )
     recorded: list[Entry] = []
     with pytest.raises(Unstartable, match=r"^the brain's tmux server did not say what it made"):
         await parties.started(VirtualClock(), recorded.append)
     launched = _launched(recorded)
-    assert (launched.outcome, launched.facts["session_unended"]) == ("failed", "server exited unexpectedly")
+    assert (launched.outcome, launched.facts["session_unended"]) == (
+        "failed",
+        "error connecting to /tmp/tmux-501/default (Permission denied)",
+    )
 
 
 async def test_an_answer_tmux_never_gives_fails_the_start_saying_it_and_ends_the_session(
@@ -839,13 +829,18 @@ async def test_a_stop_says_the_session_tmux_did_not_end_and_the_lifeline_that_ou
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = VirtualClock()
-    parties = _Parties(tmp_path, monkeypatch, unended="server exited unexpectedly", lifeline=Outlives())
+    parties = _Parties(
+        tmp_path,
+        monkeypatch,
+        unended="error connecting to /tmp/tmux-501/default (Permission denied)",
+        lifeline=Outlives(),
+    )
     running = await parties.in_tmux(clock)
     stopping = asyncio.ensure_future(running.stop())
     await clock.scheduled(STOP_SECONDS)
     clock.advance(STOP_SECONDS)
     assert await stopping == Unfinished(
-        unended="server exited unexpectedly",
+        unended="error connecting to /tmp/tmux-501/default (Permission denied)",
         unstopped=said(Unreaped((Kill(Stop(STOP_SECONDS)),), parties.started_on["the lifeline"].pid)),
     )
 

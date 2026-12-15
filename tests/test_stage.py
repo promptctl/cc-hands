@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import pytest
 from conftest import patiently, running, settled
@@ -21,6 +21,7 @@ from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeSe
 from hosthub import HUB, Hub
 from pipecat.frames.frames import (
     ErrorFrame,
+    Frame,
     InterruptionFrame,
     LLMContextFrame,
     LLMTextFrame,
@@ -33,6 +34,10 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.errors import ErrorCategory
 from spoken import Received, Spoken
+from test_completed_answers import HOW, announced, finish_how_to, finish_suite, listening, shop_reply
+from test_draft_review import BILL, QUESTION, SHOP, Conversation
+from test_draft_review import call as draft_call
+from test_draft_review import start as start_conversation
 from test_hosts import FIRST, A
 from test_hosts import peer as session_peer
 from test_hosts import running as host_connections
@@ -71,7 +76,8 @@ from hands.brain.stage import (
 from hands.core import place
 from hands.core.attention import Attention
 from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stopping, Working
-from hands.core.effects import Allow, Deny, Input, Type
+from hands.core.effects import Allow, Deny, Input, Narrate, Type
+from hands.core.effects import Heard as SessionEvent
 from hands.core.events import Ending, Joined, PermissionRequested
 from hands.core.front import ClientSessionOpened, FrontUnread, InFront, NoSessionInFront, SessionInFront, told
 from hands.core.place import ClientCall, Modality
@@ -107,7 +113,7 @@ from hands.core.wire import (
     unstreamed,
 )
 from hands.daemon.run import report_own
-from hands.sessions.audit import Entry
+from hands.sessions.audit import AuditLog, Entry
 from hands.sessions.delivery import Connecting
 from hands.sessions.model_facts import (
     ModelActedUntold,
@@ -119,6 +125,7 @@ from hands.sessions.model_facts import (
     ModelUnreachable,
 )
 from hands.sessions.overview import selected_reader
+from hands.sessions.recall import recall
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Delivering, Reporter, keep_reporting
 from hands.sessions.terminals import type_into
@@ -128,13 +135,15 @@ from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
 from hands.voice.directed import DirectedActions, directed_tools
+from hands.voice.floor import AnnouncementsReady
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.player import LineFrame, line_frame
 from hands.voice.selection import ConversationSelections, session_detail_tool
-from hands.voice.speech import Aloud, Narrated
-from hands.voice.tool import Result, read_back, tool
+from hands.voice.speech import Aloud, Narrated, Unprompted
+from hands.voice.tool import Result, read_back, result_of, tool
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded, TurnOpened
+from hands.voice.turnstop import ClipDiscarded, GateTurnOpened, TurnOpened
+from hands.voice.voiceturn import TurnId
 
 BRAIN = SessionId("brain-session")
 ANSWERED = BrainAnswered("p1", None)
@@ -450,6 +459,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
 @asynccontextmanager
 async def stage_on(
     actions_on: Callable[[CallSpans, FloorControl], DirectedActions] | None = None,
+    additional: Sequence[ServedTool] = (),
 ) -> AsyncGenerator[Rig, None]:
     clock = VirtualClock()
     # The brain's model on the stage's one clock: what it holds is timed as the stage times it.
@@ -475,7 +485,7 @@ async def stage_on(
     settings = [Attention()]
     floor = FloorControl(clock, recorded.append)
     directed = actions_on(call_spans, floor) if actions_on else None
-    tools = [*TOOLS, *(ServedTool(act, "reply") for act in directed_tools(directed))] if directed else TOOLS
+    tools = [*TOOLS, *additional, *(ServedTool(act, "reply") for act in directed_tools(directed))] if directed else TOOLS
     stage = BrainStage(
         brain,
         tools,
@@ -1080,7 +1090,7 @@ async def test_a_turn_the_brain_failed_is_a_failed_event_saying_why(rig: Rig) ->
     [turn] = turns(rig.recorded)
     assert (turn.outcome, turn.error) == (
         "failed",
-        "the brain's turn ended in error: server_error: API Error: 529 Overloaded",
+        "the brain's turn ended in error: server_error",
     )
     # Nothing was said, so there is no wait to a first word: absent, not zero.
     assert (turn.facts["waited_ms"], turn.counts) == (
@@ -1207,7 +1217,7 @@ async def test_a_stay_silent_closing_a_turn_that_acted_is_refused_and_the_brain_
 
 
 async def test_a_stay_silent_after_a_readback_handed_to_the_brain_is_refused(rig: Rig) -> None:
-    """A result the brain is to say, as send_draft's readback is, is not said by hands: closing on stay_silent drops it."""
+    """Closing on stay_silent drops a result that the brain was meant to say."""
     _, route = await acted_then_silent(rig, ("mcp__hands__stage_draft", {"readback": "Sent the draft to api."}))
     assert route == Send((Tail(OWED), Tail(TAIL)), refusal="final", span=APART)
 
@@ -1895,7 +1905,7 @@ async def test_a_turn_the_brain_ended_in_error_is_reported_as_the_model_stages_e
     rig.brain.end(BrainAnswered("p1", StopFailed("unknown", "API Error: 500 overloaded")))
     await rig.until(lambda: len(rig.errors) == 1)
     assert rig.errors[0].processor is rig.stage
-    assert "API Error: 500 overloaded" in rig.errors[0].error
+    assert rig.errors[0].error == "the brain's turn ended in error: unknown"
 
 
 RESETS = datetime(2026, 9, 30, 18, 0, tzinfo=UTC).timestamp()
@@ -1976,10 +1986,22 @@ async def test_a_failed_turn_is_said_as_the_wire_says_it_failed(
     rig.brain.end(BrainAnswered("p1", failure))
     await rig.until(lambda: len(rig.errors) == 1)
     assert isinstance(error := rig.errors[0].exception, ModelFault)
+    if isinstance(fact, StopFailed | LoginExpired):
+        fact = fact.diagnostic()
     assert error.fact == fact
     # [LAW:nothing-unseen] which failure the turn was said as is on its line in the audit log.
     [turn] = turns(rig.recorded)
     assert turn.facts["failed"] == fact
+
+
+async def test_expiry_identifies_recovery_without_an_account_holder_in_events_or_speech(rig: Rig) -> None:
+    await rig.say("hello")
+    expired = LoginExpired(StopFailed("invalid_request", "Login expired · private@example.org"))
+    rig.brain.end(BrainAnswered("p1", expired))
+    await rig.until(lambda: len(rig.errors) == 1)
+    assert "login expired" in rig.errors[0].error
+    assert "private@example.org" not in repr(rig.recorded)
+    assert "private@example.org" not in repr(rig.errors)
 
 
 async def test_a_stop_failure_that_shows_no_text_is_told_by_its_kind_of_error(rig: Rig) -> None:
@@ -2010,8 +2032,8 @@ async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_
     assert rig.out.shape() == ["LLMFullResponseStartFrame", "ReplyText", "ReplyText", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["1. Lighthouses stand ", "on rocky coasts and h"]
     assert rig.errors[0].processor is rig.stage
-    assert "Connection lost mid-response" in rig.errors[0].error
-    assert ((exchange,), "1. Lighthouses stand on rocky coasts and h", (), False, ASKED, 0.0, lost) in spoke(
+    assert rig.errors[0].error == "the brain's turn ended in error: server_error"
+    assert ((exchange,), "1. Lighthouses stand on rocky coasts and h", (), False, ASKED, 0.0, lost.diagnostic()) in spoke(
         rig.recorded
     )
     # The broken reply is not in the brain's history, so its next turn tells it what the user heard, and only that one.
@@ -2035,7 +2057,7 @@ def broken_then_asked_again(
     rig.stream(broken, *heard)
     overloaded = {"type": "overloaded_error", "message": "Overloaded"}
     rig.stage.hear(Heard(broken, StreamError(overloaded)))
-    reply = Reached(200, 0.0, 0.0, 9, Garbled(f"the API sent an error mid-stream: {json.dumps(overloaded)}"))
+    reply = Reached(200, 0.0, 0.0, 9, Garbled("the API sent an error mid-stream: overloaded_error"))
     rig.stage.hear(
         Exchanged(
             broken, BRAIN, MainTurn(None), None, "POST", "/v1/messages", 2, (), 0.0, 0.0, reply, False, root(rig.clock)
@@ -2564,6 +2586,22 @@ async def test_a_users_turn_whose_call_runs_on_with_nothing_said_is_acknowledged
         (("One moment.", 3000.0),),
         "The build broke on a missing import.",
     )
+
+
+async def test_an_audition_in_progress_needs_no_acknowledgement_between_samples(rig: Rig) -> None:
+    await rig.say("let me hear the available voices")
+    first, _ = rig.request()
+    rig.calls(first, ("t1", "mcp__hands__hear_voices"))
+    with rig.call_spans.running("t1"):
+        sample = rig.call_spans.reply_address().on_speech
+        assert sample is not None
+        sample()
+    await rig.elapse()
+    second, _ = rig.request(answering("mcp__hands__hear_voices", {"heard": ["mary"]}))
+    rig.stream(second, "Which one?")
+    rig.brain.end()
+    await rig.turned()
+    assert rig.out.said() == ["Which one?"]
 
 
 async def test_a_turn_whose_answer_was_said_before_its_time_is_not_acknowledged(rig: Rig) -> None:
@@ -3405,7 +3443,7 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
 
     def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
         floor.go("phone", call)
-        selected = ConversationSelections(lambda: spans.reply_address().destination, floor.when_gone, spans.on_readback)
+        selected = ConversationSelections(lambda: spans.reply_address().destination, floor.when_gone, spans.on_selection)
         selections.append(selected)
         actions = DirectedActions(
             spans.reply_address,
@@ -3473,3 +3511,432 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
         assert line.turn_id is not None
         assert len(rig.brain.asked) == 2
         assert controls[0].offered(call) is None
+
+
+async def test_stage_takes_confirmation_at_the_first_clip_and_speaks_the_receipt_directly(tmp_path: Path) -> None:
+    await through_stage(tmp_path / "early", early=True)
+    await through_stage(tmp_path / "ready", early=False)
+    await through_stage(tmp_path / "overlap", early=True, opener="conversation mode")
+    await through_stage(tmp_path / "late", early=True, opener="follow-up window")
+    await through_stage(tmp_path / "wake", early=True, opener="wake word")
+
+
+class InputQueue(Protocol):
+    def queue_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+
+class StageControl(Protocol):
+    def say(self, words: str) -> Awaitable[None]: ...
+    def until(self, what: Callable[[], bool]) -> Awaitable[None]: ...
+    def interrupt(self) -> Awaitable[None]: ...
+    def stop(self) -> Awaitable[None]: ...
+
+
+async def through_stage(tmp_path: Path, *, early: bool, opener: Trigger = "push-to-talk") -> None:
+    desks: list[Conversation] = []
+
+    floors: list[FloorControl] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
+        desk = Conversation(tmp_path, spans)
+        floor.on_desk_capture(desk.actions.desk_capture)
+        floors.append(floor)
+        desks.append(desk)
+        return desk.actions
+
+    async with stage_on(connected) as rig:
+        user: InputQueue = rig.worker
+        stage: StageControl = rig
+        [desk] = desks
+        await start_conversation(desk)
+        _ = await draft_call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+        await desk.focus(BILL)
+        await user.queue_frame(UserWords("Make that just the unit tests."))
+        await stage.until(lambda: len(rig.brain.asked) == 1)
+        exchange, _ = rig.request()
+        name = "mcp__hands__amend_draft"
+        rig.calls(exchange, ("t1", name))
+        with rig.call_spans.running("t1"):
+            edit = result_of(
+                await desk.tools["amend_draft"].body(original="the tests", text="just the unit tests", resolutions=[])
+            )
+        rig.out.delivers_private_lines = not early
+        _ = rig.request(answering(name, edit))
+        rig.brain.end()
+        await stage.until(lambda: str(edit["says"]) in rig.out.said())
+        [reading] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame.text == edit["says"]]
+        assert reading.receipt is not None
+        first, last = Clip(2, opener), Clip(3, "push-to-talk")
+        [floor] = floors
+        if opener != "push-to-talk":
+            _ = floor.move("listen", opener)
+        onset = desk.clock.now()
+        if opener in ("follow-up window", "wake word"):
+            # Speech was in the microphone buffer before the wake or follow-up was detected.
+            desk.clock.advance(0.2)
+            reading.receipt.confirm()
+        assert floor.move("arm", opener, captured_at=onset) == ("arm",)
+        if early and opener not in ("follow-up window", "wake word"):
+            # The last word plays during Shift's hold or speech detection.
+            reading.receipt.confirm()
+        assert floor.move("start", opener) == ("start",)
+        await user.queue_frame(GateTurnOpened(clip=first, turn=floor.gate.turn))
+        await stage.interrupt()
+        _ = floor.end(floor.gate.turn, "stop", opener)
+        _ = floor.move("arm", "push-to-talk")
+        _ = floor.move("start", "push-to-talk")
+        await user.queue_frame(GateTurnOpened(clip=last, turn=floor.gate.turn))
+        await stage.stop()
+        await user.queue_frame(UserWords("Send it.", "desk", last, first_clip=first))
+        await stage.until(
+            lambda: (
+                len(rig.brain.asked) > 1
+                or any("Nothing was sent." in line or "Sent the draft" in line for line in rig.out.said())
+            )
+        )
+        assert len(rig.brain.asked) == 1
+        [answer] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame is not reading]
+        assert answer.reply_to == "desk"
+        if early:
+            assert "read the draft for Shop again" in answer.text
+            assert not desk.terminal.read
+        else:
+            assert answer.text == "Sent the draft to Shop."
+            assert desk.terminal.recipients == [SHOP]
+
+        # [LAW:verifiable-goals] A fresh reader gets the same outcome even
+        # when the listener never heard the receipt.
+        history = AuditLog(desk.home.audit, desk.clock.wall)
+        for entry in [*desk.events, *rig.recorded]:
+            history.record(entry)
+        [send] = [moment for moment in recall(desk.home.audit, (), 20).moments if moment.kind == "sent"]
+        assert send.heading == ("not sent to Shop" if early else "sent to Shop")
+        assert (answer.text if early else "just the unit tests") in send.text
+
+
+async def test_two_questions_reach_one_brain_and_play_in_order(tmp_path: Path) -> None:
+    desks: list[Conversation] = []
+
+    def connected(spans: CallSpans, _floor: FloorControl) -> DirectedActions:
+        desk = Conversation(tmp_path, spans)
+        desks.append(desk)
+        return desk.actions
+
+    async with stage_on(connected) as rig:
+        [desk] = desks
+        await start_conversation(desk)
+        user: InputQueue = rig.worker
+        stage: StageControl = rig
+        async with listening(desk) as notices:
+            await finish_how_to(desk, notices)
+            assert rig.out.said() == []
+            assert not rig.brain.asked
+            await user.queue_frame(UserWords("What did Shop say?"))
+            await stage.until(lambda: len(rig.brain.asked) == 1)
+            first, _ = rig.request()
+            tell = "mcp__hands__tell_turn"
+            rig.calls(first, ("t1", tell))
+            with rig.call_spans.running("t1"):
+                result = result_of(await desk.tools["tell_turn"].body(session=SHOP))
+            assert HOW in str(result["turn"])
+            follow, _ = rig.request(answering(tell, result))
+            how = "Shop uses the unit target in Make. No tests ran."
+            rig.stream(follow, how)
+            await stage.until(lambda: how in rig.out.said())
+            rig.brain.end()
+            await stage.until(lambda: len(turns(rig.recorded)) == 1)
+
+            await finish_suite(desk, notices)
+            assert rig.out.said() == [how]
+            await user.queue_frame(UserWords("Which tests failed in Shop?"))
+            await stage.until(lambda: len(rig.brain.asked) == 2)
+            second, _ = rig.request()
+            expand = "mcp__hands__expand"
+            rig.calls(second, ("t2", expand))
+            with rig.call_spans.running("t2"):
+                failed = result_of(await desk.tools["expand"].body(session=SHOP, part="the tests"))
+            parts = str(failed["parts"])
+            assert "test_divides" in parts
+            assert "test_names" in parts
+            assert "2 failed" in parts
+            assert HOW not in parts
+            assert result["answer_id"] != failed["answer_id"]
+            final, _ = rig.request(answering(expand, failed, "t2"))
+            failures = "Shop had two failures, test divides and test names."
+            rig.stream(final, failures)
+            await stage.until(lambda: failures in rig.out.said())
+            rig.brain.end()
+            await stage.until(lambda: len(turns(rig.recorded)) == 2)
+            assert rig.out.said() == [how, failures]
+            assert len(rig.brain.asked) == 2
+            assert not desk.children.asked
+            assert not desk.writes
+
+
+class SessionSpeech(Protocol):
+    def heard(self) -> Awaitable[SessionEvent]: ...
+
+
+@pytest.mark.parametrize("quiet", ["never", "before", "during"])
+async def test_waiting_announcements_follow_the_watch_and_decisions_come_first(
+    rig: Rig, tmp_path: Path, quiet: str
+) -> None:
+    desk = Conversation(tmp_path)
+    await start_conversation(desk)
+    queue: InputQueue = rig.worker
+    control: StageControl = rig
+    names = {SHOP: "Shop", BILL: "Billing"}
+
+    def released(*notices: Unprompted) -> AnnouncementsReady:
+        return AnnouncementsReady(notices, names.__getitem__, desk.sessions.live_sessions)
+
+    await control.say("What is running?")
+    async with listening(desk) as notices:
+        _ = await draft_call(desk, "set_overlay", session=SHOP, overlay="watched")
+        await shop_reply(desk, "first", "Earlier result.")
+        old = await announced(notices)
+        await queue.queue_frame(released(old))
+        await queue.queue_frame(TTSSpeakFrame("queued"))
+        await control.until(lambda: "queued" in rig.out.said())
+        _ = await draft_call(desk, "set_overlay", session=SHOP, overlay="muted")
+        _ = await draft_call(desk, "set_overlay", session=SHOP, overlay="watched")
+        await shop_reply(desk, "second", "New result.")
+        new = await announced(notices)
+        await queue.queue_frame(released(new))
+
+        waiting = desk.sessions.hold(PermissionRequested(BILL, 3, RequestId("list"), Permission("Bash", {"command": "ls"}), None))
+        sessions: SessionSpeech = desk.sessions
+        request = await sessions.heard()
+        assert isinstance(request, Narrate)
+        await queue.queue_frame(released(Unprompted(request, (unasked(),))))
+        await queue.queue_frame(TTSSpeakFrame("decision ready"))
+        await control.until(lambda: "decision ready" in rig.out.said())
+        if quiet == "before":
+            rig.attention.append(Attention(do_not_disturb="on"))
+        rig.brain.end()
+        await control.until(lambda: len(rig.brain.asked) == 2)
+        assert "Billing is waiting for permission" in rig.brain.asked[-1]
+        assert not waiting.done()
+        assert old.utterances[0].settled.result() == "dropped"
+        assert rig.refocused == [(BILL, 1)]
+        question = "Billing wants to list the files. Allow that?"
+        exchange, _ = rig.request()
+        rig.stream(exchange, question)
+        await control.until(lambda: question in rig.out.said())
+        assert not waiting.done()
+        if quiet == "during":
+            rig.attention.append(Attention(do_not_disturb="on"))
+        rig.brain.end()
+        if quiet != "never":
+            assert await new.utterances[0].settled == "dropped"
+            assert rig.refocused == [(BILL, 1)]
+        else:
+            await control.until(lambda: len(rig.brain.asked) == 3)
+            assert "New result." in rig.brain.asked[-1]
+            assert "Earlier result." not in rig.brain.asked[-1]
+            assert rig.refocused == [(BILL, 1), (SHOP, 2)]
+            exchange, _ = rig.request()
+            rig.stream(exchange, "Shop has a new result.")
+            rig.brain.end()
+            await control.until(lambda: "Shop has a new result." in rig.out.said())
+        desk.sessions.release_waiting()
+
+
+@pytest.mark.parametrize(("early", "joined"), [(True, False), (False, False), (False, True)])
+async def test_only_a_question_heard_before_the_first_clip_can_be_answered(
+    tmp_path: Path, early: bool, joined: bool
+) -> None:
+    desks: list[Conversation] = []
+    tools: list[ServedTool] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
+        desk = Conversation(tmp_path, spans)
+        tools.append(ServedTool(desk.tools["answer_permission"], "reply"))
+        floor.on_desk_capture(desk.actions.desk_capture)
+        desks.append(desk)
+        return desk.actions
+
+    async with stage_on(connected, tools) as rig:
+        [desk] = desks
+        await start_conversation(desk)
+        user: InputQueue = rig.worker
+        stage: StageControl = rig
+        sessions: SessionSpeech = desk.sessions
+        waiting = desk.sessions.hold(PermissionRequested(SHOP, 3, RequestId("edit"), Permission("Edit", {}), None))
+        request = await sessions.heard()
+        assert isinstance(request, Narrate)
+        rig.out.delivers_private_lines = not early
+        notification = None
+        if joined:
+            notification = rig.brain.opens()
+            earlier, _ = rig.request()
+            rig.stream(earlier, "The build finished.")
+            rig.close(earlier)
+        notice = Unprompted(request, (unasked(),))
+        await user.queue_frame(AnnouncementsReady((notice,), lambda _: "Shop", desk.sessions.live_sessions))
+        await stage.until(lambda: len(rig.brain.asked) == 1)
+        if notification is not None:
+            rig.brain.running = rig.brain.answers = notification
+        exchange, _ = rig.request()
+        question = "Shop wants to change the sample database. Allow it?"
+        rig.stream(exchange, question)
+        rig.close(exchange)
+        if notification is not None:
+            notification.ended.set_result(BrainAnswered(PromptId("n1"), None))
+        rig.brain.end()
+        await stage.until(lambda: question in rig.out.said())
+        if joined:
+            assert rig.out.said() == ["The build finished.", question]
+        [reading] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame.text == question]
+        assert reading.receipt is not None
+        assert reading.reply_to == "desk"
+        first, last = Clip(1, "push-to-talk"), Clip(2, "push-to-talk")
+        desk.actions.desk_capture(1, desk.clock.now())
+        await user.queue_frame(GateTurnOpened(clip=first, turn=TurnId(1)))
+        await stage.interrupt()
+        reading.receipt.confirm()
+        desk.actions.desk_capture(2, desk.clock.now())
+        await user.queue_frame(GateTurnOpened(clip=last, turn=TurnId(2)))
+        await stage.stop()
+        interruption = None
+        if joined:
+            interruption = rig.brain.opens()
+            _ = rig.request()
+        reason = "Ask me before changing the database."
+        await user.queue_frame(UserWords(f"Deny that. {reason}", "desk", last, first_clip=first))
+        await stage.until(lambda: len(rig.brain.asked) == 2)
+        if interruption is not None:
+            rig.brain.running = rig.brain.answers = interruption
+        exchange, _ = rig.request()
+        name = "mcp__hands__answer_permission"
+        rig.calls(exchange, ("t1", name))
+        with rig.call_spans.running("t1"):
+            result = result_of(await desk.tools["answer_permission"].body(request="edit", decision="deny", message=reason))
+        _ = rig.request(answering(name, result))
+        if interruption is not None:
+            interruption.ended.set_result(BrainAnswered(PromptId("n2"), None))
+        rig.brain.end()
+        expected = "Ask me to repeat the question from Shop first." if early else "Denied Edit for Shop."
+        await stage.until(lambda: expected in rig.out.said())
+        if early:
+            assert not waiting.done()
+            desk.sessions.release_waiting()
+        else:
+            assert waiting.result() == Deny(reason)
+        assert rig.out.said().count(question) == 1
+        assert not desk.writes
+
+
+@pytest.mark.parametrize("case", ["answered", "offline", "later press", "silent release", "typed", "phone"])
+async def test_only_the_current_right_shift_clip_reports_a_claude_response(rig: Rig, case: str) -> None:
+    queue: InputQueue = rig.worker
+    control: StageControl = rig
+    clip = Clip(1, "push-to-talk")
+    if case == "typed":
+        clip = Clip(1, "typed")
+    if case == "phone":
+        clip = Clip(1, "phone push-to-talk")
+    await queue.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(1)))
+    first = clip
+    if case == "silent release":
+        clip = Clip(2, "push-to-talk")
+        await queue.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(2)))
+    await queue.queue_frame(UserWords("Which sessions are open?", clip.reply_to, clip, first_clip=first))
+    await control.until(lambda: len(rig.brain.asked) == 1)
+    exchange, _ = rig.request()
+    if case == "later press":
+        await queue.queue_frame(GateTurnOpened(clip=Clip(2, "push-to-talk"), turn=TurnId(2)))
+        await control.until(lambda: rig.stage.desk_turn is not None and rig.stage.desk_turn.number == 2)
+    if case == "offline":
+        rig.stage.hear(unreached(exchange, rig.clock))
+        rig.brain.end(BrainAnswered("p1", StopFailed(None, "private network detail")))
+    else:
+        rig.stream(exchange, "Shop is open.")
+        rig.close(exchange)
+        rig.brain.end()
+    await control.until(lambda: len(turns(rig.recorded)) == 1)
+    result = rig.stage.desk_turn
+    if case in ("phone", "typed", "silent release"):
+        assert result is None
+    else:
+        assert result
+        assert result.outcome == ("captured" if case == "later press" else case)
+        assert "private" not in repr(result)
+        assert "Shop" not in repr(result)
+
+
+@pytest.mark.parametrize("at_phone", [False, True])
+async def test_repeat_a_live_permission_interrupted_before_its_first_reading(tmp_path: Path, at_phone: bool) -> None:
+    desks: list[Conversation] = []
+    tools: list[ServedTool] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
+        desk = Conversation(tmp_path, spans, floor=floor)
+        for name in ("repeat_decision", "answer_permission"):
+            tools.append(ServedTool(desk.tools[name], "reply"))
+        floor.on_desk_capture(desk.actions.desk_capture)
+        desks.append(desk)
+        return desk.actions
+
+    async with stage_on(connected, tools) as rig:
+        [desk] = desks
+        await start_conversation(desk)
+        _ = await draft_call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+        user: InputQueue = rig.worker
+        control: StageControl = rig
+        sessions: SessionSpeech = desk.sessions
+        waiting = desk.sessions.hold(PermissionRequested(
+            BILL, desk.clock.now(), RequestId("edit"), Permission("Edit", {"file_path": "sample.db"}), None,
+        ))
+        request = await sessions.heard()
+        assert isinstance(request, Narrate)
+        notice = Unprompted(request, (unasked(),))
+        await user.queue_frame(AnnouncementsReady((notice,), lambda _: "Billing", desk.sessions.live_sessions))
+        await control.until(lambda: len(rig.brain.asked) == 1)
+        exchange, _ = rig.request()
+        rig.stream(exchange, "Billing wants")
+        phone = ClientCall("phone", "first") if at_phone else None
+        if phone is not None:
+            rig.out.delivers_private_lines = True
+            rig.floor.go("phone", phone)
+            clip = Clip(1, "phone push-to-talk", phone)
+            desk.actions.capture_press(phone)(1)
+        else:
+            clip = Clip(1, "push-to-talk")
+            desk.actions.desk_capture(1, desk.clock.now())
+        await user.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(1)))
+        await control.interrupt()
+        rig.close(exchange)
+        rig.brain.end()
+        await control.stop()
+        await user.queue_frame(UserWords("Repeat that.", phone or "desk", clip))
+        await control.until(lambda: len(rig.brain.asked) == 2)
+        assert "Billing (id edit)" in rig.brain.asked[-1]
+        exchange, _ = rig.request()
+        name = "mcp__hands__repeat_decision"
+        rig.calls(exchange, ("repeat", name))
+        with rig.call_spans.running("repeat"):
+            result = result_of(await desk.tools["repeat_decision"].body(request="edit"))
+        _ = rig.request(answering(name, result, "repeat"))
+        rig.brain.end()
+        question = "Billing wants to use Edit on sample.db. Allow it?"
+        assert result["says"] == question
+        await control.until(lambda: question in rig.out.said())
+        assert not waiting.done()
+        assert desk.actions.offered("desk") is None
+
+        reason = "Ask me before changing the database."
+        await user.queue_frame(UserWords(f"Deny that. {reason}", phone or "desk"))
+        await control.until(lambda: len(rig.brain.asked) == 3)
+        exchange, _ = rig.request()
+        name = "mcp__hands__answer_permission"
+        rig.calls(exchange, ("deny", name))
+        with rig.call_spans.running("deny"):
+            result = result_of(await desk.tools["answer_permission"].body(request="edit", decision="deny", message=reason))
+        _ = rig.request(answering(name, result, "deny"))
+        rig.brain.end()
+        await control.until(lambda: "Denied Edit for Billing." in rig.out.said())
+        assert waiting.result() == Deny(reason)
+        assert rig.out.said() == [question, "Denied Edit for Billing."]
+        assert desk.sessions.pending_drafts[SHOP].words.text == QUESTION
+        assert not desk.writes

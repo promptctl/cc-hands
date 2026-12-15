@@ -190,10 +190,7 @@ def _happened(
         case "StopFailure":
             # Fired in place of Stop when the API failed the turn: the turn its prompt_id names is over as at a Stop, never
             # one another Stop hook blocked, and what failed it stands in for a closing reply.
-            failure = StopFailed(
-                narration(payload, "error") or None, narration(payload, "last_assistant_message") or None
-            )
-            return Stopped(session, None, _mode(payload), _prompt(payload), False, heard, request, failure)
+            return Stopped(session, None, _mode(payload), _prompt(payload), False, heard, request, stop_failure(payload))
         case "PermissionRequest":
             return PermissionRequested(session, at, request, called(payload), _mode(payload))
         case "PostToolUse" | "PostToolUseFailure":
@@ -298,6 +295,13 @@ def _option(option: object) -> Option:
     fields = Payload.of(option, "each option")
     # Claude Code sends an empty description as often as none, and both mean the option has nothing to add.
     return Option(fields.text("label"), fields.optional_text("description") or None)
+
+
+def stop_failure(payload: Payload) -> StopFailed:
+    """Both the interactive startup check and the running brain hear this same StopFailure."""
+    # The registry also records the hook and its effects, before a voice stage sees the outcome.
+    failure = StopFailed(narration(payload, "error") or None, narration(payload, "last_assistant_message") or None)
+    return failure.diagnostic()
 
 
 def narration(payload: Payload, key: str) -> str | None:

@@ -4,12 +4,12 @@ the clients attached to it (`Terminals`), and the fritters that wrapped sessions
 every other module is handed the interface."""
 
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from hands.core.effects import Fritter, Input, Type
+from hands.core.effects import Fritter, Input, Text, Type
 from hands.core.tmux import Pane, Server, Unanswered
 from hands.sessions.child import Children
 from hands.sessions.processes import Pid
@@ -166,21 +166,37 @@ class Terminals(Protocol):
 type TerminalsOn = Callable[[Children, Mapping[str, str]], Terminals]
 
 
-class Fritters(Protocol):
+type PromptStatus = Literal["available", "older", "editing", "lost", "unknown"]
+type InspectPrompt = Callable[[Fritter, str], PromptStatus]
+type SubmitPrompt = Callable[[], Awaitable[None]]
+type PreparePrompt = Callable[[Type[Text]], Awaitable[SubmitPrompt]]
+
+
+class PromptWriter(Protocol):
+    def prepare(self, effect: Type[Text]) -> Awaitable[SubmitPrompt]:
+        """Check the destination without writing. The returned operation waits for Claude to take the prompt."""
+        ...
+
+
+class Fritters(PromptWriter, Protocol):
     """The fritters that wrapped sessions, each at its control socket."""
 
-    async def type(self, fritter: Fritter, input: Input) -> None:
+    async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:
         """Type `input` into the session `fritter` wrapped, as someone at its keyboard would. Raises Untyped saying why
         nothing was typed, or Unconfirmed where fritter was asked and gave no answer, so it may have been."""
         ...
 
 
-async def type_into(terminals: Terminals, fritters: Fritters, typed: Type[Input]) -> None:
+async def type_into(
+    terminals: Terminals, fritters: Fritters, typed: Type[Input], *, require_wrapper: bool = False
+) -> None:
     """Type `typed`'s input into its session by its writer: the fritter that wrapped it, or the tmux pane it runs in."""
     match typed.writer:
         case Fritter() as fritter:
-            await fritters.type(fritter, typed.input)
+            await fritters.type(fritter, typed.input, session=typed.session)
         case Pane() as pane:
+            if require_wrapper:
+                raise Untyped("Open a new terminal connected by Hands setup and run claude in the project.")
             await terminals.type(pane, typed.input)
 
 

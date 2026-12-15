@@ -32,7 +32,6 @@ from hands.sessions.wide import WideEvent, begun
 from hands.voice import deskdriver, memory, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Sound
-from hands.voice.hubmodels import DIARIZER, RECOGNIZER
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import (
     CHUNK,
@@ -398,10 +397,10 @@ async def test_clips_spoken_while_the_models_load_are_heard_once_they_have() -> 
     assert (load.outcome, model_facts(load)) == (
         "ok",
         {
-            "model": RECOGNIZER.repo,
-            "revision": RECOGNIZER.revision,
-            "diarization": DIARIZER.repo,
-            "diarization_revision": DIARIZER.revision,
+            "model": streaming.MODEL,
+            "revision": streaming.REVISION,
+            "diarization": streaming.DIARIZATION,
+            "diarization_revision": streaming.DIARIZATION_REVISION,
             "preset": "ultra_low",
             "hangover_chunks": streaming.HANGOVER_CHUNKS,
             "transcription_delay_ms": 160,

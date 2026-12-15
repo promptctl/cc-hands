@@ -11,7 +11,9 @@ The page is open to anyone who can reach the port; a call is not. The page sends
 an offer without it is refused.
 """
 
+import asyncio
 import datetime
+import errno
 import html
 import json
 import ssl
@@ -19,27 +21,29 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Never
+from typing import Never, Protocol
 
 from aiohttp import web
+from aiortc import RTCSessionDescription
 
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.backlog import Lit
-from hands.sessions.bound import bound
+from hands.sessions.bound import PortBusy, bound
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.overview import Overview, ReadDetail, overview, session_ref
 from hands.sessions.payload import Rejected
-from hands.sessions.wide import annotate, begun, continuing, fail, unit
+from hands.sessions.wide import Begun, annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
-from hands.voice.bearerroute import REFUSED, Handler, bearer_only, refusal
+from hands.voice.bearerroute import PAIRING, REFUSED, Handler, bearer_only, paired, refusal
 from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
-from hands.voice.longpoll import page_left, version_of, waited
+from hands.voice.longpoll import STOPPING, page_left, version_of, waited
 from hands.voice.pagescript import script_route
+from hands.voice.pairing import Grant
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
 from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, own_certificate, server_context
 from hands.voice.phonewake import wake_routes
@@ -47,6 +51,10 @@ from hands.voice.pinnedfile import PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
+from hands.voice.wifi import Wifi
+from hands.voice.wifi import routes as wifi_routes
+
+WIFI = web.AppKey("wifi", Wifi)
 
 
 @dataclass(frozen=True)
@@ -136,7 +144,16 @@ def app_page() -> str:
     return f"{before}{links}{after}"
 
 
-def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list[web.RouteDef]:
+class Calls(Protocol):
+    def stop(self) -> Awaitable[None]: ...
+    def answer(
+        self, offer: Offer, remote: str, began: Begun, *, grant: Grant | None = None,
+    ) -> Awaitable[RTCSessionDescription | CallDeclined]: ...
+
+    def disconnect(self, grant: Grant) -> Awaitable[None]: ...
+
+
+def phone_routes(clock: Clock, phone: Calls, token: str, record: Record) -> list[web.RouteDef]:
     """The app at every path of its views, the scripts it is made of, and the one route that takes its calls."""
     page = app_page()
 
@@ -149,6 +166,7 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
         if (refused := refusal(request, token)) is not None:
             call_ended(record, began, remote, None, CallRefused(REFUSED))
             return refused
+        grant = paired(request)
         try:
             offer = parse_offer(await request.json())
         except (Rejected, json.JSONDecodeError) as error:
@@ -158,7 +176,12 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
             # The body could not be read at all, or the request went as it was.
             call_ended(record, began, remote, None, error)
             raise
-        match await phone.answer(offer, remote, began):
+        result = await phone.answer(offer, remote, began, grant=grant)
+        if (denied := refusal(request, token)) is not None:
+            return denied
+        match result:
+            case CallDeclined() if grant:
+                return web.Response(status=409, text="Close the call on the other page before connecting here.")
             case CallDeclined():
                 return web.Response(status=409, text="another page has hands' phone; press Connect to take it")
             case answer:
@@ -230,6 +253,7 @@ def phone_pages(
     runtime: PinnedCache,
     *,
     read_detail: ReadDetail,
+    wifi: Wifi | None = None,
 ) -> web.Application:
     """Every page the phone opens, under the phone's `token`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
@@ -241,6 +265,22 @@ def phone_pages(
     route and of the pages in a browser.
     """
     app = web.Application()
+    calls: Calls = phone
+    stopping = app[STOPPING] = asyncio.Event()
+
+    async def shutdown(_app: web.Application) -> None:
+        # [LAW:no-ambient-temporal-coupling] aiohttp drains long polls after
+        # shutdown. A full poll can outlast the service's entire quit allowance.
+        stopping.set()
+        if wifi is not None:
+            wifi.stop()
+        await calls.stop()
+
+    app.on_shutdown.append(shutdown)
+    if wifi is not None:
+        app[WIFI] = wifi
+        app[PAIRING] = wifi.pairing
+        _ = app.add_routes(wifi_routes(wifi, token, record, calls.disconnect))
     app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))
@@ -249,6 +289,16 @@ def phone_pages(
     app.add_routes(gallery_routes(clock, gallery, token, record))
     app.add_routes(wake_routes(clock, gallery.wake, models, runtime, token, record))
     return app
+
+
+def phone_runner(pages: web.Application) -> web.AppRunner:
+    """The runner of `pages`: [LAW:one-source-of-truth] the one statement of how hands answers a page that hangs up.
+
+    [LAW:no-ambient-temporal-coupling] a page that gives up on an answer does not cancel the work it asked for: a
+    `/wake/settings` the page stopped waiting on goes on fetching the models, so the page's next ask finds them kept, and
+    a read held for a page that has gone ends there through longpoll's `page_left`.
+    """
+    return web.AppRunner(pages, access_log=None, handler_cancellation=False)
 
 
 async def serve_phone(
@@ -263,17 +313,14 @@ async def serve_phone(
     """Serve `pages` on every address this machine has, until cancelled; under the tailnet's name, with the certificate
     Tailscale gives `asked`, asked for again when `_Served` says.
 
-    [LAW:nothing-unseen] serving it is one unit of work, `phone.served`, and each renewal after it one of its own,
-    `phone.renewed`, the root of a trace of its own: each says the port or what Tailscale answered, as `_Served` says it.
+    [LAW:nothing-unseen] Binding the listener and obtaining a tailnet name are separate outcomes.
+    Neither remote certificate service is required for voice to start.
     """
-    # [LAW:no-ambient-temporal-coupling] a page that gives up on an answer does not cancel the work it asked for: a
-    # `/wake/settings` the page stopped waiting on goes on fetching the models, so the page's next ask finds them kept.
-    runner = web.AppRunner(pages, access_log=None, handler_cancellation=False)
+    runner = phone_runner(pages)
     await runner.setup()
     try:
         with unit("phone.served", record, begun(clock)):
-            served = _Served(own_certificate(clock, home))
-            wait = served.answered(await asked())
+            served = _Served(own_certificate(clock, home), pages.get(WIFI))
             # Every request the site takes is work for no unit open here: the server's tasks copy the context it is
             # started in, and `phone.served` ends as the page comes up.
             with continuing(None):
@@ -286,9 +333,13 @@ async def serve_phone(
         # No renewal is part of whatever unit is open where the page is served.
         with continuing(None):
             while True:
+                with unit("phone.tailnet", record, begun(clock)):
+                    try:
+                        answer = await asked()
+                    except OSError as error:
+                        answer = Untailed(str(error))
+                    wait = served.answered(answer)
                 await clock.sleep(wait)
-                with unit("phone.renewed", record, begun(clock)):
-                    wait = served.answered(await asked())
     finally:
         await runner.cleanup()
 
@@ -302,7 +353,8 @@ class _Served:
     never part.
     """
 
-    def __init__(self, own: tuple[Path, Path]) -> None:
+    def __init__(self, own: tuple[Path, Path], wifi: Wifi | None) -> None:
+        self._wifi = wifi
         self.context = server_context(*own)
         self._tailnet: Tailnet | None = None
         # The wait after the next refusal with nothing served: exponential backoff, up to a day.
@@ -332,6 +384,9 @@ class _Served:
 
     def _chosen(self, connection: ssl.SSLObject, server_name: str | None, _context: ssl.SSLContext) -> None:
         # [LAW:single-enforcer] the one place a name picks its certificate: the name the phone asked for.
+        if self._wifi is not None and (trusted := self._wifi.context(server_name)) is not None:
+            connection.context = trusted
+            return
         match self._tailnet:
             case Tailnet(name=name, context=context) if server_name == name:
                 connection.context = context
@@ -343,4 +398,7 @@ async def _site(runner: web.AppRunner, context: ssl.SSLContext) -> None:
     try:
         await web.TCPSite(runner, PHONE_HOST, PHONE_PORT, ssl_context=context).start()
     except OSError as error:
-        raise RuntimeError(f"cannot serve the phone's page on port {PHONE_PORT}: {error}") from error
+        message = f"cannot serve the phone's page on port {PHONE_PORT}: {error}"
+        if error.errno == errno.EADDRINUSE:
+            raise PortBusy(message) from error
+        raise RuntimeError(message) from error

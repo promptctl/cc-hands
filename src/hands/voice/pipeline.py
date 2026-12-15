@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Protocol
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregatorParams
-from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
@@ -27,24 +26,24 @@ from hands.sessions.wide import annotate
 from hands.voice import conversation, dtln, loads, pinnedfile, voicechoice, voices
 from hands.voice.backends import ClaudeCodeBackend
 from hands.voice.clipowner import ClipOwner
+from hands.voice.clips import Transcriber
 from hands.voice.devicechoice import Choices
 from hands.voice.echo import EchoCanceller
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.latency import LatencyObserver
-from hands.voice.clips import Transcriber
-from hands.voice.remoteaudio import RemoteAudio
-from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.phone import Phone
 from hands.voice.player import Lines, Markers, Player
 from hands.voice.recorder import Recorder
-from hands.voice.spoken import FenceAggregator
+from hands.voice.remoteaudio import RemoteAudio
+from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.transcript import TranscriptObserver
 from hands.voice.turnstart import TriggerTurnStart, interrupting
 from hands.voice.turnstop import ClipsResolvedTurnStop
 from hands.voice.utterance import Audible
 from hands.voice.voices import SaidInTTS
 from hands.voice.wakeword import HEY_HANDS, Word
+
 if TYPE_CHECKING:
     from hands.voice.microphone import GatedAudioTransport
 
@@ -106,6 +105,7 @@ def build_voice(
     hears is kept under `clips`, in a directory of this build's own. The echo canceller runs the model `echo_model` loads
     (`hands.voice.dtln.pretrained` at the desk)."""
     from pipecat.transports.local.audio import LocalAudioTransportParams
+
     from hands.voice import streaming
     from hands.voice.microphone import GatedAudioTransport
     from hands.voice.whisper import Whisper
@@ -187,9 +187,6 @@ def _assemble[T: Audio](
         annotate(voice=str(config.voice))
         # [LAW:single-enforcer] the service's own filter is the one every utterance meets (`voices.hands_tts`).
         tts = voices.hands_tts(clock, config.voice, phone)
-    # The reply is broken into the pieces that filter sees here, ahead of the service, so a fenced block reaches it
-    # whole; Pipecat flushes this aggregator at the end of each reply and resets it on a barge-in.
-    pieces = LLMTextProcessor(text_aggregator=FenceAggregator())
     stt = hear(phone)
     start = TriggerTurnStart(clock, record)
     turns = UserTurnStrategies(
@@ -217,7 +214,6 @@ def _assemble[T: Audio](
             floor,
             user_aggregator,
             llm,
-            pieces,
             player.lines,
             tts,
             output,

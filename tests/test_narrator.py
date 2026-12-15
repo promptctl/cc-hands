@@ -18,6 +18,7 @@ from hands.clock import SYSTEM
 from hands.core import delta as repository
 from hands.core.attention import Attention, Spoken, Withheld
 from hands.core.delta import Changed, Delta
+from hands.core.effects import Summarise, ToldByStop
 from hands.core.events import Ended, Joined, Prompted, Stopped
 from hands.core.pending import News, Pending
 from hands.core.session import Membership, PromptId, RequestId, SessionId
@@ -169,6 +170,9 @@ async def test_a_finished_turn_is_handed_to_the_model_with_its_reply_and_the_ses
     )
     # The fixture's closing text, whole: the session's own account of what it did.
     assert "API Error" in told
+    latest = sessions.completed(SID)
+    assert latest is not None
+    assert f"Latest answer ID for follow-up tools: {latest.answer_id}" in told
     assert told.endswith("in one or two spoken sentences, naming the session. It asks the user nothing.")
     [utterance] = cast(Unprompted, queued).utterances
     reply = utterance.facts.pop("reply")
@@ -684,3 +688,21 @@ async def test_a_turn_stopped_before_it_did_anything_is_handed_to_the_model_as_i
         )
     )
     assert "It said nothing. From its record, hands adds: You interrupted it. Tell the user" in told
+
+
+def test_an_alias_does_not_turn_a_continuation_into_a_second_answer() -> None:
+    a, b = PromptId("original"), PromptId("queued")
+    start = Summarise(SID, a, ToldByStop("First"), ids=frozenset({a}), answer_id="one")
+    more = Summarise(SID, b, ToldByStop("Next"), ids=frozenset({a, b}), answer_id="two")
+    first = News(a, "First", "", "", (), frozenset(), start)
+    last = News(b, "Next", "", "", (), frozenset(), more)
+    held = HeldSummaries()
+    held.put(SID, a, first, source=start)
+    held.put(SID, b, last, source=more)
+    answer = held.of(SID)
+    assert answer is not None
+    assert answer.summaries == (first, last)
+    shown = told(SID, "Shop", answer.summaries, "full")
+    assert "finished a turn" in shown
+    assert "Then it went on" in shown
+    assert "Latest answer ID for follow-up tools: two" in shown

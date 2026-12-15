@@ -7032,27 +7032,6 @@
       "column": 26,
       "path": "src/hands/sessions/launchservices.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `launched` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 50,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_ran` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_ran` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
       "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
@@ -8664,34 +8643,6 @@
       "path": "src/hands/virtualclock.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `seconds` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/virtualclock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_watch` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/virtualclock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/virtualclock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_watch` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/virtualclock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_watch` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -13616,7 +13567,7 @@
       "severity": "error"
     },
     {
-      "column": 70,
+      "column": 60,
       "path": "src/hands/voice/streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `preprocessor_config` is an explicit `Any`",
@@ -13658,7 +13609,7 @@
       "severity": "error"
     },
     {
-      "column": 68,
+      "column": 58,
       "path": "src/hands/voice/streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `chunk_mel` is an explicit `Any`",
@@ -15912,7 +15863,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 40,
       "path": "tests/conftest.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
@@ -16672,202 +16623,6 @@
       "path": "tests/fixtures/standin_daemon.py",
       "name": "partially-unknown-type",
       "concise_description": "The return type of this lambda is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Match[str] | None` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `clock` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `parties` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `home` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `pin` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `environment` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `handover` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `after_crash` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `settings` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `audit_log` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `run_start` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `home` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `pin` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `machine` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `environment` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `model` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `run_start` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `home` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `pin` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `machine` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `environment` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `run_start` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `home` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `pin` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `machine` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `environment` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `model` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/fixtures/watched_run.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `run_start` is unused",
       "severity": "error"
     },
     {
@@ -19769,13 +19524,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_asides.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 15,
       "path": "tests/test_asides.py",
       "name": "partially-unknown-type",
@@ -19902,13 +19650,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_asides.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 15,
       "path": "tests/test_asides.py",
       "name": "partially-unknown-type",
@@ -19955,13 +19696,6 @@
       "path": "tests/test_asides.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_asides.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -21908,13 +21642,6 @@
       "path": "tests/test_backlogpage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "tests/test_backlogpage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -24977,13 +24704,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_brain.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
@@ -26174,66 +25894,10 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -26321,13 +25985,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26356,13 +26013,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26384,20 +26034,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26416,13 +26052,6 @@
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -26461,13 +26090,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26496,13 +26118,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26521,20 +26136,6 @@
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -26629,13 +26230,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -26661,13 +26255,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -26776,24 +26363,10 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "tests/test_brain_turns.py",
       "name": "no-any-return-explicit",
       "concise_description": "Returning Any from function declared to return \"str\"",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -27640,13 +27213,6 @@
       "column": 17,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
       "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
@@ -27732,13 +27298,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -28113,13 +27672,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/test_brain_turns.py",
       "name": "unused-call-result",
@@ -28274,13 +27826,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -28369,13 +27914,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -28827,13 +28365,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 19,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -28943,13 +28474,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_claude_turns` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -29069,13 +28593,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `BrainAnswered | BrainStopped` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -29219,13 +28736,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -29303,13 +28813,6 @@
       "severity": "error"
     },
     {
-      "column": 43,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 19,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -29356,13 +28859,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_claude_turns` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -29800,20 +29296,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/test_child.py",
       "name": "unused-parameter",
@@ -29835,20 +29317,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/test_child.py",
       "name": "unused-parameter",
@@ -29867,20 +29335,6 @@
       "path": "tests/test_child.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_awaited` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -29919,24 +29373,10 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/test_child.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -30035,20 +29475,6 @@
       "path": "tests/test_child.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stopped` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_child.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -30399,13 +29825,6 @@
       "path": "tests/test_children_contract.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "tests/test_children_contract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -30913,13 +30332,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_clipowner.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 19,
       "path": "tests/test_clipowner.py",
       "name": "partially-unknown-type",
@@ -30969,13 +30381,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_clipowner.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 19,
       "path": "tests/test_clipowner.py",
       "name": "partially-unknown-type",
@@ -30987,13 +30392,6 @@
       "path": "tests/test_clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_clipowner.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -31389,13 +30787,6 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "tests/test_clipowner.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 23,
       "path": "tests/test_clipowner.py",
       "name": "partially-unknown-type",
@@ -31627,13 +31018,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_clock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_clock.py",
       "name": "partially-unknown-type",
@@ -31641,24 +31025,10 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_clock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_clock.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_clock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -31673,13 +31043,6 @@
       "path": "tests/test_clock.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_clock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -31802,24 +31165,10 @@
       "severity": "error"
     },
     {
-      "column": 42,
-      "path": "tests/test_clock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 37,
       "path": "tests/test_clock.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "tests/test_clock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -31855,13 +31204,6 @@
       "path": "tests/test_clock.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "tests/test_clock.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `down_to` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -31925,13 +31267,6 @@
       "path": "tests/test_closesession.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 51,
-      "path": "tests/test_closesession.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -34903,13 +34238,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_delta.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 26,
       "path": "tests/test_delta.py",
       "name": "partially-unknown-type",
@@ -36604,13 +35932,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_delta.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/test_delta.py",
       "name": "unused-call-result",
@@ -36755,13 +36076,6 @@
       "path": "tests/test_delta.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_delta.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -38459,13 +37773,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_deskdriver.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 15,
       "path": "tests/test_deskdriver.py",
       "name": "partially-unknown-type",
@@ -38487,13 +37794,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_deskdriver.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 15,
       "path": "tests/test_deskdriver.py",
       "name": "partially-unknown-type",
@@ -38589,13 +37889,6 @@
       "path": "tests/test_deskdriver.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_deskdriver.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -40769,13 +40062,6 @@
       "severity": "error"
     },
     {
-      "column": 22,
-      "path": "tests/test_gallerypage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "tests/test_gallerypage.py",
       "name": "explicit-any-use",
@@ -40794,13 +40080,6 @@
       "path": "tests/test_gallerypage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_gallerypage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -41438,13 +40717,6 @@
       "path": "tests/test_hearing.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `hook` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_hearing.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -42204,13 +41476,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "tests/test_hosts.py",
       "name": "partially-unknown-type",
@@ -42264,13 +41529,6 @@
       "path": "tests/test_hosts.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -42340,20 +41598,6 @@
       "column": 25,
       "path": "tests/test_hosts.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
@@ -42376,13 +41620,6 @@
       "path": "tests/test_hosts.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -42414,31 +41651,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "tests/test_hosts.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -42463,24 +41679,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "tests/test_hosts.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -42701,13 +41903,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_hosts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 28,
       "path": "tests/test_hosts.py",
       "name": "partially-unknown-type",
@@ -42922,13 +42117,6 @@
       "path": "tests/test_input_tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 52,
-      "path": "tests/test_launchservices_lsappinfo.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `launched` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -43394,10 +42582,24 @@
       "severity": "error"
     },
     {
-      "column": 17,
+      "column": 35,
       "path": "tests/test_longpoll.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 47,
+      "path": "tests/test_longpoll.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "tests/test_longpoll.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `look` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -43422,13 +42624,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_longpoll.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 35,
       "path": "tests/test_longpoll.py",
       "name": "partially-unknown-type",
@@ -43447,41 +42642,6 @@
       "path": "tests/test_longpoll.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `look` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_longpoll.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "tests/test_longpoll.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "tests/test_longpoll.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "tests/test_longpoll.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `look` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_longpoll.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -43576,13 +42736,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_memory.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 19,
       "path": "tests/test_memory.py",
       "name": "partially-unknown-type",
@@ -43608,20 +42761,6 @@
       "path": "tests/test_memory.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `keep_sampling` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_memory.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_memory.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -49113,20 +48252,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 18,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
@@ -49229,13 +48354,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -49628,13 +48746,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait_closed` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -55357,13 +54468,6 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "tests/test_proxy_connect.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 49,
       "path": "tests/test_proxy_connect.py",
       "name": "partially-unknown-type",
@@ -55382,13 +54486,6 @@
       "path": "tests/test_proxy_connect.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_proxy_connect.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -57338,13 +56435,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_render.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "tests/test_render.py",
       "name": "missing-super-call",
@@ -58346,13 +57436,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "tests/test_smoke.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 42,
       "path": "tests/test_smoke.py",
       "name": "explicit-any",
@@ -59169,13 +58252,6 @@
       "path": "tests/test_stage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `queue_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "tests/test_stage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -63267,13 +62343,6 @@
       "severity": "error"
     },
     {
-      "column": 28,
-      "path": "tests/test_startsession.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "tests/test_startsession.py",
       "name": "partially-unknown-type",
@@ -63593,13 +62662,6 @@
       "path": "tests/test_status.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_status.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -64825,13 +63887,6 @@
       "path": "tests/test_summary_store.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_summary_store.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -70883,13 +69938,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_vocabulary.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_vocabulary.py",
       "name": "partially-unknown-type",
@@ -70908,13 +69956,6 @@
       "path": "tests/test_vocabulary.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_vocabulary.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `down_to` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -73385,13 +72426,6 @@
       "column": 17,
       "path": "tests/test_voiceturn.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_voiceturn.py",
-      "name": "partially-unknown-type",
       "concise_description": "The type of attribute `due` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
@@ -73406,13 +72440,6 @@
       "column": 17,
       "path": "tests/test_voiceturn.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_voiceturn.py",
-      "name": "partially-unknown-type",
       "concise_description": "The type of attribute `due` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
@@ -73421,13 +72448,6 @@
       "path": "tests/test_voiceturn.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_voiceturn.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

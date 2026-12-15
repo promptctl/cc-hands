@@ -120,7 +120,7 @@ def brain_door(
         "amend_draft": Part(
             "silence",
             (
-                f"Hands reads the new draft back as it will be typed, or, when it is long, the sentences that changed as they now read. {whole_reply}",
+                f"Hands reads the entire new draft back as it will be typed. {whole_reply}",
             ),
         ),
         "use_model": Part(
@@ -145,11 +145,10 @@ def brain_door(
             )
         ),
         "hear_voices": Part(
-            says=(
-                "Say nothing before calling it. What you say after it is heard after the last voice, so keep it to a few words asking which they would like. After a barge-in too, call it again to hear them again: going back or repeating says the words again in the voice you speak in, not in theirs.",
-            )
+            "silence",
+            (f"To repeat samples, always use hear_voices so each speaks in its own voice. {whole_reply}",),
         ),
-        "use_voice": Part(says=("What you say next is in it.",)),
+        "use_voice": Part("silence", (whole_reply,)),
         "context_usage": Part(
             says=(
                 "Call it too when you need to know how full your own context is: a token total in your system reminders is not your usage. A subagent you start has its own context, which this does not measure.",

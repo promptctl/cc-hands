@@ -14,18 +14,17 @@ import errno
 import fcntl
 import os
 import pty
-import queue
 import struct
 import termios
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from loguru import logger
 
-from hands.clock import Clock
+from hands.clock import Clock, Queue
 from hands.sessions import wide
 from hands.sessions.child import Command, Ending, Lost, NeverStarted, Running, SpawnedChildren, Terminal, Unreaped
 
@@ -37,7 +36,7 @@ TERM = "xterm-256color"
 STOP_SECONDS = 5.0
 
 
-def _drain(master: int, closed: queue.SimpleQueue[OSError | None]) -> None:
+def _drain(master: int, closed: Queue[OSError | None]) -> None:
     """Read the pseudo-terminal's master side, held by hands, as fast as it is written, keeping nothing. Once no process
     holds the slave open the read ends, the master is closed, and `closed` is put None; a read that fails first ends
     it the same way, and `closed` is put its error, for the child's event to say."""
@@ -77,7 +76,7 @@ class ClaudeCode(Protocol):
         """How it ended, once it has and its terminal is read to its end."""
         ...
 
-    async def stop(self) -> Ending | Lost | Unreaped:
+    def stop(self) -> Awaitable[Ending | Lost | Unreaped]:
         """Ask it alone to end, kill its group once it has not within STOP_SECONDS, and say how it ended."""
         ...
 
@@ -85,7 +84,7 @@ class ClaudeCode(Protocol):
 class Pseudoterminals(Protocol):
     """What runs a program on a pseudo-terminal of hands' own, as a terminal emulator runs one."""
 
-    async def start(self, argv: Sequence[str], cwd: Path, environment: Mapping[str, str]) -> ClaudeCode | NeverStarted:
+    def start(self, argv: Sequence[str], cwd: Path, environment: Mapping[str, str]) -> Awaitable[ClaudeCode | NeverStarted]:
         """Run `argv` in `cwd` and `environment`, its TERM a terminal's, as a terminal's shell runs a command: a program
         the shell cannot run is said on the terminal, which ends 127 where it is not there and 126 where it cannot be
         run. Never started where the OS would not start the terminal's shell, in a directory that is not there among
@@ -128,7 +127,7 @@ class SpawnedPseudoterminals:
         # shell it runs under would take as nothing to run. Whether it can be run is the shell's exec's to say, alone.
         Command(tuple(argv), cwd, environment)
         master, slave = pty.openpty()
-        closed: queue.SimpleQueue[OSError | None] = queue.SimpleQueue()
+        closed: Queue[OSError | None] = Queue(self.children.clock)
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
             # [LAW:no-ambient-temporal-coupling] read before the child starts, so nothing that can fail comes between its

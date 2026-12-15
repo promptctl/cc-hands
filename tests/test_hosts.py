@@ -76,7 +76,7 @@ from hands.sessions.enrollment import (
 from hands.sessions.files import place_new
 from hands.sessions.hearing import Hearing
 from hands.sessions.home import Home
-from hands.sessions.hostdetail import MAX_READS, Detail, request_from
+from hands.sessions.hostdetail import MAX_READS, Detail, ReadRequest, request_from
 from hands.sessions.hostlink import unadmitted
 from hands.sessions.hostlistener import (
     ConnectionId,
@@ -124,7 +124,7 @@ from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
 from hands.voice.phonepage import detail_route
-from hands.voice.selection import session_detail_tool
+from hands.voice.selection import ConversationSelections, follow_session_tool, session_detail_tool, session_overview_tool
 
 A = HostName("studio")
 B = HostName("laptop")
@@ -883,6 +883,21 @@ async def test_a_missing_action_receipt_is_uncertain_and_never_replayed_on_recon
             assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "unwritten"
             legacy_epoch = hub.heard.orders(A)[-1].epoch
             assert (await route.act_at(A, FIRST, legacy_epoch, operation, member)).status == "unwritten"
+
+
+async def test_a_link_lost_sending_a_rename_before_a_detail_answer_ends_normally() -> None:
+    channel = InProcess()
+
+    async def refresh(session: SessionId) -> Detail:
+        updated = HostSession(session, Path("/work/Shop"), "cart", AtRest())
+        channel.drop("lost during rename")
+        await channel.host.send(encoded(SessionUpdate(updated)))
+        return Detail("gone", "The name changed.")
+
+    resolve: Callable[[SessionId], Awaitable[Detail]] = refresh
+    await channel.hub.request(ReadRequest("1" * 32, FIRST).frame())
+    closed = await listening(channel.host, resolve)
+    assert closed == dropped("lost during rename")
 
 
 async def test_a_retry_while_timed_out_reads_still_run_leaves_the_host_reporting(tmp_path: Path) -> None:
@@ -2232,3 +2247,35 @@ def test_hands_restart_asks_a_host_agent_that_is_running_and_says_it_back_once_i
     assert (
         restart.said(outcome, LATER) == "hands host restarted: pid 4242 is running again after 0s, with 1 live session."
     )
+
+
+async def test_spoken_title_is_checked_on_the_host_before_its_next_report(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    desk = peer(tmp_path / "desk", clock)
+    member = replace(desk.joined(FIRST, 1), cwd=Path("/work/Shop"))
+    desk.sessions.hear(SessionJoined(member, "startup"))
+    snapshot = hub.heard.registry.snapshot
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    show = session_overview_tool(snapshot, selections.current)
+    follow = follow_session_tool(read, selections.current, snapshot)
+    async with running(hub, report_own(hub.listener, desk.reporter)):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(HUB))
+        assert "Shop" in str((await show.body(include_quiet=True))["says"])
+        # A /rename is visible in the transcript before any hook or scheduled title refresh.
+        _ = member.transcript.write_text(
+            json.dumps({"type": "custom-title", "customTitle": "cart", "sessionId": FIRST}, separators=(",", ":")) + "\n"
+        )
+        stale = await follow.body(which="listed", name="Shop")
+        assert "text" not in stale
+        assert "Shop, cart" in str(stale["says"])
+        assert (await follow.body(which="listed", name="cart"))["project"] == "Shop"
+
+        # Same ID, title, process, project and standing. The restart alone changes membership.
+        previous = hub.heard.standing(HUB)[FIRST]
+        desk.sessions.hear(SessionJoined(member, "resume"))
+        await hub.heard.until(lambda: hub.heard.standing(HUB)[FIRST] != previous)
+        assert (await follow.body(which="selected"))["kind"] == "absent"
+        assert (await follow.body(which="listed", name="Shop cart"))["project"] == "Shop"
+        assert clock.now() == 0

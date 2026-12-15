@@ -17,7 +17,7 @@ from conftest import executable, hermetic, without_claude
 from fetches import CANNOT_FETCH, IN_PYTEST_CACHE, Fetches, failed, fetching
 from huggingface_hub.errors import OfflineModeIsEnabled
 
-from hands.voice.hubmodels import SMART_TURN
+from hands.voice.deskdriver import SMART_TURN
 
 
 def test_a_path_without_claude_finds_the_tools_beside_it(tmp_path: Path) -> None:
@@ -139,13 +139,13 @@ def test_what_a_test_leaves_in_its_home_or_its_tmux_directory_no_other_test_find
 def test_a_test_reaches_no_hub_for_a_weight() -> None:
     # The run fetched what its tests need before the first of them, and left the hub in this process offline once it had.
     with pytest.raises(OfflineModeIsEnabled):
-        huggingface_hub.HfApi().model_info(SMART_TURN.repo)
+        huggingface_hub.HfApi().model_info(SMART_TURN)
 
 
 @pytest.mark.outside
 def test_a_child_reaches_no_hub_for_a_weight_either() -> None:
     asked = subprocess.run(
-        [sys.executable, "-c", f"import huggingface_hub; huggingface_hub.HfApi().model_info({SMART_TURN.repo!r})"],
+        [sys.executable, "-c", f"import huggingface_hub; huggingface_hub.HfApi().model_info({SMART_TURN!r})"],
         capture_output=True,
         text=True,
     )

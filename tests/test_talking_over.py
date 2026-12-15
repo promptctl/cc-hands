@@ -34,7 +34,7 @@ from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import RATE, Clip, Fate, Hearings, Sound
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
 from hands.voice.floorcontrol import FloorControl, Move
-from hands.voice.handsvoice import HandsVoice
+from hands.voice.handsvoice import HandsVoice, RoomAudio
 from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector, Verdict
@@ -174,10 +174,17 @@ class Microphone:
         self._capture = capture
         self._clock = clock
 
+    @property
+    def pending_samples(self) -> int:
+        return self._models.pending_samples
+
     async def detect(self, audio: bytes) -> VADState:
         await self._capture(audio)
         self._clock.seconds += len(audio) // 2 / RATE
         return await self._models.detect(audio)
+
+    async def finish_detection(self) -> VADState | None:
+        return await self._models.finish_detection()
 
     def heard(self, audio: bytes, speech: bool) -> bool:
         return self._models.heard(audio, speech)
@@ -188,8 +195,8 @@ class Microphone:
     def clear(self) -> None:
         self._models.clear()
 
-    def reset(self) -> None:
-        self._models.reset()
+    def reset(self, *, after_wake: bool = False) -> None:
+        self._models.reset(after_wake=after_wake)
 
 
 async def unwoken(audio: bytes, begun: bool) -> Woken | None:
@@ -254,13 +261,13 @@ async def test_talking_over_hands_barges_in_at_the_first_words_heard_and_a_cough
         choosing_conversation = asyncio.create_task(modes.choose("conversation", "tool"))
 
         @asynccontextmanager
-        async def overheard() -> AsyncGenerator[AsyncIterator[bytes]]:
-            async def buffers() -> AsyncIterator[bytes]:
+        async def overheard() -> AsyncGenerator[AsyncIterator[RoomAudio]]:
+            async def buffers() -> AsyncIterator[RoomAudio]:
                 # In conversation mode before the first frame is overheard, so the desk hears all of it: the choice is answered once
                 # the desk has stepped it.
                 await choosing_conversation
                 for at in range(0, len(frames), 2 * FRAME):
-                    yield frames[at : at + 2 * FRAME]
+                    yield RoomAudio(frames[at : at + 2 * FRAME], at / (2 * RATE))
                 await asyncio.Event().wait()
 
             yield buffers()

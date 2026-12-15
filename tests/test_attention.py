@@ -170,7 +170,7 @@ async def test_the_narrator_tells_a_watched_session_s_turn_and_holds_an_unwatche
         await sessions.apply(Joined(each, "startup"))
         await sessions.apply(StatusReported(each.id, Report(Idle(), Stamp(1)), at=1.0))
     assert await set_overlay_tool(sessions, Overlays(home)).body(session=watched.id, overlay="watched") == {
-        "readback": "I'll tell you each turn watched finishes."
+        "says": "I'll tell you each turn watched finishes.", "as": "the announcement setting for watched"
     }
     queued: asyncio.Queue[Frame] = asyncio.Queue()
     held_summaries = HeldSummaries()
@@ -454,7 +454,7 @@ async def test_setting_a_session_s_overlay_says_what_is_told_of_it_and_holds(
     result = await set_overlay_tool(sessions, Overlays(Home(tmp_path / "home"))).body(
         session=member.id, overlay=overlay
     )
-    assert result == {"readback": readback}
+    assert result == {"says": readback, "as": "the announcement setting for dropped"}
     assert Overlays(Home(tmp_path / "home")).of(member.id) == overlay
 
 
@@ -482,7 +482,7 @@ async def test_a_normal_session_s_readback_says_how_its_turns_are_told_as_set(
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
     result = await set_overlay_tool(sessions, Overlays(home)).body(session=member.id, overlay="normal")
-    assert result == {"readback": readback}
+    assert result == {"says": readback, "as": "the announcement setting for dropped"}
 
 
 async def test_an_overlay_set_with_the_switch_unreadable_is_set_and_read_back_as_the_narrator_will_deliver_it(
@@ -495,7 +495,7 @@ async def test_an_overlay_set_with_the_switch_unreadable_is_set_and_read_back_as
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
     result = await set_overlay_tool(sessions, Overlays(home)).body(session=member.id, overlay="normal")
-    assert result == {"readback": "I'll hold dropped's turns until you ask for one."}
+    assert result == {"says": "I'll hold dropped's turns until you ask for one.", "as": "the announcement setting for dropped"}
     assert Overlays(home).of(member.id) == "normal"
 
 

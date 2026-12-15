@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hands.sessions import spool
-from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE
+from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE, Home
 from hands.sessions.payload import SESSION_ID_CHARACTERS
 from hands.sessions.transcript import CUSTOM_TITLE_FIELD, CUSTOM_TITLE_RECORD
 
@@ -114,7 +114,62 @@ def declared(event: str) -> dict[str, object]:
     return {**({} if timeout is None else {"timeout": timeout}), **({"async": True} if event in _IN_BACKGROUND else {})}
 
 
-def script() -> str:
+def installed(home: Home) -> str:
+    """Bind the app's hook to the home chosen at installation, even when the desktop is closed.
+    The shell remains Claude's direct child so each permission and close have their original owner.
+    """
+    heading, body = script(home.spool.name, acceptance=_ACCEPTANCE).split("\n", 1)
+    return f"""{heading}
+{HOME_VARIABLE}={shlex.quote(str(home.root))}
+if [ -L "${HOME_VARIABLE}" ] || [ ! -f {shlex.quote(str(home.application_marker))} ] || [ -L {shlex.quote(str(home.spool))} ]; then
+    printf '%s' '{{"systemMessage":"Reopen Hands in Applications to repair the connection to this session."}}'
+    exit 0
+fi
+{body}"""
+
+
+# [LAW:one-source-of-truth] The brain and the app hook read the same four-line paste envelope.
+PASTE = re.compile(r'\n\n<pasted_content id="(\w+)">\n(.*)</pasted_content id="\1">\n', re.DOTALL)
+
+
+
+def kept(prompt: str) -> str:
+    """A prompt as Claude Code keeps what was typed: out of a paste's tags, and without the whitespace Claude Code trims
+    from what it takes: trailing from every prompt, leading too from one it queued (the brain's transcript 15192e41, 2026-10-19 05:29:11)."""
+    paste = PASTE.fullmatch(prompt)
+    return (prompt if paste is None else paste[2]).strip()
+
+
+# Bind the guard to the current conversation, even across /clear in the same process.
+# A submission can come from Claude itself. Pass only two digests to the local keyboard
+# owner. The first matches unedited keyboard input. The second matches what Claude
+# keeps of a queued or pasted app prompt, as brain.process.kept reads it.
+_ACCEPTANCE = r"""
+case $event in
+    SessionStart) accepted=started ;;
+    SessionEnd) accepted=ended ;;
+    UserPromptSubmit) accepted=submitted ;;
+    *) accepted= ;;
+esac
+if [ -n "$accepted" ] && [ -S "${FRITTER_SOCKET-}" ]; then
+    digest=
+    if [ "$accepted" = submitted ]; then
+        digest=$(printf '%s' "$payload" | /usr/bin/plutil -extract prompt raw -n -o - - |
+            /usr/bin/perl -CS -0777 -MDigest::SHA=sha256_hex -MEncode=encode -ne '
+                print sha256_hex(encode("UTF-8", $_)), ":";
+                $_ = $2 if m{\A@paste@\z}s;
+                s/\A\s+|\s+\z//g;
+                print sha256_hex(encode("UTF-8", $_));
+            ')
+    fi
+    printf '{"pid":%s,"kind":"%s","session":"%s","digest":"%s","kept":"%s"}\n' \
+        "$PPID" "$accepted" "$session" "${digest%%:*}" "${digest#*:}" |
+        /usr/bin/nc -w 1 -U "$FRITTER_SOCKET" >/dev/null
+fi
+""".replace("@paste@", PASTE.pattern)
+
+
+def script(spool_name: str = spool.SPOOL, *, acceptance: str = "") -> str:
     """The script every hook runs, byte for byte as it is checked in: what it writes is what hands.sessions.spool reads."""
     started = {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}
     values = {
@@ -122,7 +177,8 @@ def script() -> str:
         "default_home": DEFAULT_HOME,
         "session_id": SESSION_ID_CHARACTERS,
         "unnamed": spool.UNNAMED,
-        "spool": spool.SPOOL,
+        "spool": spool_name,
+        "acceptance": acceptance,
         "events": spool.EVENTS,
         "replies": spool.REPLIES,
         "title": spool.TITLE,
@@ -190,7 +246,7 @@ session=${rest%%\"*}
 # hook's record goes where no session's can, and hands reports it as naming no session.
 case $session in ''|*[!@session_id@]*) session=@unnamed@ ;; esac
 rest=${payload#*\"hook_event_name\":\"}
-event=${rest%%\"*}
+event=${rest%%\"*}@acceptance@
 [ -d "$spool" ] || mkdir -p "$spool"
 events=$spool/$session@events@
 offer=

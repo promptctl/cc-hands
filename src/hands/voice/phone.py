@@ -55,6 +55,7 @@ from hands.voice.clientrecognition import ClientRecognition
 from hands.voice.clips import Clip, Sound, Transcriber
 from hands.voice.floorcontrol import FloorControl, Framed, GateEnded, GateOpened, Move, Refusal
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipMilestone, ClipOpened, ClipReleased, Told, TurnUnopened
+from hands.voice.pairing import Grant
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
@@ -67,10 +68,14 @@ IDLE_TIMEOUT_SECONDS = 3.0
 
 # Why a call ended: a newer call took its place, the page hung up, the connection failed, the page stopped sending
 # (closed outright, or the phone asleep), or hands stopped.
-PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped"]
+PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped", "disconnected"]
 
 # What an offer asks of the phone: to take it from whatever page has it, as a press of the page's Connect asks, or to
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
+
+
+class Peer(Protocol):
+    def close(self) -> Awaitable[None]: ...
 
 
 class ReadbackPlayer(Protocol):
@@ -80,7 +85,7 @@ class ReadbackPlayer(Protocol):
 class Playback(Protocol):
     def await_playback(
         self, destination: ClientCall, turn_id: str | None, began: Begun,
-        request: Callable[[RTCDataChannel, str], None], timeout: float,
+        request: Callable[[RTCDataChannel, str], None], wait_seconds: float,
     ) -> Awaitable[ClientPlayback]: ...
 
 
@@ -351,6 +356,7 @@ class Wake:
     """The page's detector heard the wake word, at `score`: a probability."""
 
     score: float
+    overlapped: bool = False
 
 
 @dataclass(frozen=True)
@@ -556,7 +562,7 @@ def _probability(score: float) -> float:
 def _wake(said: Payload) -> Wake | Unreadable:
     """A wake, with its score if the score is a probability, else as one hands counts and cannot read."""
     try:
-        return Wake(_probability(said.number("score")))
+        return Wake(_probability(said.number("score")), said.optional_flag("overlapped"))
     except Rejected as error:
         return Unreadable(str(error))
 
@@ -574,6 +580,7 @@ class Call:
     began: Begun
     # Set by every message the page sends that hands reads; the watch hangs up a call that goes IDLE_TIMEOUT_SECONDS without one.
     heard: asyncio.Event
+    grant: Grant | None = None
     # Set as it arrives: its channel, its watch, and how long after its offer it came.
     channel: RTCDataChannel | None = None
     watch: asyncio.Task[None] | None = None
@@ -583,7 +590,8 @@ class Call:
     # [LAW:one-source-of-truth] the channel is ordered and reliable, so the call counts every press the page counts.
     playback: dict[str, asyncio.Future[float | None]] = field(default_factory=dict)
     recognition: ClientRecognition = field(default_factory=ClientRecognition)
-    armed: Callable[[int], None] | None = None
+    # A second button can go down before the first microphone mark arrives.
+    armed: deque[Callable[[int], None]] = field(default_factory=deque)
     presses: int = 0
     pressing: dict[int, int] = field(default_factory=dict[int, int])
     # How many milestones of its turns, and lines of the transcript, the page has been told.
@@ -592,6 +600,11 @@ class Call:
     # The samples its page has held back as `silence` messages, and the messages it sent that hands could not read.
     held_back: int = 0
     rejected: int = 0
+
+    def stop_playback(self) -> None:
+        for pending in self.playback.values():
+            if not pending.done():
+                pending.set_result(None)
 
 
 class Phone:
@@ -678,7 +691,9 @@ class Phone:
         """The rate the phone's audio is heard at: the pipeline's."""
         return self._audio_in_sample_rate
 
-    async def answer(self, offer: Offer, remote: str, began: Begun) -> RTCSessionDescription | CallDeclined:
+    async def answer(
+        self, offer: Offer, remote: str, began: Begun, *, grant: Grant | None = None,
+    ) -> RTCSessionDescription | CallDeclined:
         """Answer the call a page offers, `began` as it was offered, with every candidate hands has; it is taken once it
         connects. A resume while another page has the call or an offer in is declined, and nothing changes."""
         # [LAW:one-source-of-truth] no ICE server: the phone reaches hands at an address it already has, on the LAN or
@@ -686,7 +701,7 @@ class Phone:
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         outbound = Outbound(self._clock, self._audio_out_sample_rate)
         resampler = AudioResampler(format="s16", layout="mono", rate=self._audio_in_sample_rate)
-        call = Call(peer, outbound, resampler, offer.rate, remote, offer.asked, began, asyncio.Event())
+        call = Call(peer, outbound, resampler, offer.rate, remote, offer.asked, began, asyncio.Event(), grant)
         peer.addTrack(outbound)
 
         @peer.on("datachannel")
@@ -736,9 +751,11 @@ class Phone:
             raise
         # [LAW:single-enforcer] checked where the offer is put in, after every await of its answering: a press put in
         # while a resume was being answered is the page in the user's hand.
-        if offer.asked.claim == "resume" and any(
-            held.asked.page != offer.asked.page for held in (self._call, self._offered) if held is not None
-        ):
+        keep_other = grant is not None or offer.asked.claim == "resume"
+        if (grant is not None and not grant.active) or (keep_other and any(
+            held.asked.page != offer.asked.page or held.grant is not grant
+            for held in (self._call, self._offered) if held is not None
+        )):
             call_ended(self._record, began, remote, offer.asked, CallDeclined())
             await peer.close()
             return CallDeclined()
@@ -806,9 +823,10 @@ class Phone:
                     self._heard(call, Pcm(bytes(2 * samples)))
                 case "arm":
                     if call.asked.arms and self._capture is not None:
-                        call.armed = self._capture(call.asked.on_call(call.began))
+                        call.armed.append(self._capture(call.asked.on_call(call.began)))
                 case "disarm":
-                    call.armed = None
+                    if call.armed:
+                        _ = call.armed.popleft()
                 case "cancel":
                     if call.asked.arms:
                         self.took(self._floor_control.end(self._floor_control.gate.turn, "drop", "phone push-to-talk"))
@@ -864,7 +882,7 @@ class Phone:
         match reason:
             case None:
                 self.took(self._floor_control.move("arm", PHONE_WAKE))
-                self._open(call, press, PHONE_WAKE)
+                self._open(call, press, PHONE_WAKE, overlapped=isinstance(wake, Wake) and wake.overlapped)
             case _:
                 self._unopened(call, press, reason)
         score = wake.score if isinstance(wake, Wake) else None
@@ -914,15 +932,16 @@ class Phone:
         call.presses += 1
         return call.presses
 
-    def _open(self, call: Call, press: int, by: Trigger) -> None:
+    def _open(self, call: Call, press: int, by: Trigger, *, overlapped: bool = False) -> None:
         """`press` asks the gate for a clip at the phone, for `by`. The gate says whether it opened one: the turn it opened is
         the press's, and a press over its own trigger's open clip opens none and is answered so at once."""
         captured = None
-        if by == "phone push-to-talk":
-            if call.asked.arms:
-                captured, call.armed = call.armed, None
-            elif self._capture is not None:
-                captured = self._capture(call.asked.on_call(call.began))
+        if by == "phone push-to-talk" and call.asked.arms:
+            captured = call.armed.popleft() if call.armed else None
+        elif self._capture is not None and not overlapped:
+            # A delayed wake still opens a turn. It cannot claim a reading
+            # the phone finished playing after the detector heard the word.
+            captured = self._capture(call.asked.on_call(call.began))
         taken = self._floor_control.move("start", by)
         if "start" in taken:
             # [LAW:no-ambient-temporal-coupling] the press is bound to the turn it opened as it opens it, so the page learns its
@@ -963,9 +982,14 @@ class Phone:
                     self._floor_control.go("desk")
                 call.outbound.stop()
                 call.recognition.clear()
-                for pending in call.playback.values():
-                    if not pending.done():
-                        pending.set_result(None)
+                call.stop_playback()
+                # A paired browser can resume a dropped connection, but its access
+                # ends with the listener. Tell it while the channel is still open.
+                if (
+                    reason in ("stopped", "disconnected") and call.grant is not None
+                    and call.channel and call.channel.readyState == "open"
+                ):
+                    call.channel.send('{"kind":"disconnected"}')
                 if call.watch is not None and call.watch is not asyncio.current_task():
                     call.watch.cancel()
                 call_ended(
@@ -985,11 +1009,25 @@ class Phone:
             case call:
                 await call.peer.close()
 
+    async def disconnect(self, grant: Grant) -> None:
+        # [LAW:no-ambient-temporal-coupling] Give the desk back and detach both peers before either
+        # close can yield to the arrival of a new browser or a legacy client.
+        offered = self._offered
+        if offered is not None and offered.grant is grant:
+            self._offered = None
+        else:
+            offered = None
+        call = self._leave("disconnected") if self._call and self._call.grant is grant else None
+        if call:
+            peer: Peer = call.peer
+            await peer.close()
+        await self._let_go(offered, "disconnected")
+
     async def stop(self) -> None:
         """End the call and let go of any offer, as hands stops."""
         offered, self._offered = self._offered, None
-        await self._let_go(offered, "stopped")
         await self.hang_up("stopped")
+        await self._let_go(offered, "stopped")
 
     def tell(self, told: Told | Line, reply_to: ReplyTo | None = None) -> None:
         """Tell the page a milestone of the turn it is waiting on, or a line of the transcript, over the call's channel, as the
@@ -1037,6 +1075,10 @@ class Phone:
         played = playback.await_playback(destination, turn_id, began, request, max(15.0, len(text) / 4.0))
         return await played
 
+    def stop_playback(self, destination: ClientCall) -> None:
+        if self._call is not None and self._call.asked.on_call(self._call.began) == destination:
+            self._call.stop_playback()
+
     def drains_readback(self, destination: ClientCall) -> bool:
         call = self._call
         return call is not None and call.asked.on_call(call.began) == destination and call.asked.drains
@@ -1050,12 +1092,16 @@ class Phone:
             channel.send(json.dumps({"kind": "play", "utterance": utterance, "bytes": len(pcm), "rate": rate}))
 
         playback: Playback = self
-        played = playback.await_playback(destination, None, begun(self._clock), request, 15.0 + len(pcm) / (2 * rate))
+        # [LAW:no-ambient-temporal-coupling] A segment takes at most one second to play.
+        # Give its acknowledgement the call's usual idle allowance so a lost response
+        # fails this sentence before Pipecat's ten-second timeout disables the whole output.
+        wait = len(pcm) / (2 * rate) + IDLE_TIMEOUT_SECONDS
+        played = playback.await_playback(destination, None, begun(self._clock), request, wait)
         return await played == "played"
 
     async def await_playback(
         self, destination: ClientCall, turn_id: str | None, began: Begun,
-        request: Callable[[RTCDataChannel, str], None], timeout: float,
+        request: Callable[[RTCDataChannel, str], None], wait_seconds: float,
     ) -> ClientPlayback:
         call = self._call
         current = call is not None and call.asked.on_call(call.began) == destination
@@ -1068,7 +1114,7 @@ class Phone:
                 try:
                     request(call.channel, utterance)
                     # Includes time to queue and play the sentence. A live but muted client cannot hold the brain forever.
-                    async with self._clock.timeout(timeout):
+                    async with self._clock.timeout(wait_seconds):
                         seconds = await played
                     if seconds is not None:
                         failure = None if seconds > 0 else "the client played no audio"

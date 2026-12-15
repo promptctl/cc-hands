@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from hands.clock import Clock
-from hands.core.session import SessionId
+from hands.core.session import Session, SessionId
 from hands.sessions import hostaction, hoststart
 from hands.sessions.audit import Record
-from hands.sessions.channel import Directed, NamesSessions, Ended, HostEnd, Launches
+from hands.sessions.channel import Directed, Ended, HostEnd, Launches, NamesSessions
 from hands.sessions.delivery import (
     Admitted,
     Attempt,
@@ -28,8 +28,8 @@ from hands.sessions.delivery import (
     Unreached,
     delivered,
 )
-from hands.sessions.hostnaming import HostNames
 from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, read_detail
+from hands.sessions.hostnaming import HostNames
 from hands.sessions.hostreport import (
     CloseCode,
     Closed,
@@ -61,6 +61,7 @@ class Reported:
 
 
 class Updates(Protocol):
+    def publish(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> Awaitable[None]: ...
     def updates(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> Awaitable[None]: ...
 
 
@@ -85,6 +86,7 @@ class Reporter:
         self._period = period
         self._starter = starter
         self._names = names
+        self._publishing = asyncio.Lock()
 
     def standing(self) -> dict[SessionId, HostSession]:
         """Every live session as its host reports it now."""
@@ -96,8 +98,30 @@ class Reporter:
     async def report(self, channel: HostEnd) -> Reported:
         """Report on `channel` until it ends."""
         sent: dict[SessionId, HostSession] = {}
+        ongoing: Updates = self
+
+        async def read(session: SessionId) -> Detail:
+            offered = sent.get(session)
+
+            def current(sid: SessionId) -> Session | None:
+                # [LAW:one-source-of-truth] /rename changes the transcript before the next
+                # report. Use the same live title as the inventory on both sides of the read.
+                listing = self._sessions.listing(sid)
+                if listing is None or not isinstance(listing.session, Session) or offered is None:
+                    return None
+                if offered.same_choice(host_session(listing.session, listing.name)):
+                    return listing.session
+                return None
+
+            detail = await read_detail(current, session)
+            if detail.kind == "gone":
+                # The hub must hear the replacement choices before it receives this refusal.
+                await ongoing.publish(channel, sent)
+            return detail
+
         sending = asyncio.ensure_future(self._send(channel, sent))
-        ending = asyncio.ensure_future(listening(channel, self._read, self._act, self._starter, self._names))
+        reader: Callable[[SessionId], Awaitable[Detail]] = read
+        ending = asyncio.ensure_future(listening(channel, reader, self._act, self._starter, self._names))
         try:
             await asyncio.wait({sending, ending}, return_when=asyncio.FIRST_COMPLETED)
             if sending.done() and not isinstance(sending.exception(), Ended):
@@ -112,13 +136,11 @@ class Reporter:
     def _act(self, action: hostaction.Action) -> Coroutine[object, object, hostaction.Outcome]:
         return self._sessions.directed(action)
 
-    def _read(self, session: SessionId) -> Awaitable[Detail]:
-        return read_detail(self._sessions.live_session, session)
-
     async def _send(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
-        snapshot = self.standing()
-        await channel.send(encoded(HostSnapshot(tuple(snapshot.values()))))
-        sent.update(snapshot)
+        async with self._publishing:
+            snapshot = self.standing()
+            await channel.send(encoded(HostSnapshot(tuple(snapshot.values()))))
+            sent.update(snapshot)
         ongoing: Updates = self
         if self._names is not None and isinstance(channel, NamesSessions) and channel.naming_scope:
             async with self._names.connected(channel.naming_scope, channel):
@@ -129,6 +151,12 @@ class Reporter:
     async def updates(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
         while True:
             await self._woken()
+            await self.publish(channel, sent)
+
+    async def publish(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
+        # [LAW:no-ambient-temporal-coupling] serialize the comparison and its delta with
+        # any refresh a read requested. No earlier observation can overwrite a new one.
+        async with self._publishing:
             now = self.standing()
             for session, stands in now.items():
                 if sent.get(session) != stands:
@@ -176,8 +204,9 @@ async def listening(
     tasks: set[asyncio.Task[None]] = set()
 
     async def answer(request: ReadRequest) -> None:
-        detail = await read(request.session)
         try:
+            # A stale read sends a corrected inventory on this same connection before its answer.
+            detail = await read(request.session)
             await channel.send(request.answer(detail))
         except Ended:
             # The hub has already settled this connection's pending reads.

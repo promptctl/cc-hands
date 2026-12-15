@@ -29,7 +29,7 @@ from typing import Literal
 from pipecat.frames.frames import InputAudioRawFrame, SystemFrame
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, Modality, Place, modality_at
+from hands.core.place import ClientCall, Modality, Place, ReplyTo, modality_at
 from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
@@ -288,6 +288,11 @@ class Gate:
         return "wake word" if "phone" in self.listening else "off"
 
     @property
+    def listener(self) -> ReplyTo | None:
+        """The listener for a new spoken question. A call may connect during a desk turn."""
+        return self.phone_call if self.place == "phone" else "desk"
+
+    @property
     def at_phone(self) -> PhoneListeningMode | None:
         """The phone's listening mode where hands is at the phone; None at the desk, whose mode is the desk's own."""
         return self.phone_mode if self.place == "phone" else None
@@ -352,6 +357,8 @@ class FloorControl:
         self._modality: Modality = modality_at(self._gate.place)
         self._record = record
         # Who is told as the gate opens and ends a turn, however it came to.
+        self._departing: Callable[[ReplyTo], None] | None = None
+        self._desk_capture: Callable[[int, Instant | None], None] | None = None
         self._watchers: list[Callable[[GateOpened | GateEnded], None]] = []
         # [LAW:no-ambient-temporal-coupling] the pipeline's input, in the order the gate was written and read: each
         # write as it is made, and each frame behind every write made before its gate was read, on whichever thread.
@@ -387,14 +394,31 @@ class FloorControl:
         write and the first frame on. Consumed once."""
         return self._frames.consume()
 
+    def on_departure(self, departing: Callable[[ReplyTo], None]) -> None:
+        """Retire the previous listener's spoken choices only when the microphone actually moves."""
+        self._departing = departing
+
+    def on_desk_capture(self, capture: Callable[[int, Instant | None], None]) -> None:
+        """Remember what the listener heard when this turn began gathering audio."""
+        self._desk_capture = capture
+
     def watch(self, told: Callable[[GateOpened | GateEnded], None]) -> None:
         """Have `told` called with each turn the gate opens and ends, as it does, in order."""
         self._watchers.append(told)
 
-    def move(self, move: Beginning, by: Trigger) -> tuple[Move, ...]:
+    def move(self, move: Beginning, by: Trigger, *, captured_at: Instant | None = None) -> tuple[Move, ...]:
         """Report that `by` made `move`, and get back the moves the gate made, in order, to cue and tell: the desk's trigger
         and the phone's button and wake call this."""
-        return self._take(move, by)
+        previous = self._gate
+        moves = self._take(move, by)
+        # [LAW:no-ambient-temporal-coupling] A hold taking over an armed voice recording
+        # keeps the audio already captured and the decisions available at its first sample.
+        # Taking the desk back from a call can start a turn directly, with no earlier desk arm.
+        if self._desk_capture is not None and place_of(by) == "desk" and (
+            ("arm" in moves and previous.state != "arming") or ("start" in moves and previous.place == "phone")
+        ):
+            self._desk_capture(self._gate.turn, captured_at)
+        return moves
 
     def end(self, turn: TurnId, how: Ending, by: Trigger) -> tuple[Move, ...]:
         """Report that `by` ended turn `turn`, `how`, and get back the moves the gate made. A verdict, a limit or an ask is
@@ -440,6 +464,10 @@ class FloorControl:
             moves, gate = step(before)
             self._gate = gate
             self._frames.put(GateWritten(gate=gate))
+        # A call can connect while a desk press still owns the floor. Only relinquishing it
+        # ends that listener's review, before announcing a turn on the other device.
+        if self._departing and before.listener is not None and before.listener != gate.listener:
+            self._departing(before.listener)
         # [LAW:one-source-of-truth] the moves are the gate's only account of what it did: whoever follows a turn is told
         # from them, in the order the gate made them, and keeps no copy of its own that could outlive the turn.
         number = len(before.ended)

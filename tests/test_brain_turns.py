@@ -1599,7 +1599,11 @@ def _login_reports(recorded: Sequence[Entry]) -> list[LoginReported]:
     return [entry for entry in recorded if isinstance(entry, LoginReported)]
 
 
-@pytest.mark.parametrize("stop", [UNREFRESHED, REFRESH_REFUSED], ids=["no refresh", "refresh refused"])
+@pytest.mark.parametrize(
+    "stop",
+    [UNREFRESHED, REFRESH_REFUSED, StopFailed("authentication_failed", None)],
+    ids=["no refresh", "refresh refused", "authentication failed without narration"],
+)
 async def test_a_turn_told_with_an_expired_login_ends_as_one_and_the_brain_reports_it(stop: StopFailed) -> None:
     recorded: list[Entry] = []
     brain = _owning(VirtualClock(), recorded.append)
@@ -1633,19 +1637,28 @@ async def test_a_turn_told_with_another_failure_ends_with_it_as_claude_code_said
 
 async def test_a_turn_claude_code_failed_with_an_expired_login_degrades_hands_saying_so() -> None:
     # Through the StopFailure hook Claude Code posts as it ends the turn.
-    brain, _ = _built(VirtualClock())
+    brain, keys = _built(VirtualClock())
     turn = await _typed_turn(brain, "hello")
     await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="hello"))
     before = brain.degraded()
     await brain.posted(
         "StopFailure",
-        _hooked("StopFailure", "p1", error=REFRESH_REFUSED.kind, last_assistant_message=REFRESH_REFUSED.message),
+        _hooked(
+            "StopFailure", "p1", error=REFRESH_REFUSED.kind, last_assistant_message="Login expired · private@example.org"
+        ),
     )
     assert (before, turn.answered.result(), brain.degraded()) == (
         (),
-        BrainAnswered(PromptId("p1"), LoginExpired(REFRESH_REFUSED)),
+        BrainAnswered(PromptId("p1"), LoginExpired(StopFailed("authentication_failed", None))),
         (heartbeat.LOGIN_EXPIRED,),
     )
+
+    fresh = await _typed_turn(brain, "and now?")
+    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p2", prompt="and now?"))
+    await brain.posted("Stop", _hooked("Stop", "p2", last_assistant_message="Ready.", stop_hook_active=False))
+    assert fresh.answered.result() == BrainAnswered(PromptId("p2"), None)
+    assert keys.pressed == [" hello", " and now?"]
+    assert brain.degraded() == ()
 
 
 async def test_the_brain_reports_the_login_as_the_latest_turn_claude_code_ended_said_it() -> None:
@@ -2255,7 +2268,10 @@ async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_it
     # And each step its stop could not take.
     gone = "[Errno 2] No such file or directory"
     keys.unfinished = Unfinished(
-        untold=gone, unclaimed=gone, unended="server exited unexpectedly", unstopped="unreaped after 2s"
+        untold=gone,
+        unclaimed=gone,
+        unended="error connecting to /tmp/tmux-501/default (Permission denied)",
+        unstopped="unreaped after 2s",
     )
     await brain.stop()
     [ran], [shutdown] = events(recorded, "brain.run"), events(recorded, "brain.shutdown")
@@ -2267,7 +2283,7 @@ async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_it
             "waited_after_exit": 0,
             "stop_untold": gone,
             "claim_untaken": gone,
-            "session_unended": "server exited unexpectedly",
+            "session_unended": "error connecting to /tmp/tmux-501/default (Permission denied)",
             "lifeline_unstopped": "unreaped after 2s",
         },
     )

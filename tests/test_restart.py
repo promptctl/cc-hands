@@ -2,10 +2,15 @@
 
 import asyncio
 import ctypes
+import hashlib
 import json
 import os
+import queue
 import select
+import signal
+import struct
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -22,16 +27,20 @@ from test_status import beat
 
 from hands.clock import SYSTEM, Clock
 from hands.core.session import Membership, SessionId
-from hands.daemon import cli
+from hands.daemon import cli, indicatorprocess, sharedmemory
 from hands.daemon.cli import launch
 from hands.daemon.indicatorprocess import Retired, SpawnedIndicators
 from hands.daemon.restart import RESTART_SIGNAL, NotRunning, restart
-from hands.daemon.starting import Ended, QuitKey, Start, Stop
+from hands.daemon.sharedmemory import Descriptor
+from hands.daemon.starting import Ended, QuitKey, Start, Stop, execv
 from hands.sessions import audit, heartbeat
+from hands.sessions.child import KILL_GRACE_SECONDS
 from hands.sessions.home import Home
 from hands.sessions.membership import write_membership
 from hands.sessions.processes import Pid, parse_pid
 from hands.sessions.wide import WideEvent
+from hands.threads import settles_off_loop
+from hands.virtualclock import VirtualClock
 from hands.voice.listening import ListeningModes
 
 NOW = datetime(2026, 10, 3, 12, 0, 0, tzinfo=UTC)
@@ -367,6 +376,95 @@ def zombie(pid: int) -> bool:
     return info.raw[P_STAT] == SZOMB
 
 
+def test_what_shared_memory_holds_reads_back_whole_through_a_descriptor_above_stdio_no_child_inherits_which_reading_closes() -> (
+    None
+):
+    # More than a socket pair holds: 8 MB on macOS, about 416 KB under Linux's defaults.
+    held = os.urandom(9 * 1024 * 1024)
+    descriptor = sharedmemory.write(SYSTEM, held)
+    assert descriptor.number >= sharedmemory.FIRST
+    assert not os.get_inheritable(descriptor.number)
+    assert sharedmemory.read(descriptor) == held
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(descriptor.number)
+    assert sharedmemory.read(sharedmemory.write(SYSTEM, b"")) == b""
+
+
+class Execed(Exception):
+    """The exec, faked: raised as it would have run."""
+
+
+def test_a_restarts_exec_keeps_the_shared_memory_it_is_given_inheritable_as_it_execs_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept, other = sharedmemory.write(SYSTEM, b"kept"), sharedmemory.write(SYSTEM, b"other")
+    inheritable: list[tuple[bool, bool]] = []
+
+    def exec_seen(_path: str, _argv: list[str]) -> None:
+        inheritable.append((os.get_inheritable(kept.number), os.get_inheritable(other.number)))
+        raise Execed
+
+    monkeypatch.setattr(os, "execv", exec_seen)
+    try:
+        with pytest.raises(Execed):
+            execv(["hands", "run"], kept)
+        assert inheritable == [(True, False)]
+    finally:
+        os.close(kept.number)
+        os.close(other.number)
+
+
+UNLAID = {
+    "too short to count": (b"abc", "fewer than the count of what it holds takes"),
+    "a count past its end": (struct.pack(">Q", 100) + b"x", "says it holds 100 bytes, more than its 1"),
+    "empty": (b"", "cannot mmap an empty file"),
+}
+
+
+@pytest.mark.parametrize(("held", "why"), UNLAID.values(), ids=UNLAID.keys())
+def test_memory_not_laid_out_as_written_is_refused_saying_why_and_its_descriptor_closed(
+    held: bytes, why: str, tmp_path: Path
+) -> None:
+    _ = (tmp_path / "held").write_bytes(held)
+    descriptor = Descriptor(os.open(tmp_path / "held", os.O_RDONLY))
+    with pytest.raises(ValueError, match=why):
+        sharedmemory.read(descriptor)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(descriptor.number)
+
+
+def test_a_descriptor_of_nothing_that_can_be_mapped_is_refused_and_closed() -> None:
+    reading, writing = os.pipe()
+    os.close(writing)
+    with pytest.raises(OSError, match="Invalid argument"):
+        sharedmemory.read(Descriptor(reading))
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(reading)
+
+
+def test_a_descriptor_named_below_stdio_or_by_no_number_is_refused() -> None:
+    for text, why in (("2", "those below 3 are stdio's"), ("the turn", "is not a file descriptor")):
+        with pytest.raises(ValueError, match=why):
+            sharedmemory.parsed(text)
+    assert sharedmemory.parsed("7") == Descriptor(7)
+
+
+@pytest.mark.outside
+def test_what_shared_memory_holds_crosses_a_real_exec_of_the_interpreter_as_a_restart_runs_it() -> None:
+    # Written, then exec'd into the interpreter with -P, as `invocation` runs hands from a checkout, and read back there.
+    read = "import sys, hashlib\nfrom hands.daemon import sharedmemory\nprint(hashlib.sha256(sharedmemory.read(sharedmemory.parsed(sys.argv[1]))).hexdigest())\n"
+    execing = (
+        "import sys\n"
+        "from hands.clock import SYSTEM\n"
+        "from hands.daemon import sharedmemory\n"
+        "from hands.daemon.starting import execv\n"
+        "written = sharedmemory.write(SYSTEM, bytes(range(256)) * 8192)\n"
+        f"execv([sys.executable, '-P', '-c', {read!r}, str(written.number)], written)\n"
+    )
+    ran = subprocess.run([sys.executable, "-P", "-c", execing], capture_output=True, text=True, check=True)
+    assert ran.stdout == hashlib.sha256(bytes(range(256)) * 8192).hexdigest() + "\n"
+
+
 @pytest.mark.outside
 def test_a_restart_ends_the_indicator_the_run_before_showed() -> None:
     shown = spawned("sleep", "60")
@@ -410,6 +508,72 @@ def test_an_indicator_that_exited_before_the_restart_is_reaped_and_said() -> Non
     assert logged == ["the menu-bar indicator exited (1) while hands runs; hands is not shown in the menu bar"]
     # Reaped by the run before, as its reap thread does with an indicator that exits, and said there.
     assert SpawnedIndicators().retire(exited, SYSTEM) == "reaped"
+
+
+class IndicatorKernel:
+    """The indicator's process as the kernel tells of it: running until the test says how it exited, or that another
+    wait reaped it, and each signal sent to a group, with the group, sent nowhere."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, signal.Signals]] = []
+        self.exits: queue.SimpleQueue[int | ChildProcessError] = queue.SimpleQueue()
+
+    def waitpid(self, pid: int, options: int) -> tuple[int, int]:
+        # Still running when looked at; a wait on it ends once the test says how it exited.
+        if options == os.WNOHANG:
+            return (0, 0)
+        match self.exits.get():
+            case ChildProcessError() as reaped:
+                raise reaped
+            case int(status):
+                return (pid, status)
+
+    def killpg(self, group: int, signum: int) -> None:
+        self.sent.append((group, signal.Signals(signum)))
+
+
+@pytest.fixture
+def indicator_kernel(monkeypatch: pytest.MonkeyPatch) -> IndicatorKernel:
+    kernel = IndicatorKernel()
+    monkeypatch.setattr(indicatorprocess.os, "waitpid", kernel.waitpid)
+    monkeypatch.setattr(indicatorprocess.os, "killpg", kernel.killpg)
+    return kernel
+
+
+async def test_an_indicator_that_ends_as_asked_before_its_grace_passed_on_the_run_s_clock_is_never_killed(
+    indicator_kernel: IndicatorKernel,
+) -> None:
+    clock = VirtualClock()
+    retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
+    await clock.sleeping(1.0)
+    indicator_kernel.exits.put(signal.SIGTERM)
+    assert await retiring == "ended"
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
+
+
+async def test_an_indicator_another_wait_reaps_while_it_is_retired_is_said_reaped_and_never_killed(
+    indicator_kernel: IndicatorKernel,
+) -> None:
+    clock = VirtualClock()
+    retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
+    await clock.sleeping(1.0)
+    indicator_kernel.exits.put(ChildProcessError())
+    assert await retiring == "reaped"
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
+
+
+async def test_an_indicator_still_running_once_its_grace_passed_on_the_run_s_clock_is_killed_with_its_group(
+    indicator_kernel: IndicatorKernel,
+) -> None:
+    clock = VirtualClock()
+    retiring = settles_off_loop(lambda: SpawnedIndicators(grace=1.0).retire(Pid(4242), clock), "the retire")
+    await clock.sleeping(1.0)
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM)]
+    clock.advance(1.0)
+    await clock.sleeping(1.0 + KILL_GRACE_SECONDS)
+    assert indicator_kernel.sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    indicator_kernel.exits.put(signal.SIGKILL)
+    assert await retiring == "killed"
 
 
 @pytest.mark.outside

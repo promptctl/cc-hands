@@ -9,7 +9,7 @@ its proxy received it, and sends it back through the proxy: no Claude Code is st
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Literal, cast
@@ -84,7 +84,8 @@ class Turn:
 
     exchange: str
     path: str
-    headers: tuple[tuple[str, str], ...]
+    # As the brain's Claude Code sent them, its login among them: kept out of every repr, as a Credential's value is.
+    headers: tuple[tuple[str, str], ...] = field(repr=False)
     # The bytes the conversation goes on from: as forwarded, hands' changes made, or as the client sent a request hands
     # answered itself. Parsed only when a question is forked from them: never on the way upstream.
     body: bytes
@@ -93,12 +94,28 @@ class Turn:
 
 @dataclass(frozen=True)
 class Credential:
-    """The login the brain's Claude Code sent on `exchange`."""
+    """The login the brain's Claude Code sent on `exchange`. [LAW:single-enforcer] made by `heard` alone, as `login_of`
+    reads a request's login: always a login header's, and never empty."""
 
     exchange: str
-    # The header the login was in, and its value: a live secret, kept out of every repr, and never empty (`login_of`).
     header: str
+    # A live secret, kept out of every repr.
     value: str = field(repr=False)
+
+    @staticmethod
+    def heard(exchange: str, headers: Iterable[tuple[str, str]]) -> "Credential | None":
+        """The login a request sent on `exchange` with `headers` carries; None from one that carries none."""
+        login = login_of(headers)
+        return None if login is None else Credential(exchange, *login)
+
+
+@dataclass(frozen=True)
+class Held:
+    """What a Newest holds: the brain's newest main turn of each conversation, and the newest login it sent. A Newest
+    that heard nothing and was handed nothing holds none of either."""
+
+    turns: Mapping[SessionId | None, Turn] = field(default_factory=dict[SessionId | None, Turn])
+    credential: Credential | None = None
 
 
 @dataclass(frozen=True)
@@ -106,7 +123,8 @@ class Forked:
     """A side question's request: its headers, its body, and which of the body's messages carries its cache marker, or
     why none does."""
 
-    headers: tuple[tuple[str, str], ...]
+    # The login `fork` puts among them: kept out of every repr, as a Turn's headers are.
+    headers: tuple[tuple[str, str], ...] = field(repr=False)
     body: dict[str, object]
     marked: int | Unmarked
     # The exchange the login in `headers` was sent on: the credential's, or the turn's own when the brain has sent none.
@@ -163,22 +181,23 @@ def fork(turn: Turn, question: str, credential: Credential | None) -> Forked:
 
 
 class Newest:
-    """The brain's newest main turn in each conversation, heard off the wire: the one thing a side question is forked from."""
+    """The brain's newest main turn in each conversation, heard off the wire or handed by the run before a restart: the one
+    thing a side question is forked from."""
 
-    def __init__(self, session: SessionView) -> None:
+    def __init__(self, session: SessionView, held: Held) -> None:
         # Which conversation the brain is in now: a question forks only from a turn of it.
         self._session = session
         # Main turns of the brain's told and not yet received, by the session each is of: its request is held once the
         # proxy receives it, to go upstream or to be answered by hands.
         self._main: dict[str, SessionId | None] = {}
-        # [LAW:one-source-of-truth] the newest turn held of each conversation, so a /resume back forks from where it was left.
-        self._turns: dict[SessionId | None, Turn] = {}
-        # [LAW:one-source-of-truth] the login a question is sent with: the newest, of either kind, the brain's Claude Code sent on any request
-        # through the proxy, a question's own excepted. It renews its token when it expires within five minutes of a request
-        # it builds, and an idle one sends a request every ten minutes (docs/claude-code-behavior.md): so this one is live
-        # when the turn a question forks carries one long expired, bar the minutes between a token's expiry and that
-        # request. None until the brain has sent a request that carries one.
-        self._credential: Credential | None = None
+        # [LAW:one-source-of-truth] the newest turn held of each conversation, so a /resume back forks from where it was
+        # left: one a restart handed is held as its conversation's until the brain sends a newer one of it.
+        self._turns: dict[SessionId | None, Turn] = dict(held.turns)
+        # [LAW:one-source-of-truth] the login a question is sent with: the newest, of either kind, on any request of the
+        # brain's Claude Code heard through the proxy, a question's own excepted, or else the one a restart handed on.
+        # Claude Code renews its token only as it builds a request, and an idle brain may build none for hours
+        # (docs/claude-code-behavior.md), so this one may have expired. None until one is heard or handed.
+        self._credential = held.credential
         # [LAW:no-ambient-temporal-coupling] set, and replaced, as each turn is held and as the brain moves: a question
         # waits on it for a turn of the conversation the brain is in, which after a /clear is none until it sends its first.
         self._changed = asyncio.Event()
@@ -194,14 +213,18 @@ class Newest:
         """The newest login the brain has sent."""
         return self._credential
 
+    def held(self) -> Held:
+        """What it holds now: the newest turn of every conversation it heard or was handed one of, and the newest login."""
+        return Held(dict(self._turns), self._credential)
+
     def hear(self, observed: Observed) -> None:
         match observed:
             case Sent(exchange=exchange, session=session, kind=MainTurn()):
                 self._main[exchange] = session
             case Received(exchange=exchange, path=path, headers=headers, body=body, built=built):
                 # A question's request carries the login it was given, which is not one the brain has sent.
-                if not built and (login := login_of(headers)) is not None:
-                    self._credential = Credential(exchange, *login)
+                if not built and (credential := Credential.heard(exchange, headers)) is not None:
+                    self._credential = credential
                 if exchange in self._main:
                     self._turns[self._main.pop(exchange)] = Turn(exchange, path, headers, body, None)
                     self._change()

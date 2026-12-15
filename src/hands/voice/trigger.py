@@ -5,12 +5,11 @@ The desk's listening mode (`hands.voice.desk`, owned by `hands.voice.listening`)
 turns in every mode, and the wake word or the voice alone in their own.
 """
 
-from typing import Literal
-
 from hands.core.place import Place
 from hands.sessions.audit import TurnStart
 from hands.voice.clips import Opener, Trigger
 from hands.voice.listening import ListeningMode
+from hands.voice.listening import PhoneListeningMode as PhoneListeningMode
 from hands.voice.wakeword import Word
 
 
@@ -51,22 +50,19 @@ def turn_start(opener: Opener) -> TurnStart:
 
 def described(mode: ListeningMode, word: Word) -> str:
     """What hands says of a listening mode: its name, and how to talk in it, `word` being the wake word."""
-    held = "Hold Right Shift to talk, and let go to send."
+    held = "Hold right Shift to talk and release it to send."
+    follow_up = "You can follow up for five seconds after each reply."
     match mode:
         case "off":
-            return f"The microphone is off between turns, but for a few seconds after each reply, so you can answer. {held} Triple tap Right Command for the wake word, or Right Shift for conversation mode."
+            return f"Push-to-talk. {held} {follow_up} Triple-tap right Command for the wake word or right Shift for conversation."
         case "wake word":
-            return f"The wake word: say {word.phrase}, then what you want; hands answers when you finish, and just after a reply you can answer without it. {held} Triple tap Right Command to turn the microphone off."
+            return f"Say {word.phrase}, then your question. {follow_up} Triple-tap right Command to return to push-to-talk."
         case "conversation":
-            return f"Conversation mode: just talk; hands answers when you finish, and listens again. {held} Triple tap Right Shift to turn the microphone off."
+            return f"Conversation mode. Speak without a wake word. Triple-tap right Shift to return to push-to-talk. {follow_up}"
 
 
 # The trigger of a turn the phone's page opens by its detector hearing the wake word.
 PHONE_WAKE: Trigger = "phone wake word"
-
-# The listening modes the phone has between turns, which its page tells: it is deaf in "off" alone, and hears for its wake
-# word otherwise.
-PhoneListeningMode = Literal["off", "wake word"]
 
 # The name the brain is told the phone's page button has, spelled once for every readback that says it.
 PHONE_WAKE_BUTTON = "The page's Phone wake word button"

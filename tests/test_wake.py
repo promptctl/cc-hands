@@ -2,25 +2,29 @@
 room while hands speaks as while it is quiet."""
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import override
+from typing import Protocol, override
 
 import pytest
 from caches import SMART_TURN
-from conftest import hearing_with, model_facts, patiently
+from conftest import consuming, hearing_with, model_facts, patiently
 from pipecat.audio.vad.vad_analyzer import VADState
+from pipecat.frames.frames import Frame
 from speech import silence, spoken
+from test_clipowner import Scripted, rigged
 
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
+from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, begun, unit
+from hands.voice.atdesk import apply_move
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
 from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, STOP_SECS, drive
 from hands.voice.deskdriver import loaded as models_loaded
-from hands.voice.floorcontrol import Move
-from hands.voice.handsvoice import HandsVoice
+from hands.voice.floorcontrol import FloorControl, Move
+from hands.voice.handsvoice import HandsVoice, RoomAudio
 from hands.voice.listening import ListeningModes
 from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnMetrics, Verdict
@@ -32,11 +36,30 @@ from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
 pytestmark = pytest.mark.loads(SMART_TURN)
 
 
+class InputQueue(Protocol):
+    def queue_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+
+class Resolutions(Protocol):
+    def resolved(self, clip: int) -> Awaitable[None]: ...
+
+
+def enqueue(worker: InputQueue) -> Callable[[Frame], Awaitable[None]]:
+    return worker.queue_frame
+
+
 class ScriptedEars:
     """Silero and Smart Turn as a script: each buffer names the detector's state, and every verdict is complete."""
 
+    @property
+    def pending_samples(self) -> int:
+        return 0
+
     async def detect(self, audio: bytes) -> VADState:
         return {b"q": VADState.QUIET, b"S": VADState.SPEAKING, b"w": VADState.SPEAKING}[audio]
+
+    async def finish_detection(self) -> VADState | None:
+        return None
 
     def heard(self, audio: bytes, speech: bool) -> bool:
         return False
@@ -52,7 +75,7 @@ class ScriptedEars:
     def clear(self) -> None:
         pass
 
-    def reset(self) -> None:
+    def reset(self, *, after_wake: bool = False) -> None:
         pass
 
 
@@ -90,11 +113,13 @@ async def test_the_wake_word_opens_turns_with_no_push_to_talk_and_off_stops_the_
     events: list[WideEvent] = []
 
     @asynccontextmanager
-    async def overheard() -> AsyncGenerator[AsyncIterator[bytes]]:
-        async def buffers() -> AsyncIterator[bytes]:
+    async def overheard() -> AsyncGenerator[AsyncIterator[RoomAudio]]:
+        async def buffers() -> AsyncIterator[RoomAudio]:
             await served.reached.wait()
+            microphone: Incoming[bytes] = audio
             while True:
-                yield await audio.get()
+                samples = await microphone.get()
+                yield RoomAudio(samples, SYSTEM.now())
 
         yield buffers()
 
@@ -259,19 +284,10 @@ async def test_a_microphone_at_another_rate_is_refused_out_loud() -> None:
         "Hey Hands what is the status of the build",
         "Hey Hands, what is the status of the build?",
         "Hey Hands. [[slnc 1500]] What is the status of the build?",
-        # A one-word ask. The model is sure of the word only inside it, and the driver hears from there
-        # (promptctl-voice-oalb.7ru).
-        # [LAW:no-silent-failure] exception: a known defect kept in the run as an expected failure, strict, so its fix
-        # is what turns the run red until the mark goes.
-        pytest.param(
-            "Hey Hands stop",
-            # The defect is the turn's stop never sent: the wait for it stalls. Any other failure is a failure.
-            marks=pytest.mark.xfail(
-                raises=TimeoutError,
-                strict=True,
-                reason="promptctl-voice-oalb.7ru: the driver hears too little of the ask",
-            ),
-        ),
+        "Hey Hands stop",
+        "Hey Hands what's running?",
+        "Hey Hands. [[slnc 1500]] What's running?",
+        "Hey Hands.",
     ],
 )
 async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_breath_or_after_a_pause(
@@ -280,40 +296,75 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
     """Silero, Smart Turn, and the wake word's model, real, on macOS's own voice: Smart Turn's verdict on what was asked
     sends the turn, not the silence after it, and not the pause after the wake word."""
     audio = said(asked) + silence(4.0)
+    floor = FloorControl(SYSTEM, lambda _: None)
+    transcriber = Scripted(["request"])
+    drained: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    remaining = len(audio)
+    modes = await wake_word_mode()
+
+    def commit(made: Made) -> tuple[Move, ...]:
+        return apply_move(floor, made)
+
     served = Serving()
     events: list[WideEvent] = []
 
     @asynccontextmanager
-    async def overheard() -> AsyncGenerator[AsyncIterator[bytes]]:
-        async def buffers() -> AsyncIterator[bytes]:
+    async def overheard() -> AsyncGenerator[AsyncIterator[RoomAudio]]:
+        async def buffers() -> AsyncIterator[RoomAudio]:
             await served.reached.wait()
             for start in range(0, len(audio), 640):
-                yield audio[start : start + 640]
+                yield RoomAudio(audio[start : start + 640], SYSTEM.now())
             await asyncio.Event().wait()
 
         yield buffers()
 
     async with (
+        rigged(transcriber) as rig,
+        consuming(floor, enqueue(rig.run.worker)),
         models_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as turn_detector,
         loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append) as word,
     ):
+        detect = listening(SYSTEM, word, lambda: False, lambda: False, events.append)
+
+        def capture(samples: bytes, begun: bool) -> Awaitable[Woken | None]:
+            nonlocal remaining
+            remaining -= len(samples)
+            if not remaining:
+                drained.set_result(None)
+            _ = floor.captured("desk", samples, samples, None, SAMPLE_RATE, 1)
+            return detect(samples, begun)
+
         driving = asyncio.create_task(
             drive(
                 SYSTEM,
                 untapped,
                 overheard,
-                hearing_with(turn_detector, listening(SYSTEM, word, lambda: False, lambda: False, events.append)),
+                hearing_with(turn_detector, capture),
                 Fanout[HandsVoice]().subscribed,
-                await wake_word_mode(),
+                modes,
                 served,
                 events.append,
+                commit=commit,
             )
         )
-        async with asyncio.timeout(60.0):
-            await patiently(lambda: "stop" in served.made, lambda: len(served.made))
-        driving.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await driving
+        try:
+            await drained
+            if asked != "Hey Hands.":
+                assert floor.gate.ended == ("sent",)
+                resolved: Resolutions = rig.seen
+                await resolved.resolved(1)
+                assert rig.seen.ends == [("sent", 1)]
+        finally:
+            _ = driving.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await driving
+    if asked == "Hey Hands.":
+        assert served.made == ["listen", "arm", "start"]
+        assert not transcriber.given
+        assert not any(event.event == "desk.judged" for event in events)
+        return
+    [clip] = transcriber.given
+    assert spoken(asked) in clip.cancelled
     assert served.made == ["listen", "arm", "start", "stop"]
     # The verdict before the silence it spared: a turn that ended on silence was judged incomplete, by the probability
     # its facts carry.

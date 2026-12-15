@@ -569,9 +569,11 @@ async def memory_call(
     synthesizes: bool = False,
     recognizes: bool = False,
     retires: bool = False,
+    arms: bool = False,
+    drains: bool = False,
 ) -> phone_module.Call:
     began = begun(clock)
-    asked = Asked("tab", "take", device, synthesizes, recognizes, retires)
+    asked = Asked("tab", "take", device, synthesizes, recognizes, retires, arms, drains)
     peer, channel = Mock(spec=RTCPeerConnection), Mock(spec=RTCDataChannel)
     peer.close = AsyncMock()
     channel.readyState = "open"
@@ -1337,6 +1339,9 @@ class Desk:
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
         self.written.append(audio)
 
+    def when_played(self, played: Callable[[float], None]) -> None:
+        played(0.0)
+
     def end(self, end: Ended) -> None:
         pass
 
@@ -1384,7 +1389,7 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
     assert call.floor_control.gate.place == "desk"
     call.page.send("press")  # ...and one opened at the phone takes it back
     await call.until(lambda: call.floor_control.gate.place == "phone")
-    transport.input()._captured(echo, b"\x7f\x7f" * 320, 320, None, 0)
+    transport.input()._captured(echo, b"\x7f\x7f" * 320, 320, {"current_time": 0.0, "input_buffer_adc_time": -0.02}, 0)
     # The page sent no audio, so any frame received before its release ends its turn would be the desk's.
     call.page.send("release")
     assert captured_under(await call.through(lambda gate: len(gate.ended) == 2)) == []
@@ -1513,9 +1518,9 @@ async def _served(
     with pytest.raises(asyncio.CancelledError):
         await serving
     await phone.stop()
-    renewed = events(recorded, "phone.renewed")
+    renewed = events(recorded, "phone.tailnet")
     # Each renewal is the root of a trace of its own, whatever was open where the page was served.
-    assert len(renewed) == len(answers) - 1
+    assert len(renewed) == len(answers)
     assert all(event.parent_id is None for event in renewed)
     assert len({event.trace_id for event in renewed}) == len(renewed)
     return recorded, shown
@@ -1531,13 +1536,12 @@ async def test_the_page_served_under_the_tailnet_name_is_one_event_naming_it_and
     home = Home(tmp_path)
     issued = own_certificate(SYSTEM, Home(tmp_path / "issued"))
     recorded, shown = await _served(home, [_tailnet(issued)], [DAY], monkeypatch)
-    [event] = events(recorded, "phone.served")
-    assert event.outcome == "ok"
-    # The port the system bound, not the 0 it was asked for; and the end of the certificate a phone is shown.
-    port = event.facts["port"]
+    [served] = events(recorded, "phone.served")
+    [event] = events(recorded, "phone.tailnet")
+    assert served.outcome == event.outcome == "ok"
+    port = served.facts["port"]
     ends = x509.load_der_x509_certificate(shown[TAILNET]).not_valid_after_utc
     assert dict(event.facts) == {
-        "port": port,
         "tailnet": TAILNET,
         "tailnet_not_after": ends,
         "asked_again_in": datetime.timedelta(days=1),
@@ -1558,7 +1562,7 @@ async def test_each_renewal_of_the_tailnet_certificate_is_one_event_and_one_tail
         [DAY, DAY, DAY],
         monkeypatch,
     )
-    ok, failed = events(recorded, "phone.renewed")
+    _, ok, failed = events(recorded, "phone.tailnet")
     served = {
         "tailnet": TAILNET,
         "tailnet_not_after": x509.load_der_x509_certificate(shown[TAILNET]).not_valid_after_utc,
@@ -1582,13 +1586,12 @@ async def test_a_page_tailscale_refused_at_the_start_is_served_under_the_tailnet
     refused = "Tailscale is not connected to the tailnet: its state is Starting"
     recorded, shown = await _served(Home(tmp_path), [Untailed(refused), _tailnet(issued)], [60.0, DAY], monkeypatch)
     [served] = events(recorded, "phone.served")
-    port = served.facts["port"]
-    assert (served.outcome, served.error, dict(served.facts)) == (
-        "failed",
-        refused,
-        {"port": port, "asked_again_in": datetime.timedelta(minutes=1)},
+    assert served.outcome == "ok"
+    assert isinstance(served.facts["port"], int)
+    failure, renewed = events(recorded, "phone.tailnet")
+    assert (failure.outcome, failure.error, dict(failure.facts)) == (
+        "failed", refused, {"asked_again_in": datetime.timedelta(minutes=1)},
     )
-    [renewed] = events(recorded, "phone.renewed")
     assert (renewed.outcome, dict(renewed.facts)) == (
         "ok",
         {
@@ -1609,7 +1612,7 @@ async def test_a_tailscale_that_goes_on_refusing_is_asked_again_ever_less_often_
     recorded, shown = await _served(
         Home(tmp_path), [Untailed("the tailscale command is not on the PATH")] * len(waits), waits, monkeypatch
     )
-    asked = events(recorded, "phone.served") + events(recorded, "phone.renewed")
+    asked = events(recorded, "phone.tailnet")
     assert [(event.outcome, event.error) for event in asked] == [
         ("failed", "the tailscale command is not on the PATH")
     ] * len(waits)
@@ -1668,8 +1671,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
         )
     )
     await patiently(lambda: len(recorded) > 0, lambda: len(recorded))
-    [served] = recorded
-    assert isinstance(served, WideEvent)
+    [served] = events(recorded, "phone.served")
     unverified = ssl.create_default_context()
     unverified.check_hostname, unverified.verify_mode = False, ssl.CERT_NONE
     async with (
@@ -1932,3 +1934,88 @@ def test_hands_own_certificate_is_kept_until_near_its_end_and_made_again_then(tm
     # The certificate and its key are a pair a server loads.
     server_context(cert, key)
     assert key.stat().st_mode & 0o777 == 0o600
+
+
+async def test_two_buttons_ahead_of_their_microphone_marks_keep_their_own_offers() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    call = await memory_call(phone, clock, "browser", lambda _: None, arms=True)
+    opened: list[tuple[int, bool]] = []
+    played = False
+
+    def capture(destination: ClientCall) -> Callable[[int], None]:
+        assert destination == call.asked.on_call(call.began)
+        heard = played
+        return lambda turn: opened.append((turn, heard))
+
+    phone.on_physical_press(capture)
+    try:
+        phone.hear(call, "arm")
+        played = True
+        phone.hear(call, "arm")
+        phone.hear(call, "start")
+        phone.hear(call, "stop")
+        phone.hear(call, "start")
+        assert opened == [(0, False), (1, True)]
+    finally:
+        await phone.stop()
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+async def test_phone_audio_retires_on_a_cut_or_silent_speaker_without_blocking_the_next_reply(interrupt: bool) -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(
+        clock, floor, audio_in_sample_rate=16000, audio_out_sample_rate=24000, record=lambda _: None, speaking=lambda: False
+    )
+    messages = asyncio.Queue[str]()
+    call = await memory_call(phone, clock, "browser", messages.put_nowait, drains=True)
+    destination = call.asked.on_call(call.began)
+    player: phone_module.ReadbackPlayer = phone
+    try:
+        first = asyncio.ensure_future(player.play_readback(destination, bytes(8000), 4000))
+        _ = await messages.get()
+        request = Payload.parse((await messages.get()).encode())
+        assert request.text("kind") == "play"
+        if interrupt:
+            phone.stop_playback(destination)
+        else:
+            # Network traffic continues while playback is stuck. Advance past the segment's
+            # deadline and stay inside the transport's write deadline.
+            clock.advance(2.0)
+            call.heard.set()
+            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
+            clock.advance(2.0)
+        assert not await first
+        retired = Payload.parse((await messages.get()).encode())
+        assert retired.text("kind") == "retire"
+        assert retired.text("utterance") == request.text("utterance")
+        second = asyncio.ensure_future(player.play_readback(destination, bytes(400), 4000))
+        _ = await messages.get()
+        message = await messages.get()
+        next_line = Payload.parse(message.encode())
+        phone.hear(call, phone_module.ClientPlayed(next_line.text("utterance"), 0.05))
+        assert await second
+    finally:
+        await phone.stop()
+
+
+async def test_only_a_wake_after_the_last_played_segment_can_take_its_confirmation() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    call = await memory_call(phone, clock, "browser", lambda _: None, arms=True)
+    captured: list[int] = []
+    phone.on_physical_press(lambda _: captured.append)
+    try:
+        phone.hear(call, parse_said('{"kind":"mode","mode":"wake word"}', 16000))
+        phone.hear(call, parse_said('{"kind":"wake","score":0.9,"overlapped":true}', 16000))
+        assert floor.gate.turn_open
+        assert not captured
+        phone.hear(call, parse_said('{"kind":"mode","mode":"off"}', 16000))
+        phone.hear(call, parse_said('{"kind":"mode","mode":"wake word"}', 16000))
+        phone.hear(call, parse_said('{"kind":"wake","score":0.9,"overlapped":false}', 16000))
+        assert captured == [1]
+    finally:
+        await phone.stop()

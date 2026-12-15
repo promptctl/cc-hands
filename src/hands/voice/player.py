@@ -1,18 +1,14 @@
 """The player: what is on the speaker, read off the frames the TTS service and the output transport push, and what is
 said again on request.
 
-Pipecat's TTS hands each sentence on as an `AggregatedTextFrame` marked to be spoken, ahead of its audio, and a
-`TTSTextFrame` once the sentence's audio is made (pocket-tts reports no word timings, so these are per sentence). The
-output transport queues both with the audio and lets each go downstream only once the audio ahead of it is written to
-the device (Pipecat 1.10.0, `BaseOutputTransport.handle_sync_frame`). So what the TTS service pushes is every sentence
-the speaker was given, as soon as it is made; what the output transport pushes is a `TTSTextFrame` for a sentence that
-has played to its end, and a barge-in after every sentence that finished before it. An observer sees each push as it
-is made, in the order made, where a processor standing in the pipeline would take a barge-in ahead of a sentence's end
-still waiting in its queue.
+The pipeline breaks model text into sentences before synthesis. Lines queues those sentences and scripted
+lines together. TTS hands each on as LineText before its audio, or emits SkippedLine if it filtered it out.
+A queued sentence belongs to the answer even if an interruption stops TTS before it reaches that sentence.
 
-Every line hands says as written crosses `lines` as a `LineFrame`, which says whose it is, and is queued there: the
-brain's own words reach the speaker as the model's text, never as one. The speaker hands each line on as a `LineText`,
-still whose it is, or says it skipped it (`SkippedLine`), so the bare text it hands is the brain's.
+The output sends the same LineText ahead of the audio and a TTSTextFrame behind it. The device receipt
+can arrive between them. A barge-in takes the audible position at that instant, even if the trailing frame
+is still queued. The observer sees the output's pushes in order, before a downstream processor could
+prioritize an interruption over the sentence end.
 
 [LAW:single-enforcer] the one holder of `Playback`: its observer reports to it, `lines` queues to it, and the playback
 tools act on it.
@@ -23,8 +19,17 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import override
 
-from pipecat.frames.frames import AggregatedTextFrame, DataFrame, Frame, InterruptionFrame, TTSSpeakFrame, TTSTextFrame
+from pipecat.frames.frames import (
+    AggregatedTextFrame,
+    DataFrame,
+    Frame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    TTSSpeakFrame,
+    TTSTextFrame,
+)
 from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.core import playback
@@ -37,6 +42,7 @@ from hands.core.playback import (
     Line,
     NothingBargedIn,
     NothingSaid,
+    Own,
     Playback,
     Played,
     Replay,
@@ -44,6 +50,8 @@ from hands.core.playback import (
 )
 from hands.sessions.audit import BargeIn, Record
 from hands.voice.clips import Clip, ReplyAddress
+from hands.voice.conversation import ReplyStarted
+from hands.voice.spoken import FenceAggregator
 
 Act = Callable[[Playback], tuple[Playback, Played]]
 
@@ -58,6 +66,10 @@ class LineFrame(TTSSpeakFrame):
     receipt: PlaybackReceipt | None = field(default=None, kw_only=True)
     clip: Clip | None = field(default=None, kw_only=True)
 
+    @property
+    def sample_voice(self) -> str | None:
+        return self.line.sample_voice if isinstance(self.line, Labelled) else None
+
 
 def line_frame(
     line: Line,
@@ -68,8 +80,15 @@ def line_frame(
     clip: Clip | None = None,
 ) -> LineFrame:
     """The frame that says `line`. [LAW:one-source-of-truth] its text is the line's."""
+    receipt = line.receipt if isinstance(line, Labelled) else None
     return LineFrame(
-        line.text, append_to_context=append_to_context, line=line, reply_to=reply_to, turn_id=turn_id, clip=clip
+        line.text,
+        append_to_context=append_to_context,
+        line=line,
+        reply_to=reply_to,
+        turn_id=turn_id,
+        clip=clip,
+        receipt=receipt if receipt is not None and not receipt.played else None,
     )
 
 
@@ -129,22 +148,26 @@ class Player:
         record: Record,
         address: Callable[[], ReplyAddress] = ReplyAddress,
         when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
+        *,
+        replaying: Callable[[ReplyTo | None], None] = lambda _: None,
     ) -> None:
         self._record = record
         self._address = address
         self._when_gone = when_gone
+        self._replaying = replaying
         self._shared = _Reading()
         self._listeners: dict[ReplyTo, tuple[_Reading, _Reading]] = {}
         self._position = 0
+        self._reply_to: ReplyTo | None = None
+        self._continuing = False
         self._on_output: ReplyTo | None = None
         self._receipt: PlaybackReceipt | None = None
-        # Stood ahead of the TTS service, the one place the lines enter the pipeline; it passes everything else on.
         self.lines = Lines(self)
         # [LAW:no-shared-mutable-globals] each `heard` waiting on its line, by the marker behind it: settled by the output
         # passing the marker on, or by the next barge-in, whichever the output pushes first.
         self._hearing: dict[asyncio.Future[bool], Marker] = {}
         # [LAW:no-shared-mutable-globals] each `next_barge_in` waiting on the next barge-in to reach the output, which settles it.
-        self._barge_ins_waiting: list[asyncio.Future[InterruptedReadings]] = []
+        self._barge_ins_waiting: set[asyncio.Future[InterruptedReadings]] = set()
 
     @property
     def waiting(self) -> int:
@@ -199,15 +222,18 @@ class Player:
             case _:
                 pass
 
+    def _finished(self) -> None:
+        for reading in self._audience(self._on_output):
+            # A bookmark names a continuous prefix. Resume from the first undelivered sentence.
+            reading.missed |= self._receipt is not None and not self._receipt.played
+            if not reading.missed:
+                reading.playback = playback.finished(reading.playback)
+        self._on_output, self._receipt = None, None
+
     def played(self, frame: Frame) -> None:
         match frame:
             case TTSTextFrame() if frame.will_be_spoken:
-                for reading in self._audience(self._on_output):
-                    # A bookmark names a continuous prefix. Resume from the first undelivered sentence.
-                    reading.missed |= self._receipt is not None and not self._receipt.played
-                    if not reading.missed:
-                        reading.playback = playback.finished(reading.playback)
-                self._on_output, self._receipt = None, None
+                self._finished()
             case AggregatedTextFrame() if frame.will_be_spoken:
                 self._on_output = frame.reply_to if isinstance(frame, RoutedText) else None
                 self._receipt = frame.receipt if isinstance(frame, RoutedText) else None
@@ -218,9 +244,13 @@ class Player:
                     if marker is frame:
                         _settle(hearing, True)
             case InterruptionFrame():
+                # [LAW:no-ambient-temporal-coupling] The device may have finished just before the cut,
+                # while the output's trailing TTSTextFrame is still in the queue.
+                if self._receipt is not None and self._receipt.played:
+                    self._finished()
                 for hearing in self._hearing:
                     _settle(hearing, False)
-                waiting, self._barge_ins_waiting = self._barge_ins_waiting, []
+                waiting, self._barge_ins_waiting = self._barge_ins_waiting, set()
                 if waiting:
                     # The output knows what was cut, even after the originating brain turn has finished.
                     originals = {None: self._shared, **{who: own for who, (own, _) in self._listeners.items()}}
@@ -249,13 +279,25 @@ class Player:
             case _:
                 pass
 
+    def sentence(self, text: str) -> None:
+        # [LAW:no-ambient-temporal-coupling] A generation pause can outlast the audio of the preceding sentence.
+        for reading in self._writing(self._reply_to):
+            reading.playback = playback.queued(reading.playback, Own(text), continuing=self._continuing)
+        self._continuing = True
+
     def queued(self, frames: Sequence[Frame]) -> None:
-        """Takes frames on their way to the speaker past `lines`: each line among them is one hands will hand it."""
+        """Hold complete sentences upstream of synthesis, including the answer behind a slow sentence."""
         for frame in frames:
             match frame:
-                case LineFrame(line=line):
-                    for reading in self._writing(frame.reply_to):
+                case ReplyStarted(reply_to=destination):
+                    self._reply_to, self._continuing = destination, False
+                case LLMFullResponseEndFrame() | InterruptionFrame():
+                    self._reply_to, self._continuing = None, False
+                case LineFrame(line=line, reply_to=destination):
+                    for reading in self._writing(destination):
                         reading.playback = playback.queued(reading.playback, line)
+                case AggregatedTextFrame(text=text) if not frame.will_be_spoken and not frame.skip_tts:
+                    self.sentence(text)
                 case _:
                     pass
 
@@ -263,7 +305,8 @@ class Player:
         """The reading on the speaker when the next barge-in reaches it, and how many of its sentences had played to their
         end: all of them when it was cut off in none. Asked for before that barge-in is passed down, so it is the one."""
         barge_in = asyncio.get_running_loop().create_future()
-        self._barge_ins_waiting.append(barge_in)
+        self._barge_ins_waiting.add(barge_in)
+        barge_in.add_done_callback(self._barge_ins_waiting.discard)
         return barge_in
 
     async def act(self, act: Act) -> tuple[Line, ...]:
@@ -282,6 +325,8 @@ class Player:
                 interrupted=tuple(mark for mark in before.interrupted if id(mark) in remaining),
                 stopped=before.stopped if id(before.stopped) in remaining else None,
             )
+        if isinstance(played, Replay):
+            self._replaying(address.destination)
         lines = said(played)
         # One line a frame, so each is a position.
         await self.lines.push_frames(
@@ -307,7 +352,9 @@ class Player:
             frame = line_frame(
                 line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id, clip=address.clip
             )
-            if isinstance(address.destination, ClientCall):
+            if address.on_speech is not None:
+                address.on_speech()
+            if frame.sample_voice is not None or isinstance(address.destination, ClientCall):
                 frame.receipt = PlaybackReceipt()
             await self.lines.push_frame(frame)
             await self.lines.push_frame(marker)
@@ -358,18 +405,26 @@ class Markers(FrameProcessor):
                 await self.push_frame(frame, direction)
 
 
-class Lines(FrameProcessor):
+class Lines(LLMTextProcessor):
     """Where every line of hands' enters the pipeline, ahead of the TTS service: what passes it downstream, pushed through
     it or by hands, is queued with the player before any of it is pushed on."""
 
     def __init__(self, player: Player) -> None:
-        super().__init__()  # (untyped in Pipecat)
+        self._pieces = FenceAggregator()
+        super().__init__(text_aggregator=self._pieces)
         self._player = player
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        # [LAW:single-enforcer] Capture the pending sentence before the processor resets its aggregator.
+        # It belongs in the bookmark only. Sending it to TTS now would talk over the interruption.
+        if (
+            isinstance(frame, InterruptionFrame)
+            and direction is FrameDirection.DOWNSTREAM
+            and (tail := self._pieces.at_interruption)
+        ):
+            self._player.sentence(tail)
         await super().process_frame(frame, direction)
-        await self.push_frame(frame, direction)
 
     @override
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:

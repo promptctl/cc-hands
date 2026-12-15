@@ -18,6 +18,7 @@ from hands.clock import SYSTEM, Clock
 from hands.daemon import cli
 from hands.sessions import audit
 from hands.sessions.home import Home
+from hands.virtualclock import VirtualClock
 from hands.voice import eventtap, keys
 from hands.voice.floorcontrol import Move
 from hands.voice.pushtotalk import (
@@ -30,6 +31,7 @@ from hands.voice.pushtotalk import (
     Pressed,
     PushToTalk,
     Released,
+    TapInterrupted,
     TimedOut,
     step,
 )
@@ -63,7 +65,7 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
             ["arm", "disarm", "arm", "start", "stop"],
         ),
         # Right Command pressed while Right Shift is held makes it Shift, as any modifier does; its release is nothing.
-        ([CommandPressed(1.0), CommandReleased()], []),
+        ([CommandPressed(1.0), CommandReleased(1.1)], []),
         # Typing with Right Shift up is nothing to the turn.
         ([OtherInput(), OtherInput()], []),
         # A press that finds the key already down proves a release went by unseen: an open turn is sent, as that
@@ -95,6 +97,23 @@ def test_push_to_talk_moves_the_turn(events: list[KeyEvent], made: list[Move]) -
     assert moves(events) == made
 
 
+@pytest.mark.parametrize("reason", eventtap.SWITCHED_OFF)
+def test_monitoring_breaks_before_or_after_the_real_release(reason: int) -> None:
+    clock, seen, actions = VirtualClock(), list[KeyEvent](), list[str]()
+    clock.advance_to(2)
+    assert eventtap.resume_after_interruption(reason, clock, seen.append, None)
+    assert not eventtap.resume_after_interruption(reason, clock, seen.append, lambda: actions.append("setup lost"))
+    assert actions == ["setup lost"]
+    [lost] = seen
+    assert lost == TapInterrupted()
+    hold = [Pressed(1), LongPressed(1)]
+    assert moves([Pressed(1), lost, LongPressed(1), Released()]) == ["arm", "disarm"]
+    assert moves([*hold, Released(), lost]) == ["arm", "start", "stop"]
+    assert moves([*hold, lost, TimedOut(1), Released(), Pressed(3), LongPressed(3), Released()]) == [
+        "arm", "start", "drop", "arm", "start", "stop"
+    ]
+
+
 KEY_DOWN = eventtap.WATCHED_KINDS[0]
 SHIFT = 0x20000  # kCGEventFlagMaskShift, set by either Shift
 LEFT_SHIFT_ONLY = SHIFT | 0x2  # NX_DEVICELSHIFTKEYMASK
@@ -106,18 +125,18 @@ COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
     [
         (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN, Pressed(5.0)),
         # Right Shift let go while Left Shift is still held: the Shift flag stays, Right Shift's own bit goes.
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, LEFT_SHIFT_ONLY, Released()),
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, 0, Released()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, LEFT_SHIFT_ONLY, Released(5.0)),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, 0, Released(5.0)),
         (eventtap.FLAGS_CHANGED, 56, LEFT_SHIFT_ONLY, OtherInput()),  # Left Shift
         (KEY_DOWN, 0, eventtap.RIGHT_SHIFT_DOWN, OtherInput()),  # A, as Shift+A
         # Right Shift pressed inside a chord, Cmd already down (Cmd+Shift+4), is Shift, not talk.
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x100000, OtherInput()),
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x2, OtherInput()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x100000, OtherInput(shift_chord=True)),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x2, OtherInput(shift_chord=True)),
         # A shift-click and a shift-scroll are Shift too.
         *((kind, 0, SHIFT | eventtap.RIGHT_SHIFT_DOWN, OtherInput()) for kind in eventtap.WATCHED_KINDS[2:]),
         # Right Command alone, down and up: its own bit and the Command mask, then neither.
         (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, COMMAND | eventtap.RIGHT_COMMAND_DOWN, CommandPressed(5.0)),
-        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, 0, CommandReleased()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, 0, CommandReleased(5.0)),
         # Right Command in a chord, with Left Command or Shift already down, is a shortcut's, not a tap.
         (
             eventtap.FLAGS_CHANGED,

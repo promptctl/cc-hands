@@ -1,6 +1,6 @@
 """How the voice reaches its model, as a value: what it needs, and nothing that loads Pipecat to say so."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from hands.core.session import Runnable
@@ -14,12 +14,20 @@ class Account:
     # Claude Code's authMethod: "claude.ai" for a Claude plan, "api_key" for an Anthropic Console key, "oauth_token" for
     # a token, or another it adds.
     method: str
-    # Who holds it: the email a Claude plan or a Console login is under, or where Claude Code reads a key from; a token
-    # names no holder.
-    holder: str | None
+    # A new key source or organization can change the payer without changing the email.
+    # Keep the reported identity in memory for consent and out of diagnostic representations.
+    email: str | None = field(repr=False)
+    key_source: str | None = field(default=None, repr=False)
+    organization_id: str | None = field(default=None, repr=False)
+    organization: str | None = field(default=None, repr=False)
+
+    @property
+    def billing(self) -> str:
+        """The only account fact that goes into a diagnostic."""
+        return self.method if self.method in {"api_key", "claude.ai", "oauth_token"} else "other"
 
     def __str__(self) -> str:
-        return f"{self.holder or 'a token'} ({self.method})"
+        return f"{self.email or self.key_source or 'a token'} ({self.method})"
 
 
 @dataclass(frozen=True)

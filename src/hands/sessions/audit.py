@@ -21,6 +21,7 @@ import itertools
 import json
 import os
 import re
+import threading
 from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
@@ -241,11 +242,10 @@ class Exported:
 
 @dataclass(frozen=True)
 class Rolled:
-    """The first line of a segment: the log rolled to it at log offset `base`, and retention deleted the segments whose
-    base offsets are `deleted`."""
+    """The new segment starts at `base`. Only once it is saved can the writer remove the listed older segments."""
 
     base: int
-    deleted: tuple[int, ...]
+    to_remove: tuple[int, ...]
 
 
 # How bad a logged record is: loguru's WARNING, or its ERROR and above.
@@ -366,6 +366,9 @@ def segments(directory: Path) -> list[int]:
     return sorted(int(found[1]) for name in names if (found := _SEGMENT.fullmatch(name)))
 
 
+RECOVERY = "Check available space and folder access. Check the project terminal before retrying a send."
+
+
 class AuditLog:
     def __init__(self, directory: Path, clock: Callable[[], datetime], segment_bytes: int = SEGMENT_BYTES) -> None:
         # The log holds what the brain said and was sent: the user's alone to read.
@@ -379,6 +382,18 @@ class AuditLog:
         self._directory = directory
         self._clock = clock
         self._segment_bytes = segment_bytes
+        # [LAW:no-ambient-temporal-coupling] A later successful append cannot
+        # recover a lost receipt. Every writer can report a gap to this run.
+        self._loss = threading.Event()
+        self._cleanup = threading.Event()
+
+    @property
+    def cleanup_pending(self) -> bool:
+        return self._cleanup.is_set()
+
+    @property
+    def incomplete(self) -> bool:
+        return self._loss.is_set()
 
     def record(self, entry: Entry) -> None:
         # [LAW:single-enforcer] the log watches what the daemon does and never changes it: a line it cannot encode or
@@ -387,6 +402,7 @@ class AuditLog:
             body = _body(entry)
         except TypeError as error:
             # [LAW:no-silent-failure] a bug in what was recorded: logged as an error, it is a Logged line, whose fields always encode.
+            self._loss.set()
             logger.error(f"the audit log cannot encode a {type(entry).__name__} line: {error}")
             return
         try:
@@ -412,15 +428,31 @@ class AuditLog:
                 # Opened for each line, so a line is on disk when record returns.
                 with open(segment(self._directory, active), "a+b", opener=_private) as log:
                     log.write(_ending(log) + line)
-                # Retention deletes after the Rolled line naming what it deletes is on disk: a roll that failed deleted nothing.
-                for base in () if rolled is None else rolled.deleted:
-                    segment(self._directory, base).unlink(missing_ok=True)
+                if rolled is not None:
+                    self._prune(rolled)
         except OSError as error:
             # [LAW:no-silent-failure] said on the terminal alone: written to the log, it would go back to the log that
             # just failed, and the sink writing it would be logging from inside itself.
+            self._loss.set()
             logger.bind(**{_UNLOGGED: True}).warning(
-                f"the audit log {self._directory} failed at a {type(entry).__name__} line: {error}"
+                f"Hands couldn’t save a {type(entry).__name__} record in {self._directory} "
+                f"({error.strerror or error}). {RECOVERY}"
             )
+
+    def _prune(self, rolled: Rolled) -> None:
+        # [LAW:no-ambient-temporal-coupling] The new segment is on disk.
+        # A failed prune costs no receipt and the next roll retries it.
+        try:
+            for base in rolled.to_remove:
+                segment(self._directory, base).unlink(missing_ok=True)
+        except OSError as error:
+            self._cleanup.set()
+            logger.bind(**{_UNLOGGED: True}).warning(
+                f"Hands saved the record but couldn’t remove older history in {self._directory} "
+                f"({error.strerror or error}). Check folder access."
+            )
+        else:
+            self._cleanup.clear()
 
 
 @contextmanager
@@ -572,10 +604,23 @@ def tail(directory: Path, count: int) -> tuple[list[str], int]:
     return newest[::-1], active + end
 
 
-def forwards(directory: Path) -> Iterator[str]:
-    """Every complete line of the log, oldest first, reading a segment only once the caller asks past the one before it."""
+@dataclass(frozen=True)
+class Batch:
+    lines: list[str]
+    end: int
+    incomplete: bool
+
+
+def batches(directory: Path) -> Iterator[Batch]:
+    """Read each segment once, oldest first, including whether its last line is still open."""
     for base in segments(directory):
-        yield from _lines(segment(directory, base), 0)[0]
+        yield _lines(segment(directory, base), 0)
+
+
+def forwards(directory: Path) -> Iterator[str]:
+    """Every complete line of the log, oldest first."""
+    for batch in batches(directory):
+        yield from batch.lines
 
 
 def backwards(directory: Path) -> Iterator[str]:
@@ -606,8 +651,8 @@ def past(directory: Path, offset: int) -> tuple[list[str], int]:
     if held == 0 or not _starts_a_line(segment(directory, bases[held - 1]), offset - bases[held - 1]):
         offset, held = bases[0], 1
     base = bases[held - 1]
-    lines, end = _lines(segment(directory, base), offset - base)
-    return lines, (bases[held] if held < len(bases) else base + end)
+    batch = _lines(segment(directory, base), offset - base)
+    return batch.lines, (bases[held] if held < len(bases) else base + batch.end)
 
 
 def _starts_a_line(path: Path, at: int) -> bool:
@@ -622,7 +667,7 @@ def _starts_a_line(path: Path, at: int) -> bool:
         return False
 
 
-def _lines(path: Path, start: int) -> tuple[list[str], int]:
+def _lines(path: Path, start: int) -> Batch:
     """The complete lines in path from start on, and the offset just past them: a line still being written is left for
     the next read. A segment retention has deleted holds none."""
     try:
@@ -630,6 +675,6 @@ def _lines(path: Path, start: int) -> tuple[list[str], int]:
             log.seek(start)
             data = log.read()
     except FileNotFoundError:
-        return [], start
+        return Batch([], start, False)
     end = data.rfind(b"\n") + 1
-    return [text(line) for line in data[:end].split(b"\n")[:-1]], start + end
+    return Batch([text(line) for line in data[:end].split(b"\n")[:-1]], start + end, end < len(data))

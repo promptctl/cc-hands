@@ -22,10 +22,15 @@ workflows (below) are cut by what a run costs, not by those layers.
 A wait the OS cannot refuse, a `time.sleep` or a timer the loop runs out, stays in the unit layer. `tests/clockwatch.py`
 owns it, and its docstring says what it charges to whom: a run fails if it charges a module in neither its `TO_MOVE` nor
 its `PERMANENT` a reach of the machine's time, and its summary names what it saw reached as no test's own work, which is
-outside what it proves. One in `TO_MOVE` comes off it by moving onto a `VirtualClock`: struck off, its tests, `outside`
-ones too, run alone with nothing skipped or deselected and pass. One in `PERMANENT` tests hands against a real party that
-runs on the machine's time, or is how the suite reaches one, with its reason, and a run that collects a test of it not
-marked `outside` fails. An entry the watch charged nothing fails only a run of the whole suite, which no make target is.
+outside what it proves. Each entry lists the facilities its module's source reaches, by the code scan's names
+(`tests/clockscan.py`), and what its run reaches is held whole. So a held module whose source reaches one more fails
+any run, and so does an entry that lists one its source no longer reaches. One in `TO_MOVE` comes off it by moving onto
+a `VirtualClock`: struck off, its tests, `outside` ones too, run alone with nothing skipped or deselected and pass. One
+in `PERMANENT` tests hands against a real party that runs on the machine's time, or is how the suite reaches one, with
+its reason, and a run that collects a test of it not marked `outside` fails. An entry held for its run alone that the
+watch charged nothing fails only a run of the whole suite, which no make target is. Every other run says in its summary
+that it did not check, and why. A child process's run is outside what the watch sees: the scan charges the code under
+`tests/` a child runs, but not what that code reaches through hands or a library as it runs.
 
 A test that waits on state another party owns (a sink the code under test fills, a file a child writes, a process that
 exits, a tmux session) is rung by that party and never polls: `ASYNC110` forbids the loop, and a poll is a bet on how long
@@ -83,7 +88,10 @@ started through `Pseudoterminals` (hands.sessions.pseudoterminal), whose real ad
 SpawnedChildren is: tests give `main_on_fakes` tests/fakepseudoterminals.py, and tests/pseudoterminalcontract.py holds it
 to `SpawnedPseudoterminals`, on real terminals, `outside`. The menu-bar indicator each run shows is started
 and ended through `Indicators` (hands.daemon.indicatorprocess), apart from Children since it outlives the restart's exec;
-tests hand `cli.main` tests/fakeindicators.py, and test_restart.py holds the real one to real processes.
+tests hand `cli.main` tests/fakeindicators.py, and test_restart.py holds the real one to real processes. The countdown a
+run's watchdog ends it on is a `WatchdogTimer` (hands.daemon.watchdog), faulthandler's, bound by `parties_on`: tests hand
+`cli.main` tests/fakewatchdogtimer.py, which keeps what the run did with its countdown and never ends anything, and
+test_watchdog_faulthandler.py holds the real one to a process whose worker holds the GIL, `outside`.
 
 ## The user's terminals and the Mac's screen
 
@@ -106,10 +114,12 @@ tests/test_pages.py runs each phone page's own code in the installed Google Chro
 on GitHub's macos-15 runner image, which outside.yml's jobs run on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
 its pages made, whether the test passed or not.
 
-A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. The page's `getUserMedia` is replaced by an
-init script that hands it a Web Audio destination, and the test plays a recording of speech into it (`tests/speech.py`'s
+A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. An init script makes the microphone the
+page hears a node of the page's own AudioContext, and the test plays a recording of speech into it (`tests/speech.py`'s
 `spoken(text)`, 16 kHz, the same synthesis the wake word's other tests use) when it means the page to hear it, and silence
-otherwise. What the page sends is written down where it leaves, on the call's data channel. The Mac's half is the real clip owner
+otherwise. It is played on the page's own audio clock, so a stall of the page's audio holds up what is being said with it. A
+microphone played in a context of its own and carried to the page's by a MediaStream loses what plays while the page's audio
+is stalled, as a loaded machine's can be, and the page misses the word (promptctl-testing-px1f.1nl). What the page sends is written down where it leaves, on the call's data channel. The Mac's half is the real clip owner
 and `LatencyObserver` fed from the phone's audio, so what the page is told of a turn is what hands says of it. A page test that
 holds a fetch, or fails one, does it with Playwright's `route`, not a fake in the page.
 

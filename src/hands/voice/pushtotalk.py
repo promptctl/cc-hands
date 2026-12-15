@@ -3,7 +3,8 @@ the turn does.
 
 Right Shift is also Shift, so the key cannot mean talk the moment it goes down. It means talk only once it has been held
 alone that long; a quick tap is nothing, and a key pressed before then is typing: no turn starts. A turn once started
-is the user's: a key, a click or a scroll while it is open leaves it open, and only its release, or the limit, ends it.
+is the user's: a key, a click or a scroll while it is open leaves it open, and a release or the limit sends it.
+If the tap is disabled, the press can no longer be followed and the recording is abandoned.
 Right Shift itself is never swallowed, so Shift keeps working as Shift.
 The microphone opens on the press all the same, so words said before the press means talk are kept: they reach a turn
 only if push-to-talk opens one, and are thrown away if it turns out to be Shift. A turn still open `MAX_SPEECH_SECONDS`
@@ -32,12 +33,21 @@ class Pressed:
 
 @dataclass(frozen=True)
 class Released:
-    """Right Shift went up."""
+    """Right Shift went up. Synthetic releases can rely on the explicit LongPressed event."""
+
+    at: Instant | None = None
+
+
+@dataclass(frozen=True)
+class TapInterrupted:
+    """macOS stopped reporting keys. The outcome of any outstanding press is unknown."""
 
 
 @dataclass(frozen=True)
 class OtherInput:
     """Anything else the hand did: another key or modifier, a click, a scroll; or Right Shift pressed in a chord."""
+
+    shift_chord: bool = False
 
 
 @dataclass(frozen=True)
@@ -64,10 +74,12 @@ class CommandPressed:
 
 @dataclass(frozen=True)
 class CommandReleased:
-    """Right Command went up: nothing to push-to-talk, which its press has already made Shift, and no break in a tap's count."""
+    """Right Command went up. Only now can it count as a standalone tap."""
+
+    at: Instant
 
 
-KeyEvent = Pressed | Released | OtherInput | LongPressed | TimedOut | CommandPressed | CommandReleased
+KeyEvent = Pressed | Released | TapInterrupted | OtherInput | LongPressed | TimedOut | CommandPressed | CommandReleased
 
 
 @dataclass(frozen=True)
@@ -97,8 +109,8 @@ class Typing:
 PushToTalk = Idle | Arming | Talking | Typing
 
 # What an edge of push-to-talk does: opens the microphone on a press, closes it on a press that was Shift after all, and
-# to the turn: opens it, closes it and sends it, or closes it and sends it for being open too long. It throws no turn away.
-PushToTalkMove = Literal["arm", "disarm", "start", "stop", "timeout"]
+# to the turn: opens it, sends it on release or timeout, or drops it when observation breaks.
+PushToTalkMove = Literal["arm", "disarm", "start", "stop", "timeout", "drop"]
 
 
 def asked(event: KeyEvent) -> tuple[tuple[Instant, LongPressed | TimedOut], ...]:
@@ -116,6 +128,12 @@ def step(push_to_talk: PushToTalk, event: KeyEvent) -> tuple[PushToTalk, tuple[P
     match push_to_talk, event:
         # A press is a fresh start whatever came before: one that finds the key already down proves a release went by
         # unseen, and a turn still open is sent, as that release would have sent it.
+        case Talking(), TapInterrupted():
+            return Idle(), ("drop",)
+        case Arming(), TapInterrupted():
+            return Idle(), ("disarm",)
+        case _, TapInterrupted():
+            return Idle(), ()
         case Talking(), Pressed(at=at):
             return Arming(at), ("stop", "arm")
         case _, Pressed(at=at):

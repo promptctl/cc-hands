@@ -79,10 +79,12 @@ def _default(get_info: Callable[[], object], no_default: str) -> str | None:
 
 
 def name_of(info: object) -> str:
-    """The name in a device's info, which PortAudio always gives."""
+    """A default device needs a name that PyAudio can also match when listing devices."""
     # PyAudio's device info is an untyped mapping; the name is the one field read from it.
     match info:
         case {"name": str(name)}:
             return name
         case _:
-            raise AssertionError(f"PortAudio described a device without a name: {info!r}")
+            # [LAW:parse-dont-validate] PyAudio leaves an undecodable name as bytes. A driver
+            # dictionary can contain private labels and is never a useful diagnostic.
+            raise OSError("The default audio device has no readable name. Choose another device in Sound settings.")

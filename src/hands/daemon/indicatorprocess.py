@@ -5,14 +5,13 @@ import contextlib
 import os
 import queue
 import signal
-import sys
 import threading
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from loguru import logger
 
-from hands.clock import Clock
+from hands.clock import Clock, Queue
 from hands.daemon.starting import invocation
 from hands.sessions import child
 from hands.sessions.home import Home
@@ -56,7 +55,7 @@ class SpawnedIndicators:
         # does and ends itself once the run that started it is gone (menubar.show), however the run ended; a session of
         # its own keeps the terminal's Ctrl-C and hangup from ending it first, before it has said so. Its output shares this terminal, so an indicator that fails is seen where the daemon's own are.
         shown = os.posix_spawn(
-            sys.executable,
+            argv[0],
             argv,
             os.environ,
             file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)],
@@ -76,20 +75,22 @@ class SpawnedIndicators:
         # Still this process's child and unreaped, so the pid is the indicator's and no other process's. Its group goes
         # with it, as hands.sessions.child kills the group of a child it started.
         _signalled(indicator, signal.SIGTERM)
-        statuses: queue.SimpleQueue[int] = queue.SimpleQueue()
-        threading.Thread(target=lambda: statuses.put(os.waitpid(indicator, 0)[1]), name="retire", daemon=True).start()
+        statuses: Queue[int | None] = Queue(clock)
+        threading.Thread(target=lambda: statuses.put(_waited(indicator)), name="retire", daemon=True).start()
         try:
-            ended = clock.take(statuses, self.grace)
+            ended = statuses.get(self.grace)
         except queue.Empty:
             _signalled(indicator, signal.SIGKILL)
             try:
-                ended = clock.take(statuses, child.KILL_GRACE_SECONDS)
+                ended = statuses.get(child.KILL_GRACE_SECONDS)
             except queue.Empty:
                 # [LAW:no-silent-failure] killed, and not dead: the start goes on without it, and its event says so.
                 logger.error(
                     f"killed the menu-bar indicator ({indicator}), and it was still not reaped {child.KILL_GRACE_SECONDS:.1f}s later"
                 )
                 return "unreaped"
+        if ended is None:
+            return "reaped"
         # [LAW:no-silent-failure] the status says how it ended, not the asking: one that crashed as it was asked is said.
         code = os.waitstatus_to_exitcode(ended)
         if code in (0, -signal.SIGTERM):
@@ -101,6 +102,15 @@ class SpawnedIndicators:
             return "killed"
         _said_exited(ended)
         return "exited"
+
+
+def _waited(indicator: Pid) -> int | None:
+    """[LAW:no-silent-failure] the indicator's wait status once it has ended, or None where another wait reaped it first,
+    as `retire`'s look before the asking says: a wait that failed is not read as one still waiting."""
+    try:
+        return os.waitpid(indicator, 0)[1]
+    except ChildProcessError:
+        return None
 
 
 def _signalled(group: int, signum: signal.Signals) -> None:

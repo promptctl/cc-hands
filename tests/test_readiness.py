@@ -29,6 +29,7 @@ from conftest import (
 from fakechildren import NOT_THERE, Answer, FakeChildren, Programs, Refused, exited
 from fakeparties import main_on_fakes
 from fakeprocesses import PROC_PID, PROCARGS2, FakeProcesses, Running, processes
+from faketerminals import FakeFritters
 from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
 
@@ -38,6 +39,7 @@ from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.daemon import readiness
 from hands.daemon.cli import VERBOSE_HINT
 from hands.daemon.readiness import Missing, Ready, Unknown
+from hands.daemon.terminal import Login, resolution
 from hands.sessions import audit, child, heartbeat, liveness, wrapper
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.delivery import Reached
@@ -89,8 +91,11 @@ def test_an_enabled_plugin_is_ready(root: Path) -> None:
     assert "/reload-plugins" in found.said
 
 
-def test_a_plugin_enabled_at_any_scope_is_ready() -> None:
-    assert isinstance(readiness.plugin_listed(json.dumps([listed(PLUGIN_ID, False), listed(PLUGIN_ID, True)])), Ready)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_duplicate_user_registrations_need_a_source_check(enabled: bool) -> None:
+    result = readiness.plugin_listed(json.dumps([listed(PLUGIN_ID, enabled), listed(PLUGIN_ID, True)]))
+    assert isinstance(result, Unknown)
+    assert "sources" in result.said
 
 
 def test_a_disabled_plugin_is_missing_and_says_how_to_enable_it() -> None:
@@ -412,6 +417,16 @@ def test_a_session_started_outside_fritter_in_front_of_its_tmux_pane_is_typed_in
     )
 
 
+def test_the_app_can_see_an_older_session_without_treating_its_pane_as_a_safe_keyboard(root: Path) -> None:
+    home = Home(root / "app", application=True)
+    joined(home, "old", 4001, None)
+    [result] = readiness.app_sessions(processes(Running(4001)), home, installed(root), FakeFritters().inspect)
+    assert isinstance(result, Missing)
+    assert "older terminal" in result.detail
+    assert "4001" in result.step
+    assert "new window" in result.fix
+
+
 def unwrapped(pane: Keyboard) -> readiness.Finding:
     member = Membership(
         SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000007"), 7, Path("/code/bare"), Path("/nowhere/t.jsonl")
@@ -493,6 +508,23 @@ def test_a_session_that_never_ran_a_hook_is_named_by_cwd_and_pid_with_the_fix(ro
     found = readiness.sessions(processes(at_a_terminal(pid, root / "install" / "9.9.9", project)), home, path, untmuxed)
     assert isinstance(found, Missing)
     assert f"{project} (pid {pid}) is a session hands has no record of" in found.said
+
+
+def test_packaged_check_searches_the_ordinary_login_and_explains_an_old_pane(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = Home(root / "app", application=True)
+    login = Login.of({"HOME": str(root)}, home)
+    path = installed(root)
+    fields = ("command", str(root / "bin/claude"), path, CLAUDE_CONFIG, str(root), "none", "", "")
+    search = resolution(login, "\0".join(fields).encode())
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home.brain))
+    table = processes(at_a_terminal(4001, root / "install/9.9.9", root))
+    [found] = readiness.app_sessions(table, home, search, FakeFritters().inspect)
+    assert isinstance(found, Missing)
+    assert "4001" in found.step
+    assert "new window" in found.fix
 
 
 def test_a_claude_printing_or_piped_into_at_a_terminal_is_no_session(root: Path) -> None:
@@ -1076,8 +1108,8 @@ def test_the_brain_says_its_account_and_never_a_key() -> None:
         )
     )
     assert found == Ready(
-        "brain logged in as brain@example.com (claude.ai)",
-        "the brain is logged in as brain@example.com (claude.ai), and reaches claude-sonnet-5-5 on Claude Code 9.9.9, hands' own copy: /h/brain/pinned-claude/9.9.9/claude",
+        "brain signed in via claude.ai",
+        "the brain is signed in via claude.ai and reaches claude-sonnet-5-5 on Claude Code 9.9.9, hands' own copy: /h/brain/pinned-claude/9.9.9/claude",
     )
 
 
@@ -1229,7 +1261,7 @@ def test_a_login_no_running_brain_said_expired_is_asked_of_its_claude_code(
 
     monkeypatch.setattr(readiness, "resolve", asking)
     found = readiness.configured(FakeChildren(VirtualClock()), home, LAID_OUT, UNMANAGED, {}, running(home))
-    assert (asked, found.step) == ([home], "brain logged in as brain@example.com (claude.ai)")
+    assert (asked, found.step) == ([home], "brain signed in via claude.ai")
 
 
 def set_up(root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, plugins: object) -> Home:
@@ -1453,3 +1485,48 @@ def test_a_missing_step_names_its_fix_on_its_line_and_v_says_each_step_in_full_b
     )
     events = [each for each in map(json.loads, audit.tail(home.audit, 100)[0]) if each.get("event") == "hands.command"]
     assert [event["facts"]["arguments.verbose"] for event in events] == [False, True]
+
+
+def test_a_terminal_held_at_trust_is_distinct_from_a_terminal_that_never_used_the_connection(root: Path) -> None:
+    child_process = terminal(21, "/bin/claude", "/code/secret", 20, root)
+    parent = terminal(20, "/bin/fritter")
+    state = root / ".claude.json"
+    _ = state.write_text('{"hasCompletedOnboarding":true}')
+    unwrapped_process = readiness.before_join(readiness.Unjoined(child_process, None))
+    assert "new window" in unwrapped_process.said
+    waiting = readiness.Unjoined(child_process, parent)
+    trust = readiness.before_join(waiting)
+    assert isinstance(trust, Missing)
+    assert "trust" in trust.fix
+    assert "secret" not in trust.said
+    assert json.loads(state.read_text()) == {"hasCompletedOnboarding": True}
+    _ = state.write_text('{"hasCompletedOnboarding":true,"projects":{"/code":{"hasTrustDialogAccepted":true}}}')
+    assert "/reload-plugins" in readiness.before_join(waiting).said
+    _ = state.write_text("unreadable")
+    assert isinstance(readiness.before_join(waiting), Unknown)
+
+
+def test_an_app_session_can_recover_from_a_lost_or_occupied_prompt_without_typing(root: Path) -> None:
+    home = Home(root / "app", application=True)
+    socket_path = root / "terminal"
+    terminals = FakeFritters()
+    table = processes(Running(4001))
+    path = installed(root)
+
+    def inspect() -> readiness.Finding:
+        return readiness.first_problem(readiness.app_sessions(table, home, path, terminals.inspect))
+
+    assert inspect().step == "No sessions open"
+    member = joined(home, "shop", 4001, socket_path)
+    assert "lost" in inspect().detail
+    terminals.listening[socket_path] = 4001
+    terminals.prompts[member.id] = "older"
+    assert "older" in inspect().detail
+    terminals.prompts[member.id] = "editing"
+    assert "unfinished keyboard" in inspect().detail
+    terminals.prompts[member.id] = "unknown"
+    assert isinstance(inspect(), Unknown)
+    terminals.prompts[member.id] = "available"
+    assert isinstance(inspect(), Ready)
+    assert not terminals.read
+    assert not terminals.recipients

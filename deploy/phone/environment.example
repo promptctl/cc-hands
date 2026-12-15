@@ -1,0 +1,4 @@
+HANDS_PHONE_ZONE=connect.example.org
+DNS_CREDENTIALS=/etc/hands-phone/dns.ini
+ACME_EMAIL=operations@example.org
+ACME_DIRECTORY=https://acme-staging-v02.api.letsencrypt.org/directory
