@@ -181,23 +181,12 @@ def test_that_skips(skips):
 # reported depends on no clock.
 AWAITS = """
 import asyncio
-import selectors
-import signal
-import threading
 
 import pytest
-from breakoff import entering
-
-def in_select(code):
-    return (code.co_filename, code.co_name) == (selectors.__file__, "select")
-
-def fire_in_select(selecting):
-    selecting.wait()
-    signal.pthread_kill(threading.main_thread().ident, signal.SIGALRM)
+from breakoff import fired_in_select
 
 async def deepest():
-    with entering(in_select) as selecting:
-        threading.Thread(target=fire_in_select, args=(selecting,), daemon=True).start()
+    with fired_in_select():
         await asyncio.Event().wait()
 
 async def outermost():
@@ -206,6 +195,28 @@ async def outermost():
 @pytest.mark.asyncio
 async def test_that_awaits():
     await outermost()
+"""
+
+# A test stopped by its bound inside conftest's pipeline, the bound fired where AWAITS's is, and a test after it that reads
+# whether that pipeline ended with it.
+IN_A_PIPELINE = """
+import asyncio
+
+import pytest
+from breakoff import fired_in_select
+from conftest import running
+
+WORKERS = []
+
+@pytest.mark.asyncio
+async def test_stopped_inside_a_running_pipeline():
+    async with running([]) as run:
+        WORKERS.append(run.worker)
+        with fired_in_select():
+            await asyncio.Event().wait()
+
+def test_that_begins_after_it():
+    assert [worker.has_finished() for worker in WORKERS] == [True]
 """
 
 # One frame of each stack: a report short of the stdout file's buffer, which only a flush gets out of a run ended early.
@@ -656,6 +667,7 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
         test_reported=REPORTED,
         test_skips=SKIPS,
         test_awaits=AWAITS,
+        test_in_a_pipeline=IN_A_PIPELINE,
         test_blocks=BLOCKS,
         test_elsewhere=ELSEWHERE,
         test_stopped=STOPPED,
@@ -822,6 +834,22 @@ def test_under_a_signal_a_firing_ends_its_own_tests_work_alone_by_its_timeout_wh
             "test_caught.py::test_whose_bound_fires_in_a_loop_callback's call came to this after its bound fired:",
             "E*CancelledError: Timeout (>*s) from pytest-timeout.",
             "test_caught.py::test_that_catches_its_firing_and_passes's call passed after its bound fired",
+        ]
+    )
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_test_stopped_inside_a_running_pipeline_fails_by_its_timeout_and_the_next_begins_with_it_ended(
+    suite: pytest.Pytester,
+) -> None:
+    # No error: the pipeline's own teardown, cancelling its worker and awaiting its runner, returned, not ended by a bound
+    # of its own. -vv: the summary's lines whole.
+    ran = run(suite, "signal", *UNFIRED, "-vv", "test_in_a_pipeline.py")
+    ran.assert_outcomes(failed=1, passed=1)
+    ran.stdout.fnmatch_lines(
+        [
+            "FAILED test_in_a_pipeline.py::test_stopped_inside_a_running_pipeline"
+            " - Failed: Timeout (>*s) from pytest-timeout."
         ]
     )
 

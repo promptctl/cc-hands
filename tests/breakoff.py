@@ -3,6 +3,7 @@ wait a test times out in: sent once the thread is inside the wait, which the thr
 signal lands at that step, never by a bet or a poll on when the thread gets there."""
 
 import concurrent.futures
+import selectors
 import signal
 import sys
 import threading
@@ -50,6 +51,21 @@ def entering(where: Callable[[CodeType], bool]) -> Generator[Entered]:
         sys.setprofile(previous)
 
 
+@contextmanager
+def signalled_inside(where: Callable[[CodeType], bool], signum: signal.Signals) -> Generator[Callable[[], None]]:
+    """What sends this thread `signum` once it is inside `where` in the block: called from another thread, it waits until
+    this thread enters `where`, then sends the signal. This thread is the one `entering` watches, the only one it can
+    say is inside."""
+    target = threading.get_ident()
+    with entering(where) as entered:
+
+        def send() -> None:
+            entered.wait()
+            signal.pthread_kill(target, signum)
+
+        yield send
+
+
 # The waits for a future's outcome, by name where they are defined, `concurrent.futures.wait` and a future's own `result`:
 # the clock watch wraps waits, so the module's own attributes may be its wrappers, whose code is not the wait's.
 _FUTURES = sys.modules[concurrent.futures.Future.__module__].__file__
@@ -68,18 +84,28 @@ def broken_off_in_its_wait() -> Generator[Callable[[], None]]:
     yields what breaks it off, called from another thread at the step a test holds, which waits until this thread is
     inside the wait and then sends the signal. This thread is the main thread, the only one a signal's handler runs on:
     `signal.signal` refuses to install one on any other."""
-    waiter = threading.get_ident()
 
     def raised(_signum: int, _frame: FrameType | None) -> None:
         raise BrokenOff
 
-    def break_off() -> None:
-        entered.wait()
-        signal.pthread_kill(waiter, signal.SIGUSR1)
-
     previous = signal.signal(signal.SIGUSR1, raised)
     try:
-        with entering(in_a_wait) as entered:
+        with signalled_inside(in_a_wait, signal.SIGUSR1) as break_off:
             yield break_off
     finally:
         _ = signal.signal(signal.SIGUSR1, previous)
+
+
+def in_select(code: CodeType) -> bool:
+    """Whether `code` is a selector's select: where an event loop waits with nothing ready, as a stuck async test's
+    does."""
+    return (code.co_filename, code.co_name) == (selectors.__file__, "select")
+
+
+@contextmanager
+def fired_in_select() -> Generator[None]:
+    """pytest-timeout's bound fired by its own signal once this thread waits in its loop's select in the block, where a
+    stuck async test sits, so where it lands depends on no clock."""
+    with signalled_inside(in_select, signal.SIGALRM) as fire:
+        threading.Thread(target=fire, daemon=True).start()
+        yield
