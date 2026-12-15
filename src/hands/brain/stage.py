@@ -613,6 +613,13 @@ class BrainStage(FrameProcessor):
                 released, self._released = self._released, None
                 arrived = self._clock.now()
                 first = frame.first_clip or frame.clip
+                # A silent release can close a question transcribed from an earlier press.
+                # It times the reply but cannot establish a question from the new recording.
+                if (
+                    frame.clip is not None and first != frame.clip and self.desk_turn is not None
+                    and self.desk_turn.number == frame.clip.number
+                ):
+                    self.desk_turn = None
                 offered = self._offers.pop(first, None) if first is not None else None
                 questions = QuestionsAtStart()
                 if first is not None:

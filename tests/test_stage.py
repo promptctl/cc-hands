@@ -3827,7 +3827,7 @@ async def test_only_a_question_heard_before_the_first_clip_can_be_answered(
         assert not desk.writes
 
 
-@pytest.mark.parametrize("case", ["answered", "offline", "later press", "typed", "phone"])
+@pytest.mark.parametrize("case", ["answered", "offline", "later press", "silent release", "typed", "phone"])
 async def test_only_the_current_right_shift_clip_reports_a_claude_response(rig: Rig, case: str) -> None:
     queue: InputQueue = rig.worker
     control: StageControl = rig
@@ -3837,7 +3837,11 @@ async def test_only_the_current_right_shift_clip_reports_a_claude_response(rig: 
     if case == "phone":
         clip = Clip(1, "phone push-to-talk")
     await queue.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(1)))
-    await queue.queue_frame(UserWords("Which sessions are open?", clip.reply_to, clip))
+    first = clip
+    if case == "silent release":
+        clip = Clip(2, "push-to-talk")
+        await queue.queue_frame(GateTurnOpened(clip=clip, turn=TurnId(2)))
+    await queue.queue_frame(UserWords("Which sessions are open?", clip.reply_to, clip, first_clip=first))
     await control.until(lambda: len(rig.brain.asked) == 1)
     exchange, _ = rig.request()
     if case == "later press":
@@ -3852,7 +3856,7 @@ async def test_only_the_current_right_shift_clip_reports_a_claude_response(rig: 
         rig.brain.end()
     await control.until(lambda: len(turns(rig.recorded)) == 1)
     result = rig.stage.desk_turn
-    if case in ("phone", "typed"):
+    if case in ("phone", "typed", "silent release"):
         assert result is None
     else:
         assert result

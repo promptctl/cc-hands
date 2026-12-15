@@ -6,7 +6,7 @@ from pathlib import Path
 
 from hands.daemon import discovery, readiness, service
 from hands.daemon.guidance import Page
-from hands.sessions import heartbeat, recall
+from hands.sessions import recall
 from hands.sessions.processes import Processes
 from hands.sessions.terminals import InspectPrompt
 
@@ -48,8 +48,7 @@ def projects(
     if isinstance(installed, readiness.Ready) or not isinstance(issue, readiness.Unknown):
         detail += f"\n\n{issue.step} · {issue.said}"
     if not cancelled():
-        gap = heartbeat.HISTORY_GAP in heartbeat.last_said(owner.verdict)
-        detail += f"\n\n{last_send(home.audit, gap)}\nCheck the intended terminal before trying again. " \
+        detail += f"\n\n{last_send(home.audit, owner.history_gap)}\nCheck the intended terminal before trying again. " \
             "Use hands recall in this app’s terminal for details."
     return Inspection(
         "Hands.app · Projects and sends", detail, "Check again", again,

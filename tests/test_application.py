@@ -114,7 +114,7 @@ class MacApp:
             audio,
             lambda: Page("Welcome", "", "Start"),
             speech,
-            Terminal(lambda: Checking(self.checked, cancel)),
+            Terminal(lambda _: Checking(self.checked, cancel)),
             lambda: Page("Connect Terminal", "", "Connect"),
             self.published.append,
             self.checks_closed.set,
@@ -278,6 +278,15 @@ def test_a_missing_history_record_reaches_the_hand_even_after_the_next_write_wor
     assert "History incomplete" in inspection.detail
     assert "project terminal" in inspection.detail
     assert len(fixture.started) == 1
+    local = click(click(inspection, "Check voice"), "Pause for local check")
+    fixture.holder = None
+    _ = click(click(local, "Start check"), "I heard myself")
+    fixture.report()
+    assert "History incomplete" in fixture.app.status().detail
+    assert "History incomplete" in fixture.app.visit(None, Action.CHECK).detail
+    current = fixture.app.voice.read()
+    assert isinstance(current, service.Observed)
+    assert "incomplete" in diagnostics.last_send(location, current.history_gap)
 
 
 def test_deliberately_disabled_devices_are_distinct_from_a_missing_microphone(tmp_path: Path) -> None:
@@ -395,8 +404,10 @@ def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path)
 
     app.connection = review
     pending = app.visit(checking, Action.TERMINAL)
+    owner = app.voice.read()
+    assert isinstance(owner, service.Observed)
     fixture.checked.set_result(
-        Page("Check your Terminal connection", "", "Back", app.status, ("Stop voice and review setup", app.review))
+        Page("Check your Terminal connection", "", "Back", app.status, ("Stop voice and review setup", lambda: app.review(owner)))
     )
     failed = app.visit(pending, Action.POLL)
     offered = click(failed, "Stop voice and review setup")
@@ -412,7 +423,9 @@ def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path)
     fixture.report()
     reopened.connection = review
     assert reopened.open().title == "Hands is ready"
-    new_offer = reopened.review()
+    current = reopened.voice.read()
+    assert isinstance(current, service.Observed)
+    new_offer = reopened.review(current)
     account.existing(command)
     assert click(click(new_offer, "Set up Terminal"), "Continue").title == "Check plugins"
     assert not fixture.mac.requests
@@ -618,7 +631,7 @@ def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_clai
     monkeypatch.setattr(type(projects.catalog), "bundled", staticmethod(bundled))
 
     def report() -> Page:
-        return diagnostics.projects(owner, projects.setup, table, terminals.inspect, lambda: False, app.check_projects, app.review)
+        return diagnostics.projects(owner, projects.setup, table, terminals.inspect, lambda: False, app.check_projects, lambda: app.review(owner))
 
     def verbose() -> str:
         return checklist(readiness.app_check(projects, table, projects.home, projects.machine, fixture.beat, terminals.inspect), True)
@@ -646,4 +659,27 @@ def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_clai
     assert "Project Terminal…" in report().detail
     assert not projects.edits
     assert not any(asked.argv[0] == "/usr/bin/open" for asked in projects.asked)
+    assert not fixture.started[0].stops
+
+
+@pytest.mark.parametrize("change", ["restart", "expired"])
+def test_a_stale_terminal_repair_cannot_take_voice_or_supersede_renewal(tmp_path: Path, change: str) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    fixture.report()
+    app = fixture.app
+
+    def project(owner: service.Observed) -> Checking:
+        offered = Page("Repair Terminal", "", "Stop voice and review setup", lambda: app.review(owner))
+        fixture.checked.set_result(offered)
+        return Checking(fixture.checked, lambda: None)
+
+    app.terminal = Terminal(project)
+    pending = app.visit(app.open(), Action.TERMINAL)
+    repair = app.visit(pending, Action.POLL)
+    if change == "restart":
+        fixture.mac.clock.advance(1)
+    fixture.report(expired=change == "expired")
+    shown = click(repair, "Stop voice and review setup")
+    assert shown.title == ("Hands is ready" if change == "restart" else "Your Claude sign-in expired")
     assert not fixture.started[0].stops

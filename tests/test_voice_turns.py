@@ -98,6 +98,7 @@ class Recorded(FrameProcessor):
         self.stopped = 0
         self.clips: list[int] = []
         self.asked_from: list[Clip | None] = []
+        self.first_words: list[Clip | None] = []
         self.resolved: list[int] = []
         # How many interruptions the user's turns broadcast to what stands behind them.
         self.interrupted = 0
@@ -128,6 +129,7 @@ class Recorded(FrameProcessor):
                 self.audio += 1
             case UserWords(words=words):
                 self.asked_from.append(frame.clip)
+                self.first_words.append(frame.first_clip)
                 self.sent.append(words)
                 self.order.append(f"sent: {words}")
             case UserStartedSpeakingFrame():
@@ -1320,6 +1322,7 @@ async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(ri
     await rig.texts.put("")
     await rig.until(lambda: rig.out.sent == ["what time is it"])
     assert rig.out.asked_from == [Clip(2, "push-to-talk")]
+    assert rig.out.first_words == [Clip(1, "push-to-talk")]
     assert rig.told == [
         *by_push_to_talk(1),
         ClipOpened(Clip(2, "push-to-talk"), 1),

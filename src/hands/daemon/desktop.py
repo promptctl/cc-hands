@@ -387,11 +387,11 @@ def main() -> int:
                     )
                     return Checking(result, cancel)
 
-                def project() -> Checking:
+                def project(owner: service.Observed) -> Checking:
                     probes = Probes()
                     checks = spawned_children(clock, lambda _: None, probes=probes)
                     action = replace(connection, children=checks).project_window
-                    return Checking(worker.submit(action, controller.status, controller.review), probes.close)
+                    return Checking(worker.submit(action, controller.status, lambda: controller.review(owner)), probes.close)
 
                 with (
                     service.launcher(spawned_children(clock, record), home, configured) as launch,

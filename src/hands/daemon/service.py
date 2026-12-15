@@ -121,6 +121,7 @@ def owner(path: Path) -> int | None:
 class Observed:
     child: Voice
     verdict: heartbeat.Up | heartbeat.Unresponsive
+    history_gap: bool
 
     def same_run(self, state: "State") -> bool:
         return (
@@ -152,6 +153,7 @@ class Service:
         self._lock = threading.Lock()
         self._quitting = False
         self._stopped = Remedy.START
+        self._history_gap = False
 
     @property
     def active(self) -> bool:
@@ -194,19 +196,19 @@ class Service:
             and isinstance(verdict.status.writer, heartbeat.Run)
             and verdict.status.pid == holder == voice.pid
         ):
-            return Observed(voice, verdict)
+            # [LAW:no-silent-failure] A replacement after local playback starts a fresh log writer.
+            # Its successful writes cannot repair a missing receipt observed by this controller.
+            self._history_gap |= any(item.kind == heartbeat.HISTORY_GAP.kind for item in heartbeat.last_said(verdict))
+            return Observed(voice, verdict, self._history_gap)
         return Starting()
 
-    def stop_for_setup(self, offered: Observed | None = None) -> bool:
+    def stop_for_setup(self, offered: Observed) -> bool:
         with self._lock:
-            if self._quitting:
+            if self._quitting or self._child is not offered.child:
                 return False
-            if offered is not None:
-                if self._child is not offered.child:
-                    return False
-                latest = self._read(offered.child)
-                if not isinstance(latest, Observed) or not offered.same_run(latest) or latest.expired:
-                    return False
+            latest = self._read(offered.child)
+            if not isinstance(latest, Observed) or not offered.same_run(latest) or latest.expired:
+                return False
             return self._stop()
 
     def stop_expired(self, offered: Observed) -> bool:

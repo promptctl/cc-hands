@@ -44,16 +44,16 @@ class Terminal:
     Only the serial guide consumes a result. Quit may withdraw it from another thread.
     """
 
-    def __init__(self, start: Callable[[], Checking]) -> None:
+    def __init__(self, start: Callable[[service.Observed], Checking]) -> None:
         self.start = start
         self._lock = threading.Lock()
         self._pending: Checking | None = None
         self._closed = False
 
-    def begin(self, start: Callable[[], Checking] | None = None) -> None:
+    def begin(self, owner: service.Observed, start: Callable[[service.Observed], Checking] | None = None) -> None:
         with self._lock:
             if not self._closed and self._pending is None:
-                self._pending = (start or self.start)()
+                self._pending = (start or self.start)(owner)
 
     def take(self) -> Page | None:
         with self._lock:
@@ -122,7 +122,10 @@ class Application:
                     return current
                 return status
             case Action.TERMINAL:
-                self.terminal.begin()
+                state = self.voice.read()
+                if not self.available(state):
+                    return self.display(state)
+                self.terminal.begin(state)
                 return Page(
                     "Checking Terminal",
                     "You can keep using voice while Hands checks the connection.",
@@ -168,7 +171,7 @@ class Application:
                 "Pause for local check", lambda: self.playback(state),
                 ("Check projects", self.check_projects), owner=state,
             )
-        if heartbeat.HISTORY_GAP in heartbeat.last_said(state.verdict):
+        if state.history_gap:
             access += f"\n\nHistory incomplete. {audit.RECOVERY}"
         return Inspection(
             "Check setup · Hands.app",
@@ -182,7 +185,7 @@ class Application:
         state = self.voice.read()
         if not self.available(state):
             return self.display(state)
-        self.terminal.begin(lambda: self.projects(state))
+        self.terminal.begin(state, self.projects)
         return Inspection(
             "Checking projects · Hands.app",
             "Voice is still running. Hands won’t type into your terminals.",
@@ -296,7 +299,7 @@ class Application:
     def login(self) -> Page:
         return self.save("renew", lambda: self.renewal().page(account.ResumeLogin()), self.login)
 
-    def review(self, offered: service.Observed | None = None) -> Page:
+    def review(self, offered: service.Observed) -> Page:
         if not self.voice.stop_for_setup(offered):
             return self.status()
         self.show(None)
@@ -361,11 +364,13 @@ class Application:
             case "conversation":
                 label, tip = "Conversation", "Speak without a wake word. Triple-tap right Shift to turn conversation off."
         title = shown.title if mode == "off" else f"{shown.title} {label}"
-        if shown.degraded:
+        if shown.degraded or state.history_gap:
+            if state.history_gap and not any(item.kind == heartbeat.HISTORY_GAP.kind for item in shown.degraded):
+                title += f" · {heartbeat.HISTORY_GAP.brief}"
             self.show(Menu(title, "Check Hands", True))
             detail = heartbeat.describe(verdict, self.signed.clock.wall())
-            if any(item.kind == heartbeat.HISTORY_GAP.kind for item in shown.degraded):
-                detail = f"{audit.RECOVERY}\n\n{detail}"
+            if state.history_gap:
+                detail = f"History incomplete. {audit.RECOVERY}\n\n{detail}"
             return Page("Check Hands", detail, "Check again", self.status)
         listening = isinstance(writer, heartbeat.Run) and writer.listening
         self.show(Menu(title, f"Listening · {label}" if listening else label, True))
