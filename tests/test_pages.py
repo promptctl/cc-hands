@@ -48,7 +48,9 @@ from hands.voice.wake import WakeWord
 from hands.voice.wakemodels import ROLES, Files, WakeModels
 from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
 
-pytestmark = pytest.mark.outside
+# [LAW:no-silent-failure] an error hands logs that a test does not take fails it: a message from the page that hands
+# rejects among them.
+pytestmark = [pytest.mark.outside, pytest.mark.usefixtures("errors")]
 
 # A model of two words, as openWakeWord scores them, which no wake word is: tests/test_trigger.py has it too.
 TWO_WORDS = Path(__file__).parent / "fixtures" / "two_words.onnx"
@@ -136,8 +138,10 @@ if (window.isSecureContext) {
     if (typeof message !== "string") {
       const blocks = new Int16Array(message);
       timeline.push({ audio: blocks.length, first: blocks[0], last: blocks[blocks.length - 1] });
-    } else if (message === "arm" || message === "press" || message === "release") timeline.push({ button: message });
-    else { const { kind, samples } = JSON.parse(message); timeline.push({ [kind]: samples }); }
+    // The page sends each message as a JSON object and the button's edges and its gestures as bare words (call.js), so a
+    // word it adds is recorded with no edit here. Whether hands reads it is `errors`' check: hands logs what it cannot.
+    } else if (message.startsWith("{")) { const { kind, samples } = JSON.parse(message); timeline.push({ [kind]: samples }); }
+    else timeline.push({ button: message });
     return sendOnChannel.call(this, message);
   };
 }
@@ -216,12 +220,11 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
         received.append(await hands.received.get())
     assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.state == "down")
-    # And hands could read every message the page sent: it counted what the page held back and rejected nothing.
+    # And hands counted what the page held back.
     await hands.phone.stop()
     [event] = events(hands.recorded, "phone.call")
     ended = event.facts["ended"]
     assert isinstance(ended, CallLeft)
-    assert ended.rejected == 0
     assert ended.held_back > 0
 
 
@@ -942,8 +945,9 @@ async def test_a_press_begun_on_the_circle_and_held_as_the_view_scrolls_past_mel
         taken.append(await hands.phone.moves.get())
     assert [move for move in taken if move in ("start", "stop")] == ["start", "stop"]
     assert hands.phone.moves.empty()
+    # And the page sent one press and one release, whatever went with them.
     timeline: list[dict[str, int | str]] = await page.evaluate("timeline")
-    assert [each["button"] for each in timeline if "button" in each] == ["press", "release"]
+    assert [each["button"] for each in timeline if each.get("button") in ("press", "release")] == ["press", "release"]
 
 
 async def test_every_view_but_the_call_shows_the_bar_from_its_first_frame_and_the_call_view_shows_the_circle_each_time_it_is_opened(
