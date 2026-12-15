@@ -5,6 +5,7 @@ import asyncio
 from array import array
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import override
 
@@ -16,6 +17,9 @@ from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.vad_analyzer import VADState
 from speech import RATE
+from test_draft_review import BILL, QUESTION, SHOP, Conversation
+from test_draft_review import call as draft_call
+from test_draft_review import start as start_conversation
 
 from hands.clock import Clock
 from hands.fanout import Fanout
@@ -1146,5 +1150,46 @@ async def test_a_hold_reached_mid_question_ends_one_clip_with_its_original_trigg
         key(Released())
         assert floor.gate.ended == (("sent",) if release else ("dropped",))
         assert not floor.gate.turn_open
+    finally:
+        await stopped(driving)
+
+
+@pytest.mark.parametrize("mode", ["off", "conversation"])
+async def test_a_hold_before_the_last_word_cannot_confirm_when_a_follow_up_takes_over(
+    tmp_path: Path, mode: ListeningMode
+) -> None:
+    desk = Conversation(tmp_path)
+    await start_conversation(desk)
+    _ = await draft_call(desk, "stage_draft", session=SHOP, text=QUESTION, resolutions=[])
+    await desk.focus(BILL)
+    _ = await draft_call(
+        desk, "amend_draft", original="the tests", text="just the unit tests", resolutions=[], played=False
+    )
+    receipt = desk.spans.readback_receipt(str(desk.calls))
+    assert receipt is not None
+    rig = Rig([], mode)
+    rig.clock = desk.clock
+    floor = FloorControl(desk.clock, lambda _: None)
+    floor.on_desk_capture(desk.actions.desk_capture)
+    driving = rig.start(floor=floor)
+    try:
+        await rig.choose(mode)
+        key = rig.keys[0]
+        pressed = desk.clock.now()
+        key(Pressed(pressed))
+        desk.clock.advance(0.1)
+        receipt.confirm()
+        assert desk.actions.offered("desk") is not None
+        await rig.say(HandsStoppedSpeaking(desk.clock.now(), "desk"))
+        await rig.until(lambda: bool(rig.windows))
+        desk.clock.advance(0.1)
+        await rig.hear(b"S")
+        await rig.until(lambda: floor.gate.turn_open)
+        turn = floor.gate.turn
+        key(LongPressed(pressed))
+        key(Released())
+        assert floor.gate.ended == ("sent",)
+        assert desk.actions.offered_on_press("desk", turn) is None
+        assert not desk.writes
     finally:
         await stopped(driving)

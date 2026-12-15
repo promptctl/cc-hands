@@ -523,10 +523,10 @@ async def drive(
                     # [LAW:one-source-of-truth] An arm deferred under a voice turn still belongs to
                     # the original press. Speech can start before the follow-up window opens.
                     press = desk.phase.push_to_talk
-                    if act.by == "push-to-talk" and isinstance(press, Arming | Talking):
-                        act = replace(act, captured_at=press.since)
-                    elif life is not None:
-                        act = replace(act, captured_at=life.speech_at)
+                    at = life.speech_at if life is not None and act.by != "push-to-talk" else None
+                    if isinstance(press, Arming | Talking):
+                        at = press.since if at is None else min(at, press.since)
+                    act = replace(act, captured_at=at)
                 effects.extend(Made(move, act.by) for move in commit(act))
             else:
                 effects.append(act)
