@@ -170,12 +170,14 @@ type SubmitPrompt = Callable[[], Awaitable[None]]
 type PreparePrompt = Callable[[Type[Text]], Awaitable[SubmitPrompt]]
 
 
-class Fritters(Protocol):
-    """The fritters that wrapped sessions, each at its control socket."""
-
+class PromptWriter(Protocol):
     def prepare(self, effect: Type[Text]) -> Awaitable[SubmitPrompt]:
-        """Check the installed terminal without writing. The returned operation waits for Claude to take the prompt."""
+        """Check the destination without writing. The returned operation waits for Claude to take the prompt."""
         ...
+
+
+class Fritters(PromptWriter, Protocol):
+    """The fritters that wrapped sessions, each at its control socket."""
 
     async def type(self, fritter: Fritter, input: Input, *, session: str = "") -> None:
         """Type `input` into the session `fritter` wrapped, as someone at its keyboard would. Raises Untyped saying why

@@ -6,7 +6,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import pytest
 from conftest import new_sessions
@@ -16,6 +16,8 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
     UserTurnMessageAddedMessage,
 )
+from spooled import heard_by, spool
+from test_spoolreader import Woken
 
 from hands.clock import SYSTEM
 from hands.core.effects import Command, Fritter, Input, Key, Submission, Text, Type
@@ -24,12 +26,15 @@ from hands.core.session import CommandName, Membership, PromptId, PromptText, Re
 from hands.core.status import Busy, Idle, Report, Stamp, Waiting
 from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.core.turn import AgentId
+from hands.sessions.appended import Position
 from hands.sessions.audit import AuditLog, Entry, Record, Typing, TypingFailed, TypingUnconfirmed, tail
 from hands.sessions.home import Home
 from hands.sessions.hostreport import HostName
 from hands.sessions.overview import SessionRef
 from hands.sessions.registry import Sessions
-from hands.sessions.terminals import PreparePrompt, SubmitPrompt, Unconfirmed, Untyped
+from hands.sessions.spoolreader import Read, follow
+from hands.sessions.submissions import HookReceipts
+from hands.sessions.terminals import PreparePrompt, PromptWriter, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.wide import begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import BrainDoor
@@ -386,6 +391,7 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
 ) -> None:
     pane = Pane(tmp_path / "default", "%3", "work", 1)
     typed: list[Type[Input]] = []
+    clock = VirtualClock()
     written: asyncio.Future[None] = asyncio.Future()
 
     def entered(effect: Type[Input]) -> None:
@@ -393,15 +399,20 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
         if isinstance(effect, Submission):
             written.set_result(None)
 
-    sessions, id = await joined(tmp_path, typed=entered, pane=pane)
+    typist = typing_into(entered)
+    hooks = HookReceipts(clock, Home(tmp_path).spool, lambda sid: sessions.live_session(sid), typist)
+    writer: PromptWriter = hooks
+    sessions = new_sessions(clock=clock, typist=typist, keyboards=in_pane(pane), prepare_prompt=writer.prepare)
+    id = SessionId("s1")
+    await sessions.apply(Joined(Membership(id, 4242, Path("/code/cc-hands"), tmp_path / "none.jsonl"), "startup"))
     await sessions.apply(StatusReported(id, Report(Busy(), Stamp(1)), 0.0))
     await call(draft_tools(sessions, HostName("desk")), "stage_draft", session=id, text="run the tests", resolutions=[])
     confirmation: Awaitable[str] = reviewed(sessions, id)
     sending = asyncio.ensure_future(confirmation)
     await written
-    await sessions.apply(Prompted(id, sessions.now(), None, PromptId("wrong"), "unrelated"))
+    hooks.submitted(Prompted(id, sessions.now(), None, PromptId("wrong"), "unrelated"), Position())
     assert not sending.done()
-    await sessions.apply(Prompted(id, sessions.now(), None, PromptId("queued"), "run the tests"))
+    hooks.submitted(Prompted(id, sessions.now(), None, PromptId("queued"), "run the tests"), Position())
     assert await sending == "Sent the draft to cc-hands."
     assert await call(keyboard_tools(sessions), "send_command", session=id, command="compact") == {
         "readback": "Typed /compact into cc-hands."
@@ -648,7 +659,9 @@ async def test_development_draft_without_a_matching_hook_stays_uncertain(tmp_pat
         assert isinstance(effect, Submission)
         written.set_result(None)
 
-    sessions = new_sessions(clock=clock, typist=typing_into(entered))
+    hooks = HookReceipts(clock, Home(tmp_path).spool, lambda sid: sessions.live_session(sid), typing_into(entered))
+    writer: PromptWriter = hooks
+    sessions = new_sessions(clock=clock, prepare_prompt=writer.prepare)
     member = Membership(SessionId("dev"), 314, Path("/code/Shop"), tmp_path / "history", tmp_path / "term")
     await sessions.apply(Joined(member, "startup"))
     tools = draft_tools(sessions, HostName("desk"))
@@ -657,10 +670,60 @@ async def test_development_draft_without_a_matching_hook_stays_uncertain(tmp_pat
     confirmation: Awaitable[str] = reviewed(sessions, member.id)
     sending = asyncio.ensure_future(confirmation)
     await written
-    # Earlier hook held by the transcript reader, then the same text in another run.
-    await sessions.apply(Prompted(member.id, 1.0, None, PromptId("previous"), "Check only"))
     await sessions.apply(Ended(member.id, "other"))
     await sessions.apply(Joined(member, "resume"))
-    await sessions.apply(Prompted(member.id, clock.now(), None, PromptId("other"), "Check only"))
+    hooks.submitted(Prompted(member.id, clock.now(), None, PromptId("other"), "Check only"), Position())
     clock.advance(5)
     assert "Check that terminal" in await sending
+
+
+@pytest.mark.parametrize("matching", [False, True])
+async def test_a_backlogged_hook_can_only_confirm_words_spooled_after_the_send(tmp_path: Path, matching: bool) -> None:
+    home, clock = Home(tmp_path), VirtualClock()
+    member = Membership(SessionId("dev"), 4242, Path("/code/Shop"), tmp_path / "history")
+    written: asyncio.Future[None] = asyncio.Future()
+    pane = Pane(tmp_path / "default", "%3", "work", 1)
+    hooks = HookReceipts(clock, home.spool, lambda sid: sessions.live_session(sid), typing_into(lambda _: written.set_result(None)))
+    writer: PromptWriter = hooks
+    sessions = new_sessions(clock=clock, keyboards=in_pane(pane), prepare_prompt=writer.prepare)
+    await sessions.apply(Joined(member, "startup"))
+    tools = draft_tools(sessions, HostName("desk"))
+    await call(tools, "stage_draft", session=member.id, text="Check only", resolutions=[])
+    prompt = {
+        "hook_event_name": "UserPromptSubmit", "cwd": str(member.cwd), "session_id": member.id,
+        "transcript_path": str(member.transcript), "prompt_id": "earlier", "prompt": "Check only",
+    }
+    _ = spool(home, prompt)
+    confirmation: Awaitable[str] = reviewed(sessions, member.id)
+    sending = asyncio.ensure_future(confirmation)
+    await written
+    _ = spool(home, {**prompt, "prompt_id": "later", "prompt": "Check only" if matching else "Other question"})
+    # Release both records as one read. They have the same mtime, and
+    # membership I/O for both finishes after the second submission.
+    class HookReader(Protocol):
+        def live(self, read: Read, at: float, /) -> Awaitable[None]: ...
+
+    heard: HookReader = heard_by(home, sessions, submitted=hooks.submitted)
+    records: list[Read] = []
+    done: asyncio.Future[None] = asyncio.Future()
+
+    async def live(read: Read, at: float) -> None:
+        await heard.live(read, at)
+        records.append(read)
+        if len(records) == 2:
+            done.set_result(None)
+
+    read_live: Callable[[Read, float], Awaitable[None]] = live
+    reading: Awaitable[None] = follow(home.spool, Woken(), {}, read_live, lambda _: None)
+    reader = asyncio.ensure_future(reading)
+    try:
+        await done
+        clock.advance(5)
+        outcome = await sending
+        if matching:
+            assert outcome == "Sent the draft to Shop."
+        else:
+            assert "Check that terminal" in outcome
+    finally:
+        _ = reader.cancel()
+        _ = await asyncio.gather(reader, return_exceptions=True)

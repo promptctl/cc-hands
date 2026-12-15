@@ -55,7 +55,6 @@ from hands.core.events import (
     Dequeued,
     Event,
     PermissionRequested,
-    Prompted,
     Removed,
     Stopped,
     Tick,
@@ -89,7 +88,6 @@ from hands.sessions.hostaction import Action
 from hands.sessions.hostaction import Outcome as ActionOutcome
 from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
-from hands.sessions.submissions import HookReceipts
 from hands.sessions.terminals import PreparePrompt, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
@@ -207,7 +205,6 @@ class Sessions:
         self._story_sink = story_sink or self._story.put_nowait
         self._heard_sink = heard_sink or self._heard.put_nowait
         self._submitted_sink = submitted_sink
-        self._receipts = HookReceipts(clock, typist)
         # Told after every change to the registry, as it is made: whoever reports how the sessions stand reads them
         # again then, as `live` holds them.
         self._changed = changed
@@ -264,11 +261,6 @@ class Sessions:
     def _decided(self, event: Event) -> asyncio.Future[None]:
         """The event reduced now, and its effects scheduled, under the event of its applying."""
         after, effects = reduce(self._registry, event)
-        if isinstance(event, Prompted) and (session := self.live_session(event.session)) is not None:
-            # Observe acceptance as it is decided. A queued effect can run in a later send.
-            for effect in effects:
-                if isinstance(effect, Submitted):
-                    self._receipts.submitted(session, effect, event.at)
         changed = self._became(after)
         performed = _unperformed(effects)
         # Begun now, as it is decided, in the context of whatever unit of work applied it: inside a hook post's, it is that
@@ -473,9 +465,11 @@ class Sessions:
                 decidable = request
         after, decided = drafts.decide(self._registry, decidable)
         submit: SubmitPrompt | None = None
-        if isinstance(decided, Submission) and self._prepare_prompt is not None:
+        if isinstance(decided, Submission):
             member = self.membership(decided.session)
             try:
+                if self._prepare_prompt is None:
+                    raise Untyped("This terminal cannot confirm a draft.")
                 submit = await self._prepare_prompt(decided)
             except Untyped as error:
                 submit = _refusal(str(error))
@@ -524,10 +518,6 @@ class Sessions:
         try:
             if submit is not None:
                 await submit()
-            elif isinstance(effect, Submission):
-                session = self.live_session(effect.session)
-                assert session is not None
-                await self._receipts.send(effect, session)
             else:
                 await self._typist(effect)
         except Untyped as error:

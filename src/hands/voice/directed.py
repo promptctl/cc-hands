@@ -286,7 +286,7 @@ class DirectedActions:
             and seen[1].membership == membership
         )
 
-    def capture_press(self, call: ClientCall) -> Callable[[int], None]:
+    def capture_press(self, call: ReplyTo) -> Callable[[int], None]:
         client, offered = self._client(call), self.offered(call)
 
         def opened(turn: int) -> None:
@@ -295,7 +295,7 @@ class DirectedActions:
 
         return opened
 
-    def offered_on_press(self, call: ClientCall, turn: int) -> Proposal | None:
+    def offered_on_press(self, call: ReplyTo, turn: int) -> Proposal | None:
         client = self._client(call)
         if client is not None and client.physical_offer is not None and client.physical_offer[0] == turn:
             return client.physical_offer[1]
@@ -407,7 +407,7 @@ class DirectedActions:
 
 
 class SpokenActions(Protocol):
-    def offered_on_press(self, call: ClientCall, turn: int) -> Proposal | None: ...
+    def offered_on_press(self, call: ReplyTo, turn: int) -> Proposal | None: ...
     def offered(self, destination: ReplyTo) -> Proposal | None: ...
     def answer(self, offered: Proposal | None, destination: ReplyTo, words: str) -> Receipt | None: ...
     def apply(self, receipt: Receipt) -> Awaitable[ActionResult]: ...

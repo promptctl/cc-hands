@@ -352,6 +352,7 @@ class FloorControl:
         self._modality: Modality = modality_at(self._gate.place)
         self._record = record
         # Who is told as the gate opens and ends a turn, however it came to.
+        self._desk_press: Callable[[int], None] | None = None
         self._watchers: list[Callable[[GateOpened | GateEnded], None]] = []
         # [LAW:no-ambient-temporal-coupling] the pipeline's input, in the order the gate was written and read: each
         # write as it is made, and each frame behind every write made before its gate was read, on whichever thread.
@@ -386,6 +387,10 @@ class FloorControl:
         """The pipeline's input, in order: each gate write, followed by the frames captured under it, from the first
         write and the first frame on. Consumed once."""
         return self._frames.consume()
+
+    def on_desk_press(self, capture: Callable[[int], None]) -> None:
+        """Remember what the listener heard when this turn began gathering audio."""
+        self._desk_press = capture
 
     def watch(self, told: Callable[[GateOpened | GateEnded], None]) -> None:
         """Have `told` called with each turn the gate opens and ends, as it does, in order."""
@@ -442,6 +447,12 @@ class FloorControl:
             self._frames.put(GateWritten(gate=gate))
         # [LAW:one-source-of-truth] the moves are the gate's only account of what it did: whoever follows a turn is told
         # from them, in the order the gate made them, and keeps no copy of its own that could outlive the turn.
+        # [LAW:no-ambient-temporal-coupling] Shift records through the hold interval.
+        # Taking the floor back from a call can start a turn without arming here.
+        if by == "push-to-talk" and self._desk_press is not None and (
+            "arm" in moves or ("start" in moves and before.place == "phone")
+        ):
+            self._desk_press(gate.turn)
         number = len(before.ended)
         for move in moves:
             match move:

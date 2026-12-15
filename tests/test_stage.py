@@ -138,7 +138,7 @@ from hands.voice.selection import ConversationSelections, session_detail_tool
 from hands.voice.speech import Aloud, Narrated
 from hands.voice.tool import Result, read_back, result_of, tool
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded, TurnOpened
+from hands.voice.turnstop import ClipDiscarded, GateTurnOpened, TurnOpened
 
 BRAIN = SessionId("brain-session")
 ANSWERED = BrainAnswered("p1", None)
@@ -3509,8 +3509,12 @@ class StageControl(Protocol):
 async def through_stage(tmp_path: Path, *, early: bool) -> None:
     desks: list[Conversation] = []
 
-    def connected(spans: CallSpans, _floor: FloorControl) -> DirectedActions:
+    floors: list[FloorControl] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
         desk = Conversation(tmp_path, spans)
+        floor.on_desk_press(lambda turn: desk.actions.capture_press("desk")(turn))
+        floors.append(floor)
         desks.append(desk)
         return desk.actions
 
@@ -3537,11 +3541,18 @@ async def through_stage(tmp_path: Path, *, early: bool) -> None:
         [reading] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and frame.text == edit["says"]]
         assert reading.receipt is not None
         first, last = Clip(2, "push-to-talk"), Clip(3, "push-to-talk")
-        await user.queue_frame(TurnOpened(clip=first))
-        await stage.interrupt()
+        [floor] = floors
+        assert floor.move("arm", "push-to-talk") == ("arm",)
         if early:
+            # The last word plays during Shift's hold, after capture began.
             reading.receipt.confirm()
-        await user.queue_frame(TurnOpened(clip=last))
+        assert floor.move("start", "push-to-talk") == ("start",)
+        await user.queue_frame(GateTurnOpened(clip=first, turn=floor.gate.turn))
+        await stage.interrupt()
+        _ = floor.end(floor.gate.turn, "stop", "push-to-talk")
+        _ = floor.move("arm", "push-to-talk")
+        _ = floor.move("start", "push-to-talk")
+        await user.queue_frame(GateTurnOpened(clip=last, turn=floor.gate.turn))
         await stage.stop()
         await user.queue_frame(UserWords("Send it.", "desk", last, first_clip=first))
         await stage.until(

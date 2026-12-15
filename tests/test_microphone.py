@@ -1052,9 +1052,11 @@ async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_deliv
     assert receipt.played == all(chunks)
 
 
-async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devices: Rig) -> None:
+@pytest.mark.parametrize("shared", [False, True], ids=["direct", "conversation-on-phone"])
+async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devices: Rig, shared: bool) -> None:
     call = ClientCall("mac", "first")
-    synthesis = replace(_synthesis("alba"), reply_to=call)
+    devices.floor_control.go("phone", call)
+    synthesis = replace(_synthesis("alba"), reply_to="conversation" if shared else call)
     receipt = ReadbackReceipt()
     loop = asyncio.get_running_loop()
     heard: asyncio.Future[bytes] = loop.create_future()
@@ -1639,4 +1641,38 @@ async def test_a_call_without_playback_receipts_cannot_authorize_a_draft(devices
     await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
     await devices.tts(LOUD, at=1)
     await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02, None)))
+    assert not receipt.played
+
+
+async def test_cancelled_last_segment_cannot_complete_a_phone_readback(devices: Rig) -> None:
+    call = ClientCall("phone", "second")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = ReadbackReceipt()
+    devices.speaker._sample_rate = 16000
+    last = asyncio.Event()
+    acknowledgement: asyncio.Future[bool] = asyncio.Future()
+
+    async def play(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert destination == call
+        assert len(pcm) == rate * 2
+        if any(pcm):
+            last.set()
+            return await acknowledgement
+        return True
+
+    devices.phone.drains_readback = lambda destination: destination == call
+    devices.phone.play_readback = play
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(bytes(32000), at=1)
+    class Writer(Protocol):
+        def tts(self, audio: bytes, at: float) -> Awaitable[None]: ...
+
+    writer: Writer = devices
+    pending = asyncio.ensure_future(writer.tts(LOUD * 50, at=2))
+    await last.wait()
+    _ = pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 2.0, None)))
     assert not receipt.played

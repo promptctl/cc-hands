@@ -63,6 +63,7 @@ class RoutedSpeaker(BaseOutputTransport):
         self._writing: Synthesis | None = None
         self._receipt: PlaybackReceipt | None = None
         self._written_seconds = 0.0
+        self._readback_call: ClientCall | None = None
         self._readback: bytearray | None = None
         self._readback_failed = False
         self._readback_played = 0.0
@@ -121,11 +122,19 @@ class RoutedSpeaker(BaseOutputTransport):
                 self._writing, self._receipt = synthesis, receipt
                 self._written_seconds = 0.0
                 self._last_sound = None
-                destination = synthesis.reply_to
-                self._readback = (
-                    bytearray() if isinstance(receipt, ReadbackReceipt) and isinstance(destination, ClientCall)
-                    and self._phone.drains_readback(destination) else None
-                )
+                # The shared page follows the floor. Pin the whole readback to
+                # the device that starts it, even if another device takes over.
+                self._readback_call = None
+                if isinstance(receipt, ReadbackReceipt):
+                    gate = self._floor_control.gate
+                    if isinstance(synthesis.reply_to, ClientCall):
+                        self._readback_call = synthesis.reply_to
+                    elif synthesis.reply_to == "conversation" and gate.place == "phone":
+                        self._readback_call = gate.phone_call
+                        if gate.phone_call is None:
+                            self._receipt = None
+                call = self._readback_call
+                self._readback = bytearray() if call is not None and self._phone.drains_readback(call) else None
                 self._readback_failed = False
                 self._readback_played = 0.0
             case Ended() as end:
@@ -140,21 +149,26 @@ class RoutedSpeaker(BaseOutputTransport):
                     # The final chunk may contain silence added by the chunker.
                     and round(self._written_seconds * 1_000_000) >= round(end.how.made * 1_000_000)
                 )
-                if isinstance(self._receipt, ReadbackReceipt) and isinstance(end.synthesis.reply_to, ClientCall):
+                call, self._readback_call = self._readback_call, None
+                if call is not None:
                     # Older calls can receive sound but cannot report playback.
                     complete = complete and pcm is not None
-                if pcm is not None and isinstance(end.synthesis.reply_to, ClientCall):
+                if pcm is not None and call is not None:
                     complete = complete and not self._readback_failed
                     player: ReadbackPlayer = self._phone
                     if complete and pcm:
-                        complete = await player.play_readback(end.synthesis.reply_to, bytes(pcm), self.sample_rate)
+                        complete = await player.play_readback(call, bytes(pcm), self.sample_rate)
                         if complete:
                             self._readback_played += len(pcm) / (2 * self.sample_rate)
                     if self._readback_played:
                         self.syntheses.phoned(end.synthesis, self._readback_played)
                         self._delivered_to = "phone"
                         self.sounded_at = self._clock.now()
-                    complete = complete and self._readback_played > 0
+                    # Cancellation can take a segment out of the buffer without
+                    # the device ever acknowledging it.
+                    complete = complete and round(self._readback_played * self.sample_rate) == round(
+                        self._written_seconds * self.sample_rate
+                    )
                     if not complete:
                         made = end.how.made if isinstance(end.how, Made) else self._readback_played
                         self.syntheses.undelivered(end.synthesis, max(0.0, made - self._readback_played))
@@ -165,7 +179,10 @@ class RoutedSpeaker(BaseOutputTransport):
                 self._end(end)
                 # [LAW:one-source-of-truth] Ended follows the last write. The
                 # device clock tells us when its words have actually played.
-                if complete and receipt is not None and (end.synthesis.reply_to == "desk" or sound is not None):
+                if complete and (
+                    end.synthesis.reply_to == "desk" or sound is not None
+                    or (isinstance(receipt, ReadbackReceipt) and call is None)
+                ):
                     complete = sound is not None and await asyncio.shield(sound)
                 if complete and receipt is not None:
                     receipt.confirm()
@@ -237,7 +254,7 @@ class RoutedSpeaker(BaseOutputTransport):
         """An unplayed tail on the old device cannot open the next microphone."""
         if self._tail is not None and not self._tail.done():
             self._tail.set_result(False)
-            if self._writing is not None and self._writing.reply_to == "desk":
+            if self._writing is not None:
                 self._receipt = None
         self._tail = self._quiet_at = None
         if self._delivered_to == "desk":
@@ -257,7 +274,8 @@ class RoutedSpeaker(BaseOutputTransport):
         synthesis = self._of(frame)
         if synthesis is not None:
             self._written_seconds += seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
-        if synthesis is not None and self._readback is not None and isinstance(synthesis.reply_to, ClientCall):
+        call = self._readback_call
+        if synthesis is not None and self._readback is not None and call is not None:
             if self._readback_failed:
                 return False
             # Play long spoken choices as they are produced. Each one-second segment is acknowledged on this call.
@@ -267,7 +285,7 @@ class RoutedSpeaker(BaseOutputTransport):
             while len(self._readback) >= segment:
                 pcm = bytes(self._readback[:segment])
                 del self._readback[:segment]
-                if not await player.play_readback(synthesis.reply_to, pcm, frame.sample_rate):
+                if not await player.play_readback(call, pcm, frame.sample_rate):
                     self._readback_failed = True
                     return False
                 self._readback_played += len(pcm) / (2 * frame.sample_rate)
@@ -276,7 +294,10 @@ class RoutedSpeaker(BaseOutputTransport):
             return await writes.write_routed_audio(frame, synthesis)
         # A receipt is restored only after the addressed output accepted this chunk. Losing even one is audible.
         receipt, self._receipt = self._receipt, None
-        sent = await writes.write_routed_audio(frame, synthesis)
+        if isinstance(receipt, ReadbackReceipt) and synthesis.reply_to == "conversation" and call is None:
+            sent = await writes.write_desk_audio(frame, synthesis)
+        else:
+            sent = await writes.write_routed_audio(frame, synthesis)
         if sent and self._writing is synthesis:
             self._receipt = receipt
         return sent

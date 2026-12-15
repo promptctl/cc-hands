@@ -80,7 +80,7 @@ class ReadbackPlayer(Protocol):
 class Playback(Protocol):
     def await_playback(
         self, destination: ClientCall, turn_id: str | None, began: Begun,
-        request: Callable[[RTCDataChannel, str], None], timeout: float,
+        request: Callable[[RTCDataChannel, str], None], wait_seconds: float,
     ) -> Awaitable[ClientPlayback]: ...
 
 
@@ -583,7 +583,8 @@ class Call:
     # [LAW:one-source-of-truth] the channel is ordered and reliable, so the call counts every press the page counts.
     playback: dict[str, asyncio.Future[float | None]] = field(default_factory=dict)
     recognition: ClientRecognition = field(default_factory=ClientRecognition)
-    armed: Callable[[int], None] | None = None
+    # A second button can go down before the first microphone mark arrives.
+    armed: deque[Callable[[int], None]] = field(default_factory=deque)
     presses: int = 0
     pressing: dict[int, int] = field(default_factory=dict[int, int])
     # How many milestones of its turns, and lines of the transcript, the page has been told.
@@ -806,9 +807,10 @@ class Phone:
                     self._heard(call, Pcm(bytes(2 * samples)))
                 case "arm":
                     if call.asked.arms and self._capture is not None:
-                        call.armed = self._capture(call.asked.on_call(call.began))
+                        call.armed.append(self._capture(call.asked.on_call(call.began)))
                 case "disarm":
-                    call.armed = None
+                    if call.armed:
+                        _ = call.armed.popleft()
                 case "cancel":
                     if call.asked.arms:
                         self.took(self._floor_control.end(self._floor_control.gate.turn, "drop", "phone push-to-talk"))
@@ -920,7 +922,7 @@ class Phone:
         captured = None
         if by == "phone push-to-talk":
             if call.asked.arms:
-                captured, call.armed = call.armed, None
+                captured = call.armed.popleft() if call.armed else None
             elif self._capture is not None:
                 captured = self._capture(call.asked.on_call(call.began))
         taken = self._floor_control.move("start", by)
@@ -1055,7 +1057,7 @@ class Phone:
 
     async def await_playback(
         self, destination: ClientCall, turn_id: str | None, began: Begun,
-        request: Callable[[RTCDataChannel, str], None], timeout: float,
+        request: Callable[[RTCDataChannel, str], None], wait_seconds: float,
     ) -> ClientPlayback:
         call = self._call
         current = call is not None and call.asked.on_call(call.began) == destination
@@ -1068,7 +1070,7 @@ class Phone:
                 try:
                     request(call.channel, utterance)
                     # Includes time to queue and play the sentence. A live but muted client cannot hold the brain forever.
-                    async with self._clock.timeout(timeout):
+                    async with self._clock.timeout(wait_seconds):
                         seconds = await played
                     if seconds is not None:
                         failure = None if seconds > 0 else "the client played no audio"
