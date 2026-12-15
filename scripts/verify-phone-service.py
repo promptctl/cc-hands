@@ -1,24 +1,38 @@
 """On the authorized release Mac, provision a disposable installation and verify its public route."""
 
 import asyncio
+import subprocess
 import sys
 import tempfile
+from asyncio import to_thread
 from collections.abc import Awaitable, Coroutine
 from pathlib import Path
 
 from aiohttp import web
 
 from hands.clock import SYSTEM
-from hands.daemon.desktop import environment
-from hands.sessions.home import Home
+from hands.daemon.desktop import application_home, environment
 from hands.voice.pairing import Grant, Invitation
 from hands.voice.phoneaddress import Untailed, phone_token
 from hands.voice.phonepage import WIFI, serve_phone
-from hands.voice.wifi import Wifi, current, routes
+from hands.voice.wifi import SERVICE_SECONDS, Wifi, routes
 from hands.voice.wifiname import ZONE
 
 
-async def verify(home: Home, zone: str) -> None:
+def terminal(account: Path) -> str:
+    # The launcher selects its own data directory and reads its zone from the bundle.
+    result = subprocess.run(
+        [Path(sys.prefix) / "bin/hands", "phone"], capture_output=True, text=True,
+        env={"HOME": str(account), "CFFIXED_USER_HOME": str(account), "PATH": "/usr/bin:/bin"},
+        timeout=SERVICE_SECONDS + 60,
+    )
+    if result.returncode:
+        raise ValueError("The installed hands phone command could not obtain an address.")
+    return result.stdout
+
+
+async def verify(account: Path, zone: str) -> None:
+    home = application_home(account)
     if not zone or environment({}, home, Path(sys.prefix)).get(ZONE) != zone:
         raise ValueError("The installed service must match the operator’s zone.")
     token = phone_token(SYSTEM, home)
@@ -41,8 +55,10 @@ async def verify(home: Home, zone: str) -> None:
         server = group.create_task(pending)
         try:
             await listening
-            if not isinstance(await current(home, token), Invitation):
-                raise ValueError("The new installation did not obtain a phone address.")
+            output = await to_thread(terminal, account)
+            invitation = service.pairing.current
+            if not isinstance(invitation, Invitation) or invitation.link not in output.splitlines():
+                raise ValueError("The installed command did not print this listener’s invitation.")
         finally:
             service.stop()
             _ = server.cancel()
@@ -51,5 +67,5 @@ async def verify(home: Home, zone: str) -> None:
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        check: Coroutine[object, object, None] = verify(Home(Path(directory), application=True), sys.argv[1])
+        check: Coroutine[object, object, None] = verify(Path(directory).resolve(), sys.argv[1])
         asyncio.run(check)

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from candidate import Build, check_sources, digest, release_version, verified_release
+from macapp import binaries
 from macpkg import Developer, accepted, require_digest
 
 
@@ -129,3 +130,17 @@ def test_a_mac_needs_both_release_identities_for_the_same_publisher() -> None:
     for unavailable in (application, installer, application + "\n" + installer.replace("Hands", "Another")):
         with pytest.raises(ValueError, match="identity unavailable"):
             developer.require_identities(unavailable)
+
+
+def test_inventory_follows_a_temporary_directory_alias_and_counts_the_actual_image_once(tmp_path: Path) -> None:
+    payload = tmp_path / "volume"
+    payload.mkdir()
+    alias = tmp_path / "temporary"
+    alias.symlink_to(payload, target_is_directory=True)
+    image = payload / "codec.1.dylib"
+    _ = image.write_bytes(bytes.fromhex("cffaedfe"))
+    (payload / "codec.dylib").symlink_to(image.name)
+    assert [path.relative_to(alias) for path in binaries(alias)] == [Path(image.name)]
+    (payload / "another").symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="External link"):
+        _ = list(binaries(alias))

@@ -49,9 +49,11 @@ def load_commands(text: str) -> Image:
 
 
 def binaries(app: Path) -> Iterator[Path]:
+    # macOS temporary directories can have both /var and /private/var names.
+    root = app.resolve(strict=True)
     for file in app.rglob("*"):
         if file.is_symlink():
-            if not file.resolve(strict=True).is_relative_to(app):
+            if not file.resolve(strict=True).is_relative_to(root):
                 raise ValueError(f"External link in Hands.app: {file}")
         elif file.is_file() and (file.suffix in {".so", ".dylib"} or os.access(file, os.X_OK)):
             with file.open("rb") as stream:
@@ -77,7 +79,6 @@ def relocate(binary: Path, app: Path, site: Path) -> tuple[int, ...]:
             continue
         if Path(library).name == "libportaudio.2.dylib":
             # [LAW:one-source-of-truth] the build supplies the same pinned PortAudio to both bindings.
-            # PyAudio's build-time Homebrew dependency must resolve to that same copy at runtime.
             portaudio = site / "_sounddevice_data/portaudio-binaries/libportaudio.dylib"
             name = "@loader_path/" + os.path.relpath(portaudio, binary.parent)
             edits.extend(("-change", library, name))

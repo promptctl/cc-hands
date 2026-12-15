@@ -152,20 +152,24 @@ else
     exit 2
 fi
 shasum -a 256 "$stage"/wheel/*.whl | awk '{ print $1 }' > "$notices/wheel.sha256"
-uv sync --quiet --locked --no-dev --no-install-project --no-install-package av --link-mode copy --python "$runtime/bin/python3.12" \
-    --python-platform aarch64-apple-darwin
-# Build the locked PyAV source against this FFmpeg. Wheel extensions can require
-# symbols re-exported by their own codec build even when library versions match.
-"$runtime/bin/python3.12" -IB - <<'PY' > "$stage/av.txt"
+uv sync --quiet --locked --no-dev --no-install-project --no-install-package av --no-install-package pyaudio \
+    --link-mode copy --python "$runtime/bin/python3.12" --python-platform aarch64-apple-darwin
+# Build both bindings against the libraries that travel with them, including on a clean release Mac.
+# A cached extension can refer to a different codec build with the same version.
+"$runtime/bin/python3.12" -IB - <<'PY' > "$stage/bindings.txt"
 import tomllib
 with open("uv.lock", "rb") as lock:
-    [source] = [p["sdist"] for p in tomllib.load(lock)["package"] if p["name"] == "av"]
-print(f'av @ {source["url"]} --hash={source["hash"]}')
+    packages = tomllib.load(lock)["package"]
+for name in ("av", "pyaudio"):
+    [source] = [p["sdist"] for p in packages if p["name"] == name]
+    print(f'{name} @ {source["url"]} --hash={source["hash"]}')
 PY
-read -r _ _ av_url av_hash < "$stage/av.txt"
-download "$av_url" "${av_hash##*:}" "${av_url##*/}"
+while read -r _ _ url hash; do
+    download "$url" "${hash##*:}" "${url##*/}"
+done < "$stage/bindings.txt"
 PKG_CONFIG_LIBDIR="$stage/media/lib/pkgconfig" PKG_CONFIG_PATH="" \
-    uv pip install --no-cache --no-deps --require-hashes --python "$UV_PROJECT_ENVIRONMENT/bin/python" -r "$stage/av.txt"
+    CPPFLAGS="-I\"$stage/portaudio/include\"" LDFLAGS="-L\"$stage/portaudio/lib/.libs\"" \
+    uv pip install --no-cache --no-deps --require-hashes --python "$UV_PROJECT_ENVIRONMENT/bin/python" -r "$stage/bindings.txt"
 uv pip install --quiet --no-deps --link-mode copy --python "$UV_PROJECT_ENVIRONMENT/bin/python" "$stage"/wheel/*.whl
 mv "$runtime/include" "$python/"
 mv "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages" "$stdlib/"
