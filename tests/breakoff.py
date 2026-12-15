@@ -1,7 +1,8 @@
-"""A signal sent to the main thread at a step a test names, as pytest-timeout's lands where a test times out: sent once the
-thread is inside the step, which the thread itself rings as it enters it, and while the thread is held there, so the
-signal lands at that step, never by a bet or a poll on when the thread gets there. A wait for a future broken off by a
-handler of this module's, and pytest-timeout's own bound fired in a loop's select, are each sent this way."""
+"""An act done at a step a thread is in, as a signal sent to the main thread at a step a test names, where pytest-timeout's
+lands as a test times out: done once the thread is inside the step, which the thread itself rings as it enters it, and
+while the thread is held there, so the act happens at that step, never by a bet or a poll on when the thread gets there.
+A wait for a future broken off by a handler of this module's, and pytest-timeout's own bound fired in a loop's select,
+are each sent this way."""
 
 import concurrent.futures
 import selectors
@@ -54,20 +55,30 @@ class Entered:
 
 
 @contextmanager
-def signalled_inside(where: Callable[[CodeType], bool], signum: signal.Signals) -> Generator[Callable[[], None]]:
-    """[LAW:one-source-of-truth] the one way a test signals at a step: what sends this thread `signum` once it is inside
-    `where` in the block, holding it there, so the signal lands inside `where`. Called from another thread, it waits until
-    then, and sends nothing once the block has ended. This thread is the main thread, the only one a signal's handler runs
-    on, and the one watched: `sys.setprofile` watches only the thread that sets it."""
-    if threading.current_thread() is not threading.main_thread():
-        raise RuntimeError(f"a signal's handler runs only on the main thread, not on {threading.current_thread()!r}")
-    target, entered, previous = threading.get_ident(), Entered(where), sys.getprofile()
+def acting_inside(where: Callable[[CodeType], bool]) -> Generator[Callable[[Callable[[], None]], None]]:
+    """[LAW:one-source-of-truth] the one way a test acts at a step of a thread: what does an act once this thread is
+    inside `where` in the block, holding it there until the act is done. Called from another thread, it waits until then,
+    and does nothing once the block has ended. The thread watched is this one: `sys.setprofile` watches only the thread
+    that sets it."""
+    entered, previous = Entered(where), sys.getprofile()
     sys.setprofile(entered.profiled)
     try:
-        yield lambda: entered.at_entry(lambda: signal.pthread_kill(target, signum))
+        yield entered.at_entry
     finally:
         sys.setprofile(previous)
         entered.end()
+
+
+@contextmanager
+def signalled_inside(where: Callable[[CodeType], bool], signum: signal.Signals) -> Generator[Callable[[], None]]:
+    """The act a test signals at a step with: what sends this thread `signum` once it is inside `where` in the block
+    (`acting_inside`), so the signal lands inside `where`. This thread is the main thread, the only one a signal's handler
+    runs on."""
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError(f"a signal's handler runs only on the main thread, not on {threading.current_thread()!r}")
+    target = threading.get_ident()
+    with acting_inside(where) as act_inside:
+        yield lambda: act_inside(lambda: signal.pthread_kill(target, signum))
 
 
 # The waits for a future's outcome, by name where they are defined, `concurrent.futures.wait` and a future's own `result`:
@@ -80,6 +91,13 @@ def in_a_wait(code: CodeType) -> bool:
     """Whether `code` is a wait for a future's outcome: the code pytest-timeout's signal lands in as a serial thread's
     `call` waits, or as a thread waits on work it submitted to one."""
     return (code.co_filename, code.co_qualname) in WAITS
+
+
+def in_a_condition_wait_for(code: CodeType) -> bool:
+    """Whether `code` is a wait on a condition until a predicate holds (`Condition.wait_for`), by its name where it is
+    defined: where a serial thread's drain waits its work out. An event's wait, and a thread's start, which waits on one,
+    wait on a condition without it."""
+    return (code.co_filename, code.co_qualname) == (threading.__file__, "Condition.wait_for")
 
 
 def _broken_off(_signum: int, _frame: FrameType | None) -> NoReturn:

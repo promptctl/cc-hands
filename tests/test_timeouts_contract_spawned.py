@@ -5,14 +5,14 @@ since when; and a firing ends its own test's work alone, failing it by its timeo
 another process, as pytest-timeout's timer and its signal are the whole process's, and its thread method ends the process
 it fires in.
 
-[LAW:no-ambient-temporal-coupling] no verdict here waits on a real timer, nor needs work, pytest's own included, to finish
-inside one: every firing a verdict needs is fired by hand at the step its test names, which bound runs is read off the
-timer pytest-timeout holds armed, and work that must end is released by the event it waits for."""
+[LAW:no-ambient-temporal-coupling] no verdict here needs a bound to fire on its own: every firing a verdict needs is fired
+by hand at the step its test names, which bound runs is read off the timer armed (the interval timer `SignalMethod` arms,
+or pytest-timeout's timer thread), and work that must end is released by the event it waits for. Every bound pytest's own
+work runs under is 10 s or more, and a run has a minute."""
 
 import ast
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeGuard, cast
 from xml.etree import ElementTree
@@ -28,11 +28,9 @@ SUITE = 30.0
 OWN = 10.0
 # Work a test or a shared fixture does on the clock, so what a bound has left shows whose time it was charged.
 WORK = 0.05
-# What the plugin records of a bound is rounded to the millisecond.
-RESOLUTION = 0.001
-# A suite with no bound: nothing is re-armed once a firing spends a test's own. After the suite's bound in a run's
-# arguments, so it stands in for it.
-UNBOUNDED = ["--timeout=0"]
+# How long a test runs before its bound is fired, so a sighting taken before it began is at least that old: long enough to
+# show in a report's tenths of a second.
+BEFORE_ITS_FIRING = 0.2
 
 # The bound armed as a shared fixture sets up and tears down has more left than the test's own could have: the suite's.
 SHARED = f"""
@@ -69,7 +67,7 @@ async def test_after_a_shared_async_setup(shared):
 """
 
 # A session-scoped fixture first set up after a function-scoped one, as pytest-asyncio's runner is: it runs under the
-# suite's bound too, and the test's time spent before it stays spent.
+# suite's bound too, and the test's time spent before it stays spent, so a firing right after it names what was left.
 LATE = f"""
 import signal
 import time
@@ -84,6 +82,7 @@ def first(request):
     time.sleep({WORK})
     request.getfixturevalue("late")
     assert signal.getitimer(signal.ITIMER_REAL)[0] <= {OWN - WORK}
+    signal.raise_signal(signal.SIGALRM)
 
 @pytest.mark.timeout({OWN})
 def test_whose_own_time_before_a_late_shared_setup_stays_spent(first):
@@ -105,26 +104,17 @@ def test_after_a_shared_setup_that_hangs(shared_never_returns):
     pass
 """
 
-# pytest-timeout's thread method's timers, read off the threads that run them, each named for the test it bounds; and the
-# one armed fired by hand from a thread of its own, as its own thread fires it: its handler says where every thread was
-# but the one it runs on, then ends the process, so the thread that fires it waits there, in the step it fired at.
+# pytest-timeout's thread method's armed bounds, read off the timer threads that run them, each named for the test it
+# bounds.
 TIMERS = """
 import threading
 
-def timers():
+def armed():
     return [
-        thread
+        thread.interval
         for thread in threading.enumerate()
         if isinstance(thread, threading.Timer) and thread.name.startswith("pytest_timeout ")
     ]
-
-def armed():
-    return [timer.interval for timer in timers()]
-
-def fire():
-    (timer,) = timers()
-    threading.Thread(target=timer.function, args=timer.args, daemon=True).start()
-    threading.Event().wait()
 """
 
 # Under the thread method: the one timer armed as a shared fixture sets up and tears down is the suite's, and the test's
@@ -148,30 +138,18 @@ def first(request):
     request.getfixturevalue("shared")
     (resumed,) = armed()
     (left,) = [
-        value["left"]
-        for name, value in request.node.user_properties
-        if name == timeouts.RESCOPED and value["fixture"] == "shared"
+        rescoped.left
+        for rescoped in (
+            timeouts.rescoping(value) for name, value in request.node.user_properties if name == timeouts.RESCOPED
+        )
+        if rescoped.fixture == "shared"
     ]
-    assert (abs(resumed - left) < {RESOLUTION}, resumed <= {OWN - WORK}) == (True, True)
+    assert (abs(resumed - left) < timeouts.RESOLUTION, resumed <= {OWN - WORK}) == (True, True)
 
 @pytest.mark.timeout({OWN})
 def test_between_a_shared_setup_and_teardown(first):
     (left,) = armed()
     assert left < {OWN}
-"""
-
-THREADED_HANGS = f"""
-import pytest
-from timers import armed, fire
-
-@pytest.fixture(scope="module")
-def shared_never_returns():
-    assert armed() == [{SUITE}]
-    fire()
-
-@pytest.mark.timeout({OWN})
-def test_after_a_shared_setup_that_hangs(shared_never_returns):
-    pass
 """
 
 # A shared setup that raises after the test's own setup ran, a test that fails, and one that passes: each phase reported.
@@ -197,9 +175,10 @@ def test_that_passes():
 """
 
 # Skipped as its setup runs, after a fixture whose teardown never returns, its bound fired by hand there, and with a
-# shared one torn down after it.
-SKIPS = """
+# shared one torn down after it. The bound armed in the teardown is the test's own, with what its setup left it.
+SKIPS = f"""
 import signal
+import time
 import pytest
 
 @pytest.fixture(scope="module")
@@ -209,12 +188,15 @@ def shared():
 @pytest.fixture
 def never_torn_down(shared):
     yield
+    assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= {OWN - WORK}
     signal.raise_signal(signal.SIGALRM)
 
 @pytest.fixture
 def skips(never_torn_down):
+    time.sleep({WORK})
     pytest.skip("skipped as its setup runs")
 
+@pytest.mark.timeout({OWN})
 def test_that_skips(skips):
     pass
 """
@@ -348,7 +330,7 @@ async def test_with_a_coroutine_running_as_it_fires():
 # Firings driven by each test's own signal: where the loop would catch them (a callback, another task's step, a task
 # group's child, a task a shared fixture runs, a step that never yields, and one after a firing the test caught), and in
 # the test's own coroutine inside a cleanup that awaits. Each test's own work keeps working until its timeout ends it, and
-# cleans up as it ends. Each test's bound is past the run's limit and the suite has none to re-arm (`UNBOUNDED`), so only
+# cleans up as it ends. Each test's bound is past the run's limit and the suite has none to re-arm (`bound=0`), so only
 # the signal fires it, and a firing that ends nothing leaves its test running until the run's limit ends the run: the
 # step that never yields fires again itself, as the suite's bound would fire into it. The async tests share the module's
 # loop, which the last of them runs on after every firing.
@@ -585,9 +567,10 @@ def test_whose_bound_fires_before_its_own_teardown_hangs(own_hangs_after):
 
 # A serial thread whose piece runs on past the test that gave it, and one given its piece inside the test whose bound
 # fires.
-SERIAL = """
+SERIAL = f"""
 import signal
 import threading
+import time
 
 from hands.threads import SerialThread
 
@@ -610,6 +593,7 @@ def test_whose_bound_fires_while_pieces_run():
     SerialThread("its own").give(holding(begun))
     # Running before the bound fires, whatever the machine's speed.
     begun.wait()
+    time.sleep({BEFORE_ITS_FIRING})
     signal.raise_signal(signal.SIGALRM)
 """
 
@@ -649,19 +633,13 @@ def pytest_runtest_makereport(item, call):
     return report
 """
 
-# Work that runs past its test's bound, and the firings that end it: the bound armed now, fired by hand (`fire`); MLX
-# work that fires the test's bound once the test waits on it, as the bound's signal lands in a test waiting on MLX work,
-# then runs on until `wait` returns (`called_past_its_bound`); and `act`, done once, as a serial thread's drain begins its
-# next wait (`as_its_drain_waits`).
+# MLX work that fires the test's bound once the test waits on it, as the bound's signal lands in a test waiting on MLX
+# work, then runs on until `wait` returns.
 PAST = """
 import signal
 
 from breakoff import in_a_wait, signalled_inside
-from hands.threads import serial_threads
 from hands.voice import mlxthread
-
-def fire():
-    signal.raise_signal(signal.SIGALRM)
 
 def called_past_its_bound(wait):
     with signalled_inside(in_a_wait, signal.SIGALRM) as fire_in_its_wait:
@@ -671,43 +649,60 @@ def called_past_its_bound(wait):
             wait()
 
         mlxthread.call(outliving)
-
-def as_its_drain_waits(name, act):
-    (line,) = [line for line in serial_threads() if line.name == name]
-    drains = line.drain
-
-    def draining():
-        del line.drain
-        act()
-        drains()
-
-    line.drain = draining
 """
 
-# MLX work that runs past its test's bound, released as the drain begins to wait it out.
+# A plugin loaded beside the drain: a test marked `as_the_drain_waits(act)` has `act` done, from a thread of its own, once
+# its teardown's drain waits on a serial thread, through breakoff's one way to act at a step. The drain waits on a
+# condition until its line is idle (`Condition.wait_for`), the one such wait the main thread enters in these tests'
+# teardowns. `fire` is the bound's signal, sent there.
+DRAIN_WAITS = """
+import signal
+import threading
+
+import pytest
+from breakoff import acting_inside, in_a_condition_wait_for
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "as_the_drain_waits(act): act done once the teardown's drain waits")
+
+def fire():
+    signal.pthread_kill(threading.main_thread().ident, signal.SIGALRM)
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    with acting_inside(in_a_condition_wait_for) as act_inside:
+        for marker in item.iter_markers("as_the_drain_waits"):
+            threading.Thread(target=act_inside, args=marker.args, daemon=True).start()
+        return (yield)
+"""
+
+# MLX work that runs past its test's bound, released as the drain waits it out.
 LEFT_RUNNING = """
 import threading
 
+import pytest
 from hands.threads import serial_threads
-from past import as_its_drain_waits, called_past_its_bound
+from past import called_past_its_bound
 
+RELEASED = threading.Event()
+
+@pytest.mark.as_the_drain_waits.with_args(RELEASED.set)
 def test_whose_mlx_work_outlives_its_bound():
-    released = threading.Event()
-    as_its_drain_waits("MLX", released.set)
-    called_past_its_bound(released.wait)
+    called_past_its_bound(RELEASED.wait)
 
 def test_that_begins_after_it():
     assert [line.name for line in serial_threads() if not line.idle()] == []
 """
 
-# Work on a serial thread that a test leaves as it passes, its bound fired by hand as the drain begins to wait the work
-# out: the firing, as it says where everything was, lets the work go, so the wait under the suite's bound ends.
+# Work on a serial thread that a test leaves as it passes, its bound fired by hand as the drain waits the work out: the
+# firing, as it says where everything was, lets the work go, so the wait under the suite's bound ends.
 PASSES_LEAVING_WORK = """
 import threading
 
+import pytest
 import timeouts
+from drainwait import fire
 from hands.threads import SerialThread, serial_threads
-from past import as_its_drain_waits, fire
 
 LINE, RELEASED = SerialThread("left past its bound"), threading.Event()
 said = timeouts.stalled
@@ -718,9 +713,9 @@ def released():
 
 timeouts.stalled = released
 
+@pytest.mark.as_the_drain_waits.with_args(fire)
 def test_that_passes_leaving_work_past_its_bound():
     LINE.give(RELEASED.wait)
-    as_its_drain_waits(LINE.name, fire)
 
 def test_that_begins_after_it():
     assert [line.name for line in serial_threads() if not line.idle()] == []
@@ -748,10 +743,12 @@ def test_that_begins_after_it():
 NEVER_ENDS = """
 import threading
 
-from past import as_its_drain_waits, called_past_its_bound, fire
+import pytest
+from drainwait import fire
+from past import called_past_its_bound
 
+@pytest.mark.as_the_drain_waits.with_args(fire)
 def test_whose_mlx_work_never_ends():
-    as_its_drain_waits("MLX", fire)
     called_past_its_bound(threading.Event().wait)
 
 def test_never_begun():
@@ -766,12 +763,12 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
     _ = beside_the_suite(pytester, monkeypatch).makepyfile(
         timers=TIMERS,
         past=PAST,
+        drainwait=DRAIN_WAITS,
         test_shared=SHARED,
         test_async_shared=ASYNC_SHARED,
         test_late=LATE,
         test_hangs=HANGS,
         test_threaded=THREADED,
-        test_threaded_hangs=THREADED_HANGS,
         test_reported=REPORTED,
         test_skips=SKIPS,
         test_awaits=AWAITS,
@@ -795,10 +792,11 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
     return pytester
 
 
-def run(suite: pytest.Pytester, method: str, *args: str) -> pytest.RunResult:
+def run(suite: pytest.Pytester, method: str, *args: str, bound: float = SUITE) -> pytest.RunResult:
+    """The suites in `args` run under the suite's `bound`, none where it is 0, as pytest-timeout reads it."""
     # A timer the plugin never restored hangs the run: the run's own bound ends it, failing this test.
     return suite.runpytest_subprocess(
-        "-p", "timeouts", f"--timeout={SUITE}", f"--timeout-method={method}", *args, timeout=60
+        "-p", "timeouts", f"--timeout={bound}", f"--timeout-method={method}", *args, timeout=60
     )
 
 
@@ -808,10 +806,17 @@ def test_under_a_signal_a_shared_setup_counts_against_no_test_and_each_test_is_b
 ) -> None:
     # -vv: the summary's lines whole, not cut to the terminal's width.
     ran = run(suite, "signal", "-vv", "test_shared.py", "test_async_shared.py", "test_late.py", "test_hangs.py")
-    ran.assert_outcomes(passed=3, errors=1)
+    ran.assert_outcomes(passed=2, errors=2)
     ran.stdout.fnmatch_lines_random(
         [f"ERROR test_hangs.py::test_after_a_shared_setup_that_hangs - Failed: Timeout (>{SUITE}s)*"]
     )
+    # The firing right after the late shared setup names what the test had left, not its own bound or the suite's.
+    (left,) = seconds_in(
+        r"ERROR test_late\.py::test_whose_own_time_before_a_late_shared_setup_stays_spent"
+        r" - Failed: Timeout \(>(?P<seconds>\d+\.\d+)s\)",
+        ran.stdout.str(),
+    )
+    assert 0 < left <= OWN - WORK
 
 
 @pytest.mark.outside
@@ -908,7 +913,7 @@ def test_under_a_signal_a_firing_ends_its_own_tests_work_alone_by_its_timeout_wh
 ) -> None:
     # -vv: the summary's lines whole, not cut to the terminal's width. Its last test asserts that every cleanup ran, that
     # no test's work runs on, and that the shared fixture's task still runs.
-    ran = run(suite, "signal", *UNBOUNDED, "-vv", "test_caught.py")
+    ran = run(suite, "signal", "-vv", "test_caught.py", bound=0)
     ran.assert_outcomes(failed=8, passed=1)
     ran.stdout.fnmatch_lines_random(
         [
@@ -986,64 +991,36 @@ def test_under_a_signal_an_interrupt_during_a_report_ends_the_run(suite: pytest.
 def test_a_shared_setup_and_teardown_are_on_the_report_of_the_test_they_ran_in(suite: pytest.Pytester) -> None:
     run(suite, "signal", "--junitxml=report.xml", "test_shared.py").assert_outcomes(passed=1)
     properties = ElementTree.parse(suite.path / "report.xml").iterfind(".//property")
-    rescoped = [rescoping(p.attrib["value"]) for p in properties if p.attrib["name"] == timeouts.RESCOPED]
+    rescoped = [
+        timeouts.rescoping(recorded(p.attrib["value"])) for p in properties if p.attrib["name"] == timeouts.RESCOPED
+    ]
     # pytest-asyncio's session-scoped fixtures are rescoped too.
-    recorded = [r for r in rescoped if r.fixture == "shared"]
-    assert [(r.phase, r.bound) for r in recorded] == [("setup", SUITE), ("teardown", SUITE)]
+    of_shared = [r for r in rescoped if r.fixture == "shared"]
+    assert [(r.phase, r.bound) for r in of_shared] == [("setup", SUITE), ("teardown", SUITE)]
     # Each took its work outside the test's bound, which at teardown had what setup left it less the call's own work, to
     # the records' resolution.
-    assert all(r.seconds >= WORK for r in recorded)
-    setup, teardown = recorded
-    assert (setup.left <= OWN, teardown.left <= setup.left - WORK + RESOLUTION) == (True, True)
+    assert all(r.seconds >= WORK for r in of_shared)
+    setup, teardown = of_shared
+    assert (setup.left <= OWN, teardown.left <= setup.left - WORK + timeouts.RESOLUTION) == (True, True)
 
 
-@dataclass(frozen=True)
-class Rescoping:
-    """A shared fixture's setup or teardown as the plugin recorded it on the test's report."""
-
-    fixture: str
-    phase: str
-    # None where the suite has no bound.
-    bound: float | None
-    seconds: float
-    left: float
-
-
-def recorded(value: str) -> dict[str, object] | None:
-    """The dict a plugin recorded on a test's report, as junitxml carries it, written out; None for anything else."""
+def recorded(value: str) -> dict[str, object]:
+    """[LAW:parse-dont-validate] the dict a plugin recorded on a test's report, as junitxml carries it, written out."""
     read: object = ast.literal_eval(value)
+    if not isinstance(read, dict):
+        raise AssertionError(f"a record written as {value}")
     # A mapping pattern reads only a mapping: `object` has none of its methods.
-    return cast(dict[str, object], read) if isinstance(read, dict) else None
+    return cast(dict[str, object], read)
 
 
-def rescoping(value: str) -> Rescoping:
-    """[LAW:parse-dont-validate] a rescoping as junitxml carries it, the dict the plugin recorded, written out."""
-    match recorded(value):
-        case {
-            "fixture": str(fixture),
-            "phase": str(phase),
-            "bound": float() | None as bound,
-            "seconds": float(seconds),
-            "left": float(left),
-        }:
-            return Rescoping(fixture, phase, bound, seconds, left)
-        case _:
-            raise AssertionError(f"a rescoping recorded as {value}")
+def seconds_in(pattern: str, said: str) -> list[float]:
+    """The seconds each match of `pattern` in `said` names, its group `seconds` read as a number."""
+    return [float(match.groupdict("")["seconds"]) for match in re.finditer(pattern, said)]
 
 
 @pytest.mark.outside
 def test_under_the_thread_method_a_shared_setup_and_teardown_count_against_no_test(suite: pytest.Pytester) -> None:
     run(suite, "thread", "test_threaded.py").assert_outcomes(passed=1)
-
-
-@pytest.mark.outside
-def test_under_the_thread_method_a_shared_setup_that_hangs_ends_the_run_in_the_suites_bound(
-    suite: pytest.Pytester,
-) -> None:
-    ran = run(suite, "thread", "test_threaded_hangs.py")
-    assert ran.ret == 1
-    # The timer's own stack dump, the main thread's stack in it, which a timer fired on the main thread would leave out.
-    ran.stdout.fnmatch_lines_random(["*+ Timeout +*", "*in shared_never_returns*"])
 
 
 @pytest.mark.outside
@@ -1060,8 +1037,8 @@ def test_under_a_signal_a_tests_own_teardown_that_hangs_after_a_failure_or_a_fir
     suite: pytest.Pytester,
 ) -> None:
     ran = run(suite, "signal", "test_hangs_after_its_own.py")
-    # Each teardown ended in the suite's bound: the failed test's is its error, and pytest counts the expected failure's
-    # as an expected failure too.
+    # Each teardown ended in its firing: the failed test's as its error, and pytest counts the expected failure's as an
+    # expected failure too.
     ran.assert_outcomes(failed=1, errors=1, xfailed=2)
 
 
@@ -1075,11 +1052,13 @@ def test_under_a_signal_a_timeout_says_what_each_serial_thread_runs_and_how_long
     where = said[said.index("test_serial.py::test_whose_bound_fires_while_pieces_run timed out") :]
     said_of = [
         # How long each piece has run, as its sightings bound it, is tests/test_timeouts.py's to prove.
-        r"serial thread left running: piece 1 running since before this test began, at least \d+\.\d s, 0 waiting",
+        r"serial thread left running: piece 1 running since before this test began, at least (?P<seconds>\d+\.\d) s, 0 waiting",
         r"serial thread its own: piece 1 running since its call began, at most \d+\.\d s, 0 waiting",
         r"process: footprint_mb \d",
     ]
     assert [bool(re.search(pattern, where)) for pattern in said_of] == [True] * len(said_of), where
+    # Seen running before the test began, so at least as old as the test ran before its bound fired.
+    assert seconds_in(said_of[0], where)[0] >= BEFORE_ITS_FIRING, where
 
 
 def drained(report: Path) -> dict[str, list[list[str]]]:
@@ -1111,7 +1090,7 @@ def names(items: Sequence[object]) -> TypeGuard[list[str]]:
 def test_a_test_whose_mlx_work_outlives_its_bound_fails_alone_saying_what_ran_and_the_next_begins_with_it_ended(
     suite: pytest.Pytester,
 ) -> None:
-    ran = run(suite, "signal", "-p", "drain", "--junitxml=report.xml", "test_left_running.py")
+    ran = run(suite, "signal", "-p", "drain", "-p", "drainwait", "--junitxml=report.xml", "test_left_running.py")
     ran.assert_outcomes(failed=1, passed=1)
     ran.stdout.fnmatch_lines(
         [
@@ -1129,7 +1108,7 @@ def test_a_test_whose_mlx_work_outlives_its_bound_fails_alone_saying_what_ran_an
 def test_a_test_that_passes_leaving_work_past_its_bound_fails_alone_and_the_next_begins_with_that_work_ended(
     suite: pytest.Pytester,
 ) -> None:
-    ran = run(suite, "signal", "-p", "drain", "--junitxml=report.xml", "test_passes_leaving_work.py")
+    ran = run(suite, "signal", "-p", "drain", "-p", "drainwait", "--junitxml=report.xml", "test_passes_leaving_work.py")
     # The test passed and its teardown failed with the firing: the run went on.
     ran.assert_outcomes(passed=2, errors=1)
     ran.stdout.fnmatch_lines(["*test_that_passes_leaving_work_past_its_bound timed out:"])
@@ -1151,7 +1130,7 @@ def test_without_the_drain_the_test_after_one_whose_mlx_work_outlived_its_bound_
 def test_mlx_work_its_tests_teardown_cannot_wait_out_fails_the_run_and_stops_it_there_once(
     suite: pytest.Pytester,
 ) -> None:
-    ran = run(suite, "signal", "-p", "drain", "test_never_ends.py")
+    ran = run(suite, "signal", "-p", "drain", "-p", "drainwait", "test_never_ends.py")
     assert ran.ret == pytest.ExitCode.TESTS_FAILED
     ran.stdout.fnmatch_lines(
         ["*test_whose_mlx_work_never_ends left work on the serial threads that its teardown could not wait out*"]

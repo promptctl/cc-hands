@@ -15,7 +15,7 @@ import time
 import traceback
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
 from typing import Literal, cast
 
@@ -393,13 +393,15 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
         armed.item.user_properties.append(
             (
                 RESCOPED,
-                {
-                    "phase": phase,
-                    "fixture": fixture,
-                    "bound": None if suite is None else suite.seconds,
-                    "seconds": round(time.monotonic() - started, 3),
-                    "left": round(paused.left, 3),
-                },
+                asdict(
+                    Rescoping(
+                        fixture,
+                        phase,
+                        None if suite is None else suite.seconds,
+                        round(time.monotonic() - started, PLACES),
+                        round(paused.left, PLACES),
+                    )
+                ),
             )
         )
         resume(paused)
@@ -425,6 +427,36 @@ def resume(paused: Paused) -> None:
 
 # The name a rescoping is recorded under on a test's report.
 RESCOPED = "timeouts.shared"
+# The decimal places a rescoping's times are recorded to, and the resolution that gives them: the millisecond.
+PLACES = 3
+RESOLUTION = 10.0**-PLACES
+
+
+@dataclass(frozen=True)
+class Rescoping:
+    """A shared fixture's setup or teardown as this plugin records it on the test's report: the bound it ran under, None
+    where the suite has none, how long it took, and what the test had left, each to `PLACES`."""
+
+    fixture: str
+    phase: str
+    bound: float | None
+    seconds: float
+    left: float
+
+
+def rescoping(recorded: Mapping[str, object]) -> Rescoping:
+    """[LAW:parse-dont-validate] a rescoping, from the dict this plugin recorded on a test's report."""
+    match recorded:
+        case {
+            "fixture": str(fixture),
+            "phase": str(phase),
+            "bound": float() | None as bound,
+            "seconds": float(seconds),
+            "left": float(left),
+        }:
+            return Rescoping(fixture, phase, bound, seconds, left)
+        case _:
+            raise AssertionError(f"a rescoping recorded as {recorded!r}")
 
 
 @pytest.hookimpl(wrapper=True)

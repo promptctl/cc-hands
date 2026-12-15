@@ -1,8 +1,11 @@
 """tests/breakoff.py: a signal sent from another thread at a step lands in that step, read in this process at a loop's
-select, where pytest-timeout's bound is fired by hand in the spawned suites (tests/test_timeouts_contract_spawned.py)."""
+select, where pytest-timeout's bound is fired by hand in the spawned suites (tests/test_timeouts_contract_spawned.py), and
+an act done at a wait on a condition until a predicate holds, where those suites act as a serial thread's drain
+waits, is done inside it."""
 
 import asyncio
 import signal
+import sys
 import threading
 import traceback
 from collections.abc import Coroutine
@@ -10,7 +13,7 @@ from types import FrameType
 from typing import NoReturn
 
 import pytest
-from breakoff import in_select, signalled_inside
+from breakoff import acting_inside, in_a_condition_wait_for, in_select, signalled_inside
 
 
 class Landed(Exception):
@@ -37,6 +40,25 @@ def test_a_signal_sent_at_a_loops_select_lands_in_it_once_the_loop_waits_there()
     finally:
         _ = signal.signal(signal.SIGUSR1, previous)
     assert any(in_select(frame.f_code) for frame, _ in traceback.walk_tb(raised.value.__traceback__))
+
+
+def test_an_act_at_a_conditions_wait_for_is_done_while_the_thread_waits_there_and_not_as_it_starts_a_thread() -> None:
+    changed, waiting, seen = threading.Condition(), threading.get_ident(), list[bool]()
+
+    def release() -> None:
+        # sys documents it, the one view of another thread's frame.
+        frame = sys._current_frames()[waiting]
+        with changed:
+            seen.append(any(in_a_condition_wait_for(each.f_code) for each, _ in traceback.walk_stack(frame)))
+            changed.notify_all()
+
+    with acting_inside(in_a_condition_wait_for) as act_inside:
+        # Started inside the watch: a thread's start waits on an event, which is not the step.
+        threading.Thread(target=act_inside, args=(release,), daemon=True).start()
+        with changed:
+            # Ended by nothing but the act, so the wait ends only once the act is done.
+            _ = changed.wait_for(lambda: seen)
+    assert seen == [True]
 
 
 def test_a_sender_still_waiting_as_its_block_ends_returns_having_sent_nothing() -> None:
