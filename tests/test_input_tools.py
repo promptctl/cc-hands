@@ -18,7 +18,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 
 from hands.clock import SYSTEM
-from hands.core.effects import Command, Fritter, Input, Key, Text, Type
+from hands.core.effects import Command, Fritter, Input, Key, Submission, Text, Type
 from hands.core.events import Ended, Joined, Launched, Prompted, StatusReported, Stopped
 from hands.core.session import CommandName, Membership, PromptId, PromptText, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Stamp, Waiting
@@ -27,12 +27,13 @@ from hands.core.turn import AgentId
 from hands.sessions.audit import AuditLog, Entry, Record, Typing, TypingFailed, TypingUnconfirmed, tail
 from hands.sessions.home import Home
 from hands.sessions.hostreport import HostName
+from hands.sessions.overview import SessionRef
 from hands.sessions.registry import Sessions
-from hands.sessions.terminals import Unconfirmed, Untyped
+from hands.sessions.terminals import PreparePrompt, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.wide import begun, unit
 from hands.voice.braindoor import BrainDoor
 from hands.voice.conversation import record_turns, turns
-from hands.voice.drafts import draft_tools
+from hands.voice.drafts import LocalDraft, draft_tools, submit_draft
 from hands.voice.modelswitch import Switches
 from hands.voice.player import Player
 from hands.voice.tool import Result, Tool, audited, tool
@@ -50,6 +51,23 @@ def typing_into(typed: Callable[[Type[Input]], None]) -> Callable[[Type[Input]],
         typed(effect)
 
     return typist
+
+
+def accepting(typed: Callable[[Type[Input]], None]) -> PreparePrompt:
+    async def prepare(effect: Type[Text]) -> SubmitPrompt:
+        async def submit() -> None:
+            typed(effect)
+
+        return submit
+
+    return prepare
+
+
+async def reviewed(sessions: Sessions, id: SessionId, record: Record = unrecorded) -> str:
+    pending = sessions.pending_drafts[id]
+    target = LocalDraft(SessionRef(host=HostName("desk"), session_id=id), pending, pending.name.label, sessions)
+    with unit("session.action", record, begun(SYSTEM)):
+        return (await submit_draft(target, "approval")).message
 
 
 def in_pane(pane: Keyboard) -> Callable[[Sequence[int]], Awaitable[list[Keyboard]]]:
@@ -70,7 +88,9 @@ async def joined(
     typed: Callable[[Type[Input]], None] = lambda _: None,
     pane: Keyboard = NOT_IN_TMUX,
 ) -> tuple[Sessions, SessionId]:
-    sessions = new_sessions(clock=SYSTEM, record=record, typist=typing_into(typed), keyboards=in_pane(pane))
+    sessions = new_sessions(
+        clock=SYSTEM, record=record, typist=typing_into(typed), prepare_prompt=accepting(typed), keyboards=in_pane(pane)
+    )
     membership = Membership(SessionId("s1"), pid=4242, cwd=Path("/code/cc-hands"), transcript=tmp / "none.jsonl")
     await sessions.apply(Joined(membership, "startup"))
     return sessions, membership.id
@@ -172,7 +192,7 @@ async def test_a_draft_for_no_session_or_with_none_staged_is_refused_to_the_mode
 async def test_the_draft_tools_say_their_arguments_and_complete_through_a_barge_in(tmp_path: Path) -> None:
     sessions, _ = await joined(tmp_path)
     tools = draft_tools(sessions, HostName("desk"))
-    assert [tool.name for tool in tools] == ["stage_draft", "amend_draft", "read_draft", "discard_draft", "send_draft"]
+    assert [tool.name for tool in tools] == ["stage_draft", "amend_draft", "read_draft", "discard_draft"]
     assert tools[0].required == ("session", "text", "resolutions")
     assert tools[0].properties["resolutions"]["items"] == {
         "type": "object",
@@ -264,7 +284,13 @@ async def test_a_control_in_what_was_heard_reaches_the_terminal_as_its_escape_an
 async def wrapped(
     tmp: Path, typist: Callable[[Type[Input]], None], record: Record = unrecorded
 ) -> tuple[Sessions, SessionId]:
-    sessions = new_sessions(clock=SYSTEM, record=record, typist=typing_into(typist), keyboards=in_pane(NotInTmux()))
+    sessions = new_sessions(
+        clock=SYSTEM,
+        record=record,
+        typist=typing_into(typist),
+        prepare_prompt=accepting(typist),
+        keyboards=in_pane(NotInTmux()),
+    )
     await sessions.apply(
         Joined(Membership(SessionId("s1"), 4242, Path("/code/cc-hands"), tmp / "none.jsonl", tmp / "f.sock"), "startup")
     )
@@ -276,8 +302,8 @@ async def test_a_sent_draft_is_typed_into_its_session_once_and_is_gone(tmp_path:
     sessions, id = await wrapped(tmp_path, typed.append)
     tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="/compact the tests", resolutions=[])
-    assert await call(tools, "send_draft", draft=id) == {"readback": "Sent the draft to cc-hands."}
-    assert await call(tools, "send_draft", draft=id) == {"error": "There is no draft for cc-hands."}
+    assert await reviewed(sessions, id) == "Sent the draft to cc-hands."
+    assert id not in sessions.pending_drafts
     [effect] = typed
     assert (effect.writer, effect.input) == (Fritter(tmp_path / "f.sock", 4242), Text(PromptText("/compact the tests")))
 
@@ -290,10 +316,10 @@ async def test_a_send_fritter_could_not_type_is_said_with_the_draft_it_was(tmp_p
     sessions, id = await wrapped(tmp_path, refused, recorded.append)
     tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(tools, "send_draft", draft=id) == {
-        "readback": "The draft for cc-hands was not sent, and is no longer staged: "
+    assert await reviewed(sessions, id) == (
+        "The draft for cc-hands was not sent, and is no longer staged: "
         "fritter did not type into session s1: cannot write to the session. It said: run the tests"
-    }
+    )
     # The log pairs the send with its failure, which is how recall tells a send that never arrived.
     [typing] = [entry for entry in recorded if isinstance(entry, Typing)]
     assert [entry for entry in recorded if isinstance(entry, TypingFailed)] == [
@@ -311,10 +337,8 @@ async def test_a_send_fritter_never_answered_for_is_said_to_have_maybe_been_sent
     sessions, id = await wrapped(tmp_path, unanswered, recorded.append)
     tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(tools, "send_draft", draft=id) == {
-        "readback": "The draft for cc-hands may have been sent, and is no longer staged: the fritter wrapping 4242 was asked to type and "
-        "never said whether it did: timed out. Read cc-hands before sending it again, which may send it twice. It said: run the tests"
-    }
+    assert "Check that terminal before sending again" in await reviewed(sessions, id)
+    assert id not in sessions.pending_drafts
     # The log pairs the send with its unknown end, which is how recall tells a send that may have arrived.
     [typing] = [entry for entry in recorded if isinstance(entry, Typing)]
     assert [entry for entry in recorded if isinstance(entry, TypingUnconfirmed | TypingFailed)] == [
@@ -333,7 +357,7 @@ async def test_a_send_cancelled_while_it_is_typed_is_logged_as_maybe_typed_and_s
     tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
     with pytest.raises(asyncio.CancelledError):
-        await call(tools, "send_draft", draft=id)
+        _ = await reviewed(sessions, id)
     [typing] = [entry for entry in recorded if isinstance(entry, Typing)]
     assert [entry for entry in recorded if isinstance(entry, TypingUnconfirmed | TypingFailed)] == [
         TypingUnconfirmed(
@@ -346,9 +370,10 @@ async def test_a_session_nobody_wrapped_is_refused_by_name_and_its_draft_survive
     sessions, id = await joined(tmp_path)
     tools = draft_tools(sessions, HostName("desk"))
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(tools, "send_draft", draft=id) == {
-        "readback": "cc-hands is visible, but Hands can’t type there. Open a new terminal connected to Hands and run claude in that project. The draft is still staged."
-    }
+    assert (
+        await reviewed(sessions, id)
+        == "cc-hands is visible, but Hands can’t type there. Open a new terminal connected to Hands and run claude in that project. The draft is still staged."
+    )
     assert await call(tools, "discard_draft", draft=id) == {
         "says": "Discarded the draft for cc-hands.",
         "as": "discarded the draft for cc-hands",
@@ -363,9 +388,7 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
     sessions, id = await joined(tmp_path, typed=typed.append, pane=pane)
     await sessions.apply(StatusReported(id, Report(Busy(), Stamp(1)), 0.0))
     await call(draft_tools(sessions, HostName("desk")), "stage_draft", session=id, text="run the tests", resolutions=[])
-    assert await call(draft_tools(sessions, HostName("desk")), "send_draft", draft=id) == {
-        "readback": "Sent the draft to cc-hands."
-    }
+    assert await reviewed(sessions, id) == "Sent the draft to cc-hands."
     assert await call(keyboard_tools(sessions), "send_command", session=id, command="compact") == {
         "readback": "Typed /compact into cc-hands."
     }
@@ -373,7 +396,7 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
         "readback": "Typed Escape into cc-hands."
     }
     assert typed == [
-        Type(id, pane, Text(PromptText("run the tests"))),
+        Submission(id, pane, Text(PromptText("run the tests")), "approval"),
         Type(id, pane, Command(CommandName("compact"), None)),
         Type(id, pane, Key("escape")),
     ]
@@ -408,7 +431,7 @@ async def test_only_a_send_waits_on_its_pane_so_staging_and_amending_are_decided
     await call(tools, "stage_draft", session="s1", text="run the tests", resolutions=[])
     await call(tools, "amend_draft", draft="s1", text="run the tests again", resolutions=[])
     assert read == []
-    await call(tools, "send_draft", draft="s1")
+    _ = await reviewed(sessions, SessionId("s1"))
     assert read == [[4242]]
 
 
@@ -430,9 +453,10 @@ async def test_a_session_waiting_at_a_permission_dialog_is_sent_nothing(tmp_path
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
     # Claude Code says it waits at a dialog, whether or not hands holds the dialog's hook.
     await sessions.apply(StatusReported(id, Report(Waiting("permission prompt"), Stamp(1)), 0.0))
-    assert await call(tools, "send_draft", draft=id) == {
-        "readback": "cc-hands is waiting at a dialog, which would take the draft as its answer. The draft is still staged."
-    }
+    assert (
+        await reviewed(sessions, id)
+        == "cc-hands is waiting at a dialog, which would take the draft as its answer. The draft is still staged."
+    )
     assert typed == []
 
 
@@ -442,17 +466,17 @@ async def test_what_is_typed_is_in_the_audit_log_before_the_readback(tmp_path: P
     sessions, id = await wrapped(tmp_path, lambda _: None, record)
     tools = [audited(SYSTEM, tool, record) for tool in draft_tools(sessions, HostName("desk"))]
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
-    await call(tools, "send_draft", draft=id)
+    _ = await reviewed(sessions, id, record)
     written = [json.loads(line) for line in tail(path, 1000)[0]]
-    # Written before it is typed, and its end after: here, that its typist said it typed it.
-    assert [kind(line) for line in written][-3:] == ["Typing", "TypingConfirmed", "tool.run"]
+    # The receipt settles this attempt under the session action that dispatched it.
+    assert [kind(line) for line in written][-3:] == ["Typing", "TypingConfirmed", "session.action"]
     assert written[-3]["effect"] == written[-2]["effect"]
     assert written[-3]["effect"]["input"] == {"type": "Text", "prompt": "run the tests"}
     # Which writer typed it: the fritter that wrapped the session, or tmux in its pane.
     assert written[-3]["effect"]["writer"] == {"type": "Fritter", "socket": str(tmp_path / "f.sock"), "pid": 4242}
     # What was typed is joined to the call that typed it by the call's span.
     assert written[-3]["span"]["span_id"] == written[-1]["span_id"]
-    assert written[-1]["facts"]["tool"] == "send_draft"
+    assert written[-3]["effect"]["attempt"] == "approval"
 
 
 async def test_a_command_with_blank_arguments_is_typed_without_them(tmp_path: Path) -> None:

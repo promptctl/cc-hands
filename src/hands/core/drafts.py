@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, replace
 
-from hands.core.effects import Fritter, MaybeTyped, NotTyped, Text, Type, Typed
+from hands.core.effects import Fritter, MaybeTyped, NotTyped, Submission, Text, Type, Typed
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unreached, Unwrapped, writer
 from hands.core.session import DraftName, Gone, PendingDraft, PromptText, Registry, SessionId, Staged
 from hands.core.standing import AtDialog, standing_of
@@ -28,9 +28,15 @@ class DiscardDraft:
 
 
 @dataclass(frozen=True)
+class Reviewed:
+    version: PendingDraft
+    attempt: str
+
+
+@dataclass(frozen=True)
 class SendDraft:
     session: SessionId
-    authorized_text: PromptText | None = None
+    authorization: Reviewed | PromptText
 
 
 DraftRequest = StageDraft | AmendDraft | DiscardDraft | SendDraft
@@ -46,7 +52,7 @@ class Sending:
 
     session: SessionId
     pane: Keyboard
-    authorized_text: PromptText | None = None
+    authorization: Reviewed | PromptText
 
 
 Decidable = StageDraft | AmendDraft | DiscardDraft | Sending
@@ -115,10 +121,10 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
 
     # [LAW:one-source-of-truth] A host action carries its own confirmed words. It
     # neither claims a local draft nor consumes one, even if the words coincide.
-    if isinstance(request, Sending) and request.authorized_text is not None:
-        if pending and pending.words.text != request.authorized_text:
+    if isinstance(request, Sending) and isinstance(request.authorization, str):
+        if pending and pending.words.text != request.authorization:
             return registry, DifferentDraft(id)
-        text = request.authorized_text
+        text = request.authorization
     else:
         if pending is None:
             return registry, NothingStaged(id)
@@ -129,6 +135,9 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
         if isinstance(request, AmendDraft):
             edited = replace(pending, words=request.draft)
             return registry.stage(id, edited), DraftAmended(id, pending.words, edited.words)
+        # Each amendment is a new review, even when the resulting words are identical.
+        if not isinstance(request.authorization, Reviewed) or request.authorization.version is not pending:
+            return registry, DifferentDraft(id)
         text = pending.words.text
     if isinstance(session, Gone):
         return registry, SessionEnded(id)
@@ -138,5 +147,6 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
         case (AtDialog(), _):
             return registry, AtItsDialog(id)
         case (_, Fritter() | Pane() as by):
-            after = registry.unstage(id) if request.authorized_text is None else registry
-            return after, Type(id, by, Text(text))
+            if isinstance(request.authorization, Reviewed):
+                return registry.unstage(id), Submission(id, by, Text(text), request.authorization.attempt)
+            return registry, Type(id, by, Text(text))

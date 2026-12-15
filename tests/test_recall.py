@@ -21,6 +21,7 @@ from hands.core.effects import (
     Input,
     Key,
     Reply,
+    Submission,
     Text,
     Type,
     Withdraw,
@@ -47,6 +48,7 @@ from hands.sessions.audit import (
     Replied,
     Transcribed,
     Typing,
+    TypingConfirmed,
     TypingFailed,
     TypingUnconfirmed,
     forwards,
@@ -412,3 +414,26 @@ def folded(home: Home, moments: Moments) -> Moments:
     for line in forwards(home.audit):
         moments.take(json.loads(line))
     return moments
+
+
+def test_identical_reviewed_words_have_independent_receipts_even_if_the_app_stops(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    terminal = Fritter(Path("/tmp/fritter/session.sock"), 42)
+    first, second, third = (
+        Submission(BILLING, terminal, Text(PromptText("Check only.")), token) for token in ("a", "b", "c")
+    )
+    written(
+        home,
+        [
+            Typing(first, SPAN),
+            Typing(second, SPAN),
+            TypingConfirmed(first),
+            TypingUnconfirmed(second, "No hook"),
+            Typing(third, SPAN),
+        ],
+    )
+    one, two, three = folded(home, Moments()).moments()
+    assert one.heading == f"sent to {BILLING}"
+    assert two.heading == three.heading == f"maybe sent to {BILLING}"
+    assert "No hook" in two.text
+    assert three.text == "Check only."

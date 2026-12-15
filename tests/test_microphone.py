@@ -1562,3 +1562,51 @@ async def test_a_side_left_off_opens_no_device_and_the_other_opens_as_chosen(los
     assert await transport.reopen() == Devices(input="MacBook Pro Microphone", output=Off())
     assert not transport.deaf
     assert opened(portaudio) == {"microphone": None}
+
+
+async def test_a_desk_readback_is_confirmable_only_after_the_last_sample_plays(devices: Rig) -> None:
+    speaker, clock, device = devices.speaker, devices.clock, Device()
+    await speaker.let_go(speaker.detach())
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    speaker.syntheses.opened(synthesis)
+    receipt = ReadbackReceipt()
+    await speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1)
+    await devices.tts(LOUD, at=1)
+    assert device.take(latency=0.125)[0] == LOUD
+    clock.at = 1.02
+    assert device.take(latency=0.125)[0] == LOUD
+    last_word = clock.at + 0.125 + 0.020
+    await devices.clock.scheduled(last_word)
+    started: asyncio.Future[None] = asyncio.Future()
+
+    async def finish() -> None:
+        started.set_result(None)
+        await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.04, 0.05, None)))
+
+    finishing: Coroutine[object, object, None] = finish()
+    sender = asyncio.create_task(finishing)
+    await started
+    clock.advance_to(last_word - 0.001)
+    assert not receipt.played
+    clock.advance_to(last_word)
+    await sender
+    assert receipt.played
+
+
+async def test_a_readback_on_a_removed_speaker_cannot_confirm_on_the_next_one(devices: Rig) -> None:
+    speaker = devices.speaker
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    speaker.syntheses.opened(synthesis)
+    receipt = ReadbackReceipt()
+    devices.stream.when_played = lambda played: played(3.0)
+    await speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1)
+    await devices.clock.scheduled(3.0)
+    await speaker.let_go(speaker.detach())
+    devices.clock.advance_to(3.0)
+    await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.02, 0.02, None)))
+    assert not receipt.played

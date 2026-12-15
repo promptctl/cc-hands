@@ -439,6 +439,7 @@ async def run(
             changes=deltas,
             names=names,
             typist=partial(type_into, terminals, fritters, require_wrapper=home.application),
+            prepare_prompt=fritters.prepare if home.application else None,
             keyboards=partial(panes.keyboards, terminals, processes, environment=environment),
             changed=changed.set,
         )

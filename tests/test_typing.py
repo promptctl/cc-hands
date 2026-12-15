@@ -244,3 +244,25 @@ def test_read_only_probe_distinguishes_old_and_connected_helpers_at_the_same_add
     rule = "─" * 40
     answer = {"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "visible"}
     assert asked(address, (json.dumps(answer) + "\n").encode(), ready) == request
+
+
+@pytest.mark.outside
+def test_a_draft_requires_the_hook_receipt_on_its_own_socket(short_dir: Path) -> None:
+    def submit(client: Typist) -> None:
+        replace(client, session=SID).guarded(Text(PromptText("Do not execute.")), "frame", draft=True)
+
+    sent = asked(short_dir / "taken", b'{"ok":true,"accepted":true}\n', submit)
+    assert sent == {
+        "kind": "guarded_draft",
+        "session": SID,
+        "pid": 4242,
+        "text": " Do not execute.",
+        "submit": "enter",
+        "token": "frame",
+    }
+    with pytest.raises(Unconfirmed, match="did not confirm"):
+        asked(short_dir / "bytes", b'{"ok":true}\n', submit)
+    with pytest.raises(Unconfirmed, match="hung up"):
+        asked(short_dir / "lost", b"", submit)
+    with pytest.raises(Untyped, match="occupied"):
+        asked(short_dir / "held", b'{"ok":false,"reason":"occupied"}\n', submit)

@@ -37,6 +37,7 @@ from hands.core.effects import (
     SessionGone,
     Snapshot,
     Story,
+    Submission,
     Submitted,
     Summarise,
     Tell,
@@ -87,7 +88,7 @@ from hands.sessions.hostaction import Action
 from hands.sessions.hostaction import Outcome as ActionOutcome
 from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
-from hands.sessions.terminals import Unconfirmed, Untyped
+from hands.sessions.terminals import PreparePrompt, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
 
@@ -148,6 +149,7 @@ class Sessions:
         *,
         typist: Callable[[Type[Input]], Awaitable[None]],
         keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]],
+        prepare_prompt: PreparePrompt | None = None,
         changes: Changes | None = None,
         stop_hold: float = STOP_HOLD_SECONDS,
         names: Decided = NONE_DECIDED,
@@ -169,6 +171,7 @@ class Sessions:
         self._changes = changes or NoChanges()
         # What types a Type into its session, or raises Untyped: `untyped`, for a registry that types into none.
         self._typist = typist
+        self._prepare_prompt = prepare_prompt
         # The tmux pane whose keys reach each of a list of processes, which a session's writer is chosen by: `unread`, for
         # a registry that reads none, so nothing it is not told to type into is typed into.
         self._keyboards = keyboards
@@ -448,18 +451,38 @@ class Sessions:
     async def draft(self, request: DraftRequest) -> DraftOutcome:
         """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""
         match request:
-            case drafts.SendDraft(session=session, authorized_text=text):
+            case drafts.SendDraft(session=session, authorization=authorized):
                 pane = await self._pane(session)
                 if isinstance(pane, SessionEnded):
                     return pane
-                decidable: drafts.Decidable = drafts.Sending(session, pane, text)
+                decidable: drafts.Decidable = drafts.Sending(session, pane, authorized)
             case drafts.StageDraft() | drafts.AmendDraft() | drafts.DiscardDraft():
                 decidable = request
         after, decided = drafts.decide(self._registry, decidable)
+        submit: SubmitPrompt | None = None
+        if isinstance(decided, Submission) and self._prepare_prompt is not None:
+            member = self.membership(decided.session)
+            refused: str | None = None
+            try:
+                submit = await self._prepare_prompt(decided)
+            except Untyped as error:
+                refused = str(error)
+            # [LAW:no-ambient-temporal-coupling] Screen reads yielded the loop. Decide
+            # again against the current registry, then claim this version before dispatch.
+            after, current = drafts.decide(self._registry, decidable)
+            if not isinstance(current, Type):
+                return current
+            if current != decided or self.membership(current.session) != member:
+                return SessionEnded(current.session)
+            if refused is not None:
+                _ = self._became(after)
+                self._record(Typing(decided, here()))
+                self._record(TypingFailed(decided, refused))
+                return NotTyped(decided.session, decided.input, refused)
         _ = self._became(after)
         match decided:
             case Type() as effect:
-                return await self._type(effect)
+                return await self._type(effect, submit)
             case outcome:
                 return outcome
 
@@ -487,12 +510,17 @@ class Sessions:
                     return SessionEnded(session)
                 return pane
 
-    async def _type[I: Input](self, effect: Type[I]) -> Typed[I] | NotTyped[I] | MaybeTyped[I]:
+    async def _type[I: Input](self, effect: Type[I], submit: SubmitPrompt | None = None) -> Typed[I] | NotTyped[I] | MaybeTyped[I]:
         # [LAW:single-enforcer] everything typed into a session passes here, so every one is in the log before it is typed,
         # joined to the event of the tool call that typed it by its span.
         self._record(Typing(effect, here()))
         try:
-            await self._typist(effect)
+            if submit is not None:
+                await submit()
+            else:
+                await self._typist(effect)
+                if isinstance(effect, Submission):
+                    raise Unconfirmed("The terminal wrote the prompt but has no Claude submission receipt.")
         except Untyped as error:
             # [LAW:no-silent-failure] said, with what was to be typed, on the line that pairs with the Typing before it.
             self._record(TypingFailed(effect, str(error)))

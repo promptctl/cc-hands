@@ -8,26 +8,31 @@ from pathlib import Path
 from typing import Literal, override
 
 from conftest import new_sessions
+from faketerminals import FakeFritters
 from pipecat.frames.frames import Frame, InterruptionFrame
 from pipecat.processors.frame_processor import FrameDirection
 from served import DESK, every_act
 from test_playback import ended, spoken_line
 
 from hands.brain.mcp import CallSpans
-from hands.core.effects import Input, Type
+from hands.core.effects import Input, Text, Type
 from hands.core.events import Ended, Joined
 from hands.core.session import Membership, SessionId
+from hands.sessions.audit import Entry
 from hands.sessions.focus import focused
 from hands.sessions.home import Home
+from hands.sessions.hostaction import Operation, Outcome
 from hands.sessions.hostlistener import HostOrder, HostReport
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import HostName, HostSnapshot
 from hands.sessions.overview import ReadDetail, SessionRef
 from hands.sessions.reporter import Reporter
+from hands.sessions.terminals import Fritters, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.wide import root
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import brain_door
 from hands.voice.clips import ReplyAddress
+from hands.voice.directed import DirectedActions
 from hands.voice.modelswitch import Switches
 from hands.voice.player import LineFrame, Lines, Player
 from hands.voice.refocus import Refocus
@@ -53,20 +58,54 @@ class HeldLines(Lines):
         self.held.extend(frame for frame in frames if isinstance(frame, LineFrame))
 
 
+class NoHostActions:
+    async def act_at(
+        self, host: HostName, session: SessionId, epoch: int, operation: Operation, membership: str
+    ) -> Outcome:
+        raise AssertionError(f"Unexpected host operation {host} {session} {epoch} {operation} {membership}")
+
+
 class Conversation:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, spans: CallSpans | None = None) -> None:
         self.clock = VirtualClock()
         self.home = Home(directory / "desk")
         self.writes: list[Type[Input]] = []
+        self.events: list[Entry] = []
+        self.reading: asyncio.Future[None] = asyncio.Future()
+        self.ready: asyncio.Future[None] | None = None
+        self.written: asyncio.Future[None] = asyncio.Future()
+        self.answered: asyncio.Future[None] | None = None
+        self.refusal: Untyped | None = None
+        self.uncertain: Unconfirmed | None = None
+        self.terminal = FakeFritters({directory / "first.sock": 401, directory / "second.sock": 402})
 
-        async def type_into(effect: Type[Input]) -> None:
-            self.writes.append(effect)
+        async def prepare(effect: Type[Text]) -> SubmitPrompt:
+            if not self.reading.done():
+                self.reading.set_result(None)
+            if self.ready is not None:
+                await self.ready
+            if self.refusal is not None:
+                raise self.refusal
+            terminal: Fritters = self.terminal
+            write = await terminal.prepare(effect)
 
-        typist: Callable[[Type[Input]], Awaitable[None]] = type_into
-        self.sessions = new_sessions(clock=self.clock, typist=typist)
+            async def submit() -> None:
+                await write()
+                self.writes.append(effect)
+                if not self.written.done():
+                    self.written.set_result(None)
+                if self.answered is not None:
+                    await self.answered
+                if self.uncertain is not None:
+                    raise self.uncertain
+
+            return submit
+
+        adapter: Callable[[Type[Text]], Awaitable[SubmitPrompt]] = prepare
+        self.sessions = new_sessions(clock=self.clock, prepare_prompt=adapter, record=self.events.append)
         self.hosts = HostRegistry()
         self.reporter = Reporter(self.sessions, asyncio.Event(), self.clock, 5)
-        self.spans = CallSpans()
+        self.spans = spans or CallSpans()
         self.shop = Membership(SHOP, 401, Path("/work/Shop"), directory / "shop.jsonl", directory / "first.sock")
         self.bill = Membership(BILL, 402, Path("/work/Billing"), directory / "billing.jsonl", directory / "second.sock")
         self.destination: Literal["desk", "conversation"] = "desk"
@@ -85,6 +124,16 @@ class Conversation:
 
         details: ReadDetail = read
 
+        self.actions = DirectedActions(
+            self.spans.reply_address,
+            lambda _: asyncio.Future(),
+            choices.for_destination,
+            self.spans.on_readback,
+            self.hosts,
+            details,
+            NoHostActions(),
+            self.clock,
+        )
         self.player = Player(lambda _: None)
         self.focus = Refocus(self.sessions, self.home, lambda _: None)
         door = brain_door(self.sessions, self.home, self.player, self.focus, lambda: None, Switches(self.player))
@@ -95,6 +144,7 @@ class Conversation:
             read_detail=details,
             current_selection=choices.current,
             local_host=DESK,
+            directed=self.actions,
         )
         self.tools = {served.tool.name: served.tool for served in door.serve(acts)}
         self.calls = 0
@@ -119,7 +169,7 @@ async def start(desk: Conversation) -> None:
 async def call(desk: Conversation, tool: str, *, played: bool = True, **arguments: object) -> Result:
     desk.calls += 1
     name = str(desk.calls)
-    desk.spans.opened(name, root(desk.clock), ReplyAddress(desk.destination))
+    desk.spans.opened(name, root(desk.clock), ReplyAddress(desk.destination, name))
     with desk.spans.running(name):
         result = result_of(await desk.tools[tool].body(**arguments))
     if played and (receipt := desk.spans.readback_receipt(name)):
@@ -164,7 +214,7 @@ async def test_correct_only_the_question_after_another_project_took_focus(tmp_pa
     desk.player.played(ended(repeated.line.text))
     assert "error" in await call(desk, "read_draft")
     assert "error" in await call(desk, "amend_draft", text="never", resolutions=[])
-    assert "error" in await call(desk, "send_draft")
+    assert "send_draft" not in desk.tools
     assert not desk.sessions.pending_drafts
     assert not desk.writes
     assert desk.sessions.live_sessions() == before
@@ -184,7 +234,7 @@ async def test_which_draft_never_means_the_project_that_just_took_focus(tmp_path
     _ = await call(desk, "amend_draft", draft="Shop", original="the tests", text="just the unit tests", resolutions=[])
     assert desk.sessions.pending_drafts[SHOP].words.text == CORRECTED
     _ = await call(desk, "discard_draft", draft="Shop")
-    assert "error" in await call(desk, "send_draft")
+    assert "send_draft" not in desk.tools
     assert "error" in await call(desk, "amend_draft", text="new question", resolutions=[])
     assert desk.sessions.pending_drafts == {BILL: pending[BILL]}
     assert not desk.writes
@@ -226,7 +276,7 @@ async def test_compaction_keeps_the_draft_but_a_replacement_cannot_inherit_it(tm
     await desk.sessions.apply(Joined(replace(desk.shop, pid=991), "resume"))
     assert "error" in await call(desk, "stage_draft", session="Shop", text="new", resolutions=[])
     assert "ended" in str((await call(desk, "amend_draft", text="new", resolutions=[]))["error"])
-    assert "ended" in str((await call(desk, "send_draft"))["readback"])
+    assert "send_draft" not in desk.tools
     assert (await call(desk, "discard_draft"))["says"] == "Discarded the draft for Shop."
     assert not desk.sessions.pending_drafts
     assert not desk.writes

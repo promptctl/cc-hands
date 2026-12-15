@@ -18,6 +18,7 @@ from hands.sessions.overview import ReadDetail, overview
 from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.startsession import Started
 from hands.voice.clips import ReplyAddress
+from hands.voice.drafts import LocalDraft, submit_draft
 from hands.voice.selection import Picked, Selection
 from hands.voice.tool import Body, Result, Tool, read_back, tool
 
@@ -47,7 +48,15 @@ class StartProposal:
     delivered: bool = False
 
 
-type Proposal = SessionProposal | StartProposal
+@dataclass(eq=False)
+class DraftProposal:
+    address: ReplyAddress
+    target: LocalDraft
+    confirmation: str = "send it"
+    delivered: bool = False
+
+
+type Proposal = SessionProposal | StartProposal | DraftProposal
 
 
 @dataclass(frozen=True)
@@ -88,7 +97,7 @@ class Receipt:
         return {
             "action_id": self.id,
             "target": action.target.ref
-            if isinstance(action, SessionProposal)
+            if not isinstance(action, StartProposal)
             else {"host": action.target.host, "project": action.target.project.path, "model": action.model},
             **(self.outcome.details if isinstance(self.outcome, LaunchOutcome) else {}),
             "status": "pending" if self.outcome is None else self.outcome.status,
@@ -148,6 +157,19 @@ class DirectedActions:
             self._clients[destination] = _Conversation()
             gone.add_done_callback(lambda _: self._clients.pop(destination, None))
         return self._clients[destination]
+
+    def offer_draft(self, target: LocalDraft) -> None:
+        address = self._address()
+        client = self._client(address.destination)
+        if client is None or address.turn_id is None:
+            return
+        # [LAW:single-enforcer] A local readback and a host proposal compete for
+        # the same listener's next confirmation. Only one can answer “send it”.
+        client.generation += 1
+        proposal = DraftProposal(address, target)
+        client.proposal = proposal
+        client.repeat = None
+        self._on_readback(lambda: client.heard(proposal))
 
     async def propose(self, action: Requested, text: str) -> Result:
         address = self._address()
@@ -321,6 +343,8 @@ class DirectedActions:
             # This answer was meant for a directed action. Falling through to the ordinary brain could
             # interpret the same words as permission to send a completely unrelated local draft.
             reason = "That confirmation no longer matches a current proposal."
+            if isinstance(proposal, DraftProposal):
+                reason = f"Ask me to read the draft for {proposal.target.label} again before you say send it."
             receipt.outcome = (
                 LaunchOutcome("not_started", reason, {})
                 if isinstance(proposal, StartProposal)
@@ -353,6 +377,11 @@ class DirectedActions:
                     result = launch_outcome(
                         proposal.target, await self._starts.start_at(proposal.target, proposal.model)
                     )
+            elif isinstance(proposal, DraftProposal):
+                if client is None:
+                    result = Outcome("unwritten", "The caller left before sending. Nothing was sent.")
+                else:
+                    result = await submit_draft(proposal.target, receipt.id)
             elif client is None or selection is None or selection.chosen is not proposal.target:
                 result = Outcome("unwritten", "The caller or selected session changed before dispatch.")
             elif not self._present(proposal.target, proposal.epoch, proposal.membership):
@@ -382,6 +411,7 @@ class SpokenActions(Protocol):
 
 
 class ActionTools(Protocol):
+    def offer_draft(self, target: LocalDraft) -> None: ...
     def propose_start(self, host: str, project: str, model: str) -> Awaitable[Result]: ...
     def propose(self, action: Requested, text: str) -> Awaitable[Result]: ...
     def latest(self) -> Result: ...

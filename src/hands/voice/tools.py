@@ -155,7 +155,7 @@ def acts(
             tell_turn_tool(sessions, held_summaries),
             expand_tool(sessions, held_summaries),
             *backlog_tools(sessions, store, Lit(children, environment)),
-            *draft_tools(sessions, local_host, hosts, current_selection),
+            *draft_tools(sessions, local_host, hosts, current_selection, directed.offer_draft if directed else None),
             *keyboard_tools(sessions),
             read_screen_tool(sessions, terminals, processes, environment),
             set_overlay_tool(sessions, overlays),

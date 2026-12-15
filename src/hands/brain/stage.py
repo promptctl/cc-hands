@@ -101,7 +101,7 @@ from hands.sessions.wide import Begun, annotate, begun, child, continuing, count
 from hands.voice.braindoor import ServedTool, silent, whole
 from hands.voice.clips import Clip, ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
-from hands.voice.directed import Proposal, Receipt, SessionProposal, SpokenActions
+from hands.voice.directed import DraftProposal, Proposal, Receipt, SpokenActions, StartProposal
 from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
 from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
@@ -695,8 +695,8 @@ class BrainStage(FrameProcessor):
                     with unit("session.action", self._record, begun(self._clock)):
                         annotate(
                             action_id=receipt.id,
-                            host=proposal.target.ref["host"] if isinstance(proposal, SessionProposal) else proposal.target.host,
-                            session=proposal.target.ref["session_id"] if isinstance(proposal, SessionProposal) else None,
+                            host=proposal.target.host if isinstance(proposal, StartProposal) else proposal.target.ref["host"],
+                            session=None if isinstance(proposal, StartProposal) else proposal.target.ref["session_id"],
                             turn_id=address.turn_id,
                         )
                         outcome = await actions.apply(receipt)
@@ -704,7 +704,7 @@ class BrainStage(FrameProcessor):
                         await self._floor_open()
                         await self.push_frame(
                             line_frame(
-                                hands_says(f"{proposal.label}. {outcome.message}"),
+                                hands_says(outcome.message if isinstance(proposal, DraftProposal) else f"{proposal.label}. {outcome.message}"),
                                 reply_to=address.destination,
                                 turn_id=address.turn_id,
                                 clip=clip,

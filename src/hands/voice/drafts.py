@@ -12,13 +12,16 @@ from hands.core.drafts import (
     DraftOutcome,
     DraftRequest,
     DraftStaged,
+    Reviewed,
     SendDraft,
     StageDraft,
 )
+from hands.core.effects import MaybeTyped, Typed
 from hands.core.reach import SessionEnded
 from hands.core.session import DraftName, Known, PendingDraft, Resolution, Session, SessionId, Staged
+from hands.sessions.hostaction import Outcome
 from hands.sessions.hostreport import HostName, host_session
-from hands.sessions.overview import ReadHosts
+from hands.sessions.overview import ReadHosts, SessionRef
 from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.registry import Listing, Sessions
 from hands.voice.readback import draft_reading, identifier, readback, spoken_name
@@ -28,6 +31,24 @@ from hands.voice.tool import Body, Result, Tool, read_back, tool
 
 class Drafts(Protocol):
     def draft(self, request: DraftRequest) -> Awaitable[DraftOutcome]: ...
+
+
+@dataclass(frozen=True)
+class LocalDraft:
+    """The exact version and destination read back by this tool call."""
+    ref: SessionRef
+    pending: PendingDraft
+    label: str
+    drafts: Drafts
+
+async def submit_draft(target: LocalDraft, attempt: str) -> Outcome:
+    result = await target.drafts.draft(SendDraft(target.ref["session_id"], Reviewed(target.pending, attempt)))
+    message = readback(result, target.label)
+    if isinstance(result, Typed):
+        return Outcome("written", message)
+    if isinstance(result, MaybeTyped):
+        return Outcome("possibly_written", message)
+    return Outcome("unwritten", message)
 
 
 class Resolved(TypedDict):
@@ -94,6 +115,7 @@ def draft_tools(
     local_host: HostName,
     hosts: ReadHosts = tuple,
     current: Callable[[], Selection | None] = lambda: None,
+    offer: Callable[[LocalDraft], None] | None = None,
 ) -> list[Tool[Result]]:
     drafts: Drafts = sessions
 
@@ -187,6 +209,13 @@ def draft_tools(
         if (selection := current()) is not None:
             selection.last_draft = name
 
+    def present(id: SessionId, label: str, line: str, description: str) -> Result:
+        pending = sessions.pending_drafts[id]
+        remember(pending.name)
+        if offer is not None:
+            offer(LocalDraft(SessionRef(host=local_host, session_id=id), pending, label, drafts))
+        return read_back(line, description)
+
     async def stage_draft(session: str, text: str, resolutions: list[Resolved]) -> Result:
         """Stage a new prompt for review. Hands reads it back without sending it.
 
@@ -205,8 +234,7 @@ def draft_tools(
         outcome = await drafts.draft(StageDraft(target.id, words, target.name))
         line = readback(outcome, target.name.label)
         if isinstance(outcome, DraftStaged):
-            remember(target.name)
-            return read_back(line, f"the draft for {target.name.label} read back")
+            return present(target.id, target.name.label, line, f"the draft for {target.name.label} read back")
         return {"error": line}
 
     async def amend_draft(text: str, resolutions: list[Resolved], draft: str = "", original: str = "") -> Result:
@@ -228,8 +256,7 @@ def draft_tools(
         outcome = await drafts.draft(AmendDraft(target.id, words))
         label = target.label
         if isinstance(outcome, DraftAmended):
-            remember(target.pending.name)
-            return read_back(readback(outcome, label), f"the amended draft for {label} read back")
+            return present(target.id, label, readback(outcome, label), f"the amended draft for {label} read back")
         return {"error": readback(outcome, label)}
 
     async def read_draft(draft: str = "") -> Result:
@@ -241,9 +268,8 @@ def draft_tools(
         target = live_draft(draft)
         if not isinstance(target, Review):
             return target
-        remember(target.pending.name)
         label = target.label
-        return read_back(draft_reading(target.pending.words, label), f"the draft for {label} read back")
+        return present(target.id, label, draft_reading(target.pending.words, label), f"the draft for {label} read back")
 
     async def discard_draft(draft: str = "") -> Result:
         """Throw away the identified draft. Hands speaks the result.
@@ -261,18 +287,5 @@ def draft_tools(
             return read_back(readback(outcome, label), f"discarded the draft for {label}")
         return {"error": readback(outcome, label)}
 
-    async def send_draft(draft: str = "") -> Result:
-        """Submit the staged words only when the user has said to send that draft. Say the returned readback.
-
-        Args:
-            draft: Draft name or local ID the user identified. Leave empty for “that draft”.
-        """
-        target = review(draft)
-        if not isinstance(target, Review):
-            return target
-        remember(target.pending.name)
-        outcome = await drafts.draft(SendDraft(target.id))
-        return {"readback": readback(outcome, target.label)}
-
-    bodies: tuple[Body[Result], ...] = stage_draft, amend_draft, read_draft, discard_draft, send_draft
+    bodies: tuple[Body[Result], ...] = stage_draft, amend_draft, read_draft, discard_draft
     return [tool(body) for body in bodies]
