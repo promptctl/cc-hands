@@ -73,6 +73,7 @@ from hands.daemon.starting import (
     Failed,
     Failing,
     QuitKey,
+    Remedy,
     Start,
     Stop,
     invocation,
@@ -126,6 +127,7 @@ from hands.voice.conversation import cue_receipt, record_turns
 from hands.voice.cpuwhisper import cpu_whisper
 from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import cpu_models, loaded
+from hands.voice.devicechoice import Choices, Off
 from hands.voice.directed import DirectedActions
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import FloorControl, Move
@@ -172,16 +174,19 @@ def configured_from(children: Children, home: Home, settings: Settings, checked:
     the environment it weighed, which the login is asked in, typed configuration out; CannotStart where hands cannot run
     on them, naming every refusal of the home's files and the environment at once."""
     match checked.verdict:
-        case preflight.Refused(refusals=refusals, brain=brain):
+        case preflight.Refused(refusals=refusals, brain=brain, account=account):
             raise CannotStart(
-                preflight.start_refusal((*refusals, *_unlogged(children, settings, home, checked.environment, brain)))
+                preflight.start_refusal((*refusals, *_unlogged(children, settings, home, checked.environment, brain))),
+                remedy=Remedy.ACCOUNT if account else Remedy.INSTALLATION,
             )
         case preflight.Startable(brain=brain, voice=kept):
             pass
     try:
         llm = backend(children, settings.config.llm, home, checked.environment, brain)
-    except (Rejected, Unstartable) as error:
-        raise CannotStart(str(error)) from error
+    except Rejected as error:
+        raise CannotStart(str(error), remedy=Remedy.ACCOUNT) from error
+    except Unstartable as error:
+        raise CannotStart(str(error), remedy=Remedy.ACCOUNT_UNAVAILABLE) from error
     return Configured(
         VoiceConfig(
             llm=llm,
@@ -607,8 +612,10 @@ async def run(
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
 
                 # [LAW:one-source-of-truth] one source of what degrades hands, for every beat from here on: the brain's own beside the rest.
+                disabled = local_audio(config.devices) if home.application else ()
+
                 def degrading() -> tuple[heartbeat.Degradation, ...]:
-                    return (*minded.degraded(), *degraded())
+                    return (*minded.degraded(), *disabled, *degraded())
 
                 async def build() -> Voice | BuiltVoice[RemoteAudio]:
                     if screen is None:
@@ -764,6 +771,15 @@ async def configured(
     return read
 
 
+def local_audio(devices: Choices) -> tuple[heartbeat.Degradation, ...]:
+    """The app promises both listening and audible replies on the Mac, even with a working phone."""
+    return tuple(
+        heartbeat.Degradation("audio-off", f"{device} off", f"the {device} is turned off in Hands audio settings")
+        for device, choice in (("microphone", devices.input), ("speaker", devices.output))
+        if isinstance(choice, Off)
+    )
+
+
 async def converse(
     clock: Clock,
     hosts: HostRegistry,
@@ -796,14 +812,15 @@ async def converse(
 ) -> None:
     """Run the pipeline and what feeds it until the run is told to stop, telling `stop` of whatever fails, the pipeline
     ending on its own among them. The start is ready, and ends, once the pipeline has started."""
-    pipeline = PipelineWatch(voice.worker)
     desk = None if isinstance(voice.audio, RemoteAudio) else voice.audio
+    pipeline = Startup(desk=desk is not None, packaged=home.application)
+    pipeline.watch(voice.worker)
     async def notify(text: str) -> bool:
         return await post_notification(text, children)
 
     channel = SystemChannel(
         voice.tts, voice.lines, notify if desk is not None else None, record, clock,
-        guided=home.application_marker.is_file(),
+        guided=home.application,
     )
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)
@@ -813,14 +830,12 @@ async def converse(
     wake_models = WakeModels(home.wake_word, clock)
     runtime = PinnedCache(home.onnx_runtime, clock)
 
-    phone_listening: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-
     def beat() -> None:
         # A turn opened with no microphone hears nothing, so it is not listening.
         deaf = desk is not None and desk.deaf and voice.floor_control.gate.place == "desk"
         # [LAW:no-silent-failure] a microphone config.toml turned off is the user's choice, not a degradation.
         heart.beat(
-            "starting" if desk is None and not phone_listening.done() else pipeline.state,
+            pipeline.state,
             _wall(clock, voice.audio.output().sounded_at),
             sessions.live_count(),
             listening=voice.floor_control.gate.turn_open and not deaf,
@@ -926,13 +941,14 @@ async def converse(
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
         from hands.voice.atdesk import serve_desk
-        from hands.voice.keys import desk_tapped
+        from hands.voice.keys import desk_tapped, tapped
 
         assert desk is not None
         await serve_desk(
             floor_control=voice.floor_control,
             modes=modes,
-            tapped=desk_tapped,
+            tapped=tapped if home.application else desk_tapped,
+            ready=pipeline.hearing.set,
             microphone=desk.input(),
             speaker=desk.output,
             over_hands=voice.stt.holds_hands,
@@ -994,7 +1010,7 @@ async def converse(
                         home,
                         partial(tailnet, children, home),
                         record,
-                        listening=lambda: phone_listening.set_result(None),
+                        listening=pipeline.phone.set,
                     ),
                     name="the phone's page",
                 )
@@ -1008,10 +1024,9 @@ async def converse(
         await idle_cues.keep_playing(voice.audio.output(), record)
 
     async def ready_once_started() -> None:
-        await pipeline.started.wait()
-        if desk is None:
-            await phone_listening
-            beat()
+        for event in pipeline.required:
+            await event.wait()
+        beat()
         run_start.ended(record, None)
 
     readying = asyncio.create_task(ready_once_started(), name="the start's end")
@@ -1103,19 +1118,27 @@ def wire_to(record: Record) -> Callable[[Observed], None]:
     return observe
 
 
-class PipelineWatch:
-    """Whether Pipecat has reported the pipeline started, for the heartbeat."""
+class Startup:
+    """[LAW:one-source-of-truth] The first running heartbeat and the start event have one gate.
+    The packaged desk already owns the key. Its hearing opens inside the actual tap's lifetime."""
 
-    def __init__(self, worker: PipelineWorker) -> None:
-        # [LAW:single-enforcer] "stopped" is not the watch's to say: a pipeline also finishes while a failed run
-        # tears down, and only run() knows the run was told to stop.
-        self.state: Literal["starting", "running"] = "starting"
-        # Set once, with the state: what waits for the pipeline to have started waits on this.
+    def __init__(self, *, desk: bool, packaged: bool) -> None:
         self.started = asyncio.Event()
+        self.phone = asyncio.Event()
+        self.hearing = asyncio.Event()
+        self.required = [self.started]
+        if packaged or not desk:
+            self.required.append(self.phone)
+        if packaged and desk:
+            self.required.append(self.hearing)
 
+    @property
+    def state(self) -> Literal["starting", "running"]:
+        return "running" if all(event.is_set() for event in self.required) else "starting"
+
+    def watch(self, worker: PipelineWorker) -> None:
         @worker.event_handler("on_pipeline_started")
         async def started(_worker: PipelineWorker, _frame: Frame) -> None:
-            self.state = "running"
             self.started.set()
 
 

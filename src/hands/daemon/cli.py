@@ -5,6 +5,7 @@ import asyncio
 import fcntl
 import os
 import platform
+import signal
 import socket
 import struct
 import sys
@@ -36,6 +37,8 @@ from hands.daemon.starting import (
     Failed,
     Failing,
     Handover,
+    ParentGone,
+    Remedy,
     SettingsEdited,
     Signalled,
     Start,
@@ -47,7 +50,8 @@ from hands.daemon.starting import (
     starts_at,
 )
 from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
-from hands.sessions.child import Children, ChildrenOn, SpawnedChildren
+from hands.sessions.bound import PortBusy
+from hands.sessions.child import Children, ChildrenOn, Probes, SpawnedChildren
 from hands.sessions.home import Home, default_home
 from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
@@ -235,10 +239,17 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     return 0
 
 
+def spawned_children(
+    clock: Clock, emit: Callable[[wide.WideEvent], None], *, probes: Probes | None = None
+) -> SpawnedChildren:
+    """The process adapter at the root, also used for supervised children that outlive a single command."""
+    return SpawnedChildren(clock, emit, probes)
+
+
 def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]) -> SpawnedPseudoterminals:
     """The pseudo-terminals hands runs a program on, each on a process SpawnedChildren starts, on the unit's clock and
     with its events leaving through the unit's emit."""
-    return SpawnedPseudoterminals(SpawnedChildren(clock, emit))
+    return SpawnedPseudoterminals(spawned_children(clock, emit))
 
 
 @dataclass(frozen=True)
@@ -258,9 +269,10 @@ class Parties:
     pseudoterminals_on: PseudoterminalsOn
     terminals_on: TerminalsOn
     listen: Listen
+    probes: Probes | None = None
 
 
-def parties_on(machine: configdir.Machine) -> Parties:
+def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Parties:
     """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
     `entry` binds."""
     if sys.platform == "linux":
@@ -275,7 +287,8 @@ def parties_on(machine: configdir.Machine) -> Parties:
         processes=processes,
         indicators=SpawnedIndicators(),
         machine=machine,
-        children_on=SpawnedChildren,
+        children_on=partial(spawned_children, probes=probes),
+        probes=probes,
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
         listen=listen_on_loopback,
@@ -286,7 +299,7 @@ def entry(application: Home | None = None) -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(parties=parties_on(configdir.this_machine()), application=application)
+    return main(parties=parties_on(configdir.this_machine(), Probes() if application else None), application=application)
 
 
 def brain_start(parties: Parties) -> "BrainStart":
@@ -332,6 +345,7 @@ def main(
     )
     commands = parser.add_subparsers(dest="command", required=True)
     running = commands.add_parser("run", help="run the daemon in this terminal, with its menu-bar indicator beside it")
+    running.add_argument("--app-parent", type=int, help=argparse.SUPPRESS)
     running.add_argument(
         "--restarted",
         type=indicator_pid,
@@ -474,6 +488,10 @@ def main(
         match arguments.command:
             case "run":
                 handover = handed_over(parser, arguments.restarted, arguments.listening_mode)
+                parent: int | None = arguments.app_parent
+                if parent is not None and (not home.application or parent <= 1 or parent != os.getppid()):
+                    print("Open Hands in Applications to start voice.", file=sys.stderr)
+                    return 1
                 # [LAW:no-ambient-temporal-coupling] before the run reads its configuration, which may fetch a library
                 # voice: the token is in the process's environment by then. The run's alone, as the one command that
                 # fetches a voice, so no other starts the keychain's reader; once there is a log, which tells of it.
@@ -495,6 +513,7 @@ def main(
                     handover,
                     arguments.model,
                     arguments.listening_mode,
+                    parent,
                 )
             case "host":
                 return host_daemon(clock, parties, home, audit_log, restarted=arguments.restarted)
@@ -621,6 +640,32 @@ def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.Aud
     return 0
 
 
+def reserve_desk(root: Path) -> None:
+    """The service owns the talk key for its process lifetime just like the audio and home locks."""
+    from hands.voice import talkkey
+    from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT
+
+    key = talkkey.claim(root, inherited(talkkey.key_file(root)))
+    if key is None:
+        raise CannotStart("Right Shift belongs to another Hands or Hands Client.", remedy=Remedy.KEY)
+    try:
+        os.set_inheritable(key, True)
+        check_port(PHONE_HOST, PHONE_PORT)
+    except BaseException:
+        os.close(key)
+        raise
+
+
+def check_port(host: str, port: int) -> None:
+    """Catch older development versions before starting the brain. Only the real listener proves readiness."""
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError as error:
+            raise CannotStart(f"Can't listen on phone port {port}.", remedy=Remedy.PORT) from error
+
+
 def run_daemon(
     clock: Clock,
     parties: Parties,
@@ -631,6 +676,7 @@ def run_daemon(
     handover: Handover | None,
     model: str | None,
     mode_flag: ListeningMode | None,
+    parent: int | None = None,
 ) -> int:
     """`hands run`: the daemon, whose units of work are its start and every one it runs, never one command's.
 
@@ -642,7 +688,7 @@ def run_daemon(
             # Told where it was run, and nothing of the home touched: the heartbeat, the sockets, and the indicator
             # are the running daemon's. A run that never held the home was never a start, so it writes no hands.start.
             print(f"hands: {holding(home, pid)} is already running on {home.root}, as pid {pid}", file=sys.stderr)
-            return 1
+            return 1 if parent is None else Remedy.BUSY
         case None:
             pass
     run_start = Start(handover is not None, clock)
@@ -667,15 +713,25 @@ def run_daemon(
                 from hands.voice import talkkey
 
                 if hold(clock, DeskAudio(talkkey.directory()), audit_log.record, restarted=handover is not None):
-                    raise CannotStart("Another Hands installation is using audio. Quit it or finish its voice check first.")
+                    raise CannotStart(
+                        "Another Hands installation is using audio. Quit it or finish its voice check first.",
+                        remedy=Remedy.AUDIO,
+                    )
+                if home.application:
+                    reserve_desk(talkkey.directory())
         except CannotStart as cannot:
             run_start.ended(audit_log.record, cannot)
             refuse(cannot, held)
-            return 1
+            return 1 if parent is None else cannot.remedy
         try:
             ran: Literal["quit"] | Handover | CannotStart = run_here(
-                clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start
+                clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start, parent
             )
+        except* PortBusy:
+            if parent is None:
+                raise
+            ran = CannotStart("Another app is using a Hands network port.", remedy=Remedy.PORT)
+            refuse(ran, heart)
         except* CannotStart as cannot:
             # The run's launch ended the start, failed with this reason, on the edge the settings chose. A start is
             # refused once, and said so even where another error raised with it is raised on past this block.
@@ -686,8 +742,8 @@ def run_daemon(
                 case _:
                     raise
         match ran:
-            case CannotStart():
-                return 1
+            case CannotStart() as refused_start:
+                return 1 if parent is None else refused_start.remedy
             case "quit":
                 return 0
             case Handover() as next_run:
@@ -698,6 +754,7 @@ def run_daemon(
                         home,
                         "run",
                         *next_run.arguments(),
+                        *(() if parent is None else (f"--app-parent={parent}",)),
                         *(() if settings.model is None else (f"--model={settings.model}",)),
                     )
                 )
@@ -864,7 +921,13 @@ def door(
     if sys.platform == "darwin":
         from hands.voice import eventtap, talkkey
 
-        if not eventtap.granted():
+        if home.application:
+            from hands.daemon.audiosetup import Authorization, Permissions
+
+            access = Permissions.installed()
+            if access.microphone() != Authorization.AUTHORIZED or not access.keyboard():
+                raise CannotStart("Open Hands to check Microphone and Input Monitoring.", remedy=Remedy.ACCESS)
+        elif not eventtap.granted():
             with talkkey.ownership(talkkey.directory()) as desk_owns_key:
                 if desk_owns_key:
                     eventtap.ask()
@@ -1007,6 +1070,7 @@ def run_here(
     heart: heartbeat.Heart,
     audit_log: audit.AuditLog,
     run_start: Start,
+    parent: int | None = None,
 ) -> Literal["quit"] | Handover:
     """hands run in this process, on what the run before handed over if it was one, until it is told to stop: a quit, or
     a restart and what it hands the next run.
@@ -1019,7 +1083,7 @@ def run_here(
     )
     # [LAW:dataflow-not-control-flow] every run shows itself through an indicator it started, on the code it runs: one
     # kept across a restart would judge this run's heartbeat by the code the run before had.
-    shown = parties.indicators.show(home) if sys.platform == "darwin" else None
+    shown = parties.indicators.show(home) if sys.platform == "darwin" and parent is None else None
     # [LAW:nothing-unseen] the pid a restart hands on to be retired, so the start says which indicator it showed.
     run_start.heard(indicator=shown)
     # [LAW:one-source-of-truth] what the collector is failing to take is folded from the Exported lines as they are written.
@@ -1054,6 +1118,8 @@ def run_here(
                 record,
                 run_start,
                 clock,
+                parent=parent,
+                probes=parties.probes,
             )
         )
     match ending:
@@ -1076,6 +1142,9 @@ async def launch(
     record: audit.Record,
     run_start: Start,
     clock: Clock,
+    *,
+    parent: int | None = None,
+    probes: Probes | None = None,
 ) -> Ending:
     """The run `load` makes, with that load, which imports Pipecat, as the first step of its start; then how it was told
     to end, or, where it failed, every failing cause's error raised together as one group. `modes` is the listening mode
@@ -1105,6 +1174,16 @@ async def launch(
         record(watch.result())
         stop.tell(SettingsEdited())
 
+    async def follow_controller(pid: int) -> None:
+        # [LAW:no-ambient-temporal-coupling] An orphan cannot be adopted by another Finder launch.
+        while os.getppid() == pid:
+            await clock.sleep(0.25)
+        stop.tell(ParentGone())
+
+    controller: asyncio.Task[None] | None = None
+    if parent is not None:
+        monitor: Coroutine[object, object, None] = follow_controller(parent)
+        controller = asyncio.create_task(monitor)
     loop = asyncio.get_running_loop()
     for signal_number in STOP_SIGNALS:
         loop.add_signal_handler(signal_number, stop.tell, Signalled(signal_number))
@@ -1123,15 +1202,20 @@ async def launch(
                     # [LAW:no-ambient-temporal-coupling] the watch ends, and what it heard is told, before the end is read
                     # off the stop, however the run went.
                     await cancel_and_wait(watching)
+                    if probes is not None:
+                        await off_loop(probes.close, "stopping startup checks")
+                    if controller is not None:
+                        await cancel_and_wait(controller)
+                        # [LAW:no-ambient-temporal-coupling] Once all helpers are gone, a
+                        # late Quit must end the process even during the final beat or exec.
+                        _ = loop.remove_signal_handler(signal.SIGTERM)
                 match stop.end:
                     case Failed():
                         # A run that failed leaves its last heartbeat naming a pid that is gone, or, as it restarts, one
                         # that stops beating, and neither reads as stopped.
                         pass
                     case ending:
-                        # [LAW:no-ambient-temporal-coupling] it goes out while the handlers are in, so a restart is never
-                        # asked once they are out: the heartbeat no longer says running, and one asked before it reads
-                        # that is told after the first cause, which already decided.
+                        # Restart requests are heard until this beat. A supervised Quit is definitive even after it.
                         heart.beat(
                             LAST_BEAT[ending], last.last_audio_out, last.live_sessions, listening=False, degraded=()
                         )
@@ -1193,7 +1277,7 @@ def loaded(
     driving: Driving,
 ) -> Run:
     """hands' run, once the seconds it takes to import Pipecat have passed."""
-    if home.application_marker.is_file():
+    if home.application:
         # The home is locked and the heartbeat is running while we check the local models.
         from hands.daemon.speech import for_voice
 

@@ -3,6 +3,8 @@ outside, since it starts processes."""
 
 import asyncio
 import queue
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import override
 
@@ -12,7 +14,7 @@ from conftest import patiently
 
 from hands.clock import SystemClock
 from hands.sessions import wide
-from hands.sessions.child import SpawnedChildren
+from hands.sessions.child import Cancelled, Kill, Killed, Probes, Ran, SpawnedChildren
 
 pytestmark = pytest.mark.outside
 
@@ -115,6 +117,27 @@ class Real:
 @pytest.fixture
 def world(tmp_path: Path) -> Real:
     return Real(tmp_path)
+
+
+async def test_close_stops_an_active_probe_and_refuses_the_next_one(world: Real) -> None:
+    scope = Probes()
+    children = replace(world.runner, probes=scope)
+    command = world.hung("account", b"started", b"")
+    [started] = world.clock.written
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        answer = worker.submit(children.run_blocking, command, limit=60)
+        try:
+            await patiently(started.exists, answer.done)
+        finally:
+            scope.close()
+        result = answer.result()
+    assert isinstance(result, Ran)
+    assert result.ending == Killed(Kill(Cancelled()))
+    assert result.out.data == b"started"
+    with pytest.raises(InterruptedError):
+        _ = children.run_blocking(command, limit=60)
+    [event] = world.events
+    assert event.event == "child.run"
 
 
 class TestSpawnedChildren(ChildrenContract):

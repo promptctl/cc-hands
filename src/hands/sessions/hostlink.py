@@ -6,6 +6,7 @@ are the Reporter's and the Listener's, over any `hands.sessions.channel` end.
 """
 
 import asyncio
+import errno
 import ssl
 from collections.abc import Awaitable, Callable
 from enum import IntEnum
@@ -16,6 +17,7 @@ from aiohttp import WSMsgType, web
 
 from hands.clock import Clock
 from hands.core.bearer import bearer
+from hands.sessions.bound import PortBusy
 from hands.sessions.channel import Ended, Ending, HostEnd
 from hands.sessions.delivery import STOOD_SECONDS, NoAnswer, NotAdmitted
 from hands.sessions.enrollment import CONNECTION_HEADER, HOSTS_ROUTE, HubAddress, HubIdentity, Joined
@@ -88,9 +90,10 @@ async def serve_hosts(listener: Listener, identity: HubIdentity, host: str | Non
         await web.TCPSite(runner, host, port, ssl_context=context).start()
     except OSError as error:
         await runner.cleanup()
-        raise RuntimeError(
-            f"cannot listen for session hosts on {host or 'every interface'}, port {port}: {error}"
-        ) from error
+        message = f"cannot listen for session hosts on {host or 'every interface'}, port {port}: {error}"
+        if error.errno == errno.EADDRINUSE:
+            raise PortBusy(message) from error
+        raise RuntimeError(message) from error
     return runner
 
 

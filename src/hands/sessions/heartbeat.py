@@ -50,7 +50,7 @@ PERIODS_MS = range(1, 3_600_001)
 
 
 # Every way hands writes that it is running degraded.
-DegradationKind = Literal["no-microphone", "export", "login-expired"]
+DegradationKind = Literal["no-microphone", "export", "login-expired", "audio-off"]
 KINDS: tuple[DegradationKind, ...] = get_args(DegradationKind)
 
 

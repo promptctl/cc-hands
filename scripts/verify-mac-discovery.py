@@ -331,6 +331,11 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         assert result.title == "Start Claude Code in the test terminal", (result.title, result.detail)
         assert windows.launch
         fixture.verify(result)
+        with cli.during_setup(SYSTEM, home, lambda _: None) as held:
+            assert not held
+            reopened = guide.project_window(lambda: result)
+            assert reopened.title == result.title, (reopened.title, reopened.detail)
+        assert profile.read_text() == original
         assert shell("exec " + shlex.quote(str(windows.launch)), turn + "\nexit $?\n") == 1
         assert settings.read_bytes() == before
     else:
@@ -342,6 +347,11 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         assert connected.title == "Terminal is ready", (connected.title, connected.detail)
         assert guide.page().title == connected.title
         fixture.verify(connected)
+        with cli.during_setup(SYSTEM, home, lambda _: None) as held:
+            assert not held
+            ordinary = guide.project_window(lambda: connected)
+            assert ordinary.title == "Use your usual terminal", (ordinary.title, ordinary.detail)
+            assert not windows.launch
         assert shell(turn) == 1
     # The mock requests a harmless permission. One turn is the limit and no permission is given.
     expected = Counter(["SessionStart", "UserPromptSubmit", "PermissionRequest", "SessionEnd"])

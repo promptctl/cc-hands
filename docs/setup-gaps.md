@@ -4,7 +4,7 @@ The [README](../README.md) describes the intended Mac experience. **There is
 no public Hands.pkg yet.** [Release v0.2.0](https://github.com/promptctl/cc-hands/releases/tag/v0.2.0)
 contains a Python wheel and a constraints file. The source tree has since
 gained features that the release predates. The notes below describe the
-source tree as of December 14, 2026.
+source tree as of December 15, 2026.
 
 ## Using the current code on a Mac
 
@@ -86,9 +86,8 @@ binaries (currently 15.2). The development signature is for local testing.
 Run `scripts/verify-mac-app.sh dist/Hands.app` to check a relocated copy with
 temporary accounts, including one with existing development data.
 
-Setup checks the microphone and speakers without recording. Close the
-window and open Hands again to check the current devices. On a fresh
-account, the app uses `~/.hands`. If that location is already in use,
+The first page lists the microphone and speakers without recording.
+You can close setup and resume later. On a fresh account, the app uses `~/.hands`. If that location is already in use,
 it creates a new folder under
 `~/Library/Application Support/com.promptctl.hands/`. Setup shows the
 chosen location and remembers it across launches.
@@ -303,12 +302,46 @@ appear once. If delivery is uncertain, say so before offering a retry.
 
 ### 5. Check setup, quit and reopen from the menu bar
 
-The [menu bar indicator](../src/hands/daemon/menubar.py) displays status.
-The running process still belongs to a terminal. `hands devices` lists
+In the development build of Hands.app, **I heard myself** starts voice.
+Wait for **✋**. You can close the setup window and quit the installer.
+Choose **Show Hands** to see what’s happening. **Project Terminal…** can
+open another separate window when development owns your normal commands.
+**Quit Hands** stops the app and leaves project terminals open. Open
+Hands in Applications to start again.
+
+If another installation is using audio or the network port, quit it
+normally. If [Hands Client](../src/hands/voice/talkkey.py) has right Shift,
+disconnect it. Then choose **Try again**. If the Claude sign-in expires,
+open the hand and choose **Stop voice to sign in**. After signing in,
+ask a fresh question. Hands won’t repeat your last request.
+
+Check clicks and Quit during a status read without opening a window.
+
+```sh
+mkdir -p build
+clang -arch arm64 -fobjc-arc -framework AppKit -framework AVFoundation \
+    -o build/check-menu scripts/verify-mac-menu.m
+build/check-menu
+```
+
+The installed smoke check opens one disposable copy of Hands. Run it
+when you need to verify the assembled menu and voice pipeline. Supply
+the prepared speech folder, the pinned Claude Code binary and the test
+provider.
+
+```sh
+scripts/verify-mac-lifecycle.sh dist/Hands.app "$speech_data" "$claude" "$mock_anthropic"
+```
+
+This check uses local speech models, a disposable login and a
+loopback server. It sends a recorded question through the microphone
+callback, captures the speaker output and transcribes it after quitting
+during the reply. It cannot verify the physical devices or a live account.
+
+The app still needs **Check setup**. In a checkout, `hands devices` lists
 inputs and outputs. `hands check -v` can pass with zero sessions, and
 [`hands smoke`](../src/hands/daemon/smoke.py) uses a simulated phone call
-that bypasses the Mac’s microphone and talk key. A separate Hands Client
-can [own right Shift](../src/hands/voice/talkkey.py).
+that bypasses the Mac’s microphone and talk key.
 
 **Ready when** closing the installer leaves the app running. **Check setup**
 should distinguish a missing grant, a busy key, an unavailable audio device

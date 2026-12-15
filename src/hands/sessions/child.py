@@ -29,7 +29,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -610,6 +610,43 @@ class Children(Protocol):
 type ChildrenOn = Callable[[Clock, Callable[[wide.WideEvent], None]], Children]
 
 
+class Probes:
+    """Blocking commands belong to the lifetime of the service or guide that requested them.
+
+    [LAW:no-ambient-temporal-coupling] A worker can still be between commands when its
+    caller stops waiting. Register each subprocess under the same lock that ends admission.
+    The existing child supervisor owns all signalling, group cleanup and reaping.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._running: set[_Supervised] = set()
+        self._closed = False
+
+    @contextmanager
+    def starting(self, start: Callable[[], _Supervised | NeverStarted]) -> Generator[_Supervised | NeverStarted]:
+        with self._changed:
+            if self._closed:
+                raise InterruptedError("Hands stopped this check.")
+            started = start()
+            if isinstance(started, _Supervised):
+                self._running.add(started)
+        try:
+            yield started
+        finally:
+            if isinstance(started, _Supervised):
+                with self._changed:
+                    self._running.remove(started)
+                    self._changed.notify_all()
+
+    def close(self) -> None:
+        with self._changed:
+            self._closed = True
+            for current in self._running:
+                current.signal(Kill(Cancelled()))
+            _ = self._changed.wait_for(lambda: not self._running)
+
+
 @dataclass(frozen=True)
 class SpawnedChildren:
     """The Children hands runs on: each child a process the OS starts, made from its caller's one clock, which measures
@@ -619,6 +656,7 @@ class SpawnedChildren:
 
     clock: Clock
     emit: Callable[[wide.WideEvent], None]
+    probes: Probes | None = None
 
     async def run(
         self,
@@ -643,10 +681,15 @@ class SpawnedChildren:
     ) -> Outcome:
         bound = Limit(limit)
         ended: queue.SimpleQueue[Ran | Lost] = queue.SimpleQueue()
-        started = self._captured(wide.begun(self.clock), Command(argv, cwd, env), limit, ended.put)
-        if isinstance(started, NeverStarted):
-            return started
-        return _waited(_bounded(bound), started, ended, self.clock)
+
+        def start() -> _Supervised | NeverStarted:
+            return self._captured(wide.begun(self.clock), Command(argv, cwd, env), limit, ended.put)
+
+        scope = self.probes if self.probes is not None else Probes()
+        with scope.starting(start) as started:
+            if isinstance(started, NeverStarted):
+                return started
+            return _waited(_bounded(bound), started, ended, self.clock)
 
     def start(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], stdio: Stdio) -> Running | NeverStarted:
         """Start `argv` to run until it ends or is stopped, from a coroutine."""

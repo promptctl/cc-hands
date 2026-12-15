@@ -2,6 +2,7 @@
 
 import asyncio
 import fcntl
+import os
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -25,16 +26,34 @@ class DeskAudio:
         return self.root / "desk-audio.lock"
 
 
+def key_file(root: Path) -> Path:
+    return root / "talk-key.lock"
+
+
+def claim(root: Path, inherited: int | None = None) -> int | None:
+    """[LAW:single-enforcer] Setup, the desk and Hands Client contend on the same file description.
+    A service exec has the original description, so a restart never releases the key between taps."""
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = inherited if inherited is not None else os.open(key_file(root), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        return None
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
 @contextmanager
 def ownership(root: Path) -> Generator[bool]:
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (root / "talk-key.lock").open("ab") as holder:
-        try:
-            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-        else:
-            yield True
+    descriptor = claim(root)
+    try:
+        yield descriptor is not None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 @asynccontextmanager

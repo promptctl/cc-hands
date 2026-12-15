@@ -53,16 +53,20 @@ def connect(client: Client, catalog: Catalog, offer: Offer, machine: configdir.M
     return listing
 
 
+def check_release(client: Client) -> None:
+    release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (2, 1, 308):
+        raise Restricted("Update Terminal’s Claude Code to 2.1.308 or later for a separate session.")
+
+
 def terminal_window(catalog: Catalog, login: terminal.Login, config: Path) -> Path:
     """A separate login window for testing. Existing windows and future ordinary logins keep their plugins."""
-    catalog.publish()
     if ":" in str(catalog.folder):
         raise Restricted("This folder can’t be used for a session-only plugin.")
     # Terminal has already run the login files. Re-sourcing them could select another account or
     # replace the plugin after the user consented. Only the throwaway test shell skips a second read.
     shell = [login.shell, "-f" if login.shell == "/bin/zsh" else "--norc", "-i"]
     pair = Pair(catalog)
-    pair.install()
     launch = catalog.home.root / "Hands Terminal.command"
     text = f"""#!/bin/sh
 config=$(cd -P "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}" && pwd -P) || exit 1
@@ -112,15 +116,9 @@ class Setup:
                         if consent != offer:
                             return self.with_removal(self.ask(offer), profile)
                         if action == Action.SEPARATE:
-                            release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
-                            if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (
-                                2,
-                                1,
-                                308,
-                            ):
-                                raise Restricted(
-                                    "Update Terminal’s Claude Code to 2.1.308 or later for a separate session."
-                                )
+                            check_release(client)
+                            self.catalog.publish()
+                            Pair(self.catalog).install()
                             return self.separate(offer)
                         connected = connect(client, self.catalog, offer, self.machine)
                         updated = replace(offer, listing=connected, action=Action.CONNECTED)
@@ -227,6 +225,40 @@ class Setup:
             "Connect commands",
             lambda: self.page(offer),
         )
+
+    def project_window(self, back: Callable[[], Page], review: Callable[[], Page] | None = None) -> Page:
+        """The running service owns its home. This action can open a window, never register or repair a plugin."""
+        with wide.unit("app.terminal", self.record, wide.begun(self.children.clock)):
+            try:
+                with terminal.commands(self.login, self.children) as client:
+                    found = client.found
+                    listing = Listing.read(client, found.config, self.machine)
+                    choice = listing.select(self.catalog, found)
+                    wide.annotate(connection=choice.name)
+                    pair = Pair(self.catalog)
+                    if choice == Action.CONNECTED and pair.selected(found):
+                        return Page(
+                            "Use your usual terminal",
+                            "Open a new terminal in the project and run claude.",
+                            "Back to Hands",
+                            back,
+                        )
+                    if choice != Action.SEPARATE or not pair.current() or not self.catalog.current():
+                        raise Restricted("Your Terminal setup changed. Review session setup before connecting.")
+                    check_release(client)
+                    result = self.separate(Offer(found, client.original, listing, choice))
+                    return Page(result.title, result.detail, "Back to Hands", back)
+            except (terminal.Conflict, Restricted, OSError, Rejected, UnicodeError, wrapper.Unpackaged) as error:
+                wide.fail(type(error).__name__)
+                return Page(
+                    "Check your Terminal connection",
+                    str(error)
+                    if isinstance(error, (Restricted, terminal.Conflict))
+                    else "Check access to your Terminal settings.",
+                    "Back to Hands",
+                    back,
+                    ("Stop voice and review setup", review) if review else None,
+                )
 
     def separate(self, offer: Offer) -> Page:
         command = terminal_window(self.catalog, self.login, offer.config)

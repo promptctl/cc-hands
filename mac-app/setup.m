@@ -25,7 +25,11 @@ void HandsAskMic(void) {
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {}];
 }
 
-typedef void (*HandsCheck)(void *, bool);
+// The numbers are the public callback ABI in daemon/application.py.
+typedef NS_ENUM(int, HandsAction) {
+    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit
+};
+typedef bool (*HandsCheck)(void *, HandsAction);
 
 @interface HandsSetupWindow : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
@@ -36,7 +40,17 @@ typedef void (*HandsCheck)(void *, bool);
 @property (strong) NSProgressIndicator *progress;
 @property HandsCheck check;
 @property BOOL busy;
+@property (strong) NSNumber *afterStatus;
 @property BOOL closing;
+@property BOOL quitting;
+@property BOOL stopped;
+@property (strong) NSStatusItem *hand;
+@property (strong) NSMenuItem *state;
+@property (strong) NSMenuItem *terminal;
+@property (strong) NSTimer *timer;
+@property (strong) NSTextField *welcome;
+@property (strong) NSTextField *overview;
+@property (strong) NSTextField *hint;
 @end
 
 @implementation HandsSetupWindow
@@ -48,50 +62,163 @@ typedef void (*HandsCheck)(void *, bool);
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
-    [self front];
+    [self showVoice:nil];
     return YES;
 }
 
 - (void)finish {
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
+    [self.timer invalidate];
+    [self.hand.menu cancelTracking];
+    if (self.hand) [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
+    self.hand = nil;
     [NSApp stop:nil];
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
         location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
         subtype:0 data1:0 data2:0] atStart:YES];
 }
 
+- (void)settle {
+    if (self.busy) return;
+    // All Python callbacks must return before the embedded interpreter exits.
+    if (self.quitting ? self.stopped : (self.closing && !self.hand)) [self finish];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
     atomic_store(&checking, false);
     self.closing = YES;
-    // [LAW:no-ambient-temporal-coupling] Python can shut down only after the last callback returns.
-    if (!self.busy) [self finish];
+    [self settle];
+}
+
+- (void)quit:(id)sender {
+    if (self.quitting) return;
+    self.quitting = YES;
+    atomic_store(&checking, false);
+    self.hand.button.title = @"Stopping…";
+    self.state.title = @"Stopping Hands…";
+    self.action.enabled = NO;
+    self.alternative.enabled = NO;
+    // The supervisor is independent of long guide actions. It can end the child while
+    // a Terminal check is outstanding without running an AppKit event on that worker.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        bool stopped = self.check((__bridge void *)self, HandsQuit);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (stopped) {
+                self.stopped = YES;
+                [self settle];
+            } else {
+                self.quitting = NO;
+                [self front];
+                self.title.stringValue = @"Hands is still stopping";
+                self.detail.stringValue = @"Choose Quit Hands again to finish closing voice.";
+            }
+        });
+    });
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    [self quit:nil];
+    return NSTerminateCancel;
+}
+
+- (void)showVoice:(id)sender {
+    if (self.quitting) return;
+    [self front];
+    if (self.hand) [self perform:HandsShow];
+}
+
+- (void)project:(id)sender {
+    if (self.quitting) return;
+    [self front];
+    [self perform:HandsTerminal];
+}
+
+- (void)poll:(NSTimer *)timer {
+    if (self.hand) [self perform:HandsPoll];
 }
 
 - (void)refresh:(id)sender {
-    if (self.busy) return;
+    [self perform:sender == self.alternative ? HandsOther : HandsNext];
+}
+
+- (void)perform:(HandsAction)action {
+    if (self.quitting) return;
+    if (self.busy) {
+        // A page choice belongs to that page. A menu choice belongs to the live service.
+        if (!HandsChecking() && action != HandsPoll && !self.afterStatus) self.afterStatus = @(action);
+        return;
+    }
     self.busy = YES;
-    atomic_store(&checking, true);
-    self.action.enabled = NO;
-    bool alternative = sender == self.alternative;
-    self.alternative.enabled = NO;
-    self.title.stringValue = sender ? [sender title] : @"Checking this Mac…";
-    self.detail.stringValue = sender
-        ? @"You can close this window and reopen Hands later."
-        : @"Looking for your microphone and speakers. Hands won’t record anything during this check.";
-    self.progress.indeterminate = YES;
-    [self.progress startAnimation:nil];
+    BOOL checkingPage = action != HandsPoll && action != HandsShow;
+    if (checkingPage) {
+        atomic_store(&checking, true);
+        self.action.enabled = NO;
+        self.alternative.enabled = NO;
+        self.title.stringValue = action == HandsOpen ? @"Checking this Mac…" :
+            action == HandsTerminal ? @"Checking Terminal…" :
+            action == HandsOther ? self.alternative.title : self.action.title;
+        self.detail.stringValue = @"You can close this window and reopen Hands later.";
+        self.progress.indeterminate = YES;
+        [self.progress startAnimation:nil];
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            self.check((__bridge void *)self, alternative);
+            self.check((__bridge void *)self, action);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             atomic_store(&checking, false);
             self.busy = NO;
-            [self.progress stopAnimation:nil];
-            self.action.enabled = YES;
-            self.alternative.enabled = YES;
-            if (self.closing) [self finish];
+            NSNumber *pending = self.afterStatus;
+            self.afterStatus = nil;
+            if (pending && !self.closing && !self.quitting) [self perform:(HandsAction)pending.intValue];
+            if (checkingPage && !self.quitting) {
+                [self.progress stopAnimation:nil];
+                self.action.enabled = YES;
+                self.alternative.enabled = YES;
+            }
+            [self settle];
         });
     });
+}
+
+- (void)showMenu:(NSString *)text detail:(NSString *)detail terminal:(BOOL)allowed {
+    if (self.quitting) return;
+    if (!allowed && self.afterStatus.intValue == HandsTerminal) self.afterStatus = nil;
+    if (!text) {
+        self.afterStatus = nil;
+        if (self.hand) {
+            [self.hand.menu cancelTracking];
+            [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
+            self.hand = nil;
+            self.window.title = @"Set up Hands";
+            self.welcome.stringValue = @"Check Hands";
+            self.overview.stringValue = @"Your project sessions stay open while you check setup.";
+            self.hint.stringValue = @"Close and reopen Hands to resume setup.";
+            [self front];
+        }
+        return;
+    }
+    if (!self.hand) {
+        self.hand = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        NSMenu *menu = [[NSMenu alloc] init];
+        self.state = [menu addItemWithTitle:detail action:nil keyEquivalent:@""];
+        self.state.enabled = NO;
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItemWithTitle:@"Show Hands" action:@selector(showVoice:) keyEquivalent:@""].target = self;
+        self.terminal = [menu addItemWithTitle:@"Project Terminal…" action:@selector(project:) keyEquivalent:@""];
+        self.terminal.target = self;
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItemWithTitle:@"Quit Hands" action:@selector(quit:) keyEquivalent:@"q"].target = self;
+        self.hand.menu = menu;
+        self.window.title = @"Hands";
+        self.welcome.stringValue = @"Hands";
+        self.overview.stringValue = @"Talk to your Claude Code sessions from any app.";
+        self.hint.stringValue = @"Close this window to keep Hands running in the menu bar.";
+    }
+    self.state.title = detail;
+    self.hand.button.title = text;
+    self.hand.button.toolTip = detail;
+    self.terminal.hidden = !allowed;
 }
 
 - (NSTextField *)text:(NSString *)value size:(CGFloat)size bold:(BOOL)bold {
@@ -144,11 +271,35 @@ typedef void (*HandsCheck)(void *, bool);
         [stack.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor],
         [stack.bottomAnchor constraintLessThanOrEqualToAnchor:window.contentView.bottomAnchor]
     ]];
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(showVoice:)
+        name:@"com.promptctl.hands.show" object:@(NSProcessInfo.processInfo.processIdentifier).stringValue];
+    self.welcome = welcome;
+    self.overview = overview;
+    self.hint = resume;
     [window center];
     [self front];
-    [self refresh:nil];
+    [self perform:HandsOpen];
+    self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(poll:) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
 }
 @end
+
+void HandsMenu(const char *label, const char *detail, bool terminal) {
+    NSString *title = label ? [NSString stringWithUTF8String:label] : nil;
+    NSString *status = detail ? [NSString stringWithUTF8String:detail] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
+        [controller showMenu:title detail:status terminal:terminal];
+    });
+}
+
+void HandsFront(int pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if ([app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"com.promptctl.hands.show"
+            object:@(pid).stringValue userInfo:nil deliverImmediately:YES];
+    }
+}
 
 // [LAW:effects-at-boundaries] Copy the worker's strings before returning ownership to Python.
 void HandsPage(void *context, const char *title, const char *detail, const char *action, const char *alternative) {
@@ -158,6 +309,9 @@ void HandsPage(void *context, const char *title, const char *detail, const char 
     NSString *button = [NSString stringWithUTF8String:action];
     NSString *other = alternative ? [NSString stringWithUTF8String:alternative] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (controller.quitting) return;
+        if (controller.afterStatus.intValue == HandsNext || controller.afterStatus.intValue == HandsOther)
+            controller.afterStatus = nil;
         controller.title.stringValue = heading;
         controller.detail.stringValue = body;
         controller.action.title = button;

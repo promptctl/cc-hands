@@ -4,7 +4,6 @@ import asyncio
 import json
 import os
 import shutil
-import signal
 import subprocess
 from collections.abc import Awaitable, Coroutine
 from dataclasses import replace
@@ -420,7 +419,7 @@ def test_each_failure_has_a_recovery_and_none_replays(tmp_path: Path, result: Re
     assert len(mac.requests) == 1
 
 
-def test_only_the_expired_owner_the_person_chose_to_stop_can_be_signalled(tmp_path: Path) -> None:
+def test_a_same_path_development_owner_is_never_adopted_or_stopped_even_on_expiry(tmp_path: Path) -> None:
     mac = Mac(tmp_path)
     guide = mac.guide()
     pid = os.getpid()
@@ -433,15 +432,10 @@ def test_only_the_expired_owner_the_person_chose_to_stop_can_be_signalled(tmp_pa
         heartbeat.write(mac.home.status, expired)
         offer = guide.active()
         assert offer
-        heartbeat.write(mac.home.status, replace(expired, writer=heartbeat.Run(None, False, ())))
-        assert click(offer, "Stop voice to sign in").title == "Voice is running"
+        assert "Quit it normally" in offer.detail
+        assert click(offer, "Check again").title == "Hands is busy"
         assert mac.processes.signalled == []
-        heartbeat.write(mac.home.status, expired)
-        stopped = click(guide.page(), "Stop voice to sign in")
-        assert mac.processes.signalled == [(pid, signal.SIGTERM)]
         assert mac.children.asked == []
-    mac.signed_in()
-    assert click(stopped, "Continue").action == "Open sign-in"
     assert mac.requests == []
     spoken = system_text(LoginExpired(StopFailed("authentication_failed", "sensitive")), guided=True)
     assert "Applications" in spoken
