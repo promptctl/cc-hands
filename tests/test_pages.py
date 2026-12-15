@@ -9,6 +9,7 @@ import threading
 import urllib.error
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 import pytest
@@ -38,9 +39,10 @@ from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
 from hands.voice.floorcontrol import GatedAudio, GateWritten
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
+from hands.voice.pairing import Invitation
 from hands.voice.phone import CallLeft, ReadbackPlayer
 from hands.voice.phoneaddress import address_with_token
-from hands.voice.phonepage import APP_PATHS, ROW
+from hands.voice.phonepage import APP_PATHS, ROW, Calls
 from hands.voice.pinnedfile import Pin, contents_of
 from hands.voice.tool import audited, tool
 from hands.voice.transcript import Heard
@@ -1131,3 +1133,77 @@ async def test_unreachable_mac_leaves_a_way_to_call_again(browser: Opened, hands
     await page.unroute("**/offer")
     await page.get_by_role("button", name="Connect").click()
     await expect(page.locator("#talk")).to_have_text("Hold to talk")
+
+
+async def test_scan_then_connect_and_disconnect_a_private_tab(browser: Opened, hands: Hands, chrome: Browser) -> None:
+    invitation = hands.pairing.invite(str(hands.origin).rstrip("/"))
+    assert isinstance(invitation, Invitation)
+    await check_scan(browser, hands, chrome, invitation)
+
+
+class ConnectButton(Protocol):
+    def click(self) -> Awaitable[None]: ...
+
+
+async def check_scan(browser: Opened, hands: Hands, chrome: Browser, invitation: Invitation) -> None:
+    visits = list[str]()
+    browser.context.on("request", lambda request: visits.append(request.url))
+    await browser.context.add_init_script("""
+        if (location.protocol.startsWith("http")) {
+            window.tracks = [];
+            const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+            navigator.mediaDevices.getUserMedia = async (...args) => {
+                const stream = await ask(...args);
+                tracks.push(...stream.getAudioTracks());
+                return stream;
+            };
+        }
+    """)
+    page = await browser.open(invitation.link)
+    await expect(page.get_by_role("button", name="Phone wake word")).to_be_visible()
+    await expect(page.get_by_role("button", name="Connect")).to_be_enabled()
+    assert await page.evaluate("tracks.length") == 0
+    assert page.url.endswith("#paired")
+    grant = hands.pairing.grant
+    assert grant is not None
+    replay = await Opened.made(chrome)
+    try:
+        other = await replay.open(invitation.link)
+        await expect(other.locator("#state")).to_contain_text("fresh code")
+        await expect(other.locator("#talk")).to_be_disabled()
+        assert await other.evaluate("fetch('/sessions/list').then(r => r.status)") == 401
+        await page.locator("#talk").click()
+        await expect(page.locator("#talk")).to_have_text("Hold to talk")
+        await expect(page.locator("#state")).to_contain_text("Hey Hands")
+        companion = await browser.followed(page, "Conversation")
+        assert await companion.evaluate("""async () => {
+            const {asked, PAGE_OPEN} = await import('/hands.js');
+            return (await asked(PAGE_OPEN, "GET", "/sessions/list")).kind;
+        }""") == "answered"
+        assert hands.gate.gate.at_phone
+        calls: Calls = hands.phone
+        assert hands.pairing.revoke(invitation.reference) is grant
+        await calls.disconnect(grant)
+        await expect(page.locator("#state")).to_contain_text("disconnected")
+        assert not hands.gate.gate.at_phone
+        assert await page.evaluate("tracks.length > 0 && tracks.every(t => t.readyState === 'ended')")
+        assert await companion.evaluate("""async () => {
+            const {asked, PAGE_OPEN} = await import('/hands.js');
+            return (await asked(PAGE_OPEN, "GET", "/conversation/moments")).status;
+        }""") == 401
+        replacement = hands.pairing.invite(str(hands.origin).rstrip("/"))
+        assert isinstance(replacement, Invitation)
+        other = await replay.open(replacement.link)
+        button: ConnectButton = other.locator("#talk")
+        await button.click()
+        await expect(other.locator("#talk")).to_have_text("Hold to talk")
+        assert hands.gate.gate.at_phone
+        latest = hands.pairing.revoke(replacement.reference)
+        assert latest is not None
+        await calls.disconnect(latest)
+        await expect(other.locator("#state")).to_contain_text("disconnected")
+        assert all(secret not in str((visits, hands.recorded, page.url, companion.url)) for secret in (
+            grant.token, invitation.code, hands.token,
+        ))
+    finally:
+        assert await replay.closed() == []

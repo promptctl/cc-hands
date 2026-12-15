@@ -1,7 +1,7 @@
 // The call: the shell's own (app.html), run once as the document loads and never mounted or unmounted, so a move between
 // the app's views is no move of the call's. It takes the elements of the shell's hero by id, and the transcript the Call view
 // (views/call.js) shows: the call writes it whether that view is shown or not.
-import {PAGE_OPEN, asked, carriesToken, wording} from "/hands.js";
+import {PAGE_OPEN, asked, carriesToken, paired, pairingProblem, wording} from "/hands.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
@@ -240,6 +240,10 @@ function turnTold(made, message) {
 // Everything hands tells the page over `made`'s channel, by its kind: a clip opened, a milestone of the clip shown, or a line
 // of the transcript.
 function told(made, message) {
+  if (message.kind === "disconnected") {
+    if (made === call) disconnected();
+    return;
+  }
   if (message.kind === "pcm" || message.kind === "play" || message.kind === "retire") {
     made.readback.receive(message);
     return;
@@ -627,7 +631,9 @@ async function connect(claim) {
         await pc.setRemoteDescription(outcome.body);
         break;
       case "refused":
-        if (outcome.status === 409) end("Another page has hands' phone. Press Connect to take it here.");
+        if (paired && outcome.status === 401) disconnected();
+        else if (paired && outcome.status === 409) end(outcome.text);
+        else if (outcome.status === 409) end("Another page has hands' phone. Press Connect to take it here.");
         else if (outcome.transient) dropped(made, `hands could not answer: ${outcome.text}.`);
         else end(`Could not connect: ${outcome.text}`);
         break;
@@ -692,6 +698,11 @@ function end(why) {
   say(why, true);
 }
 
+function disconnected() {
+  end("Phone disconnected. Choose Connect phone on the Mac and scan a new code.");
+  talk.disabled = true;
+}
+
 function place(claim) {
   say(claim === "take" ? "Connecting…" : "Calling hands again…");
   // What fails here failed before there was a call to make again: the microphone could not be opened or woken.
@@ -702,7 +713,7 @@ function down(event) {
   event.preventDefault();
   // A page whose address carries no token never takes the microphone for a call hands would refuse; whether a token it
   // carries is the phone's is hands' to say.
-  if (!carriesToken) { say("Open this page from the address `hands phone` prints.", true); return; }
+  if (!carriesToken) { say(pairingProblem || "Choose Connect phone on your Mac and scan the code.", true); return; }
   if (!call && !retry) { place("take"); return; }
   if (!call || call.channel.readyState !== "open" || held) return;
   talk.setPointerCapture(event.pointerId);
@@ -734,5 +745,6 @@ document.addEventListener("visibilitychange", () => {
 wakeButton.addEventListener("click", () => setWake(!wakeOn));
 drawWake();
 drawNote();
+if (pairingProblem) { talk.disabled = true; say(pairingProblem, true); }
 // One closed hangs up.
 addEventListener("pagehide", () => end("This page hung up."));

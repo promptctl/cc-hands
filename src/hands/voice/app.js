@@ -5,6 +5,7 @@
 // A view is `mount(root, route, signal)`: it draws into `root` for `route` (the path, and the query as URLSearchParams),
 // and everything it starts, the reads of hands among them, ends when `signal` aborts, as the view is left.
 import {activeCall} from "/call.js";
+import {paired} from "/hands.js";
 import {shape} from "/hero.js";
 
 // The Call view mounts at the top of its scroll, every time, so the browser does not put a reload or a back part-way down it.
@@ -71,6 +72,8 @@ function go(path) {
 }
 
 for (const link of links) {
+  // Same-origin companion tabs inherit a copy of this tab's storage. No secret in either link.
+  if (paired && link.target === "_blank") link.rel = "opener";
   link.href = withToken(link.getAttribute("href"));
   if (link.pathname === "/conversation") {
     const updateCall = () => {

@@ -78,7 +78,7 @@ type Launch = Callable[[], Voice | child.NeverStarted]
 
 
 @contextmanager
-def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[str, str]) -> Generator[Launch]:
+def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[str, str]) -> Generator[tuple[Launch, asyncio.AbstractEventLoop]]:
     """[LAW:effects-at-boundaries] The child and its reaper have one loop across all the guide's callbacks."""
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, name="Hands service supervision")
@@ -100,7 +100,7 @@ def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[s
         return on_supervisor(loop, launching)
 
     try:
-        yield launch
+        yield launch, loop
     finally:
         if not tell(loop, loop.stop):
             raise RuntimeError("The Hands supervisor closed unexpectedly.")

@@ -31,6 +31,7 @@ from hands.voice.bearerroute import Handler
 from hands.voice.floorcontrol import FloorControl, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
 from hands.voice.modelswitch import Switches
+from hands.voice.pairing import Pairing
 from hands.voice.phone import Phone
 from hands.voice.phoneaddress import address_with_token, phone_token
 from hands.voice.phonepage import phone_pages, phone_runner
@@ -39,6 +40,7 @@ from hands.voice.summaries import SummaryStore
 from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS, Word
+from hands.voice.wifi import Wifi
 
 # The deadline Playwright gives an `expect` of its own accord (`self._timeout or 5_000` in playwright/_impl/assertions.py),
 # which no page test's wait has.
@@ -76,6 +78,7 @@ class Hands:
 
     origin: URL
     token: str
+    pairing: Pairing
     phone: Phone
     brain: Brain
     typed: list[str]
@@ -149,6 +152,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         wake=wake_word,
     )
     # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
+    wifi = Wifi(SYSTEM, home.phone, 'connect.hands.test', addresses=lambda: [])
     pages = phone_pages(
         SYSTEM,
         HostRegistry(),
@@ -164,7 +168,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         gallery,
         wake_models,
         PinnedCache(onnx_runtime, SYSTEM),
-        read_detail=no_session_detail,
+        read_detail=no_session_detail, wifi=wifi,
     )
     requests = list[str]()
 
@@ -198,6 +202,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
             yield Hands(
                 URL(f"http://{host_port(host, port)}/"),
                 token,
+                wifi.pairing,
                 phone,
                 brain,
                 typed,

@@ -4,11 +4,47 @@
 // hands' clock, as its reads last said it. Each page draws what it is answered and words what came of its own choices;
 // nothing else is a page's own.
 
-// The phone's token travels in the fragment, which the browser never sends with the page's own request. Whether it is the
-// phone's token is hands' to say, and a page opened without one is refused by hands in hands' words [LAW:single-enforcer]:
-// a page asks whether its address carries one only before it takes an effect of its own, such as the microphone.
-const token = decodeURIComponent(location.hash.slice(1));
+// A scan is exchanged once before the views run. A refresh and the companion tabs use the
+// tab's copy. An invalid scan never inherits a previous grant from storage.
+const storageKey = "Hands phone pairing";
+const rescan = "Choose Connect phone on your Mac and scan a fresh code.";
+export let pairingProblem = "";
+async function access() {
+  if (typeof document === "undefined") return ""; // The detector's first message carries its access.
+  let fragment;
+  try { fragment = decodeURIComponent(location.hash.slice(1)); }
+  catch { pairingProblem = rescan; return ""; }
+  if (fragment === "paired") {
+    try {
+      const stored = sessionStorage.getItem(storageKey);
+      if (stored) return stored;
+    } catch {}
+    pairingProblem = rescan;
+    return "";
+  }
+  if (!fragment.startsWith("join.")) return fragment; // Existing LAN and tailnet links.
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    const response = await fetch("/phone/join", {
+      method: "POST", headers: { Authorization: `Bearer ${fragment}` }, cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) { pairingProblem = rescan; return ""; }
+    const grant = await response.text();
+    sessionStorage.setItem(storageKey, grant);
+    history.replaceState(null, "", location.pathname + location.search + "#paired");
+    return grant;
+  } catch {
+    pairingProblem = "Keep this tab on the same Wi-Fi and allow tab storage. " + rescan;
+    return "";
+  }
+}
+
+let token = await access();
 export const carriesToken = token !== "";
+export const paired = token.startsWith("phone.");
+export function authorizeDetector(worker, rate) { worker.postMessage({ rate, token }); }
+export function detectorAccess(credential) { token = credential; }
 
 // How long any request is given to be answered once hands has it: a minute.
 // A read that has seen something waits at hands, for as long as hands said its reads wait, and is then answered at

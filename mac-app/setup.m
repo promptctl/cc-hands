@@ -27,7 +27,7 @@ void HandsAskMic(void) {
 
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
-    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup
+    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup, HandsConnectPhone
 };
 typedef bool (*HandsCheck)(void *, HandsAction);
 
@@ -47,6 +47,8 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 @property (strong) NSStatusItem *hand;
 @property (strong) NSMenuItem *state;
 @property (strong) NSMenuItem *terminal;
+@property (strong) NSMenuItem *phone;
+@property (strong) NSImageView *code;
 @property (strong) NSTimer *timer;
 @property (strong) NSTextField *welcome;
 @property (strong) NSTextField *overview;
@@ -87,6 +89,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 - (void)windowWillClose:(NSNotification *)notification {
     atomic_store(&checking, false);
     self.closing = YES;
+    self.code.image = nil;
     [self settle];
 }
 
@@ -133,6 +136,12 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     [self perform:HandsCheckSetup];
 }
 
+- (void)connectPhone:(id)sender {
+    if (self.quitting) return;
+    [self front];
+    [self perform:HandsConnectPhone];
+}
+
 - (void)project:(id)sender {
     if (self.quitting) return;
     [self front];
@@ -157,10 +166,12 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     self.busy = YES;
     BOOL checkingPage = action != HandsPoll && action != HandsShow;
     if (checkingPage) {
+        self.code.image = nil;
         atomic_store(&checking, true);
         self.action.enabled = NO;
         self.alternative.enabled = NO;
         self.title.stringValue = action == HandsOpen ? @"Checking this Mac…" :
+            action == HandsConnectPhone ? @"Connecting phone…" :
             action == HandsTerminal ? @"Checking Terminal…" :
             action == HandsCheckSetup ? @"Checking Hands…" :
             action == HandsOther ? self.alternative.title : self.action.title;
@@ -190,7 +201,8 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 
 - (void)showMenu:(NSString *)text detail:(NSString *)detail terminal:(BOOL)allowed {
     if (self.quitting) return;
-    if (!allowed && self.afterStatus.intValue == HandsTerminal) self.afterStatus = nil;
+    if (!allowed && (self.afterStatus.intValue == HandsTerminal || self.afterStatus.intValue == HandsConnectPhone))
+        self.afterStatus = nil;
     if (!text) {
         self.afterStatus = nil;
         if (self.hand) {
@@ -215,6 +227,8 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         [menu addItemWithTitle:@"Check setup" action:@selector(checkSetup:) keyEquivalent:@""].target = self;
         self.terminal = [menu addItemWithTitle:@"Project Terminal…" action:@selector(project:) keyEquivalent:@""];
         self.terminal.target = self;
+        self.phone = [menu addItemWithTitle:@"Connect phone" action:@selector(connectPhone:) keyEquivalent:@""];
+        self.phone.target = self;
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Quit Hands" action:@selector(quit:) keyEquivalent:@"q"].target = self;
         self.hand.menu = menu;
@@ -227,6 +241,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     self.hand.button.title = text;
     self.hand.button.toolTip = detail;
     self.terminal.hidden = !allowed;
+    self.phone.hidden = !allowed;
 }
 
 - (NSTextField *)text:(NSString *)value size:(CGFloat)size bold:(BOOL)bold {
@@ -252,6 +267,12 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         size:14 bold:NO];
     self.title = [self text:@"" size:17 bold:YES];
     self.detail = [self text:@"" size:13 bold:NO];
+    self.code = [[NSImageView alloc] init];
+    self.code.hidden = YES;
+    self.code.imageScaling = NSImageScaleProportionallyDown;
+    self.code.accessibilityLabel = @"Private phone pairing code";
+    [self.code.widthAnchor constraintEqualToConstant:454].active = YES;
+    [self.code.heightAnchor constraintEqualToConstant:244].active = YES;
     self.progress = [[NSProgressIndicator alloc] init];
     self.progress.displayedWhenStopped = NO;
     self.progress.style = NSProgressIndicatorStyleBar;
@@ -266,7 +287,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     self.alternative.hidden = YES;
     NSStackView *buttons = [NSStackView stackViewWithViews:@[close, self.alternative, self.action]];
     buttons.spacing = 12;
-    NSStackView *stack = [NSStackView stackViewWithViews:@[welcome, overview, self.title, self.progress, self.detail, resume, buttons]];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[welcome, overview, self.title, self.progress, self.code, self.detail, resume, buttons]];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 14;
@@ -310,16 +331,23 @@ void HandsFront(int pid) {
 }
 
 // [LAW:effects-at-boundaries] Copy the worker's strings before returning ownership to Python.
-void HandsPage(void *context, const char *title, const char *detail, const char *action, const char *alternative) {
+void HandsPage(void *context, const char *title, const char *detail, const char *action, const char *alternative, const char *code) {
     HandsSetupWindow *controller = (__bridge HandsSetupWindow *)context;
     NSString *heading = [NSString stringWithUTF8String:title];
     NSString *body = [NSString stringWithUTF8String:detail];
     NSString *button = [NSString stringWithUTF8String:action];
     NSString *other = alternative ? [NSString stringWithUTF8String:alternative] : @"";
+    NSData *png = code ? [[NSData alloc] initWithBase64EncodedString:[NSString stringWithUTF8String:code] options:0] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (controller.quitting) return;
         if (controller.afterStatus.intValue == HandsNext || controller.afterStatus.intValue == HandsOther)
             controller.afterStatus = nil;
+        BOOL showing = png && !controller.closing;
+        controller.code.image = showing ? [[NSImage alloc] initWithData:png] : nil;
+        controller.code.hidden = !showing;
+        controller.welcome.hidden = showing;
+        controller.overview.hidden = showing;
+        controller.hint.hidden = showing;
         controller.title.stringValue = heading;
         controller.detail.stringValue = body;
         controller.action.title = button;
