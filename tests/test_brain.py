@@ -4,6 +4,7 @@ side questions hands asks of a Claude Code of their own."""
 import asyncio
 import fcntl
 import json
+import math
 import os
 import pickle
 import plistlib
@@ -97,7 +98,7 @@ from hands.brain.process import (
 )
 from hands.brain.session import BrainSession
 from hands.brain.stage import BrainStage
-from hands.clock import SYSTEM, Clock, SystemClock
+from hands.clock import SYSTEM, Clock, SystemClock, Timeout
 from hands.core import loopback
 from hands.core.attention import Attention
 from hands.core.effects import Allow, Deny, Effect, Summarise
@@ -3477,6 +3478,35 @@ class Held(SystemClock):
         return self._held + (now - self._went)
 
 
+class OnlyTheStartRunsOut(SystemClock):
+    """The machine's clock, held at its first read, on which no bound runs out but the brain's start's, at once as its
+    launch waits on it: every other wait, the launch's and its stop's, ends on what it waits for, however long the
+    machine takes to come to it. A pace, a sleep under a second, runs its real time, so a poll goes on polling."""
+
+    def __init__(self) -> None:
+        self._held: float | None = None
+
+    @override
+    def now(self) -> float:
+        if self._held is None:
+            self._held = super().now()
+        return self._held
+
+    @override
+    def sleep(self, seconds: float) -> asyncio.Future[None]:
+        # Held, the start's wait is a sleep of its whole bound (`Brain.started`).
+        if math.isclose(seconds, process.START_SECONDS):
+            return super().sleep(0)
+        if seconds < 1.0:
+            return super().sleep(seconds)
+        # Any other bound is never out: its wait ends on what it waits for, which cancels this.
+        return asyncio.get_running_loop().create_future()
+
+    @override
+    def timeout(self, seconds: float | None) -> Timeout:
+        return super().timeout(None)
+
+
 class Sleeping(SystemClock):
     """The machine's clock, but its sleeps pass as `sleep` says: a test holds a bound open until what it waits on is
     done, and lets every other sleep run its real time."""
@@ -3531,21 +3561,35 @@ async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resume
     assert restarted.facts == {"left": entered, "entered": entered, "source": "resume"}
 
 
+# The name of each thing a stop of the brain can leave undone, as its event says it (`Unfinished.facts`).
+UNFINISHED = frozenset(process.Unfinished("", "", "", "").facts())
+
+
 @pytest.mark.outside
-# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13, under promptctl-testing-fxnj.c5f; the marker is gone by 2026-12-20.
-@pytest.mark.quarantined("promptctl-testing-c3u.peh", until="2026-12-20")
+@pytest.mark.parametrize("starts_after", ["0", "2"], ids=["at once", "past its bound"])
 async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
-    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
+    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch, starts_after: str
 ) -> None:
-    # A start hands never hears is a brain whose conversation hands does not know it is in.
-    monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.0)
+    # A start hands never hears is a brain whose conversation hands does not know it is in. Its Claude Code refuses its
+    # start before it turns its input on, so by the time hands waits on the start none will come: the bound runs out
+    # then, and every wait before it ends on what it waits for. So the verdict is the same however long the machine takes,
+    # one whose Claude Code starts past the bound on the machine's clock among them.
+    monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.5)
+    monkeypatch.setenv("STARTS_AFTER", starts_after)
     monkeypatch.setenv("FAILING_HOOK", "SessionStart")
     recorded: list[Entry] = []
-    with pytest.raises(Unstartable, match="posted no start of its session after 1s"):
-        await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
+    refused = f"the brain's Claude Code had posted no start of its session after {process.START_SECONDS:g}s"
+    with pytest.raises(Unstartable, match=f"^{re.escape(refused)}"):
+        await launched_brain(OnlyTheStartRunsOut(), launch(tmp_path), watch.after(recorded.append))
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed"
     assert "let_go" in launched.facts
+    # Apart from the refusal, what its launch left: nothing its stop could not do, by its own account; no session on the
+    # server tmux picks from a terminal's environment; and no Claude Code still running.
+    [shutdown] = events(recorded, "brain.shutdown")
+    assert {name: why for name, why in shutdown.facts.items() if name in UNFINISHED} == {}
+    session = brain_session(tmp_path / "brain")
+    assert tmux_at("has-session", "-t", f"={session}").returncode != 0, f"{session} was left on the terminal's server"
     await none_running(watch, tmp_path)
 
 
