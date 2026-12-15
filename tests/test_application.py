@@ -34,7 +34,7 @@ from hands.sessions.otlp import Exports
 from hands.sessions.waitstatus import Exited
 from hands.threads import tell
 from hands.voice.devicechoice import Choices, Off
-from hands.voice.listening import ListeningMode
+from hands.voice.listening import LISTENING_MODES, ListeningMode, PhoneListeningMode
 from hands.voice.pairing import VALID_FOR, Invitation, Pairing
 
 
@@ -125,7 +125,8 @@ class MacApp:
         return app
 
     def report(
-        self, *, expired: bool = False, listening: bool = False, starting: bool = False, mode: ListeningMode = "off"
+        self, *, expired: bool = False, listening: bool = False, starting: bool = False,
+        mode: ListeningMode = "off", at_phone: PhoneListeningMode | None = None,
     ) -> None:
         now = self.mac.clock.wall()
         self.beat = heartbeat.Up(
@@ -137,7 +138,7 @@ class MacApp:
                 "starting" if starting else "running",
                 0,
                 None,
-                heartbeat.Run(None, listening, (heartbeat.LOGIN_EXPIRED,) if expired else (), mode),
+                heartbeat.Run(None, listening, (heartbeat.LOGIN_EXPIRED,) if expired else (), mode, at_phone=at_phone),
             )
         )
 
@@ -789,3 +790,22 @@ def test_withdrawing_a_guide_request_before_start_or_while_waiting_leaves_the_su
         assert tell(loop, loop.stop)
         worker.join()
         loop.close()
+
+
+@pytest.mark.parametrize("mode", LISTENING_MODES)
+def test_the_hand_follows_the_microphone_and_returns_to_the_prior_mac_mode(tmp_path: Path, mode: ListeningMode) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    app = fixture.app
+    fixture.report(mode=mode)
+    before = app.status()
+    mac_menu = app.menu
+    fixture.report(mode=mode, at_phone="off")
+    assert "Replies to your phone play there" in app.status().detail
+    assert app.menu == Menu("✋ Phone", "Phone · Hold to talk", True)
+    fixture.report(mode=mode, at_phone="wake word", listening=True)
+    assert app.status().title == "Listening on your phone"
+    assert app.menu == Menu("✋ 🎙 Phone", "Listening · Phone · Wake word", True)
+    fixture.report(mode=mode)
+    assert app.status().detail == before.detail
+    assert app.menu == mac_menu

@@ -30,7 +30,7 @@ from hands.voice.tool import Body, Result, Tool, read_back, tool
 
 
 class Drafts(Protocol):
-    def draft(self, request: DraftRequest) -> Awaitable[DraftOutcome]: ...
+    def draft(self, request: DraftRequest, *, reviewed: Callable[[], bool] = ...) -> Awaitable[DraftOutcome]: ...
 
 
 @dataclass(frozen=True)
@@ -41,8 +41,9 @@ class LocalDraft:
     label: str
     drafts: Drafts
 
-async def submit_draft(target: LocalDraft, attempt: str) -> Outcome:
-    result = await target.drafts.draft(SendDraft(target.ref["session_id"], Reviewed(target.pending, attempt, target.label)))
+async def submit_draft(target: LocalDraft, attempt: str, reviewed: Callable[[], bool] = lambda: True) -> Outcome:
+    request = SendDraft(target.ref["session_id"], Reviewed(target.pending, attempt, target.label))
+    result = await target.drafts.draft(request, reviewed=reviewed)
     message = readback(result, target.label)
     if isinstance(result, Typed):
         return Outcome("written", message)

@@ -672,6 +672,7 @@ async def run(
                 if voice is not None:
                     voice.phone.on_physical_press(directed.capture_press)
                     floor_control.on_desk_capture(directed.desk_capture)
+                    floor_control.on_departure(directed.departed)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     listener.name = minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS)
                     await converse(
@@ -856,13 +857,15 @@ async def converse(
 
     def beat() -> None:
         # A turn opened with no microphone hears nothing, so it is not listening.
-        deaf = desk is not None and desk.deaf and voice.floor_control.gate.place == "desk"
+        gate = voice.floor_control.gate
+        deaf = desk is not None and desk.deaf and gate.place == "desk"
         # [LAW:no-silent-failure] a microphone config.toml turned off is the user's choice, not a degradation.
         heart.beat(
             pipeline.state,
             _wall(clock, voice.audio.output().sounded_at),
             sessions.live_count(),
-            listening=voice.floor_control.gate.turn_open and not deaf,
+            listening=gate.turn_open and not deaf,
+            at_phone=gate.at_phone,
             mode=modes.mode,
             desk_turn=minded.llm.desk_turn,
             degraded=(*((heartbeat.NO_MICROPHONE,) if desk is not None and desk.microphone_lost else ()), *degraded()),

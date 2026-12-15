@@ -17,19 +17,20 @@ from phonehearing import hearing
 from playwright.async_api import Page, Route, expect
 from speech import spoken
 from test_clipowner import Heeding, Scripted
-from test_pages import IN_PASSING, PHRASE, not_pinned
+from test_pages import IN_PASSING, PHRASE, not_pinned, paired_button
 
 from hands.clock import SYSTEM
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip, Sound
 from hands.voice.floorcontrol import Ending
+from hands.voice.phone import ReadbackPlayer
 from hands.voice.trigger import PHONE_WAKE
 
 # [LAW:no-silent-failure] an error hands logs that a test does not take fails it: a message from the page that hands
 # rejects among them.
 pytestmark = [pytest.mark.outside, pytest.mark.usefixtures("errors")]
 
-LISTENING = 'Connected. Say "Hey Hands", or hold the button.'
-LOADING = "Connected. Hold the button and speak."
+LISTENING = 'Connected. Replies play here. Say "Hey Hands" or hold the button.'
+LOADING = "Connected. Replies play here. Hold the button and speak."
 
 # The page's microphone is a recording the test plays when it means the page to hear it, and silence otherwise; and everything the
 # page sends on its call's data channel is written down as it goes, audio by its length and its loudest sample. `beep` is a tone
@@ -581,3 +582,61 @@ async def test_a_browser_with_no_screen_wake_lock_says_the_screen_may_sleep_and_
     assert unkept.outcome == "failed"
     assert unkept.facts["state"] == "unkept"
     assert unkept.error == "this browser has no screen wake lock"
+
+
+async def test_paired_call_resumes_with_wake_off_without_replaying_the_first_clip(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(SPEECH)
+    page = await paired_button(browser, hands)
+    await page.locator("#talk").click()
+    await expect(page.locator("#talk")).to_have_text("Hold to talk")
+    first = hands.gate.gate.phone_call
+    assert first is not None
+    await button_down(page)
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    await speak(page, spoken(IN_PASSING))
+    await hands.phone.hang_up("failed")
+    await page.mouse.up()
+    await expect(page.locator("#state")).to_contain_text("Calling again")
+    await expect(page.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
+    assert hands.gate.gate.phone_call not in (None, first)
+    assert hands.gate.gate.at_phone == "off"
+    await speak(page, spoken(PHRASE))
+    assert hands.gate.gate.ended == ("sent",)
+    assert not hands.gate.gate.turn_open
+    assert detector_states(hands) == []
+    await button_down(page)
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    await speak(page, spoken(IN_PASSING))
+    await page.mouse.up()
+    await hands.until(lambda: hands.gate.gate.ended == ("sent", "sent"))
+    assert [each["button"] for each in await sent(page) if "button" in each] == [
+        "arm", "press", "arm", "press", "release",
+    ]
+
+
+async def test_a_wake_waiting_in_the_worker_does_not_inherit_a_later_readback(browser: Opened, hands: Hands) -> None:
+    page = await listening(browser, hands, """
+        const WorkerThread = window.Worker;
+        window.Worker = class extends WorkerThread {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("message", event => {
+                    if (event.data.kind !== "heard") return;
+                    event.stopImmediatePropagation();
+                    window.wake = () => this.onmessage(event);
+                });
+            }
+        };
+    """)
+    destination = hands.gate.gate.phone_call
+    assert destination is not None
+    accepted: list[int] = []
+    hands.phone.on_physical_press(lambda _: accepted.append)
+    await speak(page, spoken(PHRASE))
+    await page.wait_for_function("typeof window.wake === 'function'")
+    speaker: ReadbackPlayer = hands.phone
+    assert await speaker.play_readback(destination, bytes(4800), 24000)
+    await page.evaluate("wake()")
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    assert accepted == []
+    hands_ends_the_turn(hands, "stop")

@@ -23,7 +23,7 @@ export class Ring {
 // startDetector({ rate, onReady, onFailed, onHeard, onWaiting }) answers { feed, stop }. `rate` is the sample rate of all the
 // audio the page will feed. `onReady` is told the phrase, the threshold and how many seconds the page keeps before a hearing;
 // `onHeard` the score of each hearing and the seconds of audio the detector had been given by it, counted from the first the
-// page fed, whether or not the models had loaded; `onWaiting` why, each time hands gave no answer and the detector asks it
+// page fed, and the AudioContext time of the block when supplied; `onWaiting` why, each time hands gave no answer and the detector asks it
 // again, which goes on until hands answers, and null once it has; `onFailed` why the word cannot be heard, in words. feed(samples) hears `samples`,
 // floats of -1 to 1 at `rate`, in the order they are fed; the detector takes a copy, so the caller's buffer stays its own.
 export function startDetector({ rate, onReady, onFailed, onHeard, onWaiting }) {
@@ -31,7 +31,7 @@ export function startDetector({ rate, onReady, onFailed, onHeard, onWaiting }) {
   worker.onmessage = ({ data }) => {
     switch (data.kind) {
       case "ready": return onReady({ phrase: data.phrase, threshold: data.threshold, preRollSeconds: data.preRollSeconds });
-      case "heard": return onHeard(data.score, data.at);
+      case "heard": return onHeard(data.score, data.at, data.capturedAt);
       case "waiting": return onWaiting(data.why);
       case "failed": return onFailed(data.why);
       default: return onFailed(`the wake word detector said something this page does not read: ${JSON.stringify(data)}`);
@@ -41,10 +41,10 @@ export function startDetector({ rate, onReady, onFailed, onHeard, onWaiting }) {
   worker.onerror = event => onFailed(`the wake word detector stopped: ${event.message || "its script could not be loaded"}`);
   authorizeDetector(worker, rate);
   return {
-    feed: samples => {
+    feed: (samples, capturedAt) => {
       // A transferred buffer is detached whole, and `samples` may be a view on a buffer of the caller's: it sends its own.
       const own = samples.slice();
-      worker.postMessage({ audio: own }, [own.buffer]);
+      worker.postMessage({ audio: own, capturedAt }, [own.buffer]);
     },
     stop: () => worker.terminate(),
   };

@@ -94,6 +94,7 @@ type ActionResult = Outcome | LaunchOutcome
 class Receipt:
     id: str
     proposal: Proposal
+    listener: object = field(repr=False)
     outcome: ActionResult | None = None
     pending: asyncio.Future[ActionResult] | None = None
 
@@ -112,6 +113,7 @@ class Receipt:
 
 @dataclass
 class _Conversation:
+    listener: object = field(default_factory=object)
     proposal: Proposal | None = None
     receipt: Receipt | None = None
     generation: int = 0
@@ -169,6 +171,12 @@ class DirectedActions:
             self._clients[destination] = _Conversation()
             gone.add_done_callback(lambda _: self._clients.pop(destination, None))
         return self._clients[destination]
+
+    def departed(self, destination: ReplyTo) -> None:
+        # [LAW:no-ambient-temporal-coupling] Late readbacks and presses now refer to a
+        # detached conversation. Retain its last receipt, never its offer or its hearing.
+        if previous := self._clients.get(destination):
+            self._clients[destination] = _Conversation(receipt=previous.receipt)
 
     def replaying(self, destination: ReplyTo | None) -> None:
         if client := self._client(destination):
@@ -397,7 +405,7 @@ class DirectedActions:
             # A session may be asking for permission while another has a draft.
             return None
         selection = self._selection(destination)
-        receipt = Receipt(self._clock.uuid(), proposal)
+        receipt = Receipt(self._clock.uuid(), proposal, client.listener if client else None)
         if (
             current is not offered
             or current is None
@@ -435,21 +443,24 @@ class DirectedActions:
             else Outcome("possibly_written", "The action was interrupted before the host receipt was available.")
         )
         try:
-            client = self._client(proposal.address.destination)
+            def still_here() -> bool:
+                caller = self._client(proposal.address.destination)
+                return caller is not None and caller.listener is receipt.listener
+
             selection = self._selection(proposal.address.destination)
             if isinstance(proposal, StartProposal):
-                if client is None or self._starts is None:
+                if not still_here() or self._starts is None:
                     result = LaunchOutcome("not_started", "The caller left before dispatch.", {})
                 else:
                     result = launch_outcome(
                         proposal.target, await self._starts.start_at(proposal.target, proposal.model)
                     )
             elif isinstance(proposal, DraftProposal):
-                if client is None:
+                if not still_here():
                     result = Outcome("unwritten", "The caller left before sending. Nothing was sent.")
                 else:
-                    result = await submit_draft(proposal.target, receipt.id)
-            elif client is None or selection is None or selection.chosen is not proposal.target:
+                    result = await submit_draft(proposal.target, receipt.id, still_here)
+            elif not still_here() or selection is None or selection.chosen is not proposal.target:
                 result = Outcome("unwritten", "The caller or selected session changed before dispatch.")
             elif not self._present(proposal.target, proposal.epoch, proposal.membership):
                 result = Outcome("unwritten", "The selected host connection or session membership changed.")

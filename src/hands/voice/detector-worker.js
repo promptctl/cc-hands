@@ -116,11 +116,11 @@ async function run() {
   const { settings, stream } = await load();
   postMessage({ kind: "ready", phrase: settings.phrase, threshold: settings.threshold, preRollSeconds: settings.preRollSeconds });
   let samples = 0;
-  for await (const { audio } of messages) {
+  for await (const { audio, capturedAt } of messages) {
     const heard16k = resample.push(audio);
     samples += heard16k.length;
     const { heard } = await stream.feed(heard16k);
-    if (heard !== null) postMessage({ kind: "heard", score: heard, at: samples / RATE });
+    if (heard !== null) postMessage({ kind: "heard", score: heard, at: samples / RATE, capturedAt });
   }
 }
 

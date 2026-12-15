@@ -17,6 +17,7 @@ from hands.core.attention import Attention
 from hands.core.delta import Delta
 from hands.core.effects import Heard, Story
 from hands.core.events import Ended, Joined, PermissionRequested, Prompted, StatusReported, Stopped
+from hands.core.place import ClientCall
 from hands.core.session import AskedQuestion, Permission, PromptId, Question, RequestId, SessionId, Untold
 from hands.core.status import Busy, Idle, Report, Stamp
 from hands.core.stopfailure import StopFailed
@@ -501,3 +502,24 @@ async def test_watch_uses_the_stored_choice_and_a_failed_change_does_not_withdra
         assert pending.take(Attention()) is None
         assert unread.utterances[0].settled.result() == "dropped"
         assert HOW in str((await call(restarted, "tell_turn", session=SHOP))["turn"])
+
+
+async def test_the_phone_can_follow_shops_answer_while_the_desk_is_in_billing(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    await start(desk)
+    async with listening(desk) as notices:
+        await finish_how_to(desk, notices)
+        await desk.focus(BILL)
+        phone = ClientCall("phone", "first")
+        desk.floor.go("phone", phone)
+        desk.destination = phone
+        _ = await call(desk, "session_overview", include_quiet=True)
+        answer = await call(desk, "follow_session", which="listed", name="Shop", question="answer")
+        assert HOW in str(answer["turn"])
+        follow = await call(desk, "follow_session", which="selected", question="answer")
+        assert follow["answer_id"] == answer["answer_id"]
+        assert HOW in str(follow["turn"])
+        desk.floor.go("desk")
+        desk.destination = "desk"
+        assert "error" in await call(desk, "follow_session", which="selected", question="answer")
+        assert focused(desk.home) == BILL

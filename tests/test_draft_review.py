@@ -5,7 +5,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal, override
+from typing import override
 
 from conftest import new_sessions
 from fakechildren import FakeChildren
@@ -19,6 +19,7 @@ from hands.brain.mcp import CallSpans
 from hands.core.effects import Input, Text, Type
 from hands.core.events import Ended, Joined
 from hands.core.permissions import SpokenAnswer
+from hands.core.place import ReplyTo
 from hands.core.session import Membership, SessionId
 from hands.sessions.audit import Entry, Record
 from hands.sessions.delta import Changes
@@ -36,6 +37,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import brain_door
 from hands.voice.clips import ReplyAddress
 from hands.voice.directed import DirectedActions
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.modelswitch import Switches
 from hands.voice.narrator import HeldSummaries
 from hands.voice.player import LineFrame, Lines, Player
@@ -70,7 +72,10 @@ class NoHostActions:
 
 
 class Conversation:
-    def __init__(self, directory: Path, spans: CallSpans | None = None, *, record: Record | None = None, changes: Changes | None = None) -> None:
+    def __init__(
+        self, directory: Path, spans: CallSpans | None = None, *, record: Record | None = None,
+        changes: Changes | None = None, floor: FloorControl | None = None,
+    ) -> None:
         self.clock = VirtualClock()
         self.home = Home(directory / "desk")
         self.writes: list[Type[Input]] = []
@@ -114,9 +119,10 @@ class Conversation:
         self.spans = spans or CallSpans()
         self.shop = Membership(SHOP, 401, Path("/work/Shop"), directory / "shop.jsonl", directory / "first.sock")
         self.bill = Membership(BILL, 402, Path("/work/Billing"), directory / "billing.jsonl", directory / "second.sock")
-        self.destination: Literal["desk", "conversation"] = "desk"
+        self.destination: ReplyTo = "desk"
+        self.floor = floor or FloorControl(self.clock, self.events.append)
         choices = ConversationSelections(
-            lambda: self.spans.reply_address().destination, lambda _: asyncio.Future(), self.spans.on_selection
+            lambda: self.spans.reply_address().destination, self.floor.when_gone, self.spans.on_selection
         )
 
         async def read(ref: SessionRef) -> Result:
@@ -132,7 +138,7 @@ class Conversation:
 
         self.actions = DirectedActions(
             self.spans.reply_address,
-            lambda _: asyncio.Future(),
+            self.floor.when_gone,
             choices.for_destination,
             self.spans.on_readback,
             self.hosts,
@@ -140,7 +146,9 @@ class Conversation:
             NoHostActions(),
             self.clock,
             sessions=self.sessions,
+            listener=lambda: self.floor.gate.listener,
         )
+        self.floor.on_departure(self.actions.departed)
         self.player = Player(lambda _: None, self.spans.reply_address, replaying=self.actions.replaying)
         self.focus = Refocus(self.sessions, self.home, lambda _: None)
         door = brain_door(self.sessions, self.home, self.player, self.focus, lambda: None, Switches(self.player))

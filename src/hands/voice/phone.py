@@ -356,6 +356,7 @@ class Wake:
     """The page's detector heard the wake word, at `score`: a probability."""
 
     score: float
+    overlapped: bool = False
 
 
 @dataclass(frozen=True)
@@ -561,7 +562,7 @@ def _probability(score: float) -> float:
 def _wake(said: Payload) -> Wake | Unreadable:
     """A wake, with its score if the score is a probability, else as one hands counts and cannot read."""
     try:
-        return Wake(_probability(said.number("score")))
+        return Wake(_probability(said.number("score")), said.optional_flag("overlapped"))
     except Rejected as error:
         return Unreadable(str(error))
 
@@ -881,7 +882,7 @@ class Phone:
         match reason:
             case None:
                 self.took(self._floor_control.move("arm", PHONE_WAKE))
-                self._open(call, press, PHONE_WAKE)
+                self._open(call, press, PHONE_WAKE, overlapped=isinstance(wake, Wake) and wake.overlapped)
             case _:
                 self._unopened(call, press, reason)
         score = wake.score if isinstance(wake, Wake) else None
@@ -931,13 +932,15 @@ class Phone:
         call.presses += 1
         return call.presses
 
-    def _open(self, call: Call, press: int, by: Trigger) -> None:
+    def _open(self, call: Call, press: int, by: Trigger, *, overlapped: bool = False) -> None:
         """`press` asks the gate for a clip at the phone, for `by`. The gate says whether it opened one: the turn it opened is
         the press's, and a press over its own trigger's open clip opens none and is answered so at once."""
         captured = None
         if by == "phone push-to-talk" and call.asked.arms:
             captured = call.armed.popleft() if call.armed else None
-        elif self._capture is not None:
+        elif self._capture is not None and not overlapped:
+            # A delayed wake still opens a turn. It cannot claim a reading
+            # the phone finished playing after the detector heard the word.
             captured = self._capture(call.asked.on_call(call.began))
         taken = self._floor_control.move("start", by)
         if "start" in taken:

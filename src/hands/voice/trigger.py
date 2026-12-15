@@ -5,12 +5,11 @@ The desk's listening mode (`hands.voice.desk`, owned by `hands.voice.listening`)
 turns in every mode, and the wake word or the voice alone in their own.
 """
 
-from typing import Literal
-
 from hands.core.place import Place
 from hands.sessions.audit import TurnStart
 from hands.voice.clips import Opener, Trigger
 from hands.voice.listening import ListeningMode
+from hands.voice.listening import PhoneListeningMode as PhoneListeningMode
 from hands.voice.wakeword import Word
 
 
@@ -64,10 +63,6 @@ def described(mode: ListeningMode, word: Word) -> str:
 
 # The trigger of a turn the phone's page opens by its detector hearing the wake word.
 PHONE_WAKE: Trigger = "phone wake word"
-
-# The listening modes the phone has between turns, which its page tells: it is deaf in "off" alone, and hears for its wake
-# word otherwise.
-PhoneListeningMode = Literal["off", "wake word"]
 
 # The name the brain is told the phone's page button has, spelled once for every readback that says it.
 PHONE_WAKE_BUTTON = "The page's Phone wake word button"

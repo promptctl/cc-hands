@@ -31,9 +31,11 @@ from test_backlogpage import LIT, Workspace, epic, real_lit
 from test_backlogpage import workspace as workspace  # a fixture, found by its name
 from test_brainpage import SLEEPING
 from test_conversationpage import set_trigger
+from test_recall import SPAN, refusal, reviewed_send
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import Replied, Transcribed
+from hands.core import playback
+from hands.sessions.audit import Replied, Transcribed, Typing, TypingConfirmed, TypingUnconfirmed
 from hands.voice import ortweb
 from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
@@ -83,7 +85,7 @@ async def test_connect_calls_hands_and_the_page_says_it_is_on_the_call(browser: 
     await browser.context.add_init_script(WAKE_OFF)
     page = await browser.open(hands.address("/"))
     await page.get_by_role("button", name="Connect").click()
-    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await expect(page.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
     await expect(page.locator("#talk")).to_have_text("Hold to talk")
 
 
@@ -91,10 +93,10 @@ async def test_a_second_page_takes_the_phone_and_the_first_says_so(browser: Open
     await browser.context.add_init_script(WAKE_OFF)
     first = await browser.open(hands.address("/"))
     await first.get_by_role("button", name="Connect").click()
-    await expect(first.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await expect(first.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
     second = await browser.open(hands.address("/"))
     await second.get_by_role("button", name="Connect").click()
-    await expect(second.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await expect(second.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
     # The first calls again on its own, and hands declines it: the second is the page in the user's hand.
     await expect(first.locator("#state")).to_have_text("Another page has hands' phone. Press Connect to take it here.")
     await expect(first.locator("#talk")).to_have_text("Connect")
@@ -130,7 +132,7 @@ if (window.isSecureContext) {
       Object.defineProperty(this.port, "onmessage", { set(each) { handler = each; } });
       this.port.addEventListener("message", ({ data }) => {
         if (typeof data === "number") timeline.push({ mark: data, after: arrived });
-        else data = new Float32Array(data.length).fill(++arrived / 32767);
+        else data.samples = new Float32Array(data.samples.length).fill(++arrived / 32767);
         if (holding || backlog.length) backlog.push(data); else deliver(data);
       });
       this.port.start();
@@ -179,7 +181,7 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     await browser.context.add_init_script(NEVER_SILENT)
     page = await browser.open(hands.address("/"))
     await page.get_by_role("button", name="Connect").click()
-    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await expect(page.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
     talk = (await page.locator("#talk").bounding_box()) or {}
     await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
     for _ in range(2):
@@ -237,7 +239,7 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
     await browser.context.add_init_script(WAKE_OFF)
     page = await browser.open(hands.address("/"))
     await page.get_by_role("button", name="Connect").click()
-    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await expect(page.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
     talk = (await page.locator("#talk").bounding_box()) or {}
     await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
 
@@ -639,7 +641,7 @@ async def test_a_page_opened_without_the_phones_token_is_told_so_by_hands_and_sa
 
 # The phone as one app: a tap on a view, or the back gesture, moves between the app's views and never unloads the document
 # that holds the call; a reload does, and ends the call; a view's read of hands ends as the view is left.
-CONNECTED = "Connected. Hold the button and speak."
+CONNECTED = "Connected. Replies play here. Hold the button and speak."
 
 
 async def on_the_call(browser: Opened, hands: Hands, path: str = "/", screen: ViewportSize | None = None) -> Page:
@@ -1094,7 +1096,7 @@ async def test_call_acknowledges_a_readback_at_the_speaker_and_arms_before_the_m
     """)
     page = await browser.open(hands.address("/"))
     await page.get_by_role("button", name="Connect").click()
-    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await expect(page.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
     call_id: str = await page.evaluate("async () => (await import('/call.js')).activeCall()")
     destination = hands.phone.call_for(call_id)
     assert destination is not None
@@ -1224,3 +1226,195 @@ async def check_scan(browser: Opened, hands: Hands, chrome: Browser, invitation:
         ))
     finally:
         assert await replay.closed() == []
+
+
+class ObservedGate(Protocol):
+    def until(self, check: Callable[[], bool]) -> Awaitable[None]: ...
+
+
+async def paired_button(browser: Opened, hands: Hands) -> Page:
+    invitation = hands.pairing.invite(str(hands.origin).rstrip("/"))
+    assert isinstance(invitation, Invitation)
+    await browser.context.add_init_script(WAKE_OFF)
+    page = await browser.open(invitation.link)
+    await expect(page.locator("#talk")).to_be_enabled()
+    return page
+
+
+async def test_recover_the_microphone_and_release_a_press_even_outside_the_button(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script("""
+        if (navigator.mediaDevices) {
+            const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+            let denied = true;
+            window.tracks = [];
+            navigator.mediaDevices.getUserMedia = async (...args) => {
+                if (denied) { denied = false; throw new DOMException("Denied", "NotAllowedError"); }
+                const stream = await ask(...args);
+                tracks.push(...stream.getAudioTracks());
+                return stream;
+            };
+            const add = AudioWorklet.prototype.addModule;
+            AudioWorklet.prototype.addModule = function () {
+                AudioWorklet.prototype.addModule = add;
+                return Promise.reject(new Error("Tap unavailable"));
+            };
+        }
+    """)
+    page = await paired_button(browser, hands)
+    talk = page.locator("#talk")
+    connect: ConnectButton = talk
+    await connect.click()
+    await expect(page.locator("#state")).to_contain_text("Allow Microphone")
+    await connect.click()
+    await expect(page.locator("#state")).to_contain_text("Tap unavailable")
+    assert await page.evaluate("tracks.length === 1 && tracks[0].readyState === 'ended'")
+    assert hands.gate.gate.listener == "desk"
+    await connect.click()
+    await expect(talk).to_have_text("Hold to talk")
+    changes: ObservedGate = hands
+    for count, action in enumerate(("outside", "pointercancel", "lostpointercapture", "hidden"), 1):
+        await talk.hover()
+        await page.mouse.down()
+        await changes.until(lambda: hands.gate.gate.turn_open)
+        if action == "outside":
+            await page.mouse.move(1, 1)
+        elif action == "hidden":
+            await page.evaluate("""() => {
+                Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+                document.dispatchEvent(new Event('visibilitychange'));
+                delete document.hidden;
+            }""")
+        else:
+            await talk.dispatch_event(action)
+        await page.mouse.up()
+        await changes.until(lambda: not hands.gate.gate.turn_open)
+        assert len(hands.gate.gate.ended) == count
+    await talk.hover()
+    await page.mouse.down()
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    await page.close()
+    await hands.until(lambda: hands.gate.gate.listener == "desk")
+    assert not hands.gate.gate.turn_open
+    assert hands.pairing.grant is not None
+    _ = hands.gate.move("start", "push-to-talk")
+    assert hands.gate.gate.turn_open
+    _ = hands.gate.end(hands.gate.gate.turn, "stop", "push-to-talk")
+
+
+async def test_permission_arriving_after_leaving_the_page_releases_the_stream(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script("""
+        if (navigator.mediaDevices) {
+            const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+            navigator.mediaDevices.getUserMedia = async (...args) => {
+                const stream = await ask(...args);
+                window.late = stream.getAudioTracks()[0];
+                await new Promise(resolve => { window.allow = resolve; });
+                return stream;
+            };
+        }
+    """)
+    page = await paired_button(browser, hands)
+    await page.locator("#talk").click()
+    await page.wait_for_function("typeof window.allow === 'function'")
+    await page.evaluate("() => { dispatchEvent(new Event('pagehide')); allow(); }")
+    await page.wait_for_function("late.readyState === 'ended'")
+    assert hands.gate.gate.listener == "desk"
+    assert "/offer" not in hands.requests
+
+
+async def test_resume_from_the_first_unfinished_sentence_on_a_paired_speaker(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script("""
+        window.started = [];
+        window.stopped = [];
+        const start = AudioBufferSourceNode.prototype.start;
+        const stop = AudioBufferSourceNode.prototype.stop;
+        AudioBufferSourceNode.prototype.start = function (...args) {
+            this.marker = this.buffer.getChannelData(0)[0] * 32768;
+            started.push(this.marker);
+            return start.apply(this, args);
+        };
+        AudioBufferSourceNode.prototype.stop = function (...args) {
+            stopped.push(this.marker);
+            return stop.apply(this, args);
+        };
+        AudioContext.prototype.getOutputTimestamp = () => ({contextTime: started.length === 2 ? 0 : 1000});
+    """)
+    page = await paired_button(browser, hands)
+    await page.locator("#talk").click()
+    await expect(page.locator("#talk")).to_have_text("Hold to talk")
+    destination = hands.gate.gate.phone_call
+    assert destination is not None
+    speaker: ReadbackPlayer = hands.phone
+    answer = ("The parser changed.", "The tests passed.", "The build passed.")
+    aside = "Shop is open."
+    reading = playback.Playback()
+    for sentence in answer:
+        reading = playback.streamed(reading, sentence)
+
+    def play(words: str) -> Awaitable[bool]:
+        marker = (*answer, aside).index(words) + 1
+        pcm = np.tile(np.array([marker, -marker], dtype="<i2"), 1200).tobytes()
+        return speaker.play_readback(destination, pcm, 24000)
+
+    assert await play(answer[0])
+    reading = playback.finished(reading)
+    unfinished = asyncio.ensure_future(play(answer[1]))
+    await page.wait_for_function("started.length === 2")
+    assert not unfinished.done()
+    hands.phone.stop_playback(destination)
+    assert not await unfinished
+    await page.wait_for_function("stopped.includes(2)")
+    reading = playback.streamed(playback.barge_in(reading), aside)
+    assert await play(aside)
+    _, resumed = playback.resume(playback.barge_in(playback.finished(reading)))
+    assert isinstance(resumed, playback.Replay)
+    for line in resumed.lines:
+        assert await play(line.text)
+    assert await page.evaluate("started") == [1, 2, 4, 2, 3]
+
+
+async def test_paired_conversation_shows_the_review_separately_from_each_delivery_result(
+    browser: Opened, hands: Hands,
+) -> None:
+    confirmed, lost = reviewed_send("confirmed"), reviewed_send("lost")
+    hands.log.record(Replied("Draft for Shop. Only check the unit tests.", False))
+    hands.log.record(refusal("early"))
+    hands.log.record(Typing(confirmed, SPAN))
+    hands.log.record(TypingConfirmed(confirmed))
+    hands.log.record(Typing(lost, SPAN))
+    hands.log.record(TypingUnconfirmed(lost, "Lost response"))
+    phone = await paired_button(browser, hands)
+    page = await browser.followed(phone, "Conversation")
+    await expect(page.locator("#moments .said")).to_contain_text("Draft for Shop.")
+    deliveries = page.locator("#moments .sent")
+    await expect(deliveries).to_have_count(3)
+    assert await deliveries.evaluate_all("rows => rows.map(row => row.lastChild.textContent.split(':')[0])") == [
+        "not sent to Shop, draft 2", "sent to Shop, draft 2", "maybe sent to Shop, draft 2",
+    ]
+
+
+async def test_a_tab_closed_while_waiting_for_the_device_cannot_reserve_the_next_call(browser: Opened, hands: Hands) -> None:
+    page = await paired_button(browser, hands)
+    await page.evaluate("""() => {
+        const lock = navigator.locks.request.bind(navigator.locks);
+        navigator.locks.request = async (key, action) => {
+            if (key !== 'hands voice device') return lock(key, action);
+            await new Promise(done => { window.resumeLookup = done; });
+            return action();
+        };
+        const fetch = window.fetch;
+        window.offers = 0;
+        window.fetch = (...args) => {
+            if (String(args[0]).endsWith('/offer')) offers++;
+            return fetch(...args);
+        };
+    }""")
+    await page.locator("#talk").click()
+    await page.wait_for_function("typeof window.resumeLookup === 'function'")
+    await page.evaluate("() => { dispatchEvent(new Event('pagehide')); resumeLookup(); }")
+    assert await page.evaluate("offers") == 0
+    assert "/offer" not in hands.requests
+    _ = await page.reload()
+    await page.locator("#talk").click()
+    await expect(page.locator("#talk")).to_have_text("Hold to talk")
+    assert hands.requests.count("/offer") == 1

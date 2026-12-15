@@ -1999,3 +1999,23 @@ async def test_phone_audio_retires_on_a_cut_or_silent_speaker_without_blocking_t
         assert await second
     finally:
         await phone.stop()
+
+
+async def test_only_a_wake_after_the_last_played_segment_can_take_its_confirmation() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    call = await memory_call(phone, clock, "browser", lambda _: None, arms=True)
+    captured: list[int] = []
+    phone.on_physical_press(lambda _: captured.append)
+    try:
+        phone.hear(call, parse_said('{"kind":"mode","mode":"wake word"}', 16000))
+        phone.hear(call, parse_said('{"kind":"wake","score":0.9,"overlapped":true}', 16000))
+        assert floor.gate.turn_open
+        assert not captured
+        phone.hear(call, parse_said('{"kind":"mode","mode":"off"}', 16000))
+        phone.hear(call, parse_said('{"kind":"mode","mode":"wake word"}', 16000))
+        phone.hear(call, parse_said('{"kind":"wake","score":0.9,"overlapped":false}', 16000))
+        assert captured == [1]
+    finally:
+        await phone.stop()
