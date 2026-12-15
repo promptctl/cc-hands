@@ -48,14 +48,22 @@ def stopped(heart: heartbeat.Heart) -> bool:
 class Launched:
     """A launch whose run does each of `now` as it begins, waits to be told to stop, and then does each of `then`."""
 
-    def __init__(self, tmp_path: Path, now: list[Step], then: list[Step], ready: bool = True) -> None:
+    def __init__(
+        self, tmp_path: Path, now: list[Step], then: list[Step], ready: bool = True, *, supervised: bool = False
+    ) -> None:
         clock = VirtualClock(epoch=NOW)
+        self.terminates_on_quit: list[bool] = []
+
+        def observe() -> None:
+            if self.running.is_set():
+                self.terminates_on_quit.append(signal.getsignal(signal.SIGTERM) == signal.SIG_DFL)
+
         self.heart = heartbeat.Heart(
             tmp_path / "status.json",
             pid=4242,
             started_at=NOW,
             period=timedelta(milliseconds=10),
-            kick_watchdog=lambda: None,
+            kick_watchdog=observe,
             clock=clock,
         )
         self.recorded: list[audit.Entry] = []
@@ -83,6 +91,7 @@ class Launched:
                 self.recorded.append,
                 run_start,
                 clock,
+                parent=os.getppid() if supervised else None,
             )
         )
 
@@ -113,6 +122,13 @@ async def test_the_q_key_ends_a_run_as_a_quit_named_by_the_key(tmp_path: Path) -
     assert ran(launched.recorded) == [("ok", ("q key",), "quit")]
     [event] = events(launched.recorded, "hands.run")
     assert event.facts["pid"] == os.getpid()
+
+
+async def test_quit_at_the_final_beat_can_still_end_a_supervised_restart(tmp_path: Path) -> None:
+    # A signal queued on the retiring event loop here would be discarded by exec.
+    launched = Launched(tmp_path, [Signalled(RESTART_SIGNAL)], [], supervised=True)
+    assert await launched.task == "restart"
+    assert launched.terminates_on_quit == [True]
 
 
 async def test_quit_during_teardown_supersedes_the_pending_restart(tmp_path: Path) -> None:

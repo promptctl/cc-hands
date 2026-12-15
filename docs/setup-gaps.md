@@ -315,18 +315,25 @@ disconnect it. Then choose **Try again**. If the Claude sign-in expires,
 open the hand and choose **Stop voice to sign in**. After signing in,
 ask a fresh question. Hands won’t repeat your last request.
 
-Run `scripts/verify-mac-lifecycle.sh dist/Hands.app` to exercise the native
-menu in a disposable copy with controlled permissions and a simulated
-voice service. It checks for one owner, forces a restart and a crash,
-and verifies the key, audio and port are available after Quit. To run the
-voice pipeline too, supply a prepared speech folder, the pinned Claude Code
-binary and the test provider as additional arguments.
+Check clicks and Quit during a status read without opening a window.
+
+```sh
+mkdir -p build
+clang -arch arm64 -fobjc-arc -framework AppKit -framework AVFoundation \
+    -o build/check-menu scripts/verify-mac-menu.m
+build/check-menu
+```
+
+The installed smoke check opens one disposable copy of Hands. Run it
+when you need to verify the assembled menu and voice pipeline. Supply
+the prepared speech folder, the pinned Claude Code binary and the test
+provider.
 
 ```sh
 scripts/verify-mac-lifecycle.sh dist/Hands.app "$speech_data" "$claude" "$mock_anthropic"
 ```
 
-This second run uses local speech models, a disposable login and a
+This check uses local speech models, a disposable login and a
 loopback server. It sends a recorded question through the microphone
 callback, captures the speaker output and transcribes it after quitting
 during the reply. It cannot verify the physical devices or a live account.

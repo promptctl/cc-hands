@@ -66,6 +66,8 @@ class Remedy(IntEnum):
     PORT = 24
     SPEECH = 25
     ACCOUNT = 26
+    ACCOUNT_UNAVAILABLE = 27
+    INSTALLATION = 28
 
 
 class CannotStart(Exception):

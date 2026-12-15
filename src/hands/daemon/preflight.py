@@ -42,6 +42,7 @@ class Refused:
 
     refusals: tuple[str, ...]
     brain: Runnable | None
+    account: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,15 +94,17 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
     stray = _stray(environment)
     unread_policy = configdir.unread_policy(config)
     # [LAW:dataflow-not-control-flow] every file and the environment are weighed every time: one refused hides none after it.
+    account = (
+        *(() if isinstance(brain, Runnable) else brain),
+        *configdir.around_proxy(config),
+        *configdir.first_screens(config),
+    )
     refusals = (
         # First: `hands install-fritter`, the fix of the two after it, cannot run until hands is rebuilt.
         *_unpackaged(),
         *_fritter_refusals(home, fritter),
         *_shim_refusals(home, shim),
-        *(() if isinstance(brain, Runnable) else brain),
-        # The brain a start runs reaches the API through hands' proxy.
-        *configdir.around_proxy(config),
-        *configdir.first_screens(config),
+        *account,
         *((voice.reason,) if isinstance(voice, Unread) else ()),
         *_environment_refusals(home, stray),
     )
@@ -116,7 +119,7 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
                 stray,
                 unread_policy,
                 environment,
-                Refused(refusals, brain if isinstance(brain, Runnable) else None),
+                Refused(refusals, brain if isinstance(brain, Runnable) else None, account=bool(account)),
             )
 
 

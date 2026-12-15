@@ -5,6 +5,7 @@ import asyncio
 import fcntl
 import os
 import platform
+import signal
 import socket
 import struct
 import sys
@@ -50,7 +51,7 @@ from hands.daemon.starting import (
 )
 from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
 from hands.sessions.bound import PortBusy
-from hands.sessions.child import Children, ChildrenOn, SpawnedChildren
+from hands.sessions.child import Children, ChildrenOn, Probes, SpawnedChildren
 from hands.sessions.home import Home, default_home
 from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
@@ -238,9 +239,11 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     return 0
 
 
-def spawned_children(clock: Clock, emit: Callable[[wide.WideEvent], None]) -> SpawnedChildren:
+def spawned_children(
+    clock: Clock, emit: Callable[[wide.WideEvent], None], *, probes: Probes | None = None
+) -> SpawnedChildren:
     """The process adapter at the root, also used for supervised children that outlive a single command."""
-    return SpawnedChildren(clock, emit)
+    return SpawnedChildren(clock, emit, probes)
 
 
 def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]) -> SpawnedPseudoterminals:
@@ -266,9 +269,10 @@ class Parties:
     pseudoterminals_on: PseudoterminalsOn
     terminals_on: TerminalsOn
     listen: Listen
+    probes: Probes | None = None
 
 
-def parties_on(machine: configdir.Machine) -> Parties:
+def parties_on(machine: configdir.Machine, probes: Probes | None = None) -> Parties:
     """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
     `entry` binds."""
     if sys.platform == "linux":
@@ -283,7 +287,8 @@ def parties_on(machine: configdir.Machine) -> Parties:
         processes=processes,
         indicators=SpawnedIndicators(),
         machine=machine,
-        children_on=spawned_children,
+        children_on=partial(spawned_children, probes=probes),
+        probes=probes,
         pseudoterminals_on=spawned_pseudoterminals,
         terminals_on=tmux.found_in,
         listen=listen_on_loopback,
@@ -294,7 +299,7 @@ def entry(application: Home | None = None) -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(parties=parties_on(configdir.this_machine()), application=application)
+    return main(parties=parties_on(configdir.this_machine(), Probes() if application else None), application=application)
 
 
 def brain_start(parties: Parties) -> "BrainStart":
@@ -643,14 +648,22 @@ def reserve_desk(root: Path) -> None:
     key = talkkey.claim(root, inherited(talkkey.key_file(root)))
     if key is None:
         raise CannotStart("Right Shift belongs to another Hands or Hands Client.", remedy=Remedy.KEY)
-    os.set_inheritable(key, True)
-    # Catch older development versions before starting the brain. Only the real listener proves readiness.
+    try:
+        os.set_inheritable(key, True)
+        check_port(PHONE_HOST, PHONE_PORT)
+    except BaseException:
+        os.close(key)
+        raise
+
+
+def check_port(host: str, port: int) -> None:
+    """Catch older development versions before starting the brain. Only the real listener proves readiness."""
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind((PHONE_HOST, PHONE_PORT))
+            probe.bind((host, port))
         except OSError as error:
-            raise CannotStart(f"Can't listen on phone port {PHONE_PORT}.", remedy=Remedy.PORT) from error
+            raise CannotStart(f"Can't listen on phone port {port}.", remedy=Remedy.PORT) from error
 
 
 def run_daemon(
@@ -1106,6 +1119,7 @@ def run_here(
                 run_start,
                 clock,
                 parent=parent,
+                probes=parties.probes,
             )
         )
     match ending:
@@ -1130,6 +1144,7 @@ async def launch(
     clock: Clock,
     *,
     parent: int | None = None,
+    probes: Probes | None = None,
 ) -> Ending:
     """The run `load` makes, with that load, which imports Pipecat, as the first step of its start; then how it was told
     to end, or, where it failed, every failing cause's error raised together as one group. `modes` is the listening mode
@@ -1187,15 +1202,20 @@ async def launch(
                     # [LAW:no-ambient-temporal-coupling] the watch ends, and what it heard is told, before the end is read
                     # off the stop, however the run went.
                     await cancel_and_wait(watching)
+                    if probes is not None:
+                        await off_loop(probes.close, "stopping startup checks")
+                    if controller is not None:
+                        await cancel_and_wait(controller)
+                        # [LAW:no-ambient-temporal-coupling] Once all helpers are gone, a
+                        # late Quit must end the process even during the final beat or exec.
+                        _ = loop.remove_signal_handler(signal.SIGTERM)
                 match stop.end:
                     case Failed():
                         # A run that failed leaves its last heartbeat naming a pid that is gone, or, as it restarts, one
                         # that stops beating, and neither reads as stopped.
                         pass
                     case ending:
-                        # [LAW:no-ambient-temporal-coupling] it goes out while the handlers are in, so a restart is never
-                        # asked once they are out: the heartbeat no longer says running, and one asked before it reads
-                        # that is told after the first cause, which already decided.
+                        # Restart requests are heard until this beat. A supervised Quit is definitive even after it.
                         heart.beat(
                             LAST_BEAT[ending], last.last_audio_out, last.live_sessions, listening=False, degraded=()
                         )
@@ -1236,8 +1256,6 @@ async def launch(
                     )
                     return ending
     finally:
-        if controller is not None:
-            await cancel_and_wait(controller)
         # From here a signal has its default effect again: nothing is left to stop gracefully.
         for signal_number in STOP_SIGNALS:
             loop.remove_signal_handler(signal_number)

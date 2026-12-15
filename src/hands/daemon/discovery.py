@@ -226,7 +226,7 @@ class Setup:
             lambda: self.page(offer),
         )
 
-    def project_window(self, back: Callable[[], Page]) -> Page:
+    def project_window(self, back: Callable[[], Page], review: Callable[[], Page] | None = None) -> Page:
         """The running service owns its home. This action can open a window, never register or repair a plugin."""
         with wide.unit("app.terminal", self.record, wide.begun(self.children.clock)):
             try:
@@ -257,6 +257,7 @@ class Setup:
                     else "Check access to your Terminal settings.",
                     "Back to Hands",
                     back,
+                    ("Stop voice and review setup", review) if review else None,
                 )
 
     def separate(self, offer: Offer) -> Page:

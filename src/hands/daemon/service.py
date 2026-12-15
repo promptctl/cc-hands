@@ -67,7 +67,11 @@ class Owned:
 
     def stop(self) -> bool:
         outcome = on_supervisor(self.loop, lambda: self.running.stopped(12))
-        return not isinstance(outcome, (child.Unreaped, child.Lost))
+        # The worker waits for the same reaper after the grace period. AppKit keeps
+        # showing Stopping until the kernel actually gives up the process.
+        if isinstance(outcome, child.Unreaped):
+            outcome = self.result.result()
+        return not isinstance(outcome, child.Lost)
 
 
 type Launch = Callable[[], Voice | child.NeverStarted]
@@ -128,7 +132,7 @@ class Starting:
     """The service has no matching live heartbeat yet."""
 
 
-type State = Observed | Starting | Remedy
+type State = Observed | Starting | Remedy | heartbeat.Unreadable
 
 
 class Service:
@@ -175,6 +179,8 @@ class Service:
             if isinstance(ending, Exited) and ending.code in Remedy:
                 return Remedy(ending.code)
             return Remedy.START
+        if isinstance(verdict, heartbeat.Unreadable) and holder == voice.pid:
+            return verdict
         if (
             isinstance(verdict, (heartbeat.Up, heartbeat.Unresponsive))
             and isinstance(verdict.status.writer, heartbeat.Run)
@@ -182,6 +188,10 @@ class Service:
         ):
             return Observed(voice, verdict)
         return Starting()
+
+    def stop_for_setup(self) -> bool:
+        with self._lock:
+            return not self._quitting and self._stop()
 
     def stop_expired(self, offered: Observed) -> bool:
         with self._lock:

@@ -31,7 +31,7 @@ def backend(
         # Direct: asked in hands' environment as it stands, the one `hands check` runs in too, which holds no proxy of
         # hands': only a brain is given that.
         account = logged_in(children, brain.claude.path, home.brain, Direct(), environment)
-        if home.application_marker.is_file():
+        if home.application:
             choice = selected_billing(home.brain) or "claudeai"
             if account.method != AUTH_METHODS[choice]:
                 raise Rejected("The Hands login differs from the billing choice. Reopen Hands to sign in again.")

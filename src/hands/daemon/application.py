@@ -1,7 +1,9 @@
 """The installed app's single hand, from the last setup check to Quit Hands."""
 
+import threading
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from concurrent.futures import Future
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 
 from hands.daemon import account, audiosetup, cli, indicator, service
@@ -28,6 +30,44 @@ class Menu:
     terminal: bool = False
 
 
+@dataclass(frozen=True)
+class Checking:
+    result: Future[Page]
+    stop: Callable[[], None]
+
+
+class Terminal:
+    """[LAW:no-ambient-temporal-coupling] A slow login shell cannot stall the live hand.
+    Only the serial guide consumes a result. Quit may withdraw it from another thread.
+    """
+
+    def __init__(self, start: Callable[[], Checking]) -> None:
+        self.start = start
+        self._lock = threading.Lock()
+        self._pending: Checking | None = None
+        self._closed = False
+
+    def begin(self) -> None:
+        with self._lock:
+            if not self._closed and self._pending is None:
+                self._pending = self.start()
+
+    def take(self) -> Page | None:
+        with self._lock:
+            pending = self._pending
+            if pending is None or not pending.result.done():
+                return None
+            self._pending = None
+            return pending.result.result()
+
+    def cancel(self, *, closing: bool = False) -> None:
+        with self._lock:
+            self._closed |= closing
+            pending, self._pending = self._pending, None
+        if pending is not None:
+            pending.stop()
+
+
 @dataclass
 class Application:
     voice: service.Service
@@ -35,8 +75,8 @@ class Application:
     audio: audiosetup.Setup
     first: Callable[[], Page]
     repair_speech: Callable[[], Page]
-    terminal: Callable[[], Page]
-    menu: Menu | None = None
+    terminal: Terminal
+    menu: Menu | None = field(default=None, init=False)
 
     def visit(self, current: Page | None, action: Action) -> Page:
         match action:
@@ -45,11 +85,19 @@ class Application:
             case Action.SHOW | Action.POLL:
                 before = self.menu
                 status = self.status()
+                if self.menu and self.menu.terminal and (finished := self.terminal.take()):
+                    return finished
                 if action == Action.POLL and current and before == self.menu:
                     return current
                 return status
             case Action.TERMINAL:
-                return self.terminal()
+                self.terminal.begin()
+                return Page(
+                    "Checking Terminal",
+                    "You can keep using voice while Hands checks the connection.",
+                    "Back to Hands",
+                    self.status,
+                )
             case Action.OTHER:
                 if current is None or current.alternative is None:
                     raise ValueError("This choice is no longer available. Check again.")
@@ -94,7 +142,10 @@ class Application:
             return self.audio.begin()
         with wide.unit("app.start", self.signed.record, wide.begun(self.signed.clock)):
             outcome = self.voice.start()
-            wide.annotate(result=type(outcome).__name__)
+            if isinstance(outcome, Remedy):
+                wide.fail(outcome.name)
+            else:
+                wide.annotate(result=type(outcome).__name__)
             return self.display(outcome)
 
     def renewal(self) -> account.Setup:
@@ -109,13 +160,32 @@ class Application:
         self.menu = None
         return self.login()
 
+    def check_account(self) -> Page:
+        return self.save("renew", lambda: self.renewal().page(), self.check_account)
+
     def login(self) -> Page:
         return self.save("renew", lambda: self.renewal().page(account.ResumeLogin()), self.login)
+
+    def review(self) -> Page:
+        if not self.voice.stop_for_setup():
+            return self.status()
+        self.menu = None
+        return self.audio.back()
 
     def status(self) -> Page:
         return self.display(self.voice.read())
 
     def display(self, state: service.State) -> Page:
+        if isinstance(state, (Remedy, heartbeat.Unreadable, service.Starting)) or state.expired:
+            self.terminal.cancel()
+        if isinstance(state, heartbeat.Unreadable):
+            self.menu = Menu("⚠︎ Hands", "Can’t read voice status")
+            return Page(
+                "Can’t read voice status",
+                "Check access to the Hands data folder. You can still choose Quit Hands from the menu.",
+                "Check again",
+                self.status,
+            )
         if isinstance(state, Remedy):
             self.menu = None
             return self.failed(state)
@@ -172,7 +242,22 @@ class Application:
                     "Check your Hands sign-in",
                     "Hands couldn’t use its Claude account. Your Terminal login is separate.",
                     "Check sign-in",
-                    self.login,
+                    self.check_account,
+                )
+            case Remedy.ACCOUNT_UNAVAILABLE:
+                return Page(
+                    "Couldn’t check the Hands account",
+                    "Claude Code didn’t answer the sign-in check. Your saved login is unchanged.",
+                    "Try again",
+                    self.start,
+                    ("Check sign-in", self.check_account),
+                )
+            case Remedy.INSTALLATION:
+                return Page(
+                    "Check the Hands installation",
+                    "Hands couldn’t use its Terminal tools or saved settings. Review setup to check the connection.",
+                    "Review setup",
+                    self.audio.back,
                 )
             case Remedy.ACCESS:
                 return Page(
@@ -202,6 +287,7 @@ class Application:
 
     def quit(self) -> bool:
         with wide.unit("app.quit", self.signed.record, wide.begun(self.signed.clock)):
+            self.terminal.cancel(closing=True)
             ended = self.voice.quit()
             wide.annotate(stopped=ended)
             if not ended:

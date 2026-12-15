@@ -6,8 +6,10 @@ the local test provider is reachable. The speaker's PCM is the evidence of a rep
 """
 
 import asyncio
+import ctypes
 import json
 import os
+import runpy
 import shutil
 import socket
 import subprocess
@@ -201,6 +203,7 @@ def turn(app: Path, root: Path, home: Home) -> None:
 
         try:
             until(lambda state: "✋|Hands is ready" in state)
+            assert (root / "identity").read_text() == f"com.promptctl.hands {guide.pid}"
             assert service.owner(home.lock)
             replace_whole(root / "press", "yes", 0o600)
             until(lambda state: "✋ 🎙|Hands is listening" in state)
@@ -303,6 +306,36 @@ def rehearse(root: Path, app: Path, source: Path, pin: Path, mock: Path) -> None
             provider.terminate()
 
 
+def installed() -> None:
+    """Only the disposable copy uses this bootstrap in place of daemon.desktop."""
+    from hands.daemon import audiosetup, cli
+    from hands.voice import phoneaddress
+
+    root = Path.home()
+    _ = audiosetup.Permissions.installed()
+    if not any(arg.startswith("--app-parent=") for arg in sys.argv):
+        assert len(sys.argv) == 1
+        observer = ctypes.CDLL(str(Path(sys.prefix).parents[1] / "MacOS/Observe.dylib"))
+        observer.Observe.argtypes = [ctypes.c_char_p]
+        observer.Observe.restype = None
+        observer.Observe(os.fsencode(root))
+
+    def forbidden() -> None:
+        raise AssertionError("unexpected permission request")
+
+    grants = audiosetup.Permissions(lambda: audiosetup.Authorization.AUTHORIZED, forbidden, lambda: True, forbidden)
+    with (
+        patch.object(audiosetup.Permissions, "installed", return_value=grants),
+        patch.object(phoneaddress, "PHONE_HOST", "127.0.0.1"),
+        patch.object(phoneaddress, "PHONE_PORT", int((root / "port").read_text())),
+        patch.object(cli, "entry", child),
+    ):
+        _ = runpy.run_module("hands.daemon.installed_guide", run_name="__main__")
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="hands-voice-") as fixture:
-        rehearse(Path(fixture).resolve() / "account", *(Path(arg).resolve() for arg in sys.argv[1:]))
+    if __package__ == "hands.daemon":
+        installed()
+    else:
+        with tempfile.TemporaryDirectory(prefix="hands-voice-") as fixture:
+            rehearse(Path(fixture).resolve() / "account", *(Path(arg).resolve() for arg in sys.argv[1:]))

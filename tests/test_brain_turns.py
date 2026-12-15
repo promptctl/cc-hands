@@ -1637,7 +1637,7 @@ async def test_a_turn_told_with_another_failure_ends_with_it_as_claude_code_said
 
 async def test_a_turn_claude_code_failed_with_an_expired_login_degrades_hands_saying_so() -> None:
     # Through the StopFailure hook Claude Code posts as it ends the turn.
-    brain, _ = _built(VirtualClock())
+    brain, keys = _built(VirtualClock())
     turn = await _typed_turn(brain, "hello")
     await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="hello"))
     before = brain.degraded()
@@ -1652,6 +1652,13 @@ async def test_a_turn_claude_code_failed_with_an_expired_login_degrades_hands_sa
         BrainAnswered(PromptId("p1"), LoginExpired(StopFailed("authentication_failed", None))),
         (heartbeat.LOGIN_EXPIRED,),
     )
+
+    fresh = await _typed_turn(brain, "and now?")
+    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p2", prompt="and now?"))
+    await brain.posted("Stop", _hooked("Stop", "p2", last_assistant_message="Ready.", stop_hook_active=False))
+    assert fresh.answered.result() == BrainAnswered(PromptId("p2"), None)
+    assert keys.pressed == [" hello", " and now?"]
+    assert brain.degraded() == ()
 
 
 async def test_the_brain_reports_the_login_as_the_latest_turn_claude_code_ended_said_it() -> None:

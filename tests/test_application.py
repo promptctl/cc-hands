@@ -1,11 +1,14 @@
 """Operate the installed guide's controls with a disposable login, audio callbacks and a supervised voice process."""
 
 import asyncio
+import socket
 import threading
 from collections.abc import Awaitable
+from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 from claudelogin import auth_status
@@ -16,13 +19,15 @@ from test_threads import Untimed
 
 from hands.brain import process
 from hands.daemon import audiosetup, service
-from hands.daemon.application import Action, Application
+from hands.daemon.application import Action, Application, Checking, Terminal
+from hands.daemon.cli import check_port
 from hands.daemon.guidance import Page
-from hands.daemon.run import Startup
-from hands.daemon.starting import Remedy
+from hands.daemon.run import Startup, local_audio
+from hands.daemon.starting import CannotStart, Remedy
 from hands.sessions import heartbeat
 from hands.sessions.waitstatus import Exited
 from hands.threads import tell
+from hands.voice.devicechoice import Choices, Off
 
 
 def test_the_guide_gets_the_supervisors_error_and_cannot_submit_work_after_shutdown() -> None:
@@ -71,6 +76,8 @@ class MacApp:
         self.mac = Mac(root)
         self.desk = Desk(root)
         self.started: list[Voice] = []
+        self.checked = Future[Page]()
+        self.cancelled = False
         self.holder: int | None = None
         self.beat: heartbeat.Verdict = heartbeat.NeverRan(self.mac.home.status)
         self.app = self.launch()
@@ -87,14 +94,18 @@ class MacApp:
 
         signed = replace(self.mac.guide(), proceed=speech)
         service_handle = service.Service(spawn, lambda: self.holder, lambda: self.beat)
-        audio = replace(self.desk.setup(), checkpoint=signed.checkpoint, proceed=lambda: app.confirmed())
+        audio = replace(self.desk.setup(), checkpoint=signed.checkpoint, review=speech, proceed=lambda: app.confirmed())
+
+        def cancel() -> None:
+            self.cancelled = True
+
         app = Application(
             service_handle,
             signed,
             audio,
             lambda: Page("Welcome", "", "Start"),
             speech,
-            lambda: Page("Terminal", "", "Back", app.status),
+            Terminal(lambda: Checking(self.checked, cancel)),
         )
         return app
 
@@ -146,6 +157,8 @@ def test_a_single_hand_follows_only_the_claimed_child_and_no_project_is_normal(t
     assert app.visit(visible, Action.POLL).title == "Hands is listening"
     assert app.menu
     assert app.menu.title == "✋ 🎙"
+    fixture.checked.set_result(Page("Terminal", "", "Back", app.status))
+    assert app.visit(visible, Action.POLL).title == "Terminal"
     assert len(fixture.started) == 1
     assert not fixture.mac.requests
     assert not fixture.mac.children.asked
@@ -172,6 +185,8 @@ def test_a_single_hand_follows_only_the_claimed_child_and_no_project_is_normal(t
         (Remedy.SPEECH, "Repair speech"),
         (Remedy.ACCESS, "Check permissions"),
         (Remedy.ACCOUNT, "Check sign-in"),
+        (Remedy.ACCOUNT_UNAVAILABLE, "Try again"),
+        (Remedy.INSTALLATION, "Review setup"),
         (1, "Try again"),
     ],
 )
@@ -191,6 +206,41 @@ def test_failure_offers_recovery_without_restart_loop(tmp_path: Path, code: int,
         assert len(fixture.started) == 2
     if action == "Repair speech":
         assert click(failed, action).title == "Local speech"
+
+
+@pytest.mark.outside
+def test_busy_port_probe_leaves_the_other_listener_working_and_allows_a_retry() -> None:
+    host = "127.0.0.1"
+    with socket.socket() as owner:
+        owner.bind((host, 0))
+        owner.listen()
+        port = cast(tuple[str, int], owner.getsockname())[1]
+        with pytest.raises(CannotStart) as blocked:
+            check_port(host, port)
+        assert blocked.value.remedy == Remedy.PORT
+        with socket.create_connection((host, port), timeout=3) as client, owner.accept()[0] as server:
+            client.sendall(b"x")
+            assert server.recv(1) == b"x"
+            client.shutdown(socket.SHUT_WR)
+            assert not server.recv(1)
+    check_port(host, port)
+
+
+def test_deliberately_disabled_devices_are_distinct_from_a_missing_microphone(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    fixture.report()
+    assert isinstance(fixture.beat, heartbeat.Up)
+    status = fixture.beat.status
+    assert isinstance(status.writer, heartbeat.Run)
+    off = local_audio(Choices(input=Off(), output=Off()))
+    fixture.beat = heartbeat.Up(replace(status, writer=replace(status.writer, degraded=off)))
+    page = fixture.app.status()
+    assert "microphone" in page.detail
+    assert "speaker" in page.detail
+    assert fixture.app.menu
+    assert "✋" not in fixture.app.menu.title
+    assert not local_audio(Choices())
 
 
 def test_reopen_rechecks_access_without_running_another_account_probe(tmp_path: Path) -> None:
@@ -244,6 +294,44 @@ def test_renewal_is_bound_to_the_expired_run_and_to_the_newly_offered_console_id
     assert click(offered, "Stop voice to sign in").title == "Hands is ready"
     assert len(fixture.started) == 2
     assert not fixture.started[-1].stops
+
+
+@pytest.mark.parametrize("end", ["quit", "expiry", "exit"])
+def test_the_terminal_check_cannot_outlive_its_service(tmp_path: Path, end: str) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    app = fixture.app
+    fixture.report()
+    pending = app.visit(app.open(), Action.TERMINAL)
+    assert not fixture.checked.done()
+    if end == "quit":
+        assert app.quit()
+    else:
+        if end == "exit":
+            fixture.started[-1].result = Exited(1)
+        else:
+            fixture.report(expired=True)
+        page = app.visit(pending, Action.POLL)
+        assert page.title == ("Voice couldn’t start" if end == "exit" else "Your Claude sign-in expired")
+    assert fixture.cancelled
+    fixture.checked.set_result(Page("Late", "", "Back"))
+    assert not app.terminal.take()
+
+
+def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    fixture.finish()
+    app = fixture.app
+    fixture.beat = heartbeat.Unreadable(fixture.mac.home.status, "broken")
+    checking = app.status()
+    assert checking.title == "Can’t read voice status"
+    assert app.menu
+    assert "✋" not in app.menu.title
+    fixture.report()
+    assert click(checking, "Check again").title == "Hands is ready"
+    assert app.review().title == "Local speech"
+    assert not app.menu
+    assert fixture.started[0].stops == 1
 
 
 def test_an_unreaped_child_prevents_replacement_and_login(tmp_path: Path) -> None:

@@ -127,6 +127,7 @@ from hands.voice.conversation import cue_receipt, record_turns
 from hands.voice.cpuwhisper import cpu_whisper
 from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import cpu_models, loaded
+from hands.voice.devicechoice import Choices, Off
 from hands.voice.directed import DirectedActions
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import FloorControl, Move
@@ -173,16 +174,19 @@ def configured_from(children: Children, home: Home, settings: Settings, checked:
     the environment it weighed, which the login is asked in, typed configuration out; CannotStart where hands cannot run
     on them, naming every refusal of the home's files and the environment at once."""
     match checked.verdict:
-        case preflight.Refused(refusals=refusals, brain=brain):
+        case preflight.Refused(refusals=refusals, brain=brain, account=account):
             raise CannotStart(
-                preflight.start_refusal((*refusals, *_unlogged(children, settings, home, checked.environment, brain)))
+                preflight.start_refusal((*refusals, *_unlogged(children, settings, home, checked.environment, brain))),
+                remedy=Remedy.ACCOUNT if account else Remedy.INSTALLATION,
             )
         case preflight.Startable(brain=brain, voice=kept):
             pass
     try:
         llm = backend(children, settings.config.llm, home, checked.environment, brain)
-    except (Rejected, Unstartable) as error:
+    except Rejected as error:
         raise CannotStart(str(error), remedy=Remedy.ACCOUNT) from error
+    except Unstartable as error:
+        raise CannotStart(str(error), remedy=Remedy.ACCOUNT_UNAVAILABLE) from error
     return Configured(
         VoiceConfig(
             llm=llm,
@@ -608,8 +612,10 @@ async def run(
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
 
                 # [LAW:one-source-of-truth] one source of what degrades hands, for every beat from here on: the brain's own beside the rest.
+                disabled = local_audio(config.devices) if home.application else ()
+
                 def degrading() -> tuple[heartbeat.Degradation, ...]:
-                    return (*minded.degraded(), *degraded())
+                    return (*minded.degraded(), *disabled, *degraded())
 
                 async def build() -> Voice | BuiltVoice[RemoteAudio]:
                     if screen is None:
@@ -765,6 +771,15 @@ async def configured(
     return read
 
 
+def local_audio(devices: Choices) -> tuple[heartbeat.Degradation, ...]:
+    """The app promises both listening and audible replies on the Mac, even with a working phone."""
+    return tuple(
+        heartbeat.Degradation("audio-off", f"{device} off", f"the {device} is turned off in Hands audio settings")
+        for device, choice in (("microphone", devices.input), ("speaker", devices.output))
+        if isinstance(choice, Off)
+    )
+
+
 async def converse(
     clock: Clock,
     hosts: HostRegistry,
@@ -805,7 +820,7 @@ async def converse(
 
     channel = SystemChannel(
         voice.tts, voice.lines, notify if desk is not None else None, record, clock,
-        guided=home.application_marker.is_file(),
+        guided=home.application,
     )
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)

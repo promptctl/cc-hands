@@ -312,11 +312,15 @@ def main() -> int:
                 return setup(home, PROCESS_CLOCK, open_portaudio, audit_log_of(PROCESS_CLOCK, home).record)
 
             if gui or login:
+                from concurrent.futures import ThreadPoolExecutor
+                from dataclasses import replace
+
                 from hands.brain.configdir import this_machine
                 from hands.daemon import account, audiosetup, discovery, service, speech
-                from hands.daemon.application import Application
+                from hands.daemon.application import Application, Checking, Terminal
                 from hands.daemon.cli import parties_on, spawned_children
                 from hands.sessions import heartbeat
+                from hands.sessions.child import Probes
                 from hands.sessions.marketplace import Catalog
 
                 record = audit_log_of(PROCESS_CLOCK, home).record
@@ -355,7 +359,16 @@ def main() -> int:
                 connection = discovery.Setup(
                     Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
                 )
-                with service.launcher(spawned_children(PROCESS_CLOCK, record), home, configured) as launch:
+                def project() -> Checking:
+                    probes = Probes()
+                    checks = spawned_children(PROCESS_CLOCK, lambda _: None, probes=probes)
+                    action = replace(connection, children=checks).project_window
+                    return Checking(worker.submit(action, controller.status, controller.review), probes.close)
+
+                with (
+                    service.launcher(spawned_children(PROCESS_CLOCK, record), home, configured) as launch,
+                    ThreadPoolExecutor(max_workers=1, thread_name_prefix="Hands Terminal") as worker,
+                ):
                     managed = service.Service(
                         launch,
                         lambda: service.owner(home.lock),
@@ -367,7 +380,7 @@ def main() -> int:
                         voice,
                         lambda: checked(check, ordinary.page),
                         local.page,
-                        lambda: connection.project_window(controller.status),
+                        Terminal(project),
                     )
                     present(controller)
                 return 0
