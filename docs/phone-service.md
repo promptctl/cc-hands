@@ -70,6 +70,21 @@ inbound internet port or additional software.
    Chrome profiles. A successful loopback test cannot establish public
    trust or physical phone reachability.
 
+## Plan for ongoing operation
+
+The release operator pays for the domain, authoritative DNS updates,
+a persistent host and its upkeep. Include the certificate provider’s
+terms and issuance limits in the enrollment plan. Each new installation
+needs its own certificate. A network move normally needs only a DNS
+update. Calls and wake models use the Mac’s connection.
+
+The issuer handles one registration at a time. A new certificate holds
+that slot during DNS propagation, normally a minute with the supplied
+settings. A second Mac can get a busy response even for a DNS update.
+Check two simultaneous requests and a retry before opening enrollment.
+Verify first use from a fresh Mac as well as reconnection on a Mac with
+a valid certificate. The latter can work during an outage.
+
 ## Maintain and recover
 
 Keep the issuer's state directory across upgrades. It holds the ACME

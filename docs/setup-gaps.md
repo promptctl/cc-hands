@@ -420,9 +420,12 @@ before sharing your screen. To cancel a code or end a pairing, choose
 **Connect phone → Disconnect and revoke**. The old link stops working
 even if someone scanned it just as you clicked. Choose **Show new code**
 to switch phones or replace a closed tab. A dropped call can reconnect
-in the same tab. Closing the tab returns audio to your Mac. Quitting
-Hands ends the pairing. The configured `hands phone` command shares the
-same code and reports an existing pairing.
+in the same tab. Closing the call tab returns audio to your Mac. Other
+tabs you opened from it, such as Conversation, can still have access.
+**Disconnect and revoke** ends that access. Quitting Hands ends the
+pairing too. If the connection drops before the phone hears that Hands
+quit, close the tab to stop retries. The configured `hands phone` command
+shares the same code and reports an existing pairing.
 
 If the network changes, disconnect and scan a new code. Guest networks
 can keep devices apart. If the browser shows a certificate warning,
@@ -430,10 +433,13 @@ close the page. The page, wake files, session controls and audio come
 directly from the Mac. The operator receives the Mac’s LAN addresses and
 certificate request.
 
-A desktop browser opened a decoded code, exchanged it only once and
-released its audio tracks on disconnect. The trusted listener and address
-service were checked separately. A deployed domain, production chain and
-camera scans on iPhone and Android still need verification.
+In desktop Chrome, a scanned code worked once. The browser recovered from
+microphone denial and a dropped call, kept the wake setting and stopped
+audio on disconnect. Recorded speech reached the Mac for local
+transcription. The tests used a simulated microphone. The trusted
+listener and address service were checked separately. A deployed domain,
+production chain, camera scans and two-way speech on iPhone and Android
+still need verification.
 
 An unconfigured development build keeps the existing
 [tailnet and local addresses](../src/hands/voice/phoneaddress.py). The

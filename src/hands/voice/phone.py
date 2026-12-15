@@ -983,6 +983,13 @@ class Phone:
                 call.outbound.stop()
                 call.recognition.clear()
                 call.stop_playback()
+                # A paired browser can resume a dropped connection, but its access
+                # ends with the listener. Tell it while the channel is still open.
+                if (
+                    reason in ("stopped", "disconnected") and call.grant is not None
+                    and call.channel and call.channel.readyState == "open"
+                ):
+                    call.channel.send('{"kind":"disconnected"}')
                 if call.watch is not None and call.watch is not asyncio.current_task():
                     call.watch.cancel()
                 call_ended(
@@ -1012,8 +1019,6 @@ class Phone:
             offered = None
         call = self._leave("disconnected") if self._call and self._call.grant is grant else None
         if call:
-            if call.channel and call.channel.readyState == "open":
-                call.channel.send('{"kind":"disconnected"}')
             peer: Peer = call.peer
             await peer.close()
         await self._let_go(offered, "disconnected")
@@ -1021,8 +1026,8 @@ class Phone:
     async def stop(self) -> None:
         """End the call and let go of any offer, as hands stops."""
         offered, self._offered = self._offered, None
-        await self._let_go(offered, "stopped")
         await self.hang_up("stopped")
+        await self._let_go(offered, "stopped")
 
     def tell(self, told: Told | Line, reply_to: ReplyTo | None = None) -> None:
         """Tell the page a milestone of the turn it is waiting on, or a line of the transcript, over the call's channel, as the
