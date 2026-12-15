@@ -740,7 +740,7 @@ async def configured(
         collector=read.settings.config.collector,
         backend=type(config.llm).__name__,
         model=config.llm.model,
-        account=config.llm.account,
+        account=config.llm.account.billing,
         voice=str(config.voice),
         personality=config.personality,
         wake_word=config.wake.phrase,
@@ -788,7 +788,10 @@ async def converse(
     async def notify(text: str) -> bool:
         return await post_notification(text, children)
 
-    channel = SystemChannel(voice.tts, voice.lines, notify if desk is not None else None, record, clock)
+    channel = SystemChannel(
+        voice.tts, voice.lines, notify if desk is not None else None, record, clock,
+        guided=home.application_marker.is_file(),
+    )
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)
     cue_receipt(voice.user_turns, lambda reply_to: idle_cues.owe(replace(RECEIVED, reply_to=reply_to)))

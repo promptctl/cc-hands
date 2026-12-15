@@ -18,6 +18,11 @@ class Account:
     # names no holder.
     holder: str | None
 
+    @property
+    def billing(self) -> str:
+        """The only account fact that goes into a diagnostic."""
+        return self.method if self.method in {"api_key", "claude.ai", "oauth_token"} else "other"
+
     def __str__(self) -> str:
         return f"{self.holder or 'a token'} ({self.method})"
 

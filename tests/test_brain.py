@@ -1013,7 +1013,7 @@ async def test_a_turn_is_typed_behind_a_space_and_ends_at_its_stop_hook_and_the_
     assert (launched.event, launched.outcome, launched.parent_id) == ("brain.launch", "ok", None)
     assert launched.facts == {
         "session": "b1",
-        "account": Account("claude.ai", "brain@example.com"),
+        "account": "claude.ai",
         "model": "claude-sonnet-5-5",
         "config_dir": tmp_path / "brain",
         "cwd": tmp_path / "brain" / "cwd",
@@ -2742,7 +2742,7 @@ def test_hands_login_sets_a_new_brain_home_up_with_its_settings_then_claude_code
                 "asked": "claudeai",
                 "settings_written": True,
                 "first_run": f"no {brain / '.claude.json'}",
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2776,7 +2776,7 @@ def test_hands_login_on_a_brain_home_logs_it_in_again_leaving_its_settings_as_th
                 "asked": "claudeai",
                 "settings_written": False,
                 "first_run": None,
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2802,7 +2802,7 @@ def test_hands_login_on_a_brain_home_claude_code_never_finished_its_first_run_on
                 "asked": "claudeai",
                 "settings_written": True,
                 "first_run": f"its onboarding unfinished; {brain.resolve() / 'cwd'} untrusted",
-                "account": {"type": "Account", "method": "claude.ai", "holder": "brain@example.com"},
+                "account": "claude.ai",
             },
         )
     ]
@@ -2917,7 +2917,7 @@ def test_hands_login_console_logs_a_brain_in_with_an_anthropic_console_key(
                 "asked": "console",
                 "settings_written": False,
                 "first_run": None,
-                "account": {"type": "Account", "method": "api_key", "holder": "brain@example.com"},
+                "account": "api_key",
             },
         )
     ]
@@ -3097,7 +3097,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         [launched] = events(recorded, "brain.launch")
         assert (launched.facts["cwd"], launched.facts["account"]) == (
             tmp_path / "brain" / "cwd",
-            Account("claude.ai", "brain@example.com"),
+            "claude.ai",
         )
         # The stage speaks from the wire while the brain runs, so a second one cannot join it.
         with pytest.raises(RuntimeError, match="joined the wire"), wire.joined(minded.llm):
@@ -3240,7 +3240,7 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
     assert launched.error == (
         f"Unstartable: tmux cannot end the brain's session at hands' end, so none is made: no tmux is on the PATH {tmp_path}"
     )
-    assert launched.facts["account"] == Account("claude.ai", "brain@example.com")
+    assert launched.facts["account"] == "claude.ai"
     assert "pid" not in launched.facts
     assert events(recorded, "brain.run") == []
 
@@ -3292,7 +3292,7 @@ async def test_a_hands_built_without_its_fritter_refuses_the_run_naming_the_rebu
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed"
     assert launched.error == f"Unstartable: {refused}"
-    assert launched.facts["account"] == Account("claude.ai", "brain@example.com")
+    assert launched.facts["account"] == "claude.ai"
     assert "fritter" not in launched.facts
     assert "pid" not in launched.facts
     assert events(recorded, "brain.run") == []

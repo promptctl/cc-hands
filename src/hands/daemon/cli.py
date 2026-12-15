@@ -884,6 +884,31 @@ def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, 
     before the settings are read. A home a daemon holds is the lock's answer, not a failure, since hands is running;
     except to a restart's run, the process that held the home: it lost the lock, and hands ends with it.
     """
+    acquired = _acquire(clock, home, record, restarted=restarted)
+    return acquired if isinstance(acquired, Running) else None
+
+
+@contextmanager
+def during_setup(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None]) -> Generator[Running | None]:
+    """The same exclusion as a run, held for just one setup action by the serialized guide."""
+    if inherited(home.lock) is not None:
+        # POSIX closes release *all* of this process's locks on the same file.
+        yield Running(os.getpid())
+        return
+    acquired = _acquire(clock, home, record, restarted=False)
+    if isinstance(acquired, Running):
+        yield acquired
+        return
+    try:
+        os.set_inheritable(acquired, False)
+        yield None
+    finally:
+        os.close(acquired)
+
+
+def _acquire(
+    clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, restarted: bool
+) -> Running | int:
     with wide.unit("hands.hold", record, wide.begun(clock), ("retries",)):
         wide.annotate(pid=os.getpid(), restarted=restarted)
         home.root.mkdir(parents=True, exist_ok=True)
@@ -897,7 +922,7 @@ def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, 
             try:
                 fcntl.lockf(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 wide.annotate(holder=None)
-                return None
+                return descriptor
             except BlockingIOError:
                 # [LAW:one-source-of-truth] the lock names who holds it; the heartbeat may still be an earlier run's.
                 # None where the holder let go between the two asks, so the home is free to take, and is asked again.
@@ -1471,7 +1496,7 @@ def login(
 ) -> exits.Exit:
     # Imported here, so that no other command loads the brain's process and its aiohttp.
     from hands.brain.configdir import Unstartable
-    from hands.brain.process import LoginFailed, NotLoggedIn, starting_settings
+    from hands.brain.process import LoginFailed, NotLoggedIn, select_billing, starting_settings
     from hands.brain.process import login as brain_login
     from hands.core.wire import Direct
 
@@ -1483,14 +1508,16 @@ def login(
             # Before any run of Claude Code on this home, so that none ever syncs the account's skills or plugins.
             wide.annotate(settings_written=starting_settings(home.brain))
             # Direct: this terminal's environment, os.environ, never carries hands' proxy, which only the brain is given.
+            if home.application_marker.is_file():
+                select_billing(home.brain, method)
             signed = brain_login(children, home.brain, pin, machine, Direct(), os.environ, method)
         except (LoginFailed, NotLoggedIn, Unstartable, OSError) as error:
-            wide.fail(str(error))
+            wide.fail(type(error).__name__)
             return refused("hands login", 1, str(error))
         except KeyboardInterrupt:
             wide.fail("interrupted")
             return refused("hands login", 1, "interrupted")
-        wide.annotate(first_run=signed.first_run, account=signed.account)
+        wide.annotate(first_run=signed.first_run, account=signed.account.billing)
     print(f"the brain at {home.brain} is logged in as {signed.account}")
     print("a hands already running started its brain on the login before: restart it to start the brain on this one")
     return 0
