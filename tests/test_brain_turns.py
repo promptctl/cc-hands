@@ -1643,11 +1643,13 @@ async def test_a_turn_claude_code_failed_with_an_expired_login_degrades_hands_sa
     before = brain.degraded()
     await brain.posted(
         "StopFailure",
-        _hooked("StopFailure", "p1", error=REFRESH_REFUSED.kind, last_assistant_message=REFRESH_REFUSED.message),
+        _hooked(
+            "StopFailure", "p1", error=REFRESH_REFUSED.kind, last_assistant_message="Login expired · private@example.org"
+        ),
     )
     assert (before, turn.answered.result(), brain.degraded()) == (
         (),
-        BrainAnswered(PromptId("p1"), LoginExpired(REFRESH_REFUSED)),
+        BrainAnswered(PromptId("p1"), LoginExpired(StopFailed("authentication_failed", None))),
         (heartbeat.LOGIN_EXPIRED,),
     )
 
