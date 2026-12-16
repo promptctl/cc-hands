@@ -6,7 +6,8 @@ from pathlib import Path
 
 from hands.daemon import discovery, readiness, service
 from hands.daemon.guidance import STOP_VOICE, Page
-from hands.sessions import recall
+from hands.sessions import liveness, recall
+from hands.sessions.home import Home
 from hands.sessions.processes import Processes
 from hands.sessions.terminals import InspectPrompt
 
@@ -56,3 +57,26 @@ def projects(
         ("Stop voice and review setup", repair),
         owner=owner,
     )
+
+
+@dataclass(frozen=True)
+class ProjectList:
+    names: tuple[str, ...]
+    detail: str
+
+    @property
+    def summary(self) -> str:
+        return ", ".join(self.names) if self.names else self.detail
+
+
+def project_list(home: Home, processes: Processes, inspect: InspectPrompt) -> ProjectList:
+    """[LAW:one-source-of-truth] Only joined projects count. Inspect a prompt without sending anything."""
+    members, unreadable = liveness.live(processes, home)
+    lines: list[str] = []
+    for member in members:
+        result = readiness.prompt(member, inspect)
+        status = "Ready for a draft" if isinstance(result, readiness.Ready) else f"Visible · {result.said}"
+        lines.append(f"{member.cwd.name} · {status}")
+    if unreadable:
+        lines.append("Some session information couldn’t be read.")
+    return ProjectList(tuple(item.cwd.name for item in members), "\n".join(lines) or "No connected projects open")

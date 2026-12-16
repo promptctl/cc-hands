@@ -151,7 +151,7 @@ def project_window(
         except loginshell.Conflict as error:
             raise NotStarted(str(error)) from error
         # Startup files can change directory. Bind the chosen project and run the app's own
-        # wrapper after those files, just as in Project Terminal. Keep model arguments as argv.
+        # wrapper after those files, just as with the project command. Keep model arguments as argv.
         script = f'builtin cd -- {shlex.quote(str(folder))} || exit 1\n{exports}\nexec "$@"'
         return [
             "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in login.items()),

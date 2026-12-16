@@ -1,4 +1,4 @@
-"""The Terminal login shared by setup, Project Terminal and projects opened by voice."""
+"""Login environment for shell discovery and projects opened by voice."""
 
 import shlex
 from collections.abc import Mapping

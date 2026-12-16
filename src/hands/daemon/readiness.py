@@ -334,7 +334,7 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
 def app_plugin(
     children: Children, login: terminal.Login, machine: configdir.Machine, catalog: marketplace.Catalog
 ) -> tuple[Finding, Search]:
-    """[LAW:one-source-of-truth] Inspect the same login, command pair and plugin as Project Terminal."""
+    """[LAW:one-source-of-truth] Inspect the same login, command pair and plugin as the project command."""
     search: Search = Unfindable("Check the ordinary Claude Code command in Hands setup.")
     try:
         with terminal.commands(login, children) as client:
@@ -348,11 +348,11 @@ def app_plugin(
                 if pair.current() and catalog.current():
                     registration.check_release(client)
                     return Ready(
-                        "Separate terminal",
-                        "Your usual terminal has its own commands or plugin. Choose Project Terminal… in Hands.",
+                        "Project command",
+                        "Use the project command in Hands Settings → Claude Code in your usual terminal.",
                     ), search
-                return Missing("Separate terminal", "Your usual terminal has its own commands or plugin.",
-                               "Review setup to connect a test terminal"), search
+                return Missing("Project command", "Your usual terminal has its own commands or plugin.",
+                               "Enable the project command in Hands Settings → Claude Code"), search
     except (terminal.Conflict, registration.Restricted) as error:
         return Missing("Terminal unavailable", str(error), "Review setup in Hands"), search
     except (OSError, Rejected, UnicodeError, wrapper.Unpackaged):
@@ -809,7 +809,7 @@ def _counted(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-APP_REOPEN = "Open a new window connected by Hands setup and run claude in the project"
+APP_REOPEN = "Start a new session in your project using the command in Hands Settings → Claude Code"
 
 
 def _unjoined(session: Unjoined, pane: Keyboard) -> Missing:

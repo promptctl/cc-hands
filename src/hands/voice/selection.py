@@ -216,11 +216,11 @@ class Selection:
         self._on_readback(remember)
         if not words:
             if include_quiet:
-                words.append("No sessions are open. Open a new terminal in your project and run Claude.")
+                words.append("No sessions are open.")
                 if self._application:
-                    words.append(
-                        "If you use a separate development installation, choose Project Terminal from the Hands menu."
-                    )
+                    words.append("Open Claude Code in Hands Settings for the command to run in your project.")
+                else:
+                    words.append("Open a new terminal in your project and run Claude.")
                 words.append("Review any folder trust prompt in that terminal.")
             else:
                 words.append("No sessions are known to be waiting.")

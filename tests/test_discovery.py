@@ -75,14 +75,18 @@ class Account(FakeChildren):
 
     def reply(self, script: str) -> bytes:
         if script == terminal.PROBE:
+            profile = self.login.profile(str(self.login.account))
+            selected = profile.exists() and discovery.Pair(self.catalog).entry in profile.read_bytes()
+            command = self.home.commands / "claude" if selected else self.command
+            hands = ("command", str(self.home.commands / "hands")) if selected else self.hands
             return "\0".join(
                 (
                     "command",
-                    str(self.command),
-                    f"{self.command.parent}:{self.login.account}/login-{len(self.asked)}",
+                    str(command),
+                    f"{command.parent}:{self.command.parent}:{self.login.account}/login-{len(self.asked)}",
                     str(self.config),
                     str(self.login.account),
-                    *self.hands,
+                    *hands,
                     "",
                 )
             ).encode()
@@ -157,7 +161,7 @@ def test_reading_claude_does_not_interrupt_plugin_commands_or_invalidate_consent
     # A login probe reads the command again, so an access time alone can be reset by the click.
     os.utime(command, (0, 0))
     ready = click(offer, "Connect sessions")
-    assert ready.title == "Session discovery is set up"
+    assert ready.title == "Claude Code connected"
     assert account.edits == ["add", "install"]
 
 
@@ -170,7 +174,7 @@ def test_recheck_account_and_registration_before_a_click_can_mutate_either(tmp_p
     account.sources = [{"name": "cc-hands", "source": "github", "repo": "previous/cc-hands"}]
     account.plugins = [account.plugin()]
     different = click(recheck, "Connect sessions")
-    assert different.action == "Use a test terminal"
+    assert different.action == "Enable project command"
     assert account.edits == []
 
 
@@ -260,16 +264,18 @@ def test_upgrade_restores_the_previous_hooks_until_the_new_version_is_accepted(t
     assert "plugin update (exit 1)" in click(upgrade.page(), "Repair connection").detail
     assert first.current()
     account.interrupt = False
-    assert click(upgrade.page(), "Repair connection").action == "Connect commands"
+    assert click(upgrade.page(), "Repair connection").title == "Claude Code connected"
     assert account.catalog.current()
     account.catalog = first
-    assert click(account.setup.page(), "Repair connection").action == "Connect commands"
+    assert click(account.setup.page(), "Repair connection").title == "Claude Code connected"
     assert first.current()
 
 
 def test_removal_resumes_after_an_interrupted_marketplace_change(tmp_path: Path) -> None:
     account = Account(tmp_path)
     connected = click(account.setup.page(), "Connect sessions")
+    assert connected.alternative and connected.alternative[0] == "Remove commands"
+    connected = click(connected.alternative[1](), "Review plugin")
     assert connected.alternative
     account.interrupt = True
     failed = connected.alternative[1]()
@@ -296,21 +302,23 @@ def test_development_commands_revealed_after_disconnect_do_not_strand_an_app_reg
     assert setup.alternative
     assert setup.alternative[0] == "Remove commands"
     review = click(setup.alternative[1](), "Review plugin")
-    assert review.action == ("Use a test terminal" if inline else "Try again")
+    assert review.action == ("Enable project command" if inline else "Try again")
     assert review.alternative
     assert review.alternative[0] == "Remove session plugin"
     assert review.alternative[1]().title == "Session plugin removed"
     assert account.edits == ["add", "install", "uninstall", "remove"]
-    assert account.setup.page().action == ("Use a test terminal" if inline else "Try again")
+    assert account.setup.page().action == ("Enable project command" if inline else "Try again")
     assert settings.read_text() == choice
 
 
 def test_an_old_removal_button_cannot_unregister_a_new_development_source(tmp_path: Path) -> None:
     account = Account(tmp_path)
     connected = click(account.setup.page(), "Connect sessions")
+    assert connected.alternative and connected.alternative[0] == "Remove commands"
+    connected = click(connected.alternative[1](), "Review plugin")
     assert connected.alternative
     account.sources[0]["path"] = "/development"
-    assert connected.alternative[1]().action == "Use a test terminal"
+    assert connected.alternative[1]().action == "Enable project command"
     assert account.edits == ["add", "install"]
 
 
@@ -359,10 +367,10 @@ def test_a_foreign_hands_command_precedes_even_the_first_marketplace_change(tmp_
     before = account.setup.page()
     account.hands = (kind, str(tmp_path / "development/hands") if kind == "command" else "")
     consent = click(before, "Connect sessions")
-    assert consent.action == "Use a test terminal"
+    assert consent.action == "Enable project command"
     assert account.edits == []
     _ = (account.config / "settings.json").write_text('{"enabledPlugins":{"hands@inline":false}}')
-    assert "limits" in click(consent, "Use a test terminal").detail
+    assert "limits" in click(consent, "Enable project command").detail
     assert account.edits == []
 
 
@@ -438,7 +446,7 @@ async def test_only_the_project_terminal_joins_the_application_directory_at_a_sh
         report(0)
         empty = await show.body(include_quiet=True)
         assert empty["sessions"] == []
-        assert "Project Terminal" in str(empty["says"])
+        assert "Claude Code in Hands Settings" in str(empty["says"])
         await emit(heard, {**project, "session_id": "app", "transcript_path": "/logs/app.jsonl"}, pid=402)
         report(1)
         active = await show.body(include_quiet=True)
@@ -448,3 +456,18 @@ async def test_only_the_project_terminal_joins_the_application_directory_at_a_sh
     async with listening(development, ordinary, processes=table):
         _ = await sweep(table, development, ordinary, frozenset())
         assert [m.id for m in ordinary.live_members()] == ["dev"]
+
+
+def test_scoped_command_works_alongside_existing_shell_commands_without_a_window(tmp_path: Path) -> None:
+    from hands.daemon import cli
+
+    account = Account(tmp_path)
+    account.hands = ("function", "")
+    with cli.during_setup(account.clock, account.home, lambda _: None) as owner:
+        assert not owner
+        ready = click(account.setup.page(), "Enable project command")
+        assert ready.title == "Project command ready", ready.detail
+        assert str(discovery.Pair(account.catalog).project) in ready.detail
+        assert account.setup.page().title == ready.title
+        assert not account.edits
+        assert all(call.argv[0] != "/usr/bin/open" for call in account.asked)

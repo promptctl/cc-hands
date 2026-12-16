@@ -459,7 +459,7 @@ def test_broken_status_and_connection_review_leave_a_way_forward(tmp_path: Path)
     assert isinstance(current, service.Observed)
     new_offer = reopened.review(current)
     account.existing(command)
-    assert click(click(new_offer, "Set up Terminal"), "Continue").title == "Check plugins"
+    assert click(new_offer, "Set up Terminal").title == "Check plugins"
     assert not fixture.mac.requests
     assert not fixture.mac.children.asked
 
@@ -678,19 +678,19 @@ def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_clai
     def verbose() -> str:
         return checklist(readiness.app_check(projects, table, projects.home, projects.machine, fixture.beat, terminals.inspect), True)
 
-    assert "test terminal" in report().detail
-    assert "test terminal" in verbose()
+    assert "project command" in report().detail
+    assert "project command" in verbose()
     assert "No right Shift" in verbose()
     # Simulate the existing, separately consented setup. The check itself must never open a window.
     projects.catalog.publish()
     discovery.Pair(projects.catalog).install()
-    assert "Project Terminal…" in report().detail
+    assert "project command" in report().detail
     review = report()
     assert review.alternative
     assert review.alternative[0] == "Stop voice and review setup"
     assert "No sessions open" in review.detail
     assert "hands recall" in report().detail
-    assert "Project Terminal…" in verbose()
+    assert "project command" in verbose()
     assert "Input Monitoring" in verbose()
     assert "No sessions open" in verbose()
     settings = projects.config / "settings.json"
@@ -702,7 +702,7 @@ def test_check_projects_and_the_packaged_cli_use_the_ordinary_login_without_clai
     assert disabled.alternative
     assert disabled.alternative[0] == "Stop voice and review setup"
     settings.unlink()
-    assert "Project Terminal…" in report().detail
+    assert "project command" in report().detail
     assert not projects.edits
     assert not any(asked.argv[0] == "/usr/bin/open" for asked in projects.asked)
     assert not fixture.started[0].stops

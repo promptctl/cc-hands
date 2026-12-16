@@ -175,7 +175,7 @@ class TerminalSetup:
                     return Page(
                         "Install Claude Code for Terminal",
                         "Hands didn’t find Claude Code. Download the verified Mac release from Anthropic for this account? "
-                        "It will live in ~/.local and keep its own updates. You can close setup to leave it uninstalled.",
+                        "It will live in ~/.local and keep its own updates. You can skip this and keep using voice.",
                         "Install Claude Code",
                         lambda: self.page(result),
                     )
@@ -189,6 +189,8 @@ class TerminalSetup:
                     )
                 case terminal.Ready():
                     wide.annotate(version=result.version, signed_in=result.signed_in)
+                    if self.proceed:
+                        return self.proceed()
                     account = (
                         "Claude Code reports a sign-in for Terminal. You’ll keep using that account."
                         if result.signed_in
@@ -412,11 +414,10 @@ def main() -> int:
                     )
                     return Checking(result, cancel)
 
-                def project(owner: service.Observed) -> Checking:
+                def project(_owner: service.Observed) -> Checking:
                     probes = Probes()
                     checks = spawned_children(clock, lambda _: None, probes=probes)
-                    action = replace(connection, children=checks).project_window
-                    return Checking(worker.submit(action, controller.status, lambda: controller.review(owner)), probes.close)
+                    return Checking(worker.submit(replace(connection, children=checks).page), probes.close)
 
                 async def pairing(owner: service.Observed, revoke: str | None) -> Page:
                     try:

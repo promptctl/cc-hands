@@ -26,13 +26,13 @@ class Restricted(Exception):
 def check_release(client: Client) -> None:
     release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
     if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (2, 1, 308):
-        raise Restricted("Update Terminal’s Claude Code to 2.1.308 or later for a separate session.")
+        raise Restricted("Update Terminal’s Claude Code to 2.1.308 or later to connect a single project.")
 
 
 class Action(StrEnum):
     INSTALL = "Connect sessions"
     REPAIR = "Repair connection"
-    SEPARATE = "Use a test terminal"
+    SEPARATE = "Enable project command"
     CONNECTED = "Connected"
 
 

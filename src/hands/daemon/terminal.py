@@ -153,11 +153,14 @@ class Resolution:
     profile: Path
     hands_kind: str
     hands_path: str
+    shell_override: bool = False
 
     def separate(self, home: Home) -> bool:
         """An ordinary login already has commands of its own, even before the first plugin installation."""
         return (
-            self.wrapper_path not in (None, home.commands / "claude")
+            self.shell_override
+            or self.profile.is_symlink()
+            or self.wrapper_path not in (None, home.commands / "claude")
             or self.hands_kind not in ("", "none", "file", "command")
             or self.hands_path not in ("", str(home.commands / "hands"))
         )
@@ -177,7 +180,8 @@ def resolution(login: Login, output: bytes) -> Resolution:
             pass
         case _:
             raise Conflict("Couldn’t read the command list from your login shell. Check Terminal and try again.")
-    if kind not in {"", "none", "file", "command"}:
+    override = kind in {"alias", "function"} and bool(resolved)
+    if kind not in {"", "none", "file", "command"} and not override:
         raise Conflict(
             f"Your shell finds a {kind} named claude first. Resolve that conflict in your terminal settings and try again."
         )
@@ -200,7 +204,7 @@ def resolution(login: Login, output: bytes) -> Resolution:
             "Your shell resolves claude differently from its command search path. Check the command selected by Terminal and try again."
         )
     # An occupied command slot belongs to its owner. Only the native executable
-    # needs verification. The app can supply its own command in Project Terminal.
+    # needs verification. The app can supply its own command for this project.
     return Resolution(
         real,
         selected if selected != real else None,
@@ -210,6 +214,7 @@ def resolution(login: Login, output: bytes) -> Resolution:
         login.ordinary(login.profile(dotfiles)),
         hands_kind,
         hands_path,
+        override,
     )
 
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from hands.brain import apikey, process
-from hands.daemon import audiosetup, cli, identity, soundsettings, speech
+from hands.daemon import audiosetup, cli, diagnostics, identity, soundsettings, speech
 from hands.daemon.downloads import State, Transfer, extra, inventory
 from hands.sessions.child import Children, Probes
 from hands.daemon.application import Action, Application, Menu
@@ -61,6 +61,10 @@ class Settings:
                                             audio or soundsettings.installed(app.signed.home, app.signed.clock), worker)
         self.downloads = downloads
         self.worker = worker
+        self.projects = diagnostics.ProjectList((), "No connected projects open")
+        self.scanning: Future[diagnostics.ProjectList] | None = None
+        self.reported: int | None = None
+        self.show_components = False
         self.pane = Pane.HOME
         self.files = inventory(downloads)
         self.facts = facts(app, self.files.remaining)
@@ -88,6 +92,10 @@ class Settings:
             self.sound.pick("")
         if pane == Pane.AUDIO:
             self.sound.inspect()
+        if pane == Pane.PROJECTS:
+            self.read_projects()
+            if pane not in self.pages:
+                self.work(pane, self.app.connection)
         self.key_form = False
         self.pane = pane
 
@@ -101,6 +109,12 @@ class Settings:
 
     def collect(self) -> None:
         self.sound.collect()
+        if self.scanning and self.scanning.done():
+            scan, self.scanning = self.scanning, None
+            try:
+                self.projects = scan.result()
+            except OSError:
+                self.projects = diagnostics.ProjectList((), "Couldn’t check open projects.")
         for pane, job in tuple(self.jobs.items()):
             if job.done():
                 del self.jobs[pane]
@@ -158,7 +172,7 @@ class Settings:
             )),
             self.link(Pane.AUDIO, "Microphone allowed" if f.microphone else "Allow the microphone to speak"),
             self.link(Pane.KEY, "Input Monitoring allowed" if f.keyboard else "Enable talking from other apps"),
-            self.link(Pane.PROJECTS, "Review connections" if f.commands else "Optional · Connect project sessions"),
+            self.link(Pane.PROJECTS, self.projects.summary if f.commands or self.projects.names else "Connect a project"),
         )
         if f.can_start and not self.app.voice.active and self.account and self.account.user:
             actions = (Button("Start voice", self.start), *actions)
@@ -371,6 +385,31 @@ class Settings:
                                   "Restarts voice and clears drafts" if self.app.voice.active else "Shift and Command"))
         return Panel(f"{name} · " + ("Allowed" if granted else "No access"), detail, tuple(actions))
 
+    def read_projects(self) -> None:
+        signed = self.app.signed
+        if self.scanning is None:
+            self.scanning = self.worker.submit(diagnostics.project_list, signed.home, signed.parties.processes,
+                                                signed.parties.inspect_prompt)
+
+    def toggle_components(self) -> None:
+        self.show_components = not self.show_components
+
+    def project_panel(self) -> Panel:
+        page = self.pages.get(Pane.PROJECTS)
+        if Pane.PROJECTS in self.jobs or not page:
+            current = Panel("Claude Code", "Checking the connection in your usual shell…")
+        else:
+            current = self.page(Pane.PROJECTS, page)
+        text = [self.projects.detail, current.detail]
+        buttons = [*current.buttons, Button("Refresh projects", self.read_projects),
+                   Button("Hide details" if self.show_components else "What’s included?", self.toggle_components)]
+        if self.show_components:
+            status = "Installed for Hands" if self.facts.commands else "Available with Hands"
+            text.append(f"{status} · hands recall shows recent conversations.\n"
+                        "Fritter comes with Hands. It lets Hands type a draft you’ve confirmed.\n"
+                        "The Claude Code plugin tells Hands which projects are open and when they need you.")
+        return Panel(current.title, "\n\n".join(text), tuple(buttons))
+
     def panel(self) -> Panel:
         pane = self.pane
         if pane == Pane.HOME:
@@ -384,14 +423,12 @@ class Settings:
                                     self.link(Pane.DOWNLOADS, "Install speech and additional voices"))
         if pane == Pane.KEY:
             return self.permission(pane)
+        if pane == Pane.PROJECTS:
+            return self.project_panel()
         if pane in self.jobs:
             return Panel(NAMES[pane], "Working… You can keep using Settings.")
         if pane in self.pages:
             return self.page(pane, self.pages[pane])
-        if pane == Pane.PROJECTS:
-            return Panel("Claude Code", "Connect sessions in your projects.", (
-                Button("Review connection", partial(self.work, pane, self.app.connection)),
-            ))
         if pane == Pane.PHONE:
             return Panel("Phone", "Use your phone to talk while Hands is running.", (
                 Button("Connect phone", self.connect),
@@ -409,6 +446,8 @@ class Settings:
                 self.start_when_ready = True
                 self.work(Pane.ACCOUNT, partial(identity.status, self.app.signed))
         elif command == Action.SHOW:
+            if self.pane in (Pane.HOME, Pane.PROJECTS):
+                self.read_projects()
             if self.pane == Pane.AUDIO:
                 self.sound.inspect()
             self.refresh()
@@ -427,7 +466,13 @@ class Settings:
             if self.app.voice.active and self.login is None:
                 if Pane.PHONE in self.pages:
                     self.pages[Pane.PHONE] = self.app.visit(self.pages[Pane.PHONE], Action.POLL)
-                self.voice = self.app.status()
+                state = self.app.voice.read()
+                self.voice = self.app.display(state)
+                if self.app.available(state):
+                    total = state.verdict.status.live_sessions
+                    if total != self.reported and self.scanning is None:
+                        self.reported = total
+                        self.read_projects()
         elif command == Action.SAVE_KEY and self.pane == Pane.ACCOUNT and self.key_form:
             if not value.strip():
                 return Panel("API key", "Paste your Anthropic API key to save it.", self.buttons, key_field=True)
