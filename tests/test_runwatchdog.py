@@ -2,24 +2,29 @@
 says as it ends the run, and, in runs of their own, that it ends one whose test's bound cannot end the test, naming the
 test, with every thread's stack. When the run tells it is tests/test_timeouts.py's."""
 
-import signal
+import os
 import subprocess
 import sys
 
 import pytest
 from conftest import beside_the_suite
-from runwatchdog import Heard, Watched, Watching, decoded, encoded, said
+from runwatchdog import ENDING, Heard, Process, Watched, Watching, decoded, encoded, said
 
 # A node id holding what a line could be broken on: a space, and a newline.
 TEST = "tests/test_a.py::test_b[a case\nover two lines]"
 
 
-@pytest.mark.parametrize("watching", [Watching(TEST, 79.75), None])
-def test_what_the_run_tells_is_one_line_the_watchdog_hears_as_it_was_told(watching: Watching | None) -> None:
+@pytest.mark.parametrize(
+    ("watching", "heard"),
+    [(Watching(TEST, 79.75), Watching(TEST, 79.75)), (Watching(TEST, 60), Watching(TEST, 60.0)), (None, None)],
+)
+def test_what_the_run_tells_is_one_line_the_watchdog_hears_as_it_was_told(
+    watching: Watching | None, heard: Watching | None
+) -> None:
     line = encoded(watching)
     assert line.count(b"\n") == 1
     assert line.endswith(b"\n")
-    assert decoded(line) == watching
+    assert decoded(line) == heard
 
 
 @pytest.mark.parametrize("line", [b"80.0", b'["tests/test_a.py::test_b"]', b'[80.0, "tests/test_a.py::test_b"]'])
@@ -72,10 +77,20 @@ def pytest_configure(config):
 """
 
 # A worker that holds the GIL for longer than the run lasts, as a regex backtracking holds it, while the main thread
-# waits: once the bound fires, the main thread needs the GIL back to run the handler, and never gets it.
+# waits: once the bound fires, the main thread needs the GIL back to run the handler, and never gets it. Before it, a run
+# nested in-process, which, as pytest's own faulthandler plugin ends it, leaves faulthandler's fatal handlers writing to
+# fd 2, the capture's file while a test runs, and which loads this plugin, so it is watched by the process's watchdog.
 HELD = """
 import re
 import threading
+
+import pytest
+
+
+@pytest.mark.timeout(60)
+def test_nested(pytester):
+    pytester.makepyfile("def test_passes(): pass")
+    pytester.runpytest_inprocess("-p", "timeouts").assert_outcomes(passed=1)
 
 
 def stuck():
@@ -96,28 +111,26 @@ def test_a_run_whose_test_holds_its_bound_off_is_ended_naming_the_test_with_ever
     _ = suite.makeconftest(GRACED)
     _ = suite.makepyfile(test_hung=HELD)
     ran = suite.runpytest_subprocess(
-        "-p", "timeouts", f"--timeout={BOUND}", "--timeout-method=signal", timeout=KILLED_AFTER
+        "-p", "pytester", "-p", "timeouts", f"--timeout={BOUND}", "--timeout-method=signal", timeout=KILLED_AFTER
     )
-    assert ran.ret == -signal.SIGABRT, ran.stderr.str()
+    assert ran.ret == -ENDING, ran.stderr.str()
     ran.stderr.fnmatch_lines(
         [
             "test_hung.py::test_held: its bound came due * s after the run last armed it,"
             f" and its handler had not begun {GRACE:.1f} s later*",
-            "Fatal Python error: Aborted",
+            "Thread * (most recent call first):",
             "*line * in stuck",
         ]
     )
 
 
 @pytest.mark.outside
-def test_a_run_with_faulthandler_off_stops_before_any_test(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    suite = beside_the_suite(pytester, monkeypatch)
-    _ = suite.makepyfile(test_any="def test_any(): pass")
-    ran = suite.runpytest_subprocess("-p", "timeouts", "-p", "no:faulthandler", timeout=KILLED_AFTER)
-    assert ran.ret == pytest.ExitCode.USAGE_ERROR, ran.stderr.str()
-    ran.stderr.fnmatch_lines(["*faulthandler is off*"])
+def test_a_watchdog_that_ended_before_its_run_is_said_to_have_as_the_run_ends() -> None:
+    heard_end, told = os.pipe()
+    ended = subprocess.Popen([sys.executable, "-I", "-c", "raise SystemExit(3)"], stdin=heard_end)
+    os.close(heard_end)
+    with pytest.raises(RuntimeError, match="ended before the run did, with 3"):
+        Process(ended, told).close()
 
 
 # A test that does what a terminal's Ctrl-C does: SIGINT to the run's foreground process group.

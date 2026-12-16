@@ -11,6 +11,7 @@ begin, the main thread running no Python, ends the run, naming the test, the run
 import asyncio
 import faulthandler
 import gc
+import os
 import signal
 import sys
 import threading
@@ -19,6 +20,7 @@ import traceback
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from math import isfinite
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
 from typing import Literal, Protocol, cast
 
@@ -38,7 +40,8 @@ from hands.threads import SerialThread, Serving, Sighting, serial_threads, sight
 @dataclass(frozen=True)
 class Timer:
     """[LAW:parse-dont-validate] the settings pytest-timeout arms a timer with, read once by their fields' order (timeout,
-    method, func_only, disable_debugger_detection), typed: what this plugin arms a timer with, for however long it asks."""
+    method, func_only, disable_debugger_detection), typed: what this plugin arms a timer with, for however many seconds it
+    asks, NaN and infinity not among them."""
 
     seconds: float
     method: Literal["signal", "thread"]
@@ -49,7 +52,7 @@ class Timer:
     def read(settings: Settings) -> "Timer":
         fields: tuple[object, ...] = tuple(settings)
         match fields:
-            case (float(seconds), "signal" | "thread" as method, bool(func_only), bool(debugger)):
+            case (float(seconds), "signal" | "thread" as method, bool(func_only), bool(debugger)) if isfinite(seconds):
                 return Timer(seconds, method, func_only, debugger)
             case _:
                 raise pytest.UsageError(f"pytest-timeout armed a timer with {fields!r}, which this plugin cannot read")
@@ -129,20 +132,44 @@ class Watchdog(Protocol):
         ...
 
 
-# [LAW:one-source-of-truth] the run's watchdog, settled as this plugin configures the run, as REAL_TIME is: the machine's,
-# a process started then, unless a plugin of the run's own set another in a configure that ran before this plugin's, as
+# [LAW:one-source-of-truth] the run's watchdog, settled as this plugin configures the run, as REAL_TIME is: the process's
+# (`watching`), unless a plugin of the run's own set another in a configure that ran before this plugin's, as
 # tests/test_timeouts.py sets a fake.
 WATCHDOG = pytest.StashKey[Watchdog]()
 
+# [LAW:no-shared-mutable-globals] the process's watchdog while a run in it has one: one per process, as what it ends and
+# the signal it ends it with are the process's. Written only by `watching`, as the first run configured in the process
+# starts it and as that run ends it.
+PROCESS_WATCHDOG: list[runwatchdog.Process] = []
+
 
 def watching(config: pytest.Config, grace: float) -> runwatchdog.Process:
-    """The run's watchdog, with `grace`, started as the run is configured: before the unit layer's hold refuses a
-    process start, which it does from the session's start, and past the capture, so what the watchdog says reaches the
-    terminal. It ends as the run does."""
+    """The process's watchdog, with `grace`, started as the first run in the process is configured: before the unit
+    layer's hold refuses a process start, which it does from the session's start, and past the capture, so what the
+    watchdog says, and every thread's stack faulthandler writes as it ends the run (`runwatchdog.ENDING`), reach the
+    terminal. It ends as that run does. A run configured inside that one, in-process, is watched by the same one: a
+    second would answer for the same process, and take the signal's registration with it as it ended."""
+    match PROCESS_WATCHDOG:
+        case [running]:
+            return running
+        case _:
+            pass
     capture = cast(CaptureManager, config.pluginmanager.get_plugin("capturemanager"))
     with capture.global_and_fixture_disabled():
+        terminal = os.dup(sys.stderr.fileno())
+        faulthandler.register(runwatchdog.ENDING, file=terminal, all_threads=True, chain=True)
         process = runwatchdog.Process.started(grace)
-    config.add_cleanup(process.close)
+    PROCESS_WATCHDOG.append(process)
+
+    def ended() -> None:
+        PROCESS_WATCHDOG.clear()
+        try:
+            process.close()
+        finally:
+            _ = faulthandler.unregister(runwatchdog.ENDING)
+            os.close(terminal)
+
+    config.add_cleanup(ended)
     return process
 
 
@@ -189,18 +216,6 @@ def pytest_configure(config: pytest.Config) -> None:
         config.stash[WATCHDOG] = watching(config, runwatchdog.GRACE)
     config.stash[BOUND] = None
     _ = config.pluginmanager.register(SignalMethod(), "timeouts.signal")
-
-
-@pytest.hookimpl
-def pytest_sessionstart() -> None:
-    """[LAW:no-silent-failure] the watchdog ends a run with SIGABRT, on which pytest's faulthandler writes every thread's
-    stack: a run with faulthandler off would end with none, so it stops before any test. Read as the session starts, as
-    pytest enables faulthandler in a configure that can run after this plugin's."""
-    if not faulthandler.is_enabled():
-        raise pytest.UsageError(
-            "the run's watchdog (tests/runwatchdog.py) ends a run whose test's bound cannot end it with SIGABRT, on which"
-            " pytest's faulthandler writes every thread's stack, and faulthandler is off"
-        )
 
 
 @pytest.hookimpl(wrapper=True)

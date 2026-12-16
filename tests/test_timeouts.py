@@ -317,3 +317,9 @@ def test_the_watchdog_watches_what_the_tests_timer_counts_down_and_nothing_once_
     # Never the gaps between its phases, which its bound is paused across, nor a failed phase's post-mortem.
     assert watchdog.history == told(real, "test_told.py::test_it")
     assert watchdog.history[-1] is None
+
+
+@pytest.mark.parametrize("seconds", [float("nan"), float("inf")])
+def test_a_bound_of_no_number_of_seconds_is_refused_as_it_is_read(seconds: float) -> None:
+    with pytest.raises(pytest.UsageError, match="which this plugin cannot read"):
+        _ = Timer.read(Settings(seconds, "signal", False, False))

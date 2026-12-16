@@ -5,14 +5,13 @@ its report (tests/timeouts.py). One whose handler cannot begin, because the main
 Why a process, when faulthandler's countdown can end a process from a C thread of its own: that countdown is the
 process's one, the one hands' own watchdog runs on (src/hands/daemon/watchdog.py), and it writes stacks alone. Stacks
 name an async test only if its frame is on the main thread's, and a test waiting in its loop's select is not. This
-process says the node id the run told it, and leaves the stacks to pytest's faulthandler.
+process says the node id the run told it, and leaves the stacks to faulthandler, answering `ENDING`.
 
     python runwatchdog.py <the run's pid> <grace in seconds>
 
 The run tells it, a line at a time on its stdin, of each bound it arms and each it stops (`encoded`). The watchdog ends
 when that pipe ends, as the run does however it ends. When a bound and the grace after it pass with no line heard since,
-it says so on its stderr, the run's terminal, and sends the run SIGABRT. pytest's faulthandler then writes every thread's
-stack to the terminal, and the process ends."""
+it says so on its stderr, the run's terminal, and sends the run `ENDING`."""
 
 import json
 import os
@@ -22,6 +21,13 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+
+# The signal the watchdog ends the run with. The run registers faulthandler for it (tests/timeouts.py's `watching`), on
+# the terminal as the watchdog starts and chained to its default action: faulthandler writes every thread's stack there
+# from C, with no Python and no GIL, and the default action ends the run. A user signal, so faulthandler.enable and
+# .disable, which pytest's own faulthandler plugin calls in every run, a run nested in-process among them, never move
+# where its stacks go. SIGUSR1 is hands' restart signal.
+ENDING = signal.SIGUSR2
 
 # How long after a bound comes due its handler has to begin before the watchdog ends the run. The handler begins as soon
 # as the main thread runs Python again, so this covers only how late a loaded machine delivers the signal and schedules
@@ -41,7 +47,7 @@ class Watching:
 def encoded(watching: Watching | None) -> bytes:
     """[LAW:one-source-of-truth] the line the run writes to tell the watchdog of a bound armed, or of one stopped (None),
     and the one `decoded` reads: JSON, which escapes a newline in a node id, so a line is always one."""
-    return json.dumps(None if watching is None else [watching.test, watching.seconds]).encode() + b"\n"
+    return json.dumps(None if watching is None else [watching.test, float(watching.seconds)]).encode() + b"\n"
 
 
 def decoded(line: bytes) -> Watching | None:
@@ -116,7 +122,7 @@ def watch(run: int, grace: float) -> None:
                     written(sys.stderr.fileno(), said(due, grace).encode())
                 # [LAW:no-silent-failure] the run ends though its terminal took no word of why: the stacks still follow.
                 finally:
-                    os.kill(run, signal.SIGABRT)
+                    os.kill(run, ENDING)
                 return
             case _:
                 chunk = os.read(sys.stdin.fileno(), 65536)

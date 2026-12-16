@@ -488,8 +488,12 @@ async def patiently(done: Callable[[], bool], moved: Callable[[], object]) -> No
             stall = TimeoutError(
                 f"nothing moved through {PATIENCE_SECS}s of looking, {loop.time() - since:.1f}s on the clock, at {seen!r}, while waiting on {done!r}"
             )
-            # [LAW:no-silent-failure] a stall seen only on CI can be read only from its failure: where everything was.
-            stall.add_note(timeouts.stalled())
+            # [LAW:no-silent-failure] a stall seen only on CI can be read only from its failure: where everything was. A
+            # note that fails is chained onto the stall, never in its place.
+            try:
+                stall.add_note(timeouts.stalled())
+            except Exception as failed:
+                stall.__cause__ = failed
             raise stall
         await asyncio.sleep(LOOK_SECS)
         if (now := moved()) != seen:
