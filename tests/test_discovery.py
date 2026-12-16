@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import Protocol, override
 
 import pytest
-from conftest import executable, new_sessions
+from conftest import executable
 from fakechildren import FakeChildren, exited
 from fakeprocesses import Running, processes
 from fixtures.fakemachine import managed
+from fixtures.sessionregistry import new_sessions
 from spooled import Waiting, listening, spool
 
 from hands.core.session import Opened, PromptId, Told

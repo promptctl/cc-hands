@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 
 from hands.clock import Clock
 from hands.core.effects import Effect, SessionGone, Summarise, Tell, ToldByRecord, ToldByStop

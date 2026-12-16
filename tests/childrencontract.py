@@ -5,6 +5,7 @@ handed is refused before anything runs."""
 
 import asyncio
 import errno
+import os
 from pathlib import Path
 from typing import Protocol
 
@@ -70,7 +71,9 @@ class ChildrenContract:
 
     async def test_a_program_is_handed_its_directory_its_environment_and_what_is_given_it(self, world: World) -> None:
         program = world.echoing("echoes")
-        match await world.children.run(program, limit=60, cwd=world.folder, env={VARIABLE: VALUE}, given=b"typed\n"):
+        match await world.children.run(
+            program, limit=60, cwd=world.folder, env={**os.environ, VARIABLE: VALUE}, given=b"typed\n"
+        ):
             case Ran(ending=Exited(code=0), out=out):
                 assert out.data == f"{world.folder}\n{VALUE}\n\ntyped\n".encode()
             case other:
@@ -78,7 +81,9 @@ class ChildrenContract:
 
     async def test_a_traced_run_is_handed_the_span_it_runs_as(self, world: World) -> None:
         program, began = world.echoing("traced"), wide.begun(world.children.clock)
-        match await world.children.run(program, limit=60, cwd=world.folder, env=Traced({VARIABLE: VALUE}, began)):
+        match await world.children.run(
+            program, limit=60, cwd=world.folder, env=Traced({**os.environ, VARIABLE: VALUE}, began)
+        ):
             case Ran(ending=Exited(code=0), out=out):
                 assert out.data == f"{world.folder}\n{VALUE}\n{began.span.traceparent}\n".encode()
             case other:

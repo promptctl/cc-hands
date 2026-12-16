@@ -14,16 +14,7 @@ from pathlib import Path
 from typing import NoReturn, cast
 
 import pytest
-from conftest import (
-    LOGGED_IN,
-    laid_out,
-    new_sessions,
-    onboard,
-    patiently,
-    pin,
-    shell_without_hands_settings,
-    spawned_on,
-)
+from conftest import LOGGED_IN, laid_out, onboard, patiently, pin, shell_without_hands_settings, spawned_on
 from fakechildren import FakeChildren, exited
 from fakeindicators import FIRST, FakeIndicators
 from fakeparties import main_on_fakes
@@ -31,6 +22,7 @@ from fakeprocesses import processes
 from faketerminals import FakeFritters, FakeScreen, FakeTerminals
 from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
+from fixtures.sessionregistry import new_sessions
 from test_asides import BRAIN, HEADERS, OPENED, answered, as_sent, main_turn, reply
 
 from hands.brain import configdir, pinned, process

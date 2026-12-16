@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 from served import served_tools
 
 from hands.brain.mcp import CallSpans

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import aiohttp
 import pytest
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 from served import every_act
 
 from hands.brain.mcp import CallSpans, serve_mcp

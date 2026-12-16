@@ -1,5 +1,6 @@
 """Giving back what routing the brain through hands' proxy replaced: the one rule, read the same in Python and in sh."""
 
+import os
 import subprocess
 
 import pytest
@@ -57,9 +58,11 @@ def test_a_mark_s_leavings_are_gone_whether_or_not_the_environment_is_still_rout
 @pytest.mark.outside
 @pytest.mark.parametrize("environ", CASES.values(), ids=CASES.keys())
 def test_sh_gives_back_what_python_does(environ: dict[str, str]) -> None:
+    # The case, on top of the test's environment, which carries no proxy.
+    given = {**os.environ, **environ}
     printed = subprocess.run(
-        ["/bin/sh", "-c", restore_script() + "env -0"], env=environ, capture_output=True, text=True, check=True
+        ["/bin/sh", "-c", restore_script() + "env -0"], env=given, capture_output=True, text=True, check=True
     ).stdout
     after = dict(entry.split("=", 1) for entry in printed.split("\0") if entry)
-    watched = {*environ, *REPLACED, *KEPT}
-    assert {name: value for name, value in after.items() if name in watched} == restored(environ)
+    watched = {*given, *REPLACED, *KEPT}
+    assert {name: value for name, value in after.items() if name in watched} == restored(given)

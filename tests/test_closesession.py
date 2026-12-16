@@ -12,8 +12,9 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
-from conftest import FILED_AT, new_sessions
+from conftest import FILED_AT
 from fakeprocesses import KILL, PROC_PID, FakeProcesses, Running, processes
+from fixtures.sessionregistry import new_sessions
 from test_startsession import home_in
 
 from hands.core.events import Event, Joined, PermissionRequested, Prompted, StatusReported

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 import pytest
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from pipecat.processors.aggregators.llm_response_universal import (
     AssistantTurnStoppedMessage,

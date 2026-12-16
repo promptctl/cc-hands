@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import logged, new_sessions, patiently
+from conftest import logged, patiently
+from fixtures.sessionregistry import new_sessions
 from pipecat.frames.frames import Frame
 from served import served_tools
 from test_narrator import heard, rendered

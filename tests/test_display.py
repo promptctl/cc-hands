@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 from spooled import listening
 
 from hands.core.events import Displayed
