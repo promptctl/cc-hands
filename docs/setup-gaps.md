@@ -192,9 +192,11 @@ project command shown there. Existing prompts and shell commands stay
 where they are. Use the displayed history command for that installation.
 
 A session can be visible while Claude is busy. **Refresh projects** shows
-the current prompt state without sending anything. Check for unfinished
-input and review any project trust decision in the terminal. Use
-`hands check -v` for more detail. It cannot verify macOS grants or hearing.
+ordinary open sessions waiting to connect and checks joined sessions for
+draft readiness without sending anything. Check for unfinished input and
+review any project trust decision in the terminal. The pane also checks
+the app’s iTerm2 Automation grant. Use `hands check -v` for more terminal
+and session detail.
 
 ### Microphone, talk key and output
 

@@ -61,6 +61,13 @@ def unregister(client: Client, catalog: Catalog, offer: Offer, machine: configdi
             raise Restricted("Claude Code still lists this marketplace. Review the source and try again.")
 
 
+@dataclass(frozen=True, kw_only=True)
+class Connection(Page):
+    """[LAW:one-source-of-truth] Project discovery uses the same login as plugin setup."""
+
+    shell: terminal.Resolution
+
+
 @dataclass(frozen=True)
 class Setup:
     catalog: Catalog
@@ -73,70 +80,77 @@ class Setup:
         self, consent: Offer | None = None, *, disconnect: Path | None = None, remove: Offer | None = None,
     ) -> Page:
         clock = self.children.clock
-        profile: Path | None = None
+        found: terminal.Resolution | None = None
         with wide.unit("setup.discovery", self.record, wide.begun(clock)):
             try:
                 if disconnect:
                     return self.disconnect(disconnect)
                 with terminal.commands(self.login, self.children) as client:
-                    profile = client.found.profile
-                    config = client.found.config
-                    listing = Listing.read(client, config, self.machine)
-                    registration = Offer(client.found, listing, listing.action(self.catalog))
-                    # Shell selection and registration ownership are independent. Removing the
-                    # command block can reveal development's hands while our plugin is still active.
-                    owned = listing.owned(self.catalog)
-                    if remove == registration and owned:
-                        unregister(client, self.catalog, registration, self.machine)
-                        wide.annotate(plugin_removed=True)
-                        return Page(
-                            "Session plugin removed",
-                            "New sessions won’t load the app’s plugin. Quit Hands before moving it to the Trash. "
-                            "Your settings, history and sign-in stay on this Mac.",
-                            "Set up again", self.page,
-                        )
-                    try:
-                        action = listing.route(registration.action, self.catalog, client.found)
-                    except Restricted as error:
-                        if not owned:
-                            raise
-                        page = self.retry("Check plugin access", str(error))
-                        return self.with_removal(replace(page, alternative=self.removal(registration)), profile)
-                    offer = replace(registration, action=action)
-                    wide.annotate(connection=action.name, consent=offer == consent)
-                    if action == Action.CONNECTED:
-                        return self.commands(offer, consent)
-                    if action == Action.SEPARATE and self.catalog.current() and Pair(self.catalog).current():
-                        check_release(client)
-                        return self.with_removal(self.separate(registration), profile)
-                    if consent != offer:
-                        page = self.ask(offer)
-                        if owned:
-                            page = replace(page, alternative=self.removal(registration))
-                        return self.with_removal(page, profile)
-                    if action == Action.SEPARATE:
-                        check_release(client)
-                        with self.catalog.publishing():
-                            Pair(self.catalog).install()
-                        return self.separate(registration)
-                    with self.catalog.publishing():
-                        connected = connect(client, self.catalog, offer, self.machine)
-                    updated = replace(offer, listing=connected, action=Action.CONNECTED)
-                    return self.commands(updated, updated)
+                    found = client.found
+                    page = self.registration(client, consent, remove)
             except (wrapper.Unpackaged, wrapper.Uninstallable):
-                return self.retry("Can’t prepare Terminal", "Check the app installation and available space.")
+                page = self.retry("Can’t prepare Terminal", "Check the app installation and available space.")
             except Restricted as error:
-                return self.with_removal(
-                    self.retry("Check plugin access", f"{error} Hands left that choice in place."), profile
-                )
+                detail = f"{error}\n\nHands uses this plugin folder when connected\n{self.catalog.folder}"
+                page = self.with_removal(self.retry("Check plugin access", detail), found.profile if found else None)
             except terminal.PluginFailure as error:
                 wide.annotate(operation=error.operation, exit_code=error.code, reason=error.reason)
-                return self.with_removal(self.retry("Check the session connection", str(error)), profile)
+                page = self.with_removal(
+                    self.retry("Check the session connection", str(error)), found.profile if found else None
+                )
             except terminal.Conflict as error:
-                return self.retry("Check Claude Code in Terminal", str(error))
+                page = self.retry("Check Claude Code in Terminal", str(error))
             except (OSError, Rejected, UnicodeError) as error:
                 wide.annotate(reason=type(error).__name__)
-                return self.retry("Can’t verify session access", "Check access to the plugin and Claude Code settings.")
+                page = self.retry("Can’t verify session access", "Check access to the plugin and Claude Code settings.")
+        if found is None:
+            return page
+        return Connection(page.title, page.detail, page.action, page.advance, page.alternative, shell=found)
+
+    def registration(self, client: terminal.Commands, consent: Offer | None, remove: Offer | None) -> Page:
+        found = client.found
+        listing = Listing.read(client, found.config, self.machine)
+        registration = Offer(found, listing, listing.action(self.catalog))
+        # Shell selection and registration ownership are independent. Removing the
+        # command block can reveal development's hands while our plugin is still active.
+        owned = listing.owned(self.catalog)
+        if remove == registration and owned:
+            unregister(client, self.catalog, registration, self.machine)
+            wide.annotate(plugin_removed=True)
+            return Page(
+                "Session plugin removed",
+                "New sessions won’t load the app’s plugin. Quit Hands before moving it to the Trash. "
+                "Your settings, history and sign-in stay on this Mac.",
+                "Set up again", self.page,
+            )
+        try:
+            action = listing.route(registration.action, self.catalog, found)
+        except Restricted as error:
+            if not owned:
+                raise
+            page = self.retry("Check plugin access", str(error))
+            return self.with_removal(replace(page, alternative=self.removal(registration)), found.profile)
+        offer = replace(registration, action=action)
+        wide.annotate(connection=action.name, consent=offer == consent)
+        if action == Action.CONNECTED:
+            return self.commands(offer, consent)
+        if action == Action.SEPARATE and self.catalog.current() and Pair(self.catalog).current():
+            check_release(client)
+            return self.with_removal(self.separate(registration), found.profile)
+        if consent != offer:
+            page = self.ask(offer)
+            if owned:
+                page = replace(page, alternative=self.removal(registration))
+            return self.with_removal(page, found.profile)
+        if action == Action.SEPARATE:
+            check_release(client)
+            with self.catalog.publishing():
+                Pair(self.catalog).install()
+            return self.separate(registration)
+        with self.catalog.publishing():
+            connected = connect(client, self.catalog, offer, self.machine)
+        updated = replace(offer, listing=connected, action=Action.CONNECTED)
+        return self.commands(updated, updated)
 
     def ask(self, offer: Offer) -> Page:
         if offer.action == Action.SEPARATE:
@@ -151,8 +165,9 @@ class Setup:
                       f"Add the hands and claude commands to new shells through {offer.found.profile}. "
                       "You keep your existing Claude Code and sign-in.")
         return Page(
-            title, f"{detail}\n\nThe plugin shares project activity and requests for decisions with Hands on this Mac. "
-            "Fritter lets Hands type a confirmed draft into a connected session. You can disconnect here later.",
+            title, f"{detail}\n\nHands uses {PLUGIN_ID} to discover projects from session activity and "
+            "hear requests for decisions. "
+            f"Hands will set up its plugin here\n{self.catalog.folder}",
             offer.action.value, lambda: self.page(offer),
         )
 
@@ -181,11 +196,12 @@ class Setup:
         if observed.wrapper_path == home.commands / "claude" or observed.hands_path == str(home.commands / "hands"):
             raise terminal.Conflict("Terminal still selects these commands. Check your login settings.")
         wide.annotate(commands_removed=True)
-        return Page(
+        return Connection(
             "Terminal commands removed",
             "New windows use your original commands. Choose Review plugin to remove this app’s session plugin too.",
             "Review plugin",
             self.page,
+            shell=observed,
         )
 
     def commands(self, offer: Offer, consent: Offer | None) -> Page:
@@ -209,9 +225,9 @@ class Setup:
         if active:
             return Page(
                 "Claude Code connected",
-                "In your usual terminal, open a new tab to load the commands. Go to your project and run claude. "
-                "Review project trust there. Use hands recall for history. Existing sessions may need "
-                "/reload-plugins for discovery and a fresh start for typing.",
+                "In your usual terminal, open a new tab, go to your project folder and run claude. "
+                "Review any project trust prompt. Then refresh projects here.\n\n"
+                f"{self.enabled_plugin()}",
                 "Refresh connection", self.page,
                 ("Remove commands", lambda: self.page(disconnect=profile)),
             )
@@ -219,7 +235,7 @@ class Setup:
             "Session discovery is set up",
             f"Add two commands to new windows through {profile}. Interactive claude will use your existing "
             "Claude Code with a private connection for typing. Use hands recall for this app’s history. "
-            "You can remove the commands here later.\n\nUse /reload-plugins in older sessions for discovery only.",
+            f"You can remove the commands here later.\n\n{self.enabled_plugin()}",
             "Connect commands",
             lambda: self.page(offer),
             self.removal(offer),
@@ -229,12 +245,19 @@ class Setup:
         pair = Pair(self.catalog)
         return Page(
             "Project command ready",
-            "Copy this command into your usual terminal in the project folder. It starts Claude Code with "
-            "Hands for this session only. Exit Claude to disconnect. Your usual commands stay the same.\n\n"
-            f"{shlex.quote(str(pair.project))}\n\nFor this app’s history, run\n"
-            f"{shlex.quote(str(self.catalog.home.commands / 'hands'))} recall",
+            "In your usual terminal, go to your project folder and run this command to start a session with Hands. "
+            "Review any project trust prompt, then refresh projects here.\n\n"
+            f"{shlex.quote(str(pair.project))}\n\nThis command loads the Hands plugin for this session from\n"
+            f"{self.catalog.folder}",
             "Refresh connection", self.page,
             self.removal(offer) if offer.listing.owned(self.catalog) else None,
+        )
+
+    def enabled_plugin(self) -> str:
+        return (
+            f"{PLUGIN_ID} is enabled and loads from\n{self.catalog.folder}\n\n"
+            "In an already open Claude Code session, run /reload-plugins. Your next prompt lets Hands discover "
+            "the project. To receive drafts, start a fresh session using the connected claude command."
         )
 
     def retry(self, title: str, detail: str) -> Page:

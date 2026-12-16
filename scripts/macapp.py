@@ -199,6 +199,7 @@ def assemble(app: Path) -> None:
         "LSMinimumSystemVersion": ".".join(map(str, minimum)),
         "LSUIElement": True,
         "NSMicrophoneUsageDescription": "Hands uses the microphone for your voice check and spoken requests.",
+        "NSAppleEventsUsageDescription": "Hands reads the front tab in iTerm2 or Terminal to identify your current project.",
         "NSLocalNetworkUsageDescription": "Hands connects to your phone on the same Wi-Fi network.",
     }
     _ = (contents / "Info.plist").write_bytes(plistlib.dumps(info))

@@ -96,7 +96,7 @@ isolated "$runtime/bin/python3.12" -IB scripts/verify-mac-discovery.py "$PINNED_
 isolated "$runtime/bin/python3.12" -IB scripts/verify-mac-commands.py
 python3.12 scripts/verify-mac-speech.py "$app" --from-cache "$SPEECH_CACHE"
 "$runtime/bin/python3.12" -EsB scripts/verify-mac-pkg.py "$out/Hands.pkg"
-clang -arch arm64 -fobjc-arc -Werror -framework AppKit -framework AVFoundation \
+clang -arch arm64 -fobjc-arc -Werror -framework AppKit -framework AVFoundation -framework CoreServices \
     -o "$scratch/check-menu" scripts/verify-mac-menu.m
 "$scratch/check-menu"
 scripts/verify-mac-lifecycle.sh "$app" "$SPEECH_CACHE" "$PINNED_CLAUDE" "$MOCK_ANTHROPIC"

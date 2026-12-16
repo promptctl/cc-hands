@@ -206,7 +206,7 @@ for lib in "$site"/scipy/.dylibs/*.dylib; do codesign --force --sign - "$lib"; d
         cp "$license" "$notices/$(basename "$module").txt"
     done
 )
-clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -framework AVFoundation -o "$app/Contents/MacOS/Hands" mac-app/launcher.m mac-app/setup.m
+clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -framework AVFoundation -framework CoreServices -o "$app/Contents/MacOS/Hands" mac-app/launcher.m mac-app/setup.m
 (cd "$sources" && shasum -a 256 uv.lock fritter/go.{mod,sum} scripts/* gcc.rb toolchain.txt) >> "$notices/sources.txt"
 "$runtime/bin/python3.12" -IB scripts/macapp.py "$app"
 # Installer owns the payload as root. Let ordinary users read the bundled terms.

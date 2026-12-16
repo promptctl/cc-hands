@@ -45,7 +45,9 @@ class Settings:
         app.refresh()
         if self.pane == Pane.AUDIO:
             app.sound.inspect()
-        if self.pane in (Pane.HOME, Pane.HELP, Pane.PROJECTS):
+        if self.pane == Pane.PROJECTS:
+            app.projects.rescan_projects()
+        elif self.pane in (Pane.HOME, Pane.HELP):
             app.projects.read_projects()
 
     def back(self, page: Page) -> None:
@@ -114,8 +116,7 @@ class Settings:
             self.link(Pane.DOWNLOADS, app.library.status),
             self.link(Pane.AUDIO, "Microphone allowed" if f.microphone else "Allow the microphone to speak"),
             self.link(Pane.KEY, f.issue or ("Input Monitoring allowed" if f.keyboard else "Enable talking from other apps")),
-            self.link(Pane.PROJECTS, projects.projects.summary if projects.commands or projects.projects.names
-                      or projects.failed else "Connect a project"),
+            self.link(Pane.PROJECTS, "Couldn’t check projects" if projects.failed else projects.projects.summary),
         )
         if app.ready and not app.controller.voice.active:
             actions = (Button("Start voice", app.start), *actions)

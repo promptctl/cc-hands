@@ -528,6 +528,21 @@ def test_packaged_check_searches_the_ordinary_login_and_explains_an_old_pane(
     assert "new session" in found.fix
 
 
+def test_settings_distinguishes_an_empty_project_scan_from_unavailable_discovery(root: Path) -> None:
+    from hands.daemon.diagnostics import project_list
+
+    home = Home(root / "app", application=True)
+    table = processes()
+    inspect = FakeFritters().inspect
+    path = installed(root)
+    empty = project_list(home, table, inspect, shell=path)
+    assert empty.detail == "No open projects found for this Claude Code login"
+    (root / "install" / "9.9.9").unlink()
+    unavailable = project_list(home, table, inspect, shell=path)
+    assert "Couldn’t look for other open Claude Code projects" in unavailable.detail
+    assert empty.detail not in unavailable.detail
+
+
 def test_a_claude_printing_or_piped_into_at_a_terminal_is_no_session(root: Path) -> None:
     home = Home(root / "home")
     path = installed(root)
@@ -1563,6 +1578,6 @@ def test_an_app_session_can_recover_from_a_lost_or_occupied_prompt_without_typin
     assert isinstance(inspect(), Unknown)
     terminals.prompts[member.id] = "available"
     assert isinstance(inspect(), Ready)
-    assert "shop · Ready for a draft" in project_list(home, table, terminals.inspect).detail
+    assert "shop · Connected · Prompt ready" in project_list(home, table, terminals.inspect).detail
     assert not terminals.read
     assert not terminals.recipients

@@ -334,7 +334,10 @@ def installed() -> None:
     def forbidden() -> None:
         raise AssertionError("unexpected permission request")
 
-    grants = audiosetup.Permissions(lambda: audiosetup.Authorization.AUTHORIZED, forbidden, lambda: True, forbidden)
+    grants = audiosetup.Permissions(
+        lambda: audiosetup.Authorization.AUTHORIZED, forbidden, lambda: True, forbidden,
+        lambda: audiosetup.ITermAutomation.NOT_RUNNING, forbidden,
+    )
     with (
         patch.object(audiosetup.Permissions, "installed", return_value=grants),
         patch.object(phoneaddress, "PHONE_HOST", "127.0.0.1"),

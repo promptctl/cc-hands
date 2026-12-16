@@ -41,6 +41,21 @@ static void checkLayout(void) {
     NSRect title = [guide.title convertRect:guide.title.bounds toView:guide.scroll];
     assert(NSContainsRect(guide.scroll.bounds, title));
     assert(guide.scroll.flipped && NSMinY(title) < 60);
+    NSMutableDictionary *projects = panel.mutableCopy;
+    projects[@"pane"] = @25;
+    projects[@"title"] = @"Claude Code";
+    projects[@"detail"] = @"Enable the plugin, then refresh projects.";
+    projects[@"buttons"] = @[@{@"label": @"Enable project command"}, @{@"label": @"Open Automation settings"}];
+    projects[@"results"] = [@"Open projects\n" stringByPaddingToLength:1800
+        withString:@"\nProject · Open, waiting to connect" startingAtIndex:0];
+    [guide render:projects];
+    [guide.window.contentView layoutSubtreeIfNeeded];
+    NSView *automation = guide.buttons.arrangedSubviews.lastObject;
+    NSRect grant = [automation convertRect:automation.bounds toView:guide.scroll];
+    assert(NSContainsRect(guide.scroll.bounds, grant));
+    assert(!guide.results.hidden && NSHeight(guide.content.frame) > NSHeight(guide.scroll.bounds));
+    [guide render:panel];
+    assert(guide.results.hidden);
     NSMutableDictionary *form = panel.mutableCopy;
     form[@"title"] = @"Speech files";
     form[@"detail"] = [@"Streaming and final transcription.\n" stringByPaddingToLength:1800

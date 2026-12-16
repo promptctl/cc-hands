@@ -10,7 +10,7 @@ from hands.core.front import FrontUnread
 from hands.sessions import child, waitstatus
 from hands.sessions.applescript import AppleScript, ScriptError
 from hands.sessions.child import Children
-from hands.sessions.screen import FrontApp, FrontTab
+from hands.sessions.screen import ITERM2_BUNDLE, FrontApp, FrontTab
 from hands.sessions.terminals import device
 
 # Each app that says by AppleScript which terminal its front tab shows, by bundle id. Only the app in front is asked:
@@ -19,7 +19,7 @@ from hands.sessions.terminals import device
 _FRONT_TAB: Mapping[str, str] = {
     bundle: f'with timeout of 2 seconds\ntell application id "{bundle}" to {asked}\nend timeout'
     for bundle, asked in (
-        ("com.googlecode.iterm2", "tty of current session of current window"),
+        (ITERM2_BUNDLE, "tty of current session of current window"),
         ("com.apple.Terminal", "tty of selected tab of front window"),
     )
 }

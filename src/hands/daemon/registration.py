@@ -23,6 +23,13 @@ class Restricted(Exception):
     """A choice or policy in Claude Code that Hands cannot change."""
 
 
+def disabled_plugin() -> Restricted:
+    return Restricted(
+        f"The Hands plugin is disabled. In Claude Code, open /plugin → Installed, enable {PLUGIN_ID}, "
+        "then choose Try again here."
+    )
+
+
 def check_release(client: Client) -> None:
     release = client.run("--version").decode().strip().removesuffix(" (Claude Code)")
     if not re.fullmatch(r"\d+\.\d+\.\d+", release) or tuple(map(int, release.split("."))) < (2, 1, 308):
@@ -62,10 +69,7 @@ class Listing:
             settings = Payload({})
         if settings.optional_flag("disableAllHooks"):
             raise Restricted("Claude Code settings restrict session hooks.")
-        if "enabledPlugins" in settings.fields:
-            enabled = settings.mapping("enabledPlugins")
-            if enabled.get(PLUGIN_ID) is False:
-                raise Restricted("The Hands plugin is disabled in Claude Code.")
+        enabled = settings.mapping("enabledPlugins") if "enabledPlugins" in settings.fields else {}
         sources = marketplace.sources(client.run(*marketplace.LIST))
         installs = marketplace.registrations(client.run("plugin", "list", "--json"))
         if any(item.text("scope") != "user" for item in installs):
@@ -74,14 +78,16 @@ class Listing:
             raise Restricted("More than one Hands registration is present. Review them in Claude Code.")
         source = sources[0] if sources else None
         installed = installs[0] if installs else None
-        if installed and not installed.flag("enabled"):
-            raise Restricted("The Hands plugin is disabled or restricted in Claude Code.")
+        if installed is None and enabled.get(PLUGIN_ID) is False:
+            raise Restricted(
+                f"Claude Code has a saved disable choice for {PLUGIN_ID} in {config / 'settings.json'}. "
+                "Remove that entry from enabledPlugins to allow installation, then choose Try again here."
+            )
+        if installed and (enabled.get(PLUGIN_ID) is False or not installed.flag("enabled")):
+            raise disabled_plugin()
         if installed and source is None:
             raise Restricted("The installed plugin no longer has a marketplace. Review its source in Claude Code.")
-        limited = (
-            "enabledPlugins" in settings.fields and settings.mapping("enabledPlugins").get("hands@inline") is False
-        )
-        return cls(source, installed, limited)
+        return cls(source, installed, enabled.get("hands@inline") is False)
 
     def owned(self, catalog: Catalog) -> bool:
         return bool(

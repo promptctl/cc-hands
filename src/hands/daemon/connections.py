@@ -1,10 +1,11 @@
 """Independent project discovery, terminal setup and current phone inspection."""
 
+import shlex
 from collections.abc import Callable
 from concurrent.futures import Executor
 from functools import partial
 
-from hands.daemon import diagnostics, service
+from hands.daemon import audiosetup, diagnostics, discovery, readiness, service
 from hands.daemon.application import Application
 from hands.daemon.connectphone import Code
 from hands.daemon.guidance import Page
@@ -64,8 +65,13 @@ class Projects:
         self.app = app
         self.scan = Operation[diagnostics.ProjectList](worker)
         self.connection = Operation[Page](worker)
+        self.permission = Operation[audiosetup.ITermAutomation](worker)
+        self.automation_settings = Operation[bool](worker)
+        self.iterm: audiosetup.ITermAutomation | None = None
+        self.automation_message = ""
+        self.recheck_permission = False
         self.page: Page | None = None
-        self.projects = diagnostics.ProjectList((), "No connected projects open")
+        self.projects = diagnostics.ProjectList((), "Checking for open Claude Code projects…")
         self.failed = False
         self.show_components = False
         self.reported: tuple[int, bool] | None = None
@@ -88,26 +94,79 @@ class Projects:
             self.reported = current
             self.read_projects()
 
+    def rescan_projects(self) -> None:
+        self.read_projects()
+        self.read_automation()
+
+    def read_automation(self) -> None:
+        self.recheck_permission = self.permission.busy
+        if not self.recheck_permission:
+            # [LAW:effects-at-boundaries] Read TCC as the installed app, off the Settings callback.
+            self.permission.begin(self.app.audio.access.iterm_automation)
+
     def read_projects(self) -> None:
         signed = self.app.signed
         self.rescan = self.scan.busy
         if not self.rescan:
+            shell: readiness.Search | None = None
+            if isinstance(self.page, discovery.Connection):
+                shell = self.page.shell
+            elif self.page:
+                shell = readiness.Unfindable("Check the Claude Code connection above.")
             self.scan.begin(partial(diagnostics.project_list, signed.home, signed.parties.processes,
-                                    signed.parties.inspect_prompt, history_gap=bool(self.reported and self.reported[1])))
+                                    signed.parties.inspect_prompt, shell=shell,
+                                    history_gap=bool(self.reported and self.reported[1])))
 
     def collect(self) -> None:
-        scan = self.scan.take()
-        if scan:
-            self.failed = isinstance(scan, Failure)
-            self.projects = (diagnostics.ProjectList((), f"Couldn’t check open projects. {scan.message}")
-                             if isinstance(scan, Failure) else scan)
-            if self.rescan:
-                self.read_projects()
         page = self.connection.take()
         if page:
             self.page = (Page("Couldn’t connect Claude Code", page.message, "Try again", self.app.connection)
                          if isinstance(page, Failure) else page)
             self.refresh()
+            # [LAW:no-ambient-temporal-coupling] The new login selection supersedes an older scan.
+            self.read_projects()
+        scan = self.scan.take()
+        if scan:
+            if isinstance(scan, Failure):
+                self.failed = True
+                self.projects = diagnostics.ProjectList((), f"Couldn’t check open projects. {scan.message}")
+            elif not self.rescan:
+                self.failed = False
+                self.projects = scan
+            if self.rescan:
+                self.read_projects()
+        if access := self.permission.take():
+            # [LAW:no-ambient-temporal-coupling] A refresh after a grant supersedes a check still in flight.
+            if self.recheck_permission:
+                self.read_automation()
+            else:
+                self.iterm = audiosetup.ITermAutomation.UNKNOWN if isinstance(access, Failure) else access
+        if (opened := self.automation_settings.take()) is not None:
+            self.automation_message = "" if opened is True else (
+                "Couldn’t open System Settings. Follow the Automation path above."
+            )
+
+    def open_automation_settings(self) -> None:
+        self.automation_settings.begin(partial(self.app.audio.open_settings, audiosetup.Pane.AUTOMATION))
+
+    def iterm_permission(self) -> str:
+        match self.iterm:
+            case audiosetup.ITermAutomation.DENIED:
+                return (
+                    "iTerm2 Automation denied. Hands can’t identify the front iTerm2 tab. In System Settings → "
+                    "Privacy & Security → Automation, expand Hands and enable iTerm. Then choose Refresh projects."
+                )
+            case audiosetup.ITermAutomation.NEEDS_CONSENT:
+                return (
+                    "iTerm2 Automation needs consent so Hands can identify the front tab. Choose Request iTerm2 "
+                    "access, then Allow in the macOS prompt. Choose Refresh projects to check the result."
+                )
+            case audiosetup.ITermAutomation.ALLOWED:
+                return "iTerm2 Automation allowed."
+            case audiosetup.ITermAutomation.UNKNOWN:
+                return "Couldn’t check iTerm2 Automation. Choose Refresh projects to try again."
+            case _:
+                return ""
 
     def toggle_components(self) -> None:
         self.show_components = not self.show_components
@@ -118,13 +177,28 @@ class Projects:
             current = Panel("Claude Code", "Checking the connection in your usual shell…")
         else:
             current = actions(page, self.connection.begin)
-        text = [self.projects.detail, current.detail]
-        buttons = [*current.buttons, Button("Refresh projects", self.read_projects),
-                   Button("Hide details" if self.show_components else "What’s included?", self.toggle_components)]
+        text = [current.detail]
+        buttons = [*current.buttons]
+        if permission := self.iterm_permission():
+            text.append(permission)
+        if self.iterm == audiosetup.ITermAutomation.DENIED:
+            if not self.automation_settings.busy:
+                buttons.append(Button("Open Automation settings", self.open_automation_settings))
+            if self.automation_message:
+                text.append(self.automation_message)
+        elif self.iterm == audiosetup.ITermAutomation.NEEDS_CONSENT:
+            buttons.append(Button("Request iTerm2 access", self.app.audio.access.request_iterm_automation))
+        buttons.extend((Button("Refresh projects", self.rescan_projects),
+                        Button("Hide details" if self.show_components else "What’s included?", self.toggle_components)))
         if self.show_components:
-            text.append(self.projects.recent)
-            status = "Installed for Hands" if self.commands else "Available with Hands"
-            text.append(f"{status} · The Hands command shows recent conversations with recall.\n"
-                        "Fritter comes with Hands. It lets Hands type a draft you’ve confirmed.\n"
+            if self.commands:
+                command = self.app.signed.home.commands / "hands"
+                text.append(f"For this app’s history, run\n{shlex.quote(str(command))} recall")
+            if self.projects.recent:
+                text.append(self.projects.recent)
+            text.append("Fritter comes with Hands. It lets Hands type a draft you’ve confirmed.\n"
                         "The Claude Code plugin tells Hands which projects are open and when they need you.")
-        return Panel(current.title, "\n\n".join(text), tuple(buttons))
+        projects = self.projects.detail
+        if not self.app.voice.active:
+            projects += "\n\nStart voice in Home so Hands can hear project activity and prepare drafts."
+        return Panel(current.title, "\n\n".join(text), tuple(buttons), results=f"Open projects\n\n{projects}")
