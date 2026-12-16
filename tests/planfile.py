@@ -59,8 +59,8 @@ class Planned:
 
 @dataclass(frozen=True)
 class Plan:
-    """The outside layer as CI's jobs run it: the limit each job is held to, when on its own clock each job's tests end
-    (`deadline`, seconds from its start), the jobs, each test collected in exactly one, and the models a job restores whose
+    """The outside layer as CI's jobs run it: the limit each job is held to, when on the clock that limit counts each
+    job's tests end (`deadline`, seconds from the job's start), the jobs, each test collected in exactly one, and the models a job restores whose
     restore no run has priced yet, counted as nothing (`unpriced`)."""
 
     limit_minutes: int

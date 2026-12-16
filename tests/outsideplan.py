@@ -7,13 +7,12 @@ of them:
 How the tests are packed: grouped by the speech models their module's outside tests load (tests/marks.py), since a job
 restores only its tests' models; then each group, whole modules first, first-fit by what each typically costs on CI
 (tests/prices.py), into jobs whose typical load, setups included, is at most half the group's typical test window. A
-job's tests end at its deadline, on the job's own clock, which starts at its first step: the limit, less the reserve
-outside that clock and its tests, twice what a job typically spends in GitHub's set-up before its first step and after its
-last test, and the release a test the deadline stops is given. A window is the deadline less what a job typically spends
-from its first step to its first test, its models' restores among it. So a runner whose tests and steps run up to twice as
-slow as typical fits, and a slower one is stopped at the deadline, not cancelled at the limit. A module more than half a
-window is cut by test, each job that holds any of it
-paying its setup again. A test that alone with its module's setup is more than half is to be made cheaper: it is planned
+job's tests end at its deadline, on the clock its limit counts, from the job's start as GitHub records it: the limit, less
+twice what a job typically spends after its last test, and the release a test the deadline stops is given. A window is the
+deadline less what a job typically spends from its start to its first test, GitHub's set-up and its models' restores among
+it. So a runner whose tests run up to twice as slow as typical, and its steps before them as typical, fits; whatever else
+is slower is stopped at the deadline, not cancelled at the limit. A module more than half a window is cut by test, each job
+that holds any of it paying its setup again. A test that alone with its module's setup is more than half is to be made cheaper: it is planned
 into a job of its own, named, and the run's verdict fails for it (tests/agreement.py). It still runs, so the run that
 follows a change that makes it cheaper measures it, and the next recomputation of the prices packs it with the rest.
 """
@@ -56,7 +55,7 @@ class Packing:
 @dataclass(frozen=True)
 class Windows:
     """What a job's tests typically get of its window, priced by `prices` and `phases`: the time from what a job spends
-    from its first step to its first test, its models' restores among it, to the deadline its tests end at."""
+    from its start to its first test, its models' restores among it, to the deadline its tests end at."""
 
     prices: Prices
     phases: Phases
@@ -66,7 +65,7 @@ class Windows:
         return sum(self.phases.restores.get(each.name, 0.0) for each in models)
 
     def before(self, models: frozenset[Model]) -> float:
-        """What a job that restores `models` typically spends from its first step to its first test."""
+        """What a job that restores `models` typically spends from its start to its first test."""
         return self.phases.before + self.restored(models)
 
     def capacity(self, models: frozenset[Model]) -> float:
@@ -88,7 +87,7 @@ def plan(tests: Mapping[str, frozenset[Model]], prices: PriceList, hub: str) -> 
     [LAW:dataflow-not-control-flow] what a job restores is the models its tests load, and its window what those restores
     leave: so a job whose tests load no model restores none."""
     phases = prices.phases
-    windows = Windows(prices.outside, phases, LIMIT_MINUTES * 60 - 2 * (phases.set_up + phases.after) - RELEASE)
+    windows = Windows(prices.outside, phases, LIMIT_MINUTES * 60 - 2 * phases.after - RELEASE)
     by_module: dict[str, list[str]] = defaultdict(list)
     for test in sorted(tests):
         by_module[module(test)].append(test)
@@ -109,7 +108,7 @@ def plan(tests: Mapping[str, frozenset[Model]], prices: PriceList, hub: str) -> 
         raise pytest.UsageError(
             *(
                 f"a job that restores {label(models)} typically spends {windows.before(models):.1f} s before its first"
-                f" test, past its tests' deadline {windows.deadline:.1f} s after its first step: it has no window"
+                f" test, past its tests' deadline {windows.deadline:.1f} s after its start: it has no window"
                 for models in windowless
             )
         )
@@ -198,7 +197,7 @@ class Planning:
             return
         terminalreporter.line(
             f"{len(self.planned.collection)} tests in {len(self.planned.jobs)} jobs, each held to "
-            f"{self.planned.limit_minutes} minutes, its tests ending {self.planned.deadline:.1f} s after its first step"
+            f"{self.planned.limit_minutes} minutes, its tests ending {self.planned.deadline:.1f} s after its start"
         )
         for job in self.planned.jobs:
             terminalreporter.line(
@@ -231,8 +230,8 @@ class Job:
         return self.plan.numbered[self.index]
 
     def pytest_configure(self, config: pytest.Config) -> None:
-        """[LAW:one-source-of-truth] the run's deadline, on the job's own clock: the job's start, which a step before any of
-        its own work read, and the plan's deadline after it."""
+        """[LAW:one-source-of-truth] the run's deadline, on the clock the job's limit counts: the job's start, as GitHub
+        records it, and the plan's deadline after it."""
         config.stash[timeouts.DEADLINE] = timeouts.Deadline(self.started + self.plan.deadline, RELEASE)
 
     def pytest_ignore_collect(self, collection_path: Path, config: pytest.Config) -> bool | None:

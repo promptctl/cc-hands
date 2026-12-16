@@ -3,8 +3,8 @@
 # and the check named `outside` says whether the whole of them passed.
 #
 # Every job ends inside 5 minutes on whatever runner it gets: the outside tests are planned into jobs as the run starts
-# (tests/outsideplan.py), each packed to half what a typical job leaves its tests, and each job's tests end at a deadline on its
-# own clock. Why they are not on the path a merge waits on: docs/testing.md, "Where CI runs the suite".
+# (tests/outsideplan.py), each packed to half what a typical job leaves its tests, and each job's tests end at a deadline on the
+# clock its limit counts. Why they are not on the path a merge waits on: docs/testing.md, "Where CI runs the suite".
 name: outside
 
 on:
@@ -102,11 +102,16 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      # The job's own clock, read by its first step, before any of its work: `make outside-job` ends its tests at the plan's
-      # deadline after it (tests/outsideplan.py), which leaves GitHub's set-up before it and the steps after the tests what
-      # they typically take, twice over. tests/prices.py reads a job's clock off the start of its first step.
+      # [LAW:one-source-of-truth] the job's start as GitHub records it, which its limit counts from, GitHub's set-up before
+      # this step among it: `make outside-job` ends its tests at the plan's deadline after it (tests/outsideplan.py), and
+      # tests/prices.py reads the same start off a run's jobs. [LAW:no-silent-failure] a start gh cannot read stops the
+      # step: the assignment takes gh's exit status, never an empty start.
       - name: When the job started
-        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/${{ job.check_run_id }}" --jq '.started_at | fromdateiso8601')
+          echo "STARTED=$started" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

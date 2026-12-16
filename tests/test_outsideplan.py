@@ -18,10 +18,9 @@ from outsideplan import LIMIT_MINUTES, REASON, RELEASE, Job, chosen, plan
 from planfile import UNPLANNED, Plan, Planned, Restore, outputs, read
 from prices import Phases, PriceList, Prices
 
-# A job of 300 s; GitHub's set-up before its first step and what it spends after its tests, 5 s each, reserved twice; and
-# 20 s of release: its tests end 260 s after its first step. Before them, 60 s and each model's restore; so a job that
-# restores nothing has 200 s of tests, and packs to 100 s.
-PHASES = Phases(set_up=5.0, before=60.0, after=5.0, restores={PAIR.name: 40.0, WHISPER.name: 20.0})
+# A job of 300 s; what it spends after its tests, 10 s, reserved twice; and 20 s of release: its tests end 260 s after its
+# start. Before them, 60 s and each model's restore; so a job that restores nothing has 200 s of tests, and packs to 100 s.
+PHASES = Phases(before=60.0, after=10.0, restores={PAIR.name: 40.0, WHISPER.name: 20.0})
 
 
 # The unit layer's prices, which no plan of the outside layer reads.
@@ -36,11 +35,11 @@ def collected(*modules: tuple[str, int, frozenset[Model]]) -> dict[str, frozense
     return {f"tests/{name}.py::test_{n}": loaded for name, count, loaded in modules for n in range(count)}
 
 
-def test_a_job_s_tests_end_at_the_limit_less_twice_its_set_up_and_what_it_spends_after_them_and_the_release() -> None:
+def test_a_job_s_tests_end_at_the_limit_less_twice_what_it_spends_after_them_and_the_release() -> None:
     planned = plan(collected(("a", 1, frozenset())), priced({}), "/hub")
 
-    # On the job's own clock, from its first step: GitHub's set-up before it counts toward the limit as well.
-    assert planned.deadline == LIMIT_MINUTES * 60 - 2 * (PHASES.set_up + PHASES.after) - RELEASE == 260.0
+    # From the job's start, as its limit counts: GitHub's set-up is before its tests, in its window, not in the reserve.
+    assert planned.deadline == LIMIT_MINUTES * 60 - 2 * PHASES.after - RELEASE == 260.0
 
 
 def test_every_test_is_in_exactly_one_job_and_the_plan_holds_the_whole_collection() -> None:
@@ -139,7 +138,7 @@ def test_a_test_over_half_a_window_by_a_hair_is_planned_alone_and_said_to_be_by_
 
 
 def test_a_job_that_typically_reaches_its_deadline_before_its_first_test_stops_the_plan_naming_it() -> None:
-    late = PriceList(UNIT, Prices({}, {}, 0.0), Phases(set_up=5.0, before=270.0, after=5.0, restores={}))
+    late = PriceList(UNIT, Prices({}, {}, 0.0), Phases(before=270.0, after=10.0, restores={}))
 
     with pytest.raises(pytest.UsageError, match=r"no model typically spends 270.0 s before its first test"):
         _ = plan(collected(("a", 1, frozenset())), late, "/hub")
@@ -147,7 +146,7 @@ def test_a_job_that_typically_reaches_its_deadline_before_its_first_test_stops_t
 
 def test_a_merge_whose_restores_would_leave_no_window_is_one_that_does_not_fit_and_stops_nothing() -> None:
     # Each model's own jobs have (260 - 60 - 100) / 2 = 50 s; a job restoring both would reach its deadline at its first test.
-    dear = PriceList(UNIT, Prices({}, {}, 1.0), Phases(5.0, 60.0, 5.0, {PAIR.name: 100.0, WHISPER.name: 100.0}))
+    dear = PriceList(UNIT, Prices({}, {}, 1.0), Phases(60.0, 10.0, {PAIR.name: 100.0, WHISPER.name: 100.0}))
 
     planned = plan(collected(("b", 1, frozenset({PAIR})), ("w", 1, frozenset({WHISPER}))), dear, "/hub")
 
@@ -158,7 +157,7 @@ def test_a_merge_whose_restores_would_leave_no_window_is_one_that_does_not_fit_a
 
 
 def test_a_model_no_run_has_priced_restoring_is_counted_as_nothing_and_named() -> None:
-    unpriced = PriceList(UNIT, Prices({}, {}, 0.0), Phases(5.0, 60.0, 5.0, {}))
+    unpriced = PriceList(UNIT, Prices({}, {}, 0.0), Phases(60.0, 10.0, {}))
 
     planned = plan(collected(("b", 1, frozenset({PAIR}))), unpriced, "/hub")
 

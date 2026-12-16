@@ -130,7 +130,7 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
   what it holds and what it was packed at. It collects only, and names each test that alone is more than half a job:
   each runs in a job of its own, and fails the run's verdict until it is made cheaper.
 - `make outside-job PLAN=<plan> JOB=<k>`: the tests of the plan's kth job, with no hold, as outside.yml runs it, ending at
-  the plan's deadline after `STARTED`, in seconds since the epoch: when the job started, or the make, unless given.
+  the plan's deadline after `STARTED`, in seconds since the epoch: when GitHub started the job, or the make, unless given.
 - `make check-subprojects`: fritter's Go tests and wake-training's suite.
 - `make audit`: the `outside` tests under the same hold, each expected to be refused. One that is not does not need its
   mark; run it when a test moves down.
@@ -157,8 +157,9 @@ shards' digests are one: a test is in exactly one shard when they collected the 
 
 `.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out. Its plan job collects the tests marked
 `outside` and packs them into jobs (tests/outsideplan.py), each to half the window a typical job leaves its tests, so a
-runner whose tests run up to twice as slow as typical still fits. Each job's tests end at the plan's deadline on the job's
-own clock (tests/timeouts.py): the test running then is stopped and said to be unfinished, not failed, and none after it
+runner whose tests run up to twice as slow as typical, and its steps before them as typical, still fits. Each job's tests
+end at the plan's deadline, counted from the job's start as GitHub records it, as its limit is (tests/timeouts.py): the
+test running then is stopped and said to be unfinished, not failed, and none after it
 starts, so a slower runner is named rather than cancelled at the limit. A test says which speech models it loads with
 `@pytest.mark.loads` (tests/marks.py): a run fetches only the models its tests load, and a job restores only those, each
 model's cache kept by a fill job before any test job restores it (tests/caches.py). A test that loads a model its marks do

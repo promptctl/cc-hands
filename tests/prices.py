@@ -47,12 +47,10 @@ WORKFLOWS = {"test.yml": False, "outside.yml": True}
 
 @dataclass(frozen=True)
 class Phases:
-    """What an outside job typically spends around its tests: GitHub's set-up, from the job's start as its limit counts to
-    its first step of its own, where its own clock starts (`set_up`); from there to its first test, its models' restores
-    left out (`before`); each model's restore, by the model's name (`restores`); and from its last test's end to its own
-    end (`after`)."""
+    """What an outside job typically spends around its tests: from its start, as GitHub records it and counts its limit
+    from, GitHub's set-up included, to its first test, its models' restores left out (`before`); each model's restore, by
+    the model's name (`restores`); and from its last test's end to its own end (`after`)."""
 
-    set_up: float
     before: float
     after: float
     restores: Mapping[str, float]
@@ -140,24 +138,22 @@ def layer(written: Mapping[str, object]) -> Prices:
 
 def phased(written: Mapping[str, object]) -> Phases:
     match written:
-        case {"set_up": set_up, "before": before, "after": after, "restores": restores} if len(written) == 4:
-            return Phases(seconds(set_up), seconds(before), seconds(after), each(restores))
+        case {"before": before, "after": after, "restores": restores} if len(written) == 3:
+            return Phases(seconds(before), seconds(after), each(restores))
         case _:
-            raise ValueError("an outside job's phases are set_up, before, after and its restores, and nothing else")
+            raise ValueError("an outside job's phases are before, after and its restores, and nothing else")
 
 
 @dataclass(frozen=True)
 class Job:
-    """A job of a complete run, as its prices are read off it: its name, its log, when it started as GitHub counts its
-    limit (`started`), when its first step of its own started (`clock`), and when it ended of itself, each in seconds since
-    the epoch; the seconds it spent restoring each model by the model's name, and whether it is an outside job, whose
+    """A job of a complete run, as its prices are read off it: its name, its log, when it started, as GitHub records it and
+    counts its limit from (`started`), and when it ended of itself, each in seconds since the epoch; the seconds it spent restoring each model by the model's name, and whether it is an outside job, whose
     phases are priced. A job cancelled at its limit has no end of its own (`ended` is None): the tests it finished and its
     steps before them are measured, and what it spent after them is the cancel's."""
 
     name: str
     log: str
     started: float
-    clock: float
     ended: float | None
     restores: Mapping[str, float]
     outside: bool
@@ -214,7 +210,6 @@ def layer_priced(name: str, jobs: Sequence[Job]) -> Prices:
 def phases_of(jobs: Sequence[Job]) -> Phases:
     """The median of what `jobs`, outside jobs, spent around their tests: a job whose log says nothing of when its tests
     ran ran none, and one cancelled at its limit spent what came after them on the cancel."""
-    set_up: list[float] = []
     before: list[float] = []
     after: list[float] = []
     restores: dict[str, list[float]] = defaultdict(list)
@@ -223,8 +218,7 @@ def phases_of(jobs: Sequence[Job]) -> Phases:
             case []:
                 continue
             case [(first, last)]:
-                set_up.append(job.clock - job.started)
-                before.append(first - job.clock - sum(job.restores.values()))
+                before.append(first - job.started - sum(job.restores.values()))
                 after += [] if job.ended is None else [job.ended - last]
                 for model, seconds in job.restores.items():
                     restores[model].append(seconds)
@@ -237,7 +231,6 @@ def phases_of(jobs: Sequence[Job]) -> Phases:
     if not after:
         raise ValueError("every outside job that ran its tests was cancelled: none says what a job spends after them")
     return Phases(
-        median(set_up),
         median(before),
         median(after),
         {model: median(samples) for model, samples in sorted(restores.items())},
@@ -277,7 +270,7 @@ def jobs_of(run: int, outside: bool) -> tuple[list[Job], list[Unread]]:
         # queued jobs, has a start from GitHub but no step and no log, so it measured nothing.
         own = [step for step in steps if step["name"] != SET_UP]
         match job["conclusion"], own:
-            case "success" | "failure" | "cancelled", [first, *_]:
+            case "success" | "failure" | "cancelled", [_, *_]:
                 restores = {
                     str(step["name"]).removeprefix(RESTORE): epoch(str(step["completed_at"]))
                     - epoch(str(step["started_at"]))
@@ -287,8 +280,7 @@ def jobs_of(run: int, outside: bool) -> tuple[list[Job], list[Unread]]:
                 # A job's log holds the terminal's colours, which gh prints only when told to.
                 log = gh("api", "--allow-escape-sequences", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs")
                 ended = None if job["conclusion"] == "cancelled" else epoch(str(job["completed_at"]))
-                clock = epoch(str(first["started_at"]))
-                jobs.append(Job(name, log, epoch(str(job["started_at"])), clock, ended, restores, outside))
+                jobs.append(Job(name, log, epoch(str(job["started_at"])), ended, restores, outside))
             case "success" | "failure" | "cancelled", []:
                 unread.append(Unread(name, "no step of its own ran: no runner took it, or it ended in GitHub's set-up"))
             case conclusion, _:
