@@ -170,6 +170,9 @@ class Permanent:
 # off the watch.
 PERMANENT: Mapping[str, Permanent] = {
     "drain.py": Permanent(PYTEST_TIMEOUT, {"time"}),
+    "test_runwatchdog_contract_spawned.py": Permanent(
+        "pytester bounds a hung interpreter through Popen.wait(timeout), which polls on the POSIX clock", set()
+    ),
     "test_timeouts_contract_spawned.py": Permanent("it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires", {"time", "time.sleep"}),
     "timeouts.py": Permanent(PYTEST_TIMEOUT, {"time"}),
     "runwatchdog.py": Permanent("it ends a run whose test's bound cannot end it, from a process of its own, on the machine's time, which runs on while the run's Python does not", {"time"}),
