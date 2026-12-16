@@ -1,46 +1,67 @@
-# From a tested tag to a Hands installer
+# From a tested commit to a Hands installer
 
-This guide is for the release operator. The [workflow](../.github/workflows/release.yml)
-ends with an unpublished GitHub draft. A rehearsal installer belongs on
-a test machine only.
+GitHub builds and checks the wheels. The [release script](../scripts/release-mac.sh)
+runs on an Apple silicon Mac and uploads a draft. Only the last promotion
+step makes the installer public.
 
-## Prepare the release environment
+## Prepare the Mac
 
-1. Restrict the GitHub runner group `hands-release` to
-   `promptctl/cc-hands/.github/workflows/release.yml@refs/heads/master`.
-   Restrict the `hands-release` environment to master. Use a fresh
-   Apple silicon Mac with a signed-in disposable desktop, an APFS volume
-   and no development instance running. Keep signing identities off shared
-   runners. Discard the runner and its caches after the job.
-2. Install the current Apple build and notarization tools, Python 3.12,
-   Go 1.26 or later, uv and pkg-config on the runner. Provide the Developer ID
-   Application and Installer identities for one team in its keychain, plus
-   the saved notarytool profile. Set these environment variables in GitHub.
+Use a full checkout with tags, Xcode and its notarization tools, Python
+3.12, Go 1.26 or later, uv, pkg-config and an authenticated GitHub CLI.
+Use a matching Developer ID Application and Installer pair in the local
+Keychain. Check them with `security find-identity -v`. Export `TEAM`
+and `PUBLISHER` from those identities and `PROFILE` with the name of
+the saved notarytool profile. Keep the credentials on this Mac.
 
-   | Variable | Value |
-   | --- | --- |
-   | `APPLE_TEAM`, `APPLE_PUBLISHER` | Team ID and publisher as shown in both certificates |
-   | `NOTARY_PROFILE` | Name of the local profile |
-
-   Supply absolute paths on the runner for `SPEECH_CACHE` (the verified
-   speech data directory), `PINNED_CLAUDE` (the app's supported Claude Code)
-   and `MOCK_ANTHROPIC` (the test server executable). Use test credentials only.
+Export absolute paths for `SPEECH_CACHE` (a rehearsal’s speech data
+directory), `PINNED_CLAUDE` (the supported Claude Code binary) and
+`MOCK_ANTHROPIC` (the test server). Use controlled accounts and a desktop
+session for one menu smoke check. Set `BUILD_DEVELOPER_DIR` if compiling
+the dependencies with a different toolchain, such as
+`/Library/Developer/CommandLineTools`. Keep Xcode selected for notarization.
 
 ## Build once
 
-From the repository, dispatch the workflow for an existing tag, for
-example with `gh workflow run release.yml --ref master -f tag=v1.2.3`.
-Use the actual release version throughout. The commit must belong to
-master and have a successful master push run of `test.yml`.
+Use a version tag on a master commit that passed the push run of
+`test.yml`. The [workflow](../.github/workflows/release.yml) checks
+that revision, installs and runs each wheel, and attaches the locked
+constraints. Run these commands from a clean checkout of that tag.
 
-The three wheel jobs install their own output with the locked constraints.
-The [Mac job](../scripts/release-mac.sh) signs that exact Mac wheel. An identity
-mismatch, rejected submission or failed install check stops the draft.
-An upload interrupted after draft creation can leave an incomplete draft.
-Keep that draft unpublished.
+```bash
+export TAG=v1.2.3
+gh workflow run release.yml --ref master -f tag="$TAG"
+gh run list --workflow release.yml --limit 3
+# Set RUN to the dispatch ID for this tag.
+gh run watch "$RUN" --exit-status
+export RUN
+scripts/release-mac.sh sign
+```
 
-Save the successful run URL, revision, notary submission ID and checksum
-table separately. The build number is the full Git commit count. The
+The Mac downloads the outputs labeled with the tagged commit, builds
+Hands.app using that Mac wheel, signs the app and installer, submits
+the installer to Apple and staples the ticket. It checks the signed
+payload, launcher, speech, session discovery, commands, installation
+recovery and a menu-to-voice turn. If a check needs repeating after
+signing, run `scripts/release-mac.sh check` on those same bytes.
+
+The local record is `build/release-$TAG-$RUN/SHA256SUMS`. Keep a copy
+outside the upload and download folders. Save the commit, tag, run URL
+and Apple submission ID alongside it. Inspect the inventory below before
+preparing the unpublished draft.
+
+```bash
+export REVISION="$(git rev-parse HEAD)"
+expected="$PWD/build/release-$TAG-$RUN/SHA256SUMS"
+export CANDIDATE_SHA256="$(awk '$2 == "Hands.pkg" {print $1}' "$expected")"
+export SOURCES_SHA256="$(awk '$2 == "Hands-sources.tar" {print $1}' "$expected")"
+scripts/release-mac.sh draft
+```
+
+The draft command checks the saved digests before upload and again on
+the files fetched through the GitHub CLI. If a transfer stops mid-upload,
+keep the draft unpublished and complete it with the verified originals.
+
+The build number is the full Git commit count. The
 `Hands.json` report lists the signed payload's hashes and minimum macOS.
 The build inventory in `Contents/Resources/Notices/native.tsv` records
 hashes **before** signing. Inspect the package terms, wheel inventory and
@@ -51,12 +72,11 @@ Resolve missing terms or unexplained inputs before promotion.
 
 ## Verify a browser download independently
 
-Use a separate verification Mac with the tagged checkout, Apple tools,
+Use a verification Mac with the tagged checkout, Apple tools,
 Python 3.12 and GitHub CLI. In the successful `release` run on master, save
 the run ID (`RUN`), tested tag (`TAG`), full **tested commit** (`REVISION`),
 and installer and source hashes (`CANDIDATE_SHA256`, `SOURCES_SHA256`).
-The dispatch itself can be newer than the tested commit. Use the operator
-and signing values above. Keep this evidence outside the download folder.
+The dispatch itself can be newer than the tested commit. Use the signing identity above. Keep this evidence outside the download folder.
 
 Open the unpublished draft with authorized release access. Record its ID
 and URL. Use a browser to download all eight attached files to an empty
@@ -70,8 +90,7 @@ export GH_REPO=promptctl/cc-hands
 test "$(gh run view "$RUN" --json workflowName,headBranch,conclusion \
   --jq '[.workflowName,.headBranch,.conclusion] | join(" ")')" = "release master success"
 work=$(mktemp -d)
-gh run download "$RUN" --name release-checksums --dir "$work/run"
-expected="$work/run/SHA256SUMS"
+test -s "$expected"  # independent signing record
 draft=$(gh release view "$TAG" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')
 test -n "$draft"
 echo "Draft $draft"
@@ -85,7 +104,7 @@ check_download() {
 }
 check_download "$DOWNLOAD"
 python3.12 scripts/macpkg.py verify "$DOWNLOAD/Hands.pkg" \
-  --publisher "$APPLE_PUBLISHER" --team "$APPLE_TEAM" --sha256 "$CANDIDATE_SHA256" \
+  --publisher "$PUBLISHER" --team "$TEAM" --sha256 "$CANDIDATE_SHA256" \
   --version "${TAG#v}" --revision "$REVISION" --number "$(git rev-list --count HEAD)" \
   --wheel "$DOWNLOAD"/*macosx*arm64.whl \
   --sources "$DOWNLOAD/Hands-sources.tar" --expanded "$work/expanded" --report "$work/Hands.json"
@@ -93,7 +112,7 @@ cmp "$work/Hands.json" "$DOWNLOAD/Hands.json"
 ```
 
 The verifier checks the package signature, staple, Gatekeeper assessment,
-nested code, microphone entitlement, installed CLI, wheel and companion
+nested code, speech runtime permissions, microphone entitlement, CLI, wheel and companion
 archive. It expands a separate copy. Leave the browser download intact
 for the clean and upgrade Macs. Record the run, draft ID and URL, tag,
 commit, package and source digests, Mac and browser versions and actual
@@ -122,7 +141,7 @@ Record the direct Wi-Fi and available Tailscale results with the candidate.
 Read the draft as a visitor. The first link should offer **Hands.pkg** for
 the right macOS version. Check the commit, checksum and source links.
 Each download must contain `/releases/download/$TAG/` with the actual tag.
-Retain the run artifact and the downloaded files beyond Actions retention.
+Retain the signing record and the downloaded files beyond Actions retention.
 
 Immediately before publication, use the same shell and the values from
 the accepted record. If resuming on another machine, repeat the independent
