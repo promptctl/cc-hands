@@ -253,9 +253,20 @@ def same_account(login: Login, found: Resolution) -> str:
     return shlex.join(("/bin/sh", "-c", check, "hands", str(login.account), found.directory_setting))
 
 
+def capture(command: str, *, diagnostics: Path | None = None) -> str:
+    # Keep the interactive login, but give Claude a pipe. Even --json can contain cursor
+    # controls on a tty. Keep bash's "logout" out of the response when exiting.
+    error = shlex.quote(str(diagnostics)) if diagnostics else "/dev/null"
+    failure = f'if [ "$result" -ne 0 ]; then /bin/cat {error}; fi' if diagnostics else ""
+    return f"""result=0
+response=$({{ {command}; }} </dev/null 2>{error}) || result=$?
+{BEGIN}
+{failure}
+builtin printf '%s' "$response"
+exit "$result" >/dev/null 2>&1"""
+
+
 def check_command(login: Login, children: Children, found: Resolution, stage: Path) -> Offer | Ready:
-    # [LAW:no-ambient-temporal-coupling] A login script or an updater can replace the executable.
-    # Verify and run the same private copy, then recheck the original.
     if found.real is None:
         if not login.command.exists() and not login.command.is_symlink():
             return Install()
@@ -266,19 +277,15 @@ def check_command(login: Login, children: Children, found: Resolution, stage: Pa
         _ = verified(children, login.command, stage)
         return Connect(found.profile, login.command.parent)
     source = login.ordinary(found.real.resolve(strict=True))
-    original = source.stat()
     executable = verified(children, source, stage)
     # [LAW:effects-at-boundaries] The provider can be selected by a startup file. No credential, login output
     # or account response becomes a child argument.
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in UPDATER_OFF.items())
-    program = shlex.quote(str(executable))
+    program = f"{prefix} {shlex.quote(str(executable))}"
     # The next login can source changed preferences. Check the same selection before touching its account.
     same = same_account(login, found)
-    code, answer = login.run(
-        children, f"{same} || exit 1\n{BEGIN}\n{prefix} {program} --version && {prefix} {program} auth status --json"
-    )
-    if found.real.stat() != original:
-        raise Conflict("Your Terminal installation changed during setup. Try again to check the new version.")
+    check = capture(f"{program} --version && {program} auth status --json")
+    code, answer = login.run(children, f"{same} || exit 1\n{check}")
     version, _, status = answer.partition(b"\n")
     match = re.fullmatch(rb"(\d+\.\d+\.\d+) \(Claude Code\)", version.strip())
     if not match:
@@ -324,29 +331,20 @@ class Commands:
     children: Children
     found: Resolution
     executable: Path
-    original: os.stat_result
 
     def run(self, *arguments: str) -> bytes:
-        # Keep the interactive login shell, but capture just the CLI response. A tty adds cursor escapes
-        # to plugin list --json and status messages can include unrelated private configuration.
-        real = self.found.real
-        if real is None or real.stat() != self.original or resolve(self.login, self.children) != self.found:
+        if resolve(self.login, self.children) != self.found:
             raise Conflict("The Terminal installation changed. Check it again before connecting sessions.")
         argv = shlex.join([str(self.executable), *arguments])
-        error = self.executable.parent / "stderr"
         prefix = " ".join(f"{key}={value}" for key, value in UPDATER_OFF.items())
+        command = capture(f"{prefix} {argv}", diagnostics=self.executable.parent / "stderr")
         # A login starts in HOME, where Claude also treats ~/.claude as project settings even
         # for a different configured account. Inspect user scope away from any of their projects.
         code, answer = self.login.run(
             self.children,
             f"""builtin cd {shlex.quote(str(self.executable.parent))} || exit 1
 {same_account(self.login, self.found)} || exit 1
-result=0
-response=$({prefix} {argv} </dev/null 2>{shlex.quote(str(error))}) || result=$?
-{BEGIN}
-if [ "$result" -ne 0 ]; then /bin/cat {shlex.quote(str(error))}; fi
-builtin printf '%s' "$response"
-exit "$result" """,
+{command}""",
         )
         if code:
             raise PluginFailure(arguments, code, answer)
@@ -359,9 +357,8 @@ def commands(login: Login, children: Children) -> Generator[Commands]:
     if found.real is None:
         raise Conflict("Claude Code is missing. Check your Terminal installation and try again.")
     source = login.ordinary(found.real.resolve(strict=True))
-    original = source.stat()
     with tempfile.TemporaryDirectory(prefix="hands-connection-") as stage:
-        yield Commands(login, children, found, verified(children, source, Path(stage)), original)
+        yield Commands(login, children, found, verified(children, source, Path(stage)))
 
 
 def local_folder(account: Path, directory: Path) -> None:
