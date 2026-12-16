@@ -15,6 +15,9 @@ from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
 from hands.voice import talkkey
 
+# The follow-up window, in the listening modes it opens in: off and the wake word (`hands.voice.desk`).
+_ANSWER = "After Hands asks you something, you can just answer for five seconds."
+
 
 class Action(IntEnum):
     OPEN = 0
@@ -188,9 +191,9 @@ class Application:
         side = talkkey.side(self.signed.home.root)
         match mode:
             case "off":
-                label, tip = "Push-to-talk", f"Hold {side} Shift on its own."
+                label, tip = "Push-to-talk", f"Hold {side} Shift on its own. {_ANSWER}"
             case "wake word":
-                label, tip = "Wake word", f"Say your wake word before each request. Triple-tap {side} Command to turn it off."
+                label, tip = "Wake word", f"Say your wake word before each request. {_ANSWER} Triple-tap {side} Command to turn it off."
             case "conversation":
                 label, tip = "Conversation", f"Speak without a wake word. Triple-tap {side} Shift to turn conversation off."
         phone = writer.at_phone if isinstance(writer, heartbeat.Run) else None
@@ -221,7 +224,7 @@ class Application:
             )
         return Page(
             "Hands is listening" if listening else "Hands is ready",
-            f"{label} · {tip} You can also follow up for five seconds after each reply.\n\n"
+            f"{label} · {tip}\n\n"
             f"To talk by key, hold {side} Shift. When 🎙 appears, ask “Which sessions are open?” "
             "Release the key to hear the answer.\n\n"
             "⌘Q closes Settings. Hands stays in the menu bar. Choose Quit Hands there to stop it.",

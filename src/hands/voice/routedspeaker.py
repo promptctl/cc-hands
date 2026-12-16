@@ -28,7 +28,7 @@ from hands.voice.clips import Synthesis
 from hands.voice.cues import Cue, sound
 from hands.voice.echo import seconds
 from hands.voice.floorcontrol import FloorControl
-from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken, asks
 from hands.voice.phone import Phone, ReadbackPlayer
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses
 from hands.voice.turnstop import TurnOpened
@@ -96,6 +96,10 @@ class RoutedSpeaker(BaseOutputTransport):
         self._tail: _DeskTail | None = None
         self._last_sound: _DeskTail | None = None
         self._quiet_at: float | None = None
+        # [LAW:one-source-of-truth] the sentences said at the desk since hands last stopped speaking, in the order they were
+        # written to it, each once though it is many chunks (a dict as an ordered set): what hands' words asked is read off
+        # all of them, at each quiet and at the stop, each of which comes once the last of them has played.
+        self._said: dict[Synthesis, None] = {}
         self.syntheses = Syntheses(record)
 
     @override
@@ -264,11 +268,13 @@ class RoutedSpeaker(BaseOutputTransport):
                 pass
         await super().push_frame(frame, direction)
 
-    def desk_chunk(self) -> _DeskTail:
-        """A later chunk supersedes a queued stop, including a pause between sentences."""
+    def desk_chunk(self, synthesis: Synthesis) -> _DeskTail:
+        """A chunk of `synthesis` heard at the desk. A later chunk supersedes a queued stop, including a pause between
+        sentences."""
         if self._quiet_at is not None:
             self._spoken.publish(HandsStartedSpeaking())
         self._delivered_to = "desk"
+        self._said[synthesis] = None
         self._tail = self._last_sound = _DeskTail(asyncio.get_running_loop().create_future())
         self._quiet_at = None
         return self._tail
@@ -285,27 +291,39 @@ class RoutedSpeaker(BaseOutputTransport):
         if self.hands_speaking:
             self._quiet_at = at
             if not self.desk_deaf():
-                self._spoken.publish(DeskQuiet())
+                self._spoken.publish(DeskQuiet(self._asked()))
         else:
             self._stopped(at)
 
     def desk_detached(self) -> None:
-        """An unplayed tail on the old device cannot open the next microphone."""
-        if self._tail is not None and not self._tail.played.done():
-            self._tail.settle(False)
+        """An unplayed tail on the old device cannot open the next microphone. A stop that was waiting on it comes now, as
+        speech that never reached the desk."""
+        unplayed = self._tail if self._tail is not None and not self._tail.played.done() else None
+        if unplayed is not None:
+            unplayed.settle(False)
             if self._writing is not None:
                 self._receipt = None
         self._tail = self._quiet_at = None
         if self._delivered_to == "desk":
             self._delivered_to = "undelivered"
+        # [LAW:no-silent-failure] once the sender has stopped, only the tail's last sample stops hands at the desk, and it
+        # will never play: left waiting, hands would never stop, and its next words would be judged with these.
+        if unplayed is not None and not self.hands_speaking:
+            self._stopped(self._clock.now())
 
     def _stopped(self, at: float) -> None:
         destination = self._delivered_to
         if destination == "desk" and self.desk_deaf():
             destination = "deaf desk"
+        asked = self._asked()
         self._delivered_to = "undelivered"
         self._tail = self._quiet_at = None
-        self._spoken.publish(HandsStoppedSpeaking(at, destination))
+        self._said = {}
+        self._spoken.publish(HandsStoppedSpeaking(at, destination, asked))
+
+    def _asked(self) -> tuple[str, ...]:
+        """What hands' words said at the desk since it last stopped speaking have asked the user."""
+        return asks(synthesis.line for synthesis in self._said)
 
     @override
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:

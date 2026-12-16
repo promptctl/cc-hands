@@ -9,9 +9,9 @@ import pytest
 
 from hands.voice.clips import Trigger
 from hands.voice.desk import Desk, Loaded, Resting
-from hands.voice.listening import ListeningMode, ListeningModes
+from hands.voice.listening import LISTENING_MODES, ListeningMode, ListeningModes
 from hands.voice.tools import listening_tools
-from hands.voice.trigger import PHONE_WAKE_BUTTON, PhoneListeningMode, by_hand, place_of, turn_start
+from hands.voice.trigger import PHONE_WAKE_BUTTON, PhoneListeningMode, by_hand, described, place_of, turn_start
 from hands.voice.wake import Unheard, WakeWord
 from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, Files
 from hands.voice.wakeword import HEY_HANDS, Word
@@ -25,7 +25,12 @@ def listening_at(mode: ListeningMode) -> Desk:
     return Desk(Loaded(Resting(mode)))
 
 
-OFF = "Push-to-talk. Hold right Shift to talk and release it to send. You can follow up for five seconds after each reply. Triple-tap right Command for the wake word or right Shift for conversation."
+OFF = "Push-to-talk. Hold right Shift to talk and release it to send. After I ask you something, you can just answer for five seconds. Triple-tap right Command for the wake word or right Shift for conversation."
+
+
+def test_the_follow_up_window_is_promised_off_and_under_the_wake_word_and_never_in_conversation_mode() -> None:
+    promised = {mode: "After I ask you something" in described(mode, HEY_HANDS) for mode in LISTENING_MODES}
+    assert promised == {"off": True, "wake word": True, "conversation": False}
 
 
 async def test_the_listening_mode_is_said_and_starts_off() -> None:

@@ -290,7 +290,7 @@ Need 8. Where the microphone is.
   besides push-to-talk. The `push-to-talk` trigger is a macOS event tap that reports real key-down and
   key-up. Done when holding Right Shift in another app drives a turn and releasing it ends the turn.
 - **Three listening modes, off by default.** Right Shift held alone talks in every listening mode.
-  The microphone is off between turns, but for the follow-up window after each reply, until a
+  The microphone is off between turns, but for the follow-up window after hands asks something, until a
   triple tap of Right Command turns on
   the wake word, or one of Right Shift turns on conversation mode; the same tap
   turns it off again, and the other switches across. Each change is cued, and the
@@ -307,17 +307,20 @@ Need 8. Where the microphone is.
   as while it is quiet, except on the Mac's own microphone and speakers, where said over hands it wakes nothing. Done when, with speakers on, a turn completes with no push-to-talk and
   none of hands' own words in its transcript, and room talk without the wake word
   opens no turn.
-- **The follow-up window.** Off and in wake word mode, once hands has finished a reply at the
-  desk, a short cue, a falling tone and a rising one, says the user may follow up for the next few
+- **The follow-up window.** Off and in wake word mode, once hands' words at the desk have asked the
+  user something, a question, a choice or a decision to confirm, a short cue, a falling tone and a
+  rising one, says the user may answer for the next few
   seconds with no push-to-talk and no wake word: speech started in that time opens a turn, its trigger
-  `follow-up window`, and end-of-turn detection closes it as in conversation mode. A follow-up
+  `follow-up window`, and end-of-turn detection closes it as in conversation mode. An answer
   begun just before the window closes, or over hands' last words, still counts. Nothing said,
-  the window closes and the desk is back in its listening mode; hands speaking again closes it too, and
-  each reply opens one. In wake word mode, saying the wake word in the window opens its own turn. The
-  desk's event counts each window by what closed it, and each reply that opened none by why
-  (`voice/desk.py`, `promptctl-voice-oalb.w9n`). Conversation mode has none, since speech already opens
-  every turn there; nor does the phone, whose page listens for its own wake word; nor a desk
-  with no microphone.
+  the window closes and the desk is back in its listening mode; hands speaking again closes it too.
+  Words that ask nothing, news of a session or an acknowledgement, open none, and the desk does not
+  listen after them. In wake word mode, saying the wake word in the window opens its own turn. The
+  desk's event counts each window by what closed it, and each stop that opened none by why; each
+  stop is also its own event, with what was asked (`voice/handsvoice.py` `asks`, `voice/desk.py`
+  `answerable`, `promptctl-voice-oalb.v1x`). Conversation mode has none, since speech already opens
+  every turn there, and choosing it closes an open window; nor does the phone, whose page listens
+  for its own wake word; nor a desk with no microphone.
 - **Phone over WebRTC.** A push-to-talk page served over HTTPS on the LAN and the
   tailnet, beside the desk for the whole run; the place the last turn opened at is
   where hands hears and speaks. Done when a full turn round-trips from a phone with

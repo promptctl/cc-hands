@@ -295,14 +295,18 @@ def test_the_hand_shows_what_opens_a_turn_and_how_to_turn_it_off(tmp_path: Path)
     fixture = MacApp(tmp_path)
     fixture.finish()
     app = fixture.app
+    # The follow-up window is promised off and under the wake word, and never in conversation mode, which has none.
+    answer = "After Hands asks you something, you can just answer for five seconds."
     fixture.report(mode="wake word")
     assert "right Command" in app.status().detail
+    assert answer in app.status().detail
     assert app.menu == Menu("✋ Wake word", "Wake word", True)
     fixture.report(mode="conversation", listening=True)
     assert "without a wake word" in app.status().detail
+    assert "answer for five seconds" not in app.status().detail
     assert app.menu == Menu("✋ 🎙 Conversation", "Listening · Conversation", True)
     fixture.report()
-    assert "five seconds" in app.status().detail
+    assert answer in app.status().detail
     assert app.menu == Menu("✋", "Push-to-talk", True)
 
 

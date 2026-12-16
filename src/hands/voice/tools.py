@@ -884,9 +884,9 @@ def listening_tools(
         returned readback.
 
         Args:
-            mode: "off", the microphone closed between turns but for a few seconds after each reply at the desk, for
-                the user's answer; "wake word", listening for the wake word, and for an answer as "off" does; or
-                "conversation", where speech alone opens each turn.
+            mode: "off", the microphone closed between turns but for a few seconds after the user is asked something
+                at the desk, for their answer; "wake word", listening for the wake word, and for an answer as "off"
+                does; or "conversation", where speech alone opens each turn.
         """
         match at_phone():
             case None:

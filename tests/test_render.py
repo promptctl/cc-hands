@@ -58,8 +58,8 @@ class Spoke(FrameProcessor):
         match frame:
             case TTSUpdateSettingsFrame(delta=PocketTTSSettings(voice=voice)):
                 self._voice = require_given(voice, "voice")
-            case LineFrame(text=text):
-                synthesis = Synthesis(self._voice, self._said(text), begun(self._clock))
+            case LineFrame(text=text, line=line):
+                synthesis = Synthesis(self._voice, self._said(text), begun(self._clock), line=line)
                 for made_frame in (SpeakingIn(synthesis), *self._makes(synthesis)):
                     # Pipecat's own: an error goes upstream to the pipeline's worker, never down to what follows.
                     match made_frame:
@@ -103,7 +103,7 @@ def in_stereo(synthesis: Synthesis) -> Sequence[Frame]:
 
 
 def of_another(synthesis: Synthesis) -> Sequence[Frame]:
-    return [sound(0.1), Made(Synthesis(synthesis.voice, synthesis.text, synthesis.begun), 0.01, 0.1, None)]
+    return [sound(0.1), Made(Synthesis(synthesis.voice, synthesis.text, synthesis.begun, line=synthesis.line), 0.01, 0.1, None)]
 
 
 def skipped(_: Synthesis) -> Sequence[Frame]:

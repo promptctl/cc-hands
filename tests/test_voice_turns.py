@@ -47,7 +47,7 @@ from hands.clock import SYSTEM, Clock
 from hands.core.attention import Attention
 from hands.core.effects import Asking, Narrate, SessionGone
 from hands.core.pending import Finished, News
-from hands.core.playback import hands_says
+from hands.core.playback import Own, hands_says
 from hands.core.session import (
     Held,
     Membership,
@@ -86,6 +86,8 @@ from hands.voice.turnstop import TurnOpened, TurnResolved, Typed
 from hands.voice.whisper import Whisper
 
 CLOSING = "that is all"
+# What hands asked, which the follow-up window answers.
+ASKED = ("Should I push?",)
 
 
 class Recorded(FrameProcessor):
@@ -279,7 +281,7 @@ class Rig:
         syntheses = (
             ()
             if voices is None
-            else tuple(Playhead(Synthesis(voice, "Hands here.", begun(SYSTEM)), 0.0) for voice in voices)
+            else tuple(Playhead(Synthesis(voice, "Hands here.", begun(SYSTEM), line=Own("Hands here.")), 0.0) for voice in voices)
         )
         reference = (
             None
@@ -618,13 +620,13 @@ async def test_the_real_desk_gate_delivers_only_finished_speech_to_one_brain(rig
             # The desk falls quiet before the sender reports the response boundary. The opening
             # words are already in the microphone. Shift takes over the rest of the same answer.
             driver.clock.advance_to(4)
-            await driver.say(DeskQuiet())
+            await driver.say(DeskQuiet(ASKED))
             await driver.until(lambda: floor.gate.state == "listening")
             capture(request[:640])
             await driver.hear(b"s", b"S")
             await driver.drained()
             driver.clock.advance_to(4.25)
-            await driver.say(HandsStoppedSpeaking(4, "desk"))
+            await driver.say(HandsStoppedSpeaking(4, "desk", ASKED))
             await driver.until(lambda: floor.gate.turn_open)
             rig.texts.put_nowait(last)
             capture(request[640:1280])
@@ -635,7 +637,7 @@ async def test_the_real_desk_gate_delivers_only_finished_speech_to_one_brain(rig
             await rig.until(lambda: len(rig.out.sent) == len(expected) + 2)
             assert rig.heard[-1] == request
 
-            await driver.say(HandsStoppedSpeaking(6, "desk"))
+            await driver.say(HandsStoppedSpeaking(6, "desk", ASKED))
             await driver.until(lambda: len(driver.windows) == 2)
             driver.clock.advance_to(12)
             await driver.hear(b"s", b"S", b"q")
