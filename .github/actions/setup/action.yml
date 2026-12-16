@@ -16,8 +16,8 @@ runs:
     - uses: astral-sh/setup-uv@v6
       with:
         python-version: "3.12"
-    # PyAudio ships wheels only for Windows, so on a Mac it builds against Homebrew's PortAudio.
+    # PyAudio ships wheels only for Windows, so on a Mac it builds against Homebrew's PortAudio, before the environment is.
     - name: PortAudio
       if: runner.os == 'macOS'
       shell: bash
-      run: brew install portaudio tmux
+      run: brew install portaudio

@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   # [LAW:one-source-of-truth] The matrix length sets strategy.job-total. Keep the shard numbers consecutive
-  # from 1 through that total so every test runs. tests/shards.py balances them using tests/shard-costs.json.
+  # from 1 through that total so every test runs. tests/shards.py balances them using tests/prices.json.
   # Let every shard finish so a failure in one leaves the other results visible.
   unit:
     name: unit ${{ matrix.shard }}/${{ strategy.job-total }}
@@ -98,4 +98,4 @@ jobs:
           pattern: collected-*
           path: collected
       - name: Every shard collected the same tests
-        run: python3 -I tests/agreement.py collected/*/collected
+        run: python3 tests/agreement.py shards collected/*/collected

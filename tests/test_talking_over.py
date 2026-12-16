@@ -19,6 +19,7 @@ import pipecat.audio.turn.smart_turn.base_smart_turn as base_smart_turn
 import pipecat.audio.vad.silero as silero
 import pytest
 import pytest_asyncio
+from caches import PAIR, SMART_TURN
 from conftest import PAIRS, consuming, events, hearing_with, running
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import Frame, InputAudioRawFrame
@@ -39,7 +40,7 @@ from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector, Verdict
 from hands.voice.turnstop import SpeechHeard
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.loads(PAIR, SMART_TURN)]
 
 FRAME = 320
 

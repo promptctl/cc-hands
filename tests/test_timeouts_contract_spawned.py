@@ -731,6 +731,40 @@ def test_never_begun():
 """
 
 
+# A run whose deadline is a minute off, as one of CI's outside jobs has one (tests/outsideplan.py), and a test bound for
+# longer than that, its bound fired by hand: armed to the deadline, the nearer end, its firing is the deadline's, which stops
+# it unfinished; the test after it never starts; and what the two share is torn down in its teardown, under its bound, as
+# pytest tears down a test the run stops after, never as the session ends, past every bound.
+DEADLINED = """
+import time
+
+import timeouts
+
+def pytest_configure(config):
+    config.stash[timeouts.DEADLINE] = timeouts.Deadline(time.time() + 60, 30.0)
+"""
+PAST_DEADLINED = 120.0
+
+PAST_ITS_DEADLINE = """
+import os
+import pathlib
+import signal
+
+import pytest
+
+@pytest.fixture(scope="module")
+def shared_by_both():
+    yield
+    pathlib.Path("torn_down_in").write_text(os.environ.get("PYTEST_CURRENT_TEST", "no test"))
+
+def test_running_at_its_job_s_deadline(shared_by_both):
+    signal.raise_signal(signal.SIGALRM)
+
+def test_after_it(shared_by_both):
+    pass
+"""
+
+
 @pytest.fixture
 def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.Pytester:
     """A run's directory holding each suite above as a module of its own, beside the plugins loaded by name from this
@@ -762,6 +796,7 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
         test_passes_leaving_work=PASSES_LEAVING_WORK,
         test_left_held=LEFT_HELD,
         test_never_ends=NEVER_ENDS,
+        test_past_its_deadline=PAST_ITS_DEADLINE,
     )
     return pytester
 
@@ -1115,3 +1150,28 @@ def test_mlx_work_its_tests_teardown_cannot_wait_out_fails_the_run_and_stops_it_
         ["*test_whose_mlx_work_never_ends left work on the serial threads that its teardown could not wait out*"]
     )
     assert "test_never_begun" not in ran.stdout.str()
+
+
+@pytest.mark.outside
+def test_under_a_signal_a_test_running_at_its_job_s_deadline_is_stopped_unfinished_and_none_after_it_starts(
+    suite: pytest.Pytester,
+) -> None:
+    _ = suite.makeconftest(DEADLINED)
+    ran = run(suite, "signal", "test_past_its_deadline.py", bound=PAST_DEADLINED)
+
+    assert ran.ret == pytest.ExitCode.INTERRUPTED
+    assert ran.parseoutcomes() == {"unfinished": 1}
+    said = ran.stdout.str()
+    assert "Interrupted: the job's deadline passed" in said
+    # Where it was as it stopped, as a failure's report says where it failed.
+    ran.stdout.fnmatch_lines_random(
+        [
+            "*not finished on this runner by the job's deadline*",
+            "*Unfinished: not finished on this runner by the job's deadline",
+            "*in test_running_at_its_job_s_deadline*",
+        ]
+    )
+    assert "test_after_it" not in said
+    assert (suite.path / "torn_down_in").read_text() == (
+        "test_past_its_deadline.py::test_running_at_its_job_s_deadline (teardown)"
+    )

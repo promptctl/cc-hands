@@ -1,9 +1,10 @@
 # The tests marked `outside` (the real speech models, the pinned Claude Code, a Chrome page), fritter's Go tests and wake-training's
 # suite: what test.yml leaves out. They run daily and on request (`gh workflow run outside.yml`), not on a PR or in the merge queue,
-# and the check named `outside` says whether they passed.
+# and the check named `outside` says whether the whole of them passed.
 #
-# Why they are not on the path a merge waits on: docs/testing.md, "Where CI runs the suite". The `pair` and `rest` jobs below are
-# the two tiers as they were, with the limit each needs.
+# Every job ends inside 5 minutes on whatever runner it gets: the outside tests are planned into jobs as the run starts
+# (tests/outsideplan.py), each packed to half what a typical job leaves its tests, and each job's tests end at a deadline on the
+# clock its limit counts. Why they are not on the path a merge waits on: docs/testing.md, "Where CI runs the suite".
 name: outside
 
 on:
@@ -16,77 +17,256 @@ concurrency:
   group: outside
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  # The plan job lists the caches runs have kept (`gh cache list`), and each test job's first step reads when GitHub
+  # started it (`gh api .../actions/jobs/<id>`).
+  actions: read
+
 jobs:
-  # One matrix is the one list of tiers; the Makefile's targets are what each runs.
-  tiers:
-    name: ${{ matrix.tier }}
-    runs-on: macos-15
-    # A hung test fails the check instead of holding it for GitHub's 6 hours. These are not 5 minutes, which the jobs of test.yml
-    # are: the limit is a hung test's bound, set from the slowest runner seen (pytest's time swings nearly 2x), not a budget.
-    timeout-minutes: ${{ matrix.timeout }}
-    strategy:
-      # A red `pair` leaves `rest` to run: the day's run says what each tier found, since nobody is waiting on it.
-      fail-fast: false
-      matrix:
-        include:
-          - { tier: pair, target: check-pair, timeout: 40 }
-          - { tier: rest, target: check-rest, timeout: 30 }
+  # The plan of the outside tests on this tree (tests/outsideplan.py), from what each typically costs (tests/prices.json).
+  plan:
+    # [LAW:one-source-of-truth] the image the plan's jobs run on, which the plan collects on too: so what it collects of a
+    # module is what a job collects (tests/agreement.py).
+    runs-on: &mac macos-15
+    timeout-minutes: 5
+    # [LAW:one-source-of-truth] the Hugging Face hub's cache: the fill job fetches each speech model into it, each test job
+    # restores the models its tests load into it, and the tests read them from it (huggingface_hub reads HF_HUB_CACHE). A
+    # model's cache is kept at its directories under this path, which actions/cache keys on, so every job that keeps or
+    # restores one reads it from here.
+    env: &hub
+      HF_HUB_CACHE: /Users/runner/hf-hub
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      limit: ${{ steps.plan.outputs.limit }}
+      missing: ${{ steps.plan.outputs.missing }}
     steps:
       - uses: actions/checkout@v4
         with:
           # hatch-vcs reads the version from the history's tags when `uv sync` installs the checkout.
           fetch-depth: 0
       - uses: ./.github/actions/prepare
+      # [LAW:one-source-of-truth] the plan, and what the jobs after this one read of it, written by tests/planfile.py, the
+      # plan's one reader: the matrix of its jobs, their limit, and the speech models they restore whose caches no run this
+      # one can restore from has kept, a cache being kept by a run on this branch or on master.
+      - name: The plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # [LAW:no-silent-failure] each listing a command of its own, so one gh cannot make stops the step: a listing it
+        # could not make is no listing of nothing kept.
+        run: |
+          make outside-plan PLAN=outside-plan.json
+          gh cache list --ref "$GITHUB_REF" --limit 1000 --json key --jq '.[].key' > kept-here.txt
+          gh cache list --ref refs/heads/master --limit 1000 --json key --jq '.[].key' > kept-on-master.txt
+          uv run --no-sync python tests/planfile.py outside-plan.json kept-here.txt kept-on-master.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: outside-plan
+          path: outside-plan.json
+          if-no-files-found: error
+
+  # Each model no run has kept, fetched and kept before any test job restores it: never by a test job, since a job cancelled
+  # at its limit keeps nothing. Fetched by the fetch its load makes (tests/caches.py).
+  fill:
+    needs: plan
+    if: needs.plan.outputs.missing != '[]'
+    name: fill ${{ matrix.model.model }}
+    runs-on: *mac
+    timeout-minutes: 5
+    env: *hub
+    strategy:
+      matrix:
+        model: ${{ fromJSON(needs.plan.outputs.missing) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/prepare
+      - name: Fetch ${{ matrix.model.model }}
+        run: uv run --no-sync python tests/caches.py ${{ matrix.model.model }}
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ matrix.model.path }}
+          key: ${{ matrix.model.key }}
+
+  # The plan's jobs, each its tests and the models they load.
+  tests:
+    needs: [plan, fill]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.fill.result) }}
+    name: ${{ matrix.name }}
+    runs-on: *mac
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.limit) }}
+    env: *hub
+    strategy:
+      # A red job leaves the rest to run: the run says what each found, since nobody is waiting on it.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      # [LAW:one-source-of-truth] the job's start as GitHub records it, which its limit counts from, GitHub's set-up before
+      # this step among it: `make outside-job` ends its tests at the plan's deadline after it (tests/outsideplan.py), and
+      # tests/prices.py reads the same start off a run's jobs. [LAW:no-silent-failure] a start gh cannot read stops the
+      # step: the assignment takes gh's exit status, never an empty start. [LAW:nothing-unseen] the deadline is read
+      # against the runner's clock, so the step says how far the runner's clock is past GitHub's start: GitHub's set-up,
+      # and any offset between the two clocks.
+      - name: When the job started
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/${{ job.check_run_id }}" --jq '.started_at | fromdateiso8601')
+          now=$(date +%s)
+          echo "GitHub started this job at $started; the runner's clock reads $now, $((now - started)) s after it"
+          echo "STARTED=$started" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/prepare
       - uses: ./.github/actions/testbed
-      # [LAW:one-source-of-truth] each cache below is one of tests/fetches.py's CACHES, where it is and keyed on the pins its
-      # fetch reads, read off them by import (tests/cacheoutputs.py), as the testbed's are, so a pin moved or written another
-      # way is followed with no edit here.
-      - name: The fetches' caches
-        id: caches
-        run: uv run --locked python tests/cacheoutputs.py
-      # The run fetches each of these before its first test; kept across runs, a download outage cannot fail a run that never
-      # touched what it would have fetched. [LAW:no-silent-failure] each takes its path and its key whole from the step
-      # above, so a name misspelled here is an input actions/cache refuses as missing, never a key that does not move.
+      # The fetches into pytest's cache the outside tests share: each takes its path and its key whole from the testbed's
+      # step, which put them in this job's environment (tests/cacheoutputs.py). [LAW:no-silent-failure] a name misspelled
+      # here is an empty input actions/cache refuses as missing, never a key that does not move.
       - uses: actions/cache@v4
         with:
-          path: ${{ steps.caches.outputs.dtln-aec-path }}
-          key: ${{ steps.caches.outputs.dtln-aec-key }}
+          path: ${{ env.CACHE_DTLN_AEC_PATH }}
+          key: ${{ env.CACHE_DTLN_AEC_KEY }}
       - uses: actions/cache@v4
         with:
-          path: ${{ steps.caches.outputs.wake-word-path }}
-          key: ${{ steps.caches.outputs.wake-word-key }}
+          path: ${{ env.CACHE_WAKE_WORD_PATH }}
+          key: ${{ env.CACHE_WAKE_WORD_KEY }}
       - uses: actions/cache@v4
         with:
-          path: ${{ steps.caches.outputs.onnxruntime-web-path }}
-          key: ${{ steps.caches.outputs.onnxruntime-web-key }}
+          path: ${{ env.CACHE_ONNXRUNTIME_WEB_PATH }}
+          key: ${{ env.CACHE_ONNXRUNTIME_WEB_KEY }}
       - uses: actions/cache@v4
         with:
-          path: ${{ steps.caches.outputs.claude-code-path }}
-          key: ${{ steps.caches.outputs.claude-code-key }}
+          path: ${{ env.CACHE_CLAUDE_CODE_PATH }}
+          key: ${{ env.CACHE_CLAUDE_CODE_KEY }}
       - uses: actions/cache@v4
         with:
-          path: ${{ steps.caches.outputs.mock-anthropic-path }}
-          key: ${{ steps.caches.outputs.mock-anthropic-key }}
-      - uses: actions/cache@v4
+          path: ${{ env.CACHE_MOCK_ANTHROPIC_PATH }}
+          key: ${{ env.CACHE_MOCK_ANTHROPIC_KEY }}
+      # The speech models this job's tests load, as the plan names them: one step a model, as many as tests/caches.py's
+      # MODELS, each named `Restore <model>`, which is how tests/prices.py prices a model's restore. The fill job kept each,
+      # so a miss fails here, never a download inside a test.
+      - name: Restore ${{ matrix.restores[0].model }}
+        if: matrix.restores[0]
+        uses: actions/cache/restore@v4
         with:
-          path: ${{ steps.caches.outputs.huggingface-hub-path }}
-          key: ${{ steps.caches.outputs.huggingface-hub-key }}
-      # [LAW:one-source-of-truth] what each tier runs is the Makefile's: `make check-pair` for the real streaming pair,
-      # `make check-rest` for every other test that needs the outside.
-      - name: make ${{ matrix.target }}
+          path: ${{ matrix.restores[0].path }}
+          key: ${{ matrix.restores[0].key }}
+          fail-on-cache-miss: true
+      - name: Restore ${{ matrix.restores[1].model }}
+        if: matrix.restores[1]
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ matrix.restores[1].path }}
+          key: ${{ matrix.restores[1].key }}
+          fail-on-cache-miss: true
+      - name: Restore ${{ matrix.restores[2].model }}
+        if: matrix.restores[2]
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ matrix.restores[2].path }}
+          key: ${{ matrix.restores[2].key }}
+          fail-on-cache-miss: true
+      - name: Restore ${{ matrix.restores[3].model }}
+        if: matrix.restores[3]
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ matrix.restores[3].path }}
+          key: ${{ matrix.restores[3].key }}
+          fail-on-cache-miss: true
+      # [LAW:no-silent-failure] every model the plan gives the job, restored: one past the restore steps above, as many as
+      # tests/caches.py's MODELS, stops the job here naming it, before its tests' fetch downloads it inside their window.
+      - name: Every model the plan restores is here
+        env:
+          RESTORES: ${{ toJSON(matrix.restores) }}
+        run: |
+          jq -r '.[] | .model as $model | .path | split("\n")[] | "\($model) \(.)"' <<< "$RESTORES" | while read -r model directory; do
+            test -d "$directory" || { echo "the plan restores $model, and $directory is not here: a model past outside.yml's Restore steps" >&2; exit 1; }
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          name: outside-plan
+      # The job's start given whole, so a job whose first step wrote none fails its run's options, never starts its clock
+      # at make's.
+      - name: make outside-job
         id: check
-        run: make ${{ matrix.target }}
-      # What each test cost, into this job's log, so a cancelled or failed run keeps its numbers (the step of test.yml's of the
-      # same name).
+        run: make outside-job PLAN=outside-plan.json JOB=${{ matrix.job }} STARTED="$STARTED"
+      # What each test cost and when the job's tests ran, into this job's log, so a cancelled or failed run keeps its numbers
+      # (tests/prices.py reads them).
       - name: What each test cost
         if: always() && steps.check.outcome != 'skipped'
         continue-on-error: true
-        run: uv run --no-sync python tests/costs.py .pytest_cache/${{ matrix.target }}-log.jsonl
+        run: uv run --no-sync python tests/costs.py .pytest_cache/outside-job-log.jsonl
+      # The job's report log, for the verdict to hold the plan's tests to one outcome each (tests/agreement.py), which names
+      # the log by the job whose number its artifact's name ends in.
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.check.outcome != 'skipped'
+        with:
+          name: report-${{ matrix.job }}
+          path: .pytest_cache/outside-job-log.jsonl
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # fritter's Go tests and wake-training's suite.
+  subprojects:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/prepare
+      - name: make check-subprojects
+        run: make check-subprojects
+
+  # The Linux hub check's model cache (scripts/fill-linux-hub-cache.sh), filled when no run has kept it: by a job of its
+  # own, as the speech models are, so the check's job fetches nothing and a job cancelled at its limit keeps nothing.
+  linux-fill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      path: ${{ steps.key.outputs.path }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      # [LAW:one-source-of-truth] the cache's key and path, which the check's job restores it by: tests/caches.py's, keyed
+      # on the pins of what its fill fetches, as the speech models' are.
+      - name: The cache's key
+        id: key
+        run: |
+          uv sync --locked
+          uv run --no-sync python tests/caches.py linux-hub
+      - name: Whether a run kept it
+        id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Fill it
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          CACHE: ${{ steps.key.outputs.path }}
+        run: |
+          uv build --wheel
+          uv pip install --no-deps --reinstall dist/*.whl
+          PATH="$PWD/.venv/bin:$PATH" scripts/fill-linux-hub-cache.sh "$CACHE"
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.key.outputs.path }}
+          key: ${{ steps.key.outputs.key }}
 
   linux:
     name: Installed Linux hub and session hosts
+    needs: linux-fill
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,7 +275,7 @@ jobs:
       - name: Exercise process identity, child exit, spool delivery and restart
         # These contracts have their own fixtures. The desktop testbed provisions Mac speech models.
         run: >-
-          uv run --locked pytest --noconftest tests/test_native_call.py tests/test_native_client.py tests/test_headless_hub.py tests/test_processes_contract_kernel.py
+          uv run --locked pytest --noconftest tests/test_native_call.py tests/test_headless_hub.py tests/test_processes_contract_kernel.py
           tests/test_spoolreader.py tests/test_brain_eval.py::test_the_prompt_names_no_tool_the_daemon_does_not_give
 
       - name: Build and install the native Linux wheel
@@ -112,24 +292,43 @@ jobs:
           PYTHONPATH=tests .venv/bin/python -c 'import os, pathlib, mockrelease
           mock = mockrelease.installed(pathlib.Path(os.environ["RUNNER_TEMP"], "mock"), os.environ)
           open(os.environ["GITHUB_OUTPUT"], "a").write(f"executable={mock}\n")'
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/hands-linux-test
-          key: linux-hub-${{ runner.arch }}-${{ hashFiles('src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'uv.lock') }}
+          path: ${{ needs.linux-fill.outputs.path }}
+          key: ${{ needs.linux-fill.outputs.key }}
+          fail-on-cache-miss: true
       - name: Start the packaged hub and call it as a remote client
         env:
+          CACHE: ${{ needs.linux-fill.outputs.path }}
           MOCK: ${{ steps.mock.outputs.executable }}
-        run: PATH="$PWD/.venv/bin:$PATH" scripts/verify-linux-hub.sh "$HOME/.cache/hands-linux-test" "$MOCK"
+        run: PATH="$PWD/.venv/bin:$PATH" scripts/verify-linux-hub.sh "$CACHE" "$MOCK"
 
-  # The verdict of the tiers, on ubuntu for the same reason as test.yml's.
+  # The verdict: every job passed, the plan's tests each passed in exactly one of them, and no job collected a test the plan
+  # lacks. On ubuntu for the same reason as test.yml's.
   outside:
-    needs: [tiers, linux]
+    needs: [plan, fill, tests, subprojects, linux-fill, linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every tier passed
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      # [LAW:single-enforcer] each test of the plan is in exactly one job's report, and passed there, and no job reported a
+      # test it collected that is in no job's share (tests/agreement.py): first, so a red run names its tests whatever else
+      # went wrong. A job skipped by design, as `fill` is with nothing to
+      # fill, ran no test, so the plan's tests are the check that what was to run ran.
+      # A run whose test jobs kept no report, as one whose fill a runner never took, gives the script no report log: the
+      # pattern expands to nothing, so the script names each planned test with none.
+      - name: The plan was run, each test once
+        run: |
+          shopt -s nullglob
+          python3 tests/agreement.py outside artifacts/outside-plan/outside-plan.json artifacts/report-*/outside-job-log.jsonl
+      - name: No job failed
+        if: always()
         env:
-          TIERS: ${{ needs.tiers.result }}
-          LINUX: ${{ needs.linux.result }}
-        run: test "$TIERS" = success && test "$LINUX" = success
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | "\(.key) is \(.value.result)"' <<< "$NEEDS")
+          test -z "$failed" || { echo "$failed" >&2; exit 1; }

@@ -2,6 +2,7 @@
 
 from typing import override
 
+import caches
 import pytest
 from conftest import model_facts
 from echoes import OPENING, double_talk_onset, replayed, take
@@ -14,7 +15,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
 from hands.voice.dtln import pretrained
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.loads(caches.SMART_TURN)]
 
 
 class _Ticking(VirtualClock):

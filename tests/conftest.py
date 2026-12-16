@@ -16,7 +16,7 @@ import traceback
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, ExitStack, aclosing, asynccontextmanager, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from functools import partial
 from importlib.metadata import metadata
@@ -27,18 +27,23 @@ from typing import cast, override
 import clockwatch
 import drain
 import huggingface_hub.constants
+import marks
 import mlx.core as mx
 import mlx_whisper
 import nltk
 import offline
+import outsideplan
 import pytest
 import shards
+import soundfile
 import timeouts
+from _pytest.capture import CaptureManager
 from claudelogin import auth_status
 from doorbell import Doorbell, Watch
-from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, fetched_apart
+from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, Fetching, needs
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
+from listening import Live
 from loguru import logger
 from packaging.specifiers import SpecifierSet
 from pipecat.audio.turn.smart_turn import base_smart_turn
@@ -49,6 +54,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.workers.runner import WorkerRunner
+from prices import PRICES, PriceList
 from sentences import PUNKT_TAB
 
 from hands.brain import pinned
@@ -69,6 +75,7 @@ from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
 from hands.voice.turnlife import TurnDetector, TurnMetrics, Verdict
+from hands.voice.whisper import Whisper
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
 pytest_plugins = ["pagefixtures"]
@@ -118,6 +125,23 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=shards.WHOLE,
         metavar="K/N",
         help="run the Kth of N shards of the tests this run would run (tests/shards.py): CI's jobs each run one, and the N of them are the whole",
+    )
+    parser.addoption(
+        "--plan-to",
+        type=Path,
+        metavar="PLAN",
+        help="plan the tests this run collects into CI's outside jobs, and write the plan to PLAN (tests/outsideplan.py): a run that only collects",
+    )
+    parser.addoption(
+        "--job",
+        metavar="PLAN:K",
+        help="run the tests of the Kth job of the plan at PLAN (tests/outsideplan.py): each of outside.yml's jobs runs one",
+    )
+    parser.addoption(
+        "--job-started",
+        type=float,
+        metavar="SECONDS",
+        help="when the job --job runs started, in seconds since the epoch: its tests end at the plan's deadline after it",
     )
     parser.addoption(
         "--record-decodes",
@@ -220,21 +244,20 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if stops:
         # pytest prints each argument of a UsageError as its own ERROR line.
         raise pytest.UsageError(*(stop.line for stop in stops))
+    # [LAW:no-silent-failure] each test's `loads` marks read as it is collected, before a layer drops any test, so a mark
+    # that names no model fails `make check`, which runs no outside test, and not only CI's plan of them.
+    for item in items:
+        _ = marks.models(item)
     if (layer := config.getoption("layer", None)) is not None:
         layered(config, items, layer)
-
-
-def needs_the_outside(item: pytest.Item) -> bool:
-    """Whether a mark on `item` or on its module says it needs the outside."""
-    return item.get_closest_marker("outside") is not None
 
 
 def layered(config: pytest.Config, items: list[pytest.Item], layer: str) -> None:
     """[LAW:single-enforcer] the one owner of which tests a layer run takes: the unit layer's, the tests no mark says need
     the outside; an audit's, the ones that do, each an expected failure that must fail, since a marked test the hold
     refuses nothing for does not need its mark."""
-    outside = [item for item in items if needs_the_outside(item)]
-    inside = [item for item in items if not needs_the_outside(item)]
+    outside = [item for item in items if marks.needs_the_outside(item)]
+    inside = [item for item in items if not marks.needs_the_outside(item)]
     kept, dropped = (inside, outside) if layer == "unit" else (outside, inside)
     config.hook.pytest_deselected(items=dropped)
     items[:] = kept
@@ -555,12 +578,13 @@ class Pairs:
     _loaded: list[weakref.ref[streaming.Paired]] = field(default_factory=list[weakref.ref[streaming.Paired]])
 
     def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Paired]:
-        """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
+        """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is
+        held, and warms it there."""
         load = _FETCHED(hangover_chunks)
-        return lambda on: self._loaded_from(lambda: load(on))
+        return lambda on: self._loaded_from(on, load)
 
-    def _loaded_from(self, load: Callable[[], streaming.Paired]) -> streaming.Paired:
-        """The pair `load` gives, once no pair loaded before is held any more."""
+    def _loaded_from(self, on: OnMLX, load: Callable[[OnMLX], streaming.Paired]) -> streaming.Paired:
+        """The pair `load` gives, once no pair loaded before is held any more, warmed."""
         # pytest keeps a failed test's exception, and with it the frames that held its pair, until the next test's call,
         # which a pair loaded in that test's setup comes before: its own frames, and those of every exception it chains
         # or groups.
@@ -571,9 +595,29 @@ class Pairs:
         held = sum(pair() is not None for pair in self._loaded)
         assert held == 0, f"{held} pair(s) of streaming models still held as another is loaded"
         mx.clear_cache()
-        pair = load()
+        pair = load(on)
         self._loaded.append(weakref.ref(pair))
-        return pair
+        return warmed(on, pair)
+
+
+# A reader's first words, which each real pair decodes once as it loads (`warmed`).
+WARM_UP = Path(__file__).parent / "fixtures" / "one_reader_quiet.flac"
+WARM_UP_SECONDS = 3
+
+
+def warmed(on: OnMLX, pair: streaming.Paired) -> streaming.Paired:
+    """`pair` once it has decoded a reader's first words as the listener feeds a clip, then restarted as a run begins one:
+    a pair's first decode reads its weights in, work every test of its module shares, so it is done in the module's setup
+    and never in whichever of its tests decodes first. The process's first decode compiles MLX's kernels besides, which a
+    later module's pair in the same process does not: 10 to 15 s together on a CI runner."""
+    audio, rate = cast(
+        tuple[streaming.Samples, int],
+        soundfile.read(WARM_UP, frames=WARM_UP_SECONDS * streaming.RATE, dtype="float32"),  # (untyped in soundfile)
+    )
+    assert rate == streaming.RATE, f"{WARM_UP} is at {rate} Hz, not the pair's {streaming.RATE}"
+    _ = Live(pair, lambda work: work(on)).spoken(audio)
+    pair.reset(on)
+    return pair
 
 
 # The real fetch, bound before `no_streaming_weights` stands a pair that hears nothing in for it.
@@ -595,6 +639,14 @@ def no_streaming_weights(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def unprompted() -> None:
     """Whisper's prompt where no test is about its vocabulary: none, so it transcribes unprompted."""
+
+
+@pytest.fixture(scope="module")
+def whisper_loaded() -> None:
+    """Whisper's model loaded and run once, as a Whisper is built, in the setup of a module of tests that build their own,
+    so none of its tests pays it. MLX Whisper keeps the model, and MLX the kernels it compiled, for the process: the first
+    such module a process sets up pays their first use, 10 to 15 s on a CI runner, and each later one builds on them."""
+    _ = Whisper(clock=VirtualClock(), prompt=unprompted, record=lambda _: None)
 
 
 def speaker_writers() -> set[threading.Thread]:
@@ -731,17 +783,39 @@ def pytest_configure(config: pytest.Config) -> None:
         config.option.timeout = LAYER_BOUNDS[layer]
     config.pluginmanager.register(timeouts, "timeouts")
     config.pluginmanager.register(drain, "drain")
-    # The cost file prices the unit layer's tests and no others', so the unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a cost file it never read would be one only CI's jobs find broken.
+    # The unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a price list it never read would be one only CI's jobs find broken.
     if config.getoption("layer", None) == "unit":
         config.pluginmanager.register(
-            shards.Sharding(
-                cast(shards.Shard, config.getoption("shard", shards.WHOLE)), shards.Costs.load(shards.COSTS)
-            ),
+            shards.Sharding(cast(shards.Shard, config.getoption("shard", shards.WHOLE)), PriceList.load(PRICES).unit),
             "shards",
         )
     elif config.getoption("shard", shards.WHOLE) != shards.WHOLE:
-        raise pytest.UsageError("--shard cuts the unit layer, which the cost file prices: run it with --layer=unit")
-    clockwatch.register(config, clockwatch.TO_MOVE, clockwatch.PERMANENT, needs_the_outside)
+        raise pytest.UsageError("--shard cuts the unit layer: run it with --layer=unit")
+    # [LAW:one-source-of-truth] the outside layer's cut into CI's jobs is planned from what a run collects, and each job
+    # runs the tests the plan gave it (tests/outsideplan.py).
+    # [LAW:no-mode-explosion] a run plans the outside layer, runs one job of a plan, or neither: --job-started is when the
+    # job --job runs started, and a run that plans runs none.
+    plan_to: object = config.getoption("plan_to")
+    job: object = config.getoption("job")
+    started: object = config.getoption("job_started")
+    match plan_to, job, started:
+        case Path() as to, None, None:
+            if config.getoption("collectonly") is not True:
+                raise pytest.UsageError("--plan-to plans what a run collects: run it with --collect-only")
+            config.pluginmanager.register(
+                outsideplan.Planning(to, PriceList.load(PRICES), huggingface_hub.constants.HF_HUB_CACHE),
+                "outsideplan",
+            )
+        case None, str() as chosen, float() as at:
+            config.pluginmanager.register(outsideplan.chosen(chosen, at), "outsidejob")
+        case None, None, None:
+            pass
+        case _:
+            raise pytest.UsageError(
+                "a run plans the outside layer (--plan-to), or runs one job of a plan from when the job started"
+                " (--job and --job-started), not both, nor --job-started alone"
+            )
+    clockwatch.register(config, clockwatch.TO_MOVE, clockwatch.PERMANENT, marks.needs_the_outside)
     if not config.pluginmanager.has_plugin("cacheprovider"):
         raise pytest.UsageError(
             "the run fetches what its tests need into pytest's cache, and the cache provider is off"
@@ -817,7 +891,7 @@ def hermetic(
 @dataclass(frozen=True)
 class Run:
     """What the session start makes once for the whole run: the machine's environment as the run began, the PATH every
-    test runs with, and where each thing the run fetched is."""
+    test runs with, where each thing the run fetches is, and the process that fetches it."""
 
     machine: dict[str, str]
     tools: str
@@ -826,6 +900,8 @@ class Run:
     claude_code: Path
     mock: Path
     runtime: Path
+    fetches: Fetches
+    fetching: Fetching
 
 
 RUN = pytest.StashKey[Run]()
@@ -852,9 +928,10 @@ def entered(
 # Around the session start's other hooks, the terminal's among them, so what the run fetches is written below its header.
 @pytest.hookimpl(wrapper=True)
 def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
-    """[LAW:single-enforcer] the run's environment, and every fetch the run makes, before any test and in a process of
-    its own (fetches.py): so no test's timeout counts a download. Then the run goes offline, so no test, nor anything one
-    starts, reaches past loopback or finds the machine's Claude Code policy.
+    """[LAW:single-enforcer] the run's environment, and the process every fetch the run makes is made in (fetches.py),
+    started here and told what to fetch before the first test starts (`pytest_runtestloop`): so no test's timeout counts
+    a download, and a run fetches what its tests need. Then the run goes offline, so no test, nor anything one starts,
+    reaches past loopback or finds the machine's Claude Code policy.
 
     The environment is entered first, so the fetches run as the tests do, with no credential of the developer's: the hub
     took its token's path from the developer's HOME as it was imported, so it is pointed under the run's own HOME. Then
@@ -875,7 +952,7 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     tools = without_claude(machine["PATH"], links)
     monkeypatch = stack.enter_context(pytest.MonkeyPatch.context())
     monkeypatch.setattr(huggingface_hub.constants, "HF_TOKEN_PATH", str(home / ".cache" / "huggingface" / "token"))
-    fetches = Fetches.made(config.cache.mkdir, machine, unit=held(config))
+    fetches = Fetches.made(config.cache.mkdir, machine)
     sentences = PUNKT_TAB.data(fetches.of(NLTK_DATA))
     # NLTK read its data's path, the developer's ~/nltk_data among it, as it was imported; a child reads NLTK_DATA before
     # its defaults.
@@ -887,7 +964,9 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     monkeypatch.setattr(dtln, "CACHE", fetches.of(DTLN_AEC))
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
-    fetched_apart(fetches)
+    fetching = Fetching()
+    # A run that starts no test, one that only collects or stops in its collection, tells the process it needs nothing.
+    stack.callback(fetching.ended, fetches)
     if not held(config):
         write(f"offline: nothing past loopback and no Claude Code policy from here ({offline.hold()})\n")
     else:
@@ -919,7 +998,21 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
         pinned.PIN.claude(fetches.of(CLAUDE_CODE)),
         fetches.mock_binary(),
         fetches.of(ONNXRUNTIME_WEB),
+        fetches,
+        fetching,
     )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtestloop(session: pytest.Session) -> None:
+    """[LAW:one-source-of-truth] what the run's tests need (fetches.py), fetched before the first of them starts: the tests
+    pytest's loop runs, which are none in a run that only collects. The fetches write on the terminal, past the capture."""
+    run = session.config.stash[RUN]
+    collecting: object = session.config.getoption("collectonly")
+    tests = () if collecting is True else session.items
+    capture = cast(CaptureManager, session.config.pluginmanager.get_plugin("capturemanager"))
+    with capture.global_and_fixture_disabled():
+        run.fetching.fetched(replace(run.fetches, needed=frozenset[str]().union(*map(needs, tests))))
 
 
 @pytest.fixture(scope="session")

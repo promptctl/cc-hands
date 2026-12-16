@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Protocol, override
 
 import pytest
+from caches import SMART_TURN
 from conftest import consuming, hearing_with, model_facts, patiently
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import Frame
@@ -30,6 +31,9 @@ from hands.voice.turnlife import TurnMetrics, Verdict
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import Files, WakeModels
 from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
+
+# The speech models this module's outside tests load (tests/marks.py).
+pytestmark = pytest.mark.loads(SMART_TURN)
 
 
 class InputQueue(Protocol):

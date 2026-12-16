@@ -137,7 +137,7 @@ def test_what_a_test_leaves_in_its_home_or_its_tmux_directory_no_other_test_find
 
 
 def test_a_test_reaches_no_hub_for_a_weight() -> None:
-    # The run fetched every weight before the first test, and left the hub in this process offline once it had.
+    # The run fetched what its tests need before the first of them, and left the hub in this process offline once it had.
     with pytest.raises(OfflineModeIsEnabled):
         huggingface_hub.HfApi().model_info(SMART_TURN)
 
@@ -216,7 +216,9 @@ def test_a_run_with_pytest_s_cache_off_stops_saying_it_fetches_into_it(pytester:
         "no:cacheprovider",
         "-p",
         "no:asyncio",
-        plugins=[SimpleNamespace(pytest_configure=conftest.pytest_configure)],
+        plugins=[
+            SimpleNamespace(pytest_addoption=conftest.pytest_addoption, pytest_configure=conftest.pytest_configure)
+        ],
     )
 
     assert ran.ret == pytest.ExitCode.USAGE_ERROR

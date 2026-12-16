@@ -2,9 +2,13 @@
 
 import numpy as np
 import pytest
+from caches import VOICEPRINTS
 
 from hands.voice import voiceprints
 from hands.voice.clips import RATE
+
+# The speech models this module's outside tests load (tests/marks.py).
+pytestmark = pytest.mark.loads(VOICEPRINTS)
 
 
 @pytest.mark.outside

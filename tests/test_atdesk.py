@@ -11,6 +11,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from caches import SMART_TURN
 from conftest import patiently
 from speech import silence, spoken
 
@@ -39,7 +40,7 @@ from hands.voice.wake import SAMPLE_RATE
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS, Unheard, Word
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.loads(SMART_TURN)]
 
 # Twenty milliseconds of the desk's microphone, as it hands audio over.
 BUFFER = 640

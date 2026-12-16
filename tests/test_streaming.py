@@ -19,6 +19,7 @@ import pytest
 import recordings
 import soundfile
 from breakoff import BrokenOff, broken_off_in_its_wait
+from caches import PAIR
 from conftest import CALLED, PAIRS, model_facts
 from listening import BUFFER, LEAD, SHAPES, Live, tapped, turn
 from loguru import logger
@@ -49,6 +50,9 @@ from hands.voice.streaming import (
     steps,
     through,
 )
+
+# The speech models this module's outside tests load (tests/marks.py).
+pytestmark = pytest.mark.loads(PAIR)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

@@ -1,4 +1,4 @@
-.PHONY: check check-unit check-types check-pair check-rest audit
+.PHONY: check check-unit check-types outside-plan outside-job check-subprojects audit
 
 # Each target below that runs pytest writes the report log `.pytest_cache/<target>-log.jsonl`: a run of one does not replace
 # another's, and CI's cost report reads the log of the target its job ran (tests/costs.py).
@@ -18,14 +18,22 @@ check-types:
 	uv run pyrefly check
 	cd wake-training && uv run --locked pyrefly check
 
-# outside.yml's `pair` job: the real streaming pair's cases, `outside` tests that load the speech models, run in full every time.
-check-pair:
-	uv run pytest -m outside tests/test_streaming.py --report-log=.pytest_cache/$@-log.jsonl
+# The tests marked `outside`, planned into outside.yml's jobs (tests/outsideplan.py): it prints each job, and stops naming a
+# test that alone is more than half a job. With `check` and `check-subprojects`, the whole suite: `check` runs the tests not
+# marked `outside`, and the plan's jobs together the ones that are.
+PLAN ?= .pytest_cache/outside-plan.json
+outside-plan:
+	uv run pytest -m outside --collect-only -q --plan-to=$(PLAN)
 
-# outside.yml's `rest` job: every other test marked `outside`, then fritter's Go tests and wake-training's suite. With `check`
-# and `check-pair`, the whole suite: `check` runs the tests not marked `outside`, and the two together the ones that are.
-check-rest:
-	uv run pytest -m outside --ignore=tests/test_streaming.py --report-log=.pytest_cache/$@-log.jsonl
+# The JOBth job of the plan at PLAN, as outside.yml's jobs each run one: its tests end at the plan's deadline after STARTED,
+# in seconds since the epoch: the job's start as GitHub records it, which outside.yml's job reads in its first step, and
+# a run here reads as it starts.
+STARTED ?= $(shell date +%s)
+outside-job:
+	uv run pytest -m outside --job=$(PLAN):$(JOB) --job-started=$(STARTED) --report-log=.pytest_cache/$@-log.jsonl
+
+# fritter's Go tests and wake-training's suite: outside.yml's job of the two.
+check-subprojects:
 	cd fritter && go test -race ./...
 	cd wake-training && uv run --locked pytest
 

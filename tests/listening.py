@@ -1,7 +1,7 @@
 """Clips fed to the pair as hands' listener feeds them, for the real-pair tests and the measurements behind them
 (scripts/measuring.py): [LAW:one-source-of-truth] what a test asserts and what a script measured are cut and heard alike."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -68,25 +68,27 @@ class Live:
     call of its own on the MLX thread, as `StreamingRecognizer` gives it, asked at each step a buffer completes, as a
     hearing asks, then given the silence that closes the clip, by the listener's own count (`streaming.Fed`).
     [LAW:no-ambient-temporal-coupling] no call holds the MLX thread longer than one of the listener's, a buffer's decode
-    or a clip's close, so a test whose bound fires leaves at most that behind it."""
+    or a clip's close, so a test whose bound fires leaves at most that behind it. Each call reaches the thread through
+    `call`: the MLX thread's queue, or the thread itself for a caller already on it."""
 
-    def __init__(self, paired: Session) -> None:
+    def __init__(self, paired: Session, call: Callable[[Callable[[OnMLX], None]], None] = mlxthread.call) -> None:
         self.stream = streaming.Stream(paired)
         self.fed = Fed()
+        self.call = call
 
     def spoken(self, samples: Samples) -> Overheard:
         """A clip of `samples`, heard as the listener hears one."""
         stream, start = self.stream, self.fed.samples
         # The clip opens with no pre-roll: nothing of it before its first buffer.
-        mlxthread.call(lambda on: stream.opened(on, samples[:0], start))
+        self.call(lambda on: stream.opened(on, samples[:0], start))
         asked = list[Asked]()
         for offset in range(0, len(samples), BUFFER):
             buffer = samples[offset : offset + BUFFER]
             completed = self.fed.given(len(buffer))
-            mlxthread.call(lambda on, buffer=buffer: stream.heard(on, buffer))
+            self.call(lambda on, buffer=buffer: stream.heard(on, buffer))
             asked += [Asked((offset + len(buffer)) / RATE, stream.said())] if completed else []
         silence = self.fed.closing()
-        mlxthread.call(lambda on: stream.silence(on, silence))
+        self.call(lambda on: stream.silence(on, silence))
         return Overheard(tuple(asked), stream.ended())
 
 

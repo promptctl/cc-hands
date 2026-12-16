@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import timeouts
 from costs import REPORT_LOG, Cost, report, rows
 from reportlogs import FINISHED, STARTED, phase, spent
 
@@ -24,13 +25,14 @@ def test_fails():
 def test_a_report_gives_the_run_then_each_module_then_each_test_slowest_first() -> None:
     log = (
         STARTED
-        + spent("tests/test_a.py::test_quick", 0.5, 0.25, 0.25)
-        + spent("tests/test_b.py::test_slow", 2, 4, 1)
-        + spent("tests/test_a.py::test_slower", 0.5, 1, 0.5)
+        + spent("tests/test_a.py::test_quick", 0.5, 0.25, 0.25, start=100)
+        + spent("tests/test_b.py::test_slow", 2, 4, 1, start=101)
+        + spent("tests/test_a.py::test_slower", 0.5, 1, 0.5, start=108)
         + FINISHED
     )
     assert report(log) == (
         "3 tests, 10.000 s: the run ended with exit status 0\n"
+        "tests ran from 100.000 to 110.000\n"
         "\n"
         "  seconds share tests  module\n"
         "    7.000   70%     1  tests/test_b.py\n"
@@ -68,14 +70,20 @@ def test_a_failed_run_says_how_it_ended() -> None:
     )
 
 
-def test_a_log_with_no_end_says_it_stopped_and_gives_the_tests_it_holds() -> None:
+def test_a_log_with_no_end_gives_the_tests_it_finished_and_names_the_one_it_ends_inside_with_no_row() -> None:
     told = report(
         STARTED
         + spent("tests/test_a.py::test_finished", 1, 1, 1)
         + phase("tests/test_a.py::test_cancelled_in_its_body", "setup", 1)
     )
-    assert told.startswith("2 tests, 4.000 s: the log stops before the run ended\n")
-    assert "    1.000     1.000     0.000     0.000  tests/test_a.py::test_cancelled_in_its_body\n" in told
+
+    assert told.startswith(
+        "1 tests, 3.000 s: the log stops before the run ended\n"
+        "tests ran from 0.000 to 3.000\n"
+        "cut off inside tests/test_a.py::test_cancelled_in_its_body, after setup 1.000 s\n"
+    )
+    # The phase it was in when the log ends reported nothing: what it spent there is unknown, so it has no row.
+    assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]
 
 
 def test_a_line_still_being_written_is_no_record() -> None:
@@ -128,3 +136,24 @@ def test_the_plugins_own_log_reads_as_a_report(pytester: pytest.Pytester, tmp_pa
     assert told.split("\n")[0].endswith(": the run ended with exit status 1")
     assert "test_suite.py::test_passes\n" in told
     assert "test_suite.py::test_fails\n" in told
+
+
+def test_a_test_its_job_s_deadline_stopped_is_a_row_read_back_as_at_least_what_it_spent() -> None:
+    stopped = (timeouts.UNFINISHED, True)
+    told = report(
+        STARTED
+        + spent("tests/test_a.py::test_finished", 1, 1, 1)
+        + phase("tests/test_a.py::test_slow", "setup", 1, start=3)
+        + phase("tests/test_a.py::test_slow", "call", 2, start=4, outcome="failed", properties=(stopped,))
+        + phase("tests/test_a.py::test_slow", "teardown", 1, start=6, properties=(stopped,))
+    )
+
+    assert (
+        "stopped by the deadline inside tests/test_a.py::test_slow: it costs at least the 4.000 s its row, marked +, spent\n"
+        in told
+    )
+    assert "    4.000+    1.000     2.000     1.000  tests/test_a.py::test_slow\n" in told
+    assert rows(told) == [
+        Cost("tests/test_a.py::test_slow", 1, 2, 1, stopped=True),
+        Cost("tests/test_a.py::test_finished", 1, 1, 1),
+    ]

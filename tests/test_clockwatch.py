@@ -139,7 +139,8 @@ CALLS = {
 }
 """
 
-# What needs the outside in a run's own suite: the watch is handed its predicate, as conftest hands it `needs_the_outside`.
+# What needs the outside in a run's own suite: the watch is handed its predicate, as conftest hands it tests/marks.py's
+# `needs_the_outside`.
 OUTSIDE = "lambda item: item.get_closest_marker('outside') is not None"
 
 # A module of tests that reach nothing.

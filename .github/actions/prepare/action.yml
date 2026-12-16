@@ -6,6 +6,12 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup
-    - name: Install the locked environment
+    # tmux, which the outside tests start, is poured on a Mac while the environment builds, which nothing of it needs:
+    # Homebrew pours its bottles one at a time, 13 s of a job that has 5 minutes.
+    - name: Install the locked environment, and tmux beside it
       shell: bash
-      run: uv sync --locked
+      run: |
+        ${{ runner.os == 'macOS' && 'brew install tmux' || 'true' }} &
+        poured=$!
+        uv sync --locked
+        wait "$poured"

@@ -6,6 +6,7 @@ from difflib import SequenceMatcher
 
 import numpy as np
 import pytest
+from caches import WHISPER
 from echoes import (
     CANCELLED,
     NO_ECHO,
@@ -24,7 +25,7 @@ from hands.voice.clips import SLOT, Clip, Sound
 from hands.voice.dtln import pretrained
 from hands.voice.whisper import Whisper
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.loads(WHISPER), pytest.mark.usefixtures("whisper_loaded")]
 
 
 @pytest.fixture(autouse=True)

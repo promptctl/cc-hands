@@ -5,21 +5,22 @@ description: The tokenizer, lit and a Claude Code policy, as the suite's tests f
 runs:
   using: composite
   steps:
-    # [LAW:one-source-of-truth] the cache below is one of tests/fetches.py's CACHES, where it is and keyed on the pins its
-    # fetch reads, read off them by import (tests/cacheoutputs.py).
+    # [LAW:one-source-of-truth] each cache of what the run fetches into pytest's cache is one of tests/fetches.py's
+    # IN_PYTEST_CACHE, where it is and keyed on the pins its fetch reads, read off them by import once a job and put in the
+    # environment of its later steps (tests/cacheoutputs.py), outside.yml's among them.
     - name: The fetches' caches
-      id: caches
       shell: bash
       run: uv run --locked python tests/cacheoutputs.py
     # NLTK's punkt_tab, the sentence tokenizer pipecat splits a reply with, and the one fetch the unit layer makes: fetched by
     # the run before its first test, and kept across runs, so a download outage cannot fail a PR that never touched it.
-    # [LAW:no-silent-failure] it takes its path and its key whole from the step above, so a name misspelled here is an input
-    # actions/cache refuses as missing, never a key that does not move. A cache whose fetch the unit layer skips is kept
-    # by the job that fetches it (outside.yml): kept here, a shard would save its directory empty under the key.
+    # [LAW:no-silent-failure] it takes its path and its key whole from the step above, so a name misspelled here is an
+    # empty input actions/cache refuses as missing, never a key that does not move. A cache whose fetch the unit layer
+    # skips is kept by the job that fetches it (outside.yml): kept here, a shard would save its directory empty under the
+    # key.
     - uses: actions/cache@v4
       with:
-        path: ${{ steps.caches.outputs.nltk-data-path }}
-        key: ${{ steps.caches.outputs.nltk-data-key }}
+        path: ${{ env.CACHE_NLTK_DATA_PATH }}
+        key: ${{ env.CACHE_NLTK_DATA_KEY }}
     # The backlog tests that run lit itself skip without one; the release its own installer hands out is what hands
     # meets, so a lit release that changes what hands reads fails here, not days later in every brain's audit log.
     # gh names that release under the job's token, and the installer comes from the same tag as the archive it

@@ -235,6 +235,7 @@ addopts = ["-p", "pytester", "-rfExX", "--xfail-tb", "--durations=20", "--report
 markers = [
     "quarantined(ticket, until): a flaky test that runs and reports, and cannot fail the run until its date is past",
     "outside: a test that needs a process, a socket, the speech models' weights or a system service, so it is not in the unit layer (tests/offline.py); `pytest --layer=audit` fails one the unit layer's hold stops nothing for",
+    "loads(*models): the speech models of tests/caches.py's MODELS an outside test loads, which are all its run fetches and its CI job restores of the hub (tests/marks.py)",
 ]
 # [LAW:single-enforcer] the one owner of "no test hangs", through tests/timeouts.py: a test that never finishes fails
 # here, named, with the stack it was stuck in, and the run goes on. One whose bound's handler cannot begin, as the

@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Exercise an installed hub and a separate session host. The caller supplies an empty or reusable
-# model cache, an installed hands environment on PATH, and the mock of Anthropic's API's executable
-# (tests/mockrelease.py installs it).
+# Exercise an installed hub and a separate session host. The caller supplies the model cache
+# fill-linux-hub-cache.sh filled, an installed hands environment on PATH, and the mock of Anthropic's API's
+# executable (tests/mockrelease.py installs it).
 set -euo pipefail
 cache=${1:?usage: verify-linux-hub.sh CACHE MOCK}
 mock=${2:?usage: verify-linux-hub.sh CACHE MOCK}
-mkdir -p "$cache"
 cache=$(cd "$cache" && pwd)
 root=$(mktemp -d)
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -26,50 +25,24 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$root" HANDS_HOME="$root/hub"
 export PATH="$HANDS_HOME/bin:$PATH"
-export HF_HUB_CACHE=${HF_HUB_CACHE:-"$cache/huggingface"}
-mkdir -p "$HANDS_HOME/brain/cwd" "$HANDS_HOME/spool" "$root/scenarios" "$cache/whisper"
-# Cache only public model data. The mock login and all session state belong to this run.
-HANDS_HOME="$cache" hands install-brain
+# The cache is read, never fetched into: a model it lacks fails the hub's load.
+export HF_HUB_CACHE="$cache/huggingface" HF_HUB_OFFLINE=1
+mkdir -p "$HANDS_HOME/brain/cwd" "$HANDS_HOME/spool" "$root/scenarios"
 python - "$cache" <<'PY'
-import asyncio
 import os
 import sys
 from pathlib import Path
 
 from hands.brain.pinned import PIN
-from hands.clock import SYSTEM
-from hands.voice.cpuwhisper import cpu_whisper
-from hands.voice.voicechoice import DEFAULT
-from hands.voice.voices import hands_tts
 
 home, cache = Path(os.environ["HANDS_HOME"]), Path(sys.argv[1])
 binary = PIN.claude(home / "brain")
 binary.parent.mkdir(parents=True, exist_ok=True)
 binary.symlink_to(PIN.claude(cache / "brain"))
 (home / "whisper").symlink_to(cache / "whisper", target_is_directory=True)
-
-async def warm():
-    async with cpu_whisper(cache / "whisper", SYSTEM, lambda _: None):
-        pass
-    hands_tts(SYSTEM, DEFAULT)
-
-asyncio.run(warm())
 PY
-if [[ -z ${NLTK_DATA:-} ]]; then
-  NLTK_DATA=$(PYTHONPATH="$repo/tests" python - "$cache" <<'PYDATA'
-import asyncio
-import sys
-from functools import partial
-from pathlib import Path
-from hands.brain import pinned
-from sentences import PUNKT_TAB, install
-directory = Path(sys.argv[1]) / "nltk"
-asyncio.run(install(PUNKT_TAB, directory, partial(pinned.download, pinned.STALL_SECONDS)))
-print(PUNKT_TAB.data(directory))
-PYDATA
-)
-  export NLTK_DATA
-fi
+NLTK_DATA=${NLTK_DATA:-$(PYTHONPATH="$repo/tests" python -c 'import sys; from pathlib import Path; from sentences import PUNKT_TAB; print(PUNKT_TAB.data(Path(sys.argv[1]) / "nltk"))' "$cache")}
+export NLTK_DATA
 # Reproduce the independent-placement contract. Another process already owns the local spool.
 exec 7>"$HANDS_HOME/spool/.hearing"
 flock -n 7
@@ -86,7 +59,7 @@ port=$(jq -er '.port | select(type == "number" and . > 0)' "$root/endpoint")
 export NODE_EXTRA_CA_CERTS
 NODE_EXTRA_CA_CERTS=$(jq -er '.ca | select(type == "string" and length > 0)' "$root/endpoint")
 export HTTP_PROXY="http://127.0.0.1:$port" HTTPS_PROXY="http://127.0.0.1:$port" NO_PROXY=localhost,127.0.0.1
-export HF_HUB_OFFLINE=1 CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1
+export CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1
 "$mock" login "$HANDS_HOME/brain" --trust "$HANDS_HOME/brain/cwd"
 python -c 'import os; from pathlib import Path; from hands.brain.process import starting_settings; starting_settings(Path(os.environ["HANDS_HOME"]) / "brain")'
 # The upstream model is the sole application substitution. Run the normal installed entry point.
