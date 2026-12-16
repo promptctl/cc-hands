@@ -24,6 +24,7 @@ import numpy.typing as npt
 
 from hands.core.permissions import SpokenAnswer
 from hands.core.place import ClientCall, ReplyTo
+from hands.core.playback import Line
 from hands.sessions.audit import Levels
 from hands.sessions.wide import Begun
 
@@ -122,7 +123,8 @@ def decoded(audio: bytes) -> Samples:
 @dataclass(frozen=True, eq=False)
 class Synthesis:
     """One sentence hands' TTS made into speech: its `text` as the TTS was handed it, in `voice`, `begun` as it was
-    handed it. Each making is one of its own, so a sentence said twice is two."""
+    handed it, and the `line` it is a sentence of, whose it is, as written. Each making is one of its own, so a sentence
+    said twice is two."""
 
     voice: str
     text: str
@@ -130,6 +132,7 @@ class Synthesis:
     reply_to: ReplyTo | None = None
     turn_id: str | None = None
     clip: Clip | None = None
+    line: Line = field(kw_only=True)
 
 
 @dataclass(frozen=True)

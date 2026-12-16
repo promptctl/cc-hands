@@ -5,6 +5,7 @@ import pytest
 from pipecat.frames.frames import Frame, TTSAudioRawFrame
 from test_microphone import Device, Room, unfailing
 
+from hands.core.playback import Own
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.microphone import Playout
@@ -17,7 +18,7 @@ CLOCK = VirtualClock()
 
 
 def _synthesis(voice: str = "alba") -> Synthesis:
-    return Synthesis(voice, "Hands here.", begun(CLOCK))
+    return Synthesis(voice, "Hands here.", begun(CLOCK), line=Own("Hands here."))
 
 
 def _audio(length: int, context: str = "reply") -> TTSAudioRawFrame:

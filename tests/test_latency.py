@@ -9,6 +9,7 @@ from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameProcessor
 
 from hands.core.place import ClientCall, ReplyTo
+from hands.core.playback import Own
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice import turnstop
@@ -49,7 +50,7 @@ class Observed:
 
 
 def sentence(clip: Clip | None) -> SpeakingIn:
-    return SpeakingIn(Synthesis("alba", "A reply.", begun(VirtualClock()), clip=clip))
+    return SpeakingIn(Synthesis("alba", "A reply.", begun(VirtualClock()), clip=clip, line=Own("A reply.")))
 
 
 def chunk() -> TTSAudioRawFrame:

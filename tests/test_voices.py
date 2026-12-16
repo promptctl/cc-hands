@@ -47,8 +47,9 @@ class Speaker(Stubbed):
         if self.hold is not None:
             await self.hold.wait()
         yield TTSAudioRawFrame(b"\x01\x00", 16000, 1, context_id=context_id)
-        if not self.fail and self._sentence_receipt is not None:
-            self._sentence_receipt.confirm()
+        receipt = None if self._sentence is None else self._sentence.receipt
+        if not self.fail and receipt is not None:
+            receipt.confirm()
 
     async def until(self, count: int) -> list[tuple[str, str]]:
         while len(self.said) < count:

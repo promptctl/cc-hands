@@ -101,9 +101,8 @@ async def serve_desk(
             case ModeChanged():
                 cued(mode_cue(act))
                 beat()
-            case FollowUpWindowOpened(cue=play):
-                if play:
-                    cued(FOLLOW_UP_WINDOW)
+            case FollowUpWindowOpened():
+                cued(FOLLOW_UP_WINDOW)
 
     @asynccontextmanager
     async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:

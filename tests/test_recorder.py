@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from hands.core.playback import Own
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.wide import WideEvent, begun
@@ -29,8 +30,8 @@ class Unused:
 
 
 # Two sentences of hands', in two voices: the first from its start, the second 1.5 s into it.
-ALBA = Playhead(Synthesis("alba", "Hands here.", begun(VirtualClock())), 0.0)
-MARY = Playhead(Synthesis("mary", "Turn ended.", begun(VirtualClock())), 1.5)
+ALBA = Playhead(Synthesis("alba", "Hands here.", begun(VirtualClock()), line=Own("Hands here.")), 0.0)
+MARY = Playhead(Synthesis("mary", "Turn ended.", begun(VirtualClock()), line=Own("Turn ended.")), 1.5)
 
 
 def tone(level: int, frames: int = 1) -> bytes:

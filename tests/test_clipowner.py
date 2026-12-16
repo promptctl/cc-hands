@@ -17,6 +17,7 @@ from pipecat.frames.frames import Frame, InputAudioRawFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.clock import SYSTEM, Clock
+from hands.core.playback import Own
 from hands.sessions.audit import Entry, Levels
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
@@ -210,7 +211,7 @@ def frame_of(n: int) -> bytes:
 def played_with(sound: bytes, voices: tuple[str, ...] = (), reached: bool = True) -> tuple[Reference, ...]:
     """What the speaker played over `sound`, as the canceller hands it on, one reference for each 10 ms: the same sound,
     a sentence of hands' TTS in each of `voices`, that `reached` the microphone or not."""
-    syntheses = tuple(Playhead(Synthesis(voice, "The parser is fixed.", begun(SYSTEM)), 0.0) for voice in voices)
+    syntheses = tuple(Playhead(Synthesis(voice, "The parser is fixed.", begun(SYSTEM), line=Own("The parser is fixed.")), 0.0) for voice in voices)
     return tuple(
         Reference(sound[start : start + 320], 16000, 1, syntheses, reached) for start in range(0, len(sound), 320)
     )

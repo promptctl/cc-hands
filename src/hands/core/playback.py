@@ -45,12 +45,23 @@ class Labelled:
 Line = Own | Labelled
 
 
+def offers_decision(line: Line) -> bool:
+    """Whether `line` reads back a decision for the user to make, a draft, a proposed action or a session's question, which
+    its playing through makes available to answer. A list read back offers its choices by its words alone.
+
+    [LAW:one-source-of-truth] the one rule of it, for a recording that cannot offer the decision again and for whether
+    hands' words asked the user something."""
+    return isinstance(line, Labelled) and line.receipt is not None and not isinstance(line.receipt, SelectionReceipt)
+
+
 def recording(line: Line) -> Line:
     # [LAW:types-are-the-program] A recording can finish listing choices. Only a fresh review of a
     # draft or pending question can make an action available, even when its words haven't changed.
-    if isinstance(line, Labelled) and line.receipt is not None and not isinstance(line.receipt, SelectionReceipt):
-        return replace(line, receipt=None)
-    return line
+    match line:
+        case Labelled() if offers_decision(line):
+            return replace(line, receipt=None)
+        case _:
+            return line
 
 
 def hands_says(text: str, *, sample_voice: str | None = None) -> Labelled:
@@ -58,27 +69,41 @@ def hands_says(text: str, *, sample_voice: str | None = None) -> Labelled:
     return Labelled(text, f'hands saying "{text}"', sample_voice=sample_voice)
 
 
+# One thing said: a run of the brain's own words, sentences of the reply they were made of, or a line hands said as written.
+Utterance = tuple[Own, ...] | Labelled
+
+
+def utterances(lines: Iterable[Line]) -> list[Utterance]:
+    """`lines` as they were said: each run of the brain's own words together, and each line hands said as written alone.
+
+    [LAW:single-enforcer] where one thing said ends and the next begins, for telling the brain what it heard and for
+    reading what hands' words asked."""
+    said: list[Utterance] = []
+    for line in lines:
+        match line, said[-1:]:
+            case Own(), [tuple() as run]:
+                said[-1] = (*run, line)
+            case Own(), _:
+                said.append((line,))
+            case Labelled(), _:
+                said.append(line)
+    return said
+
+
 def as_told(lines: Iterable[Line]) -> str:
     """The lines as the brain is told them: each run of its own words quoted, and each line hands said as written by its
     label. [LAW:single-enforcer] the one place a line is put into words for the brain."""
-    parts: list[str] = []
-    run: list[str] = []
-    for line in lines:
-        match line:
-            case Own(text=text):
-                run.append(text)
-            case Labelled(label=label):
-                parts.extend(_quoted(run))
-                run = []
-                parts.append(label)
-    parts.extend(_quoted(run))
-    return ", then ".join(parts)
+    return ", then ".join(told for utterance in utterances(lines) for told in _told(utterance))
 
 
-def _quoted(run: list[str]) -> list[str]:
-    # Words that are all space say nothing, so are told as nothing.
-    words = " ".join(" ".join(text.split()) for text in run if text.strip())
-    return [f'"{words}"'] if words else []
+def _told(utterance: Utterance) -> list[str]:
+    match utterance:
+        case Labelled(label=label):
+            return [label]
+        case tuple():
+            # Words that are all space say nothing, so are told as nothing.
+            words = " ".join(" ".join(own.text.split()) for own in utterance if own.text.strip())
+            return [f'"{words}"'] if words else []
 
 
 @dataclass(frozen=True)

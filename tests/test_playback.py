@@ -20,7 +20,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameCallback, FrameDirection, FrameProcessor
-from pipecat.services.pocket_tts.tts import PocketTTSSettings
+from pipecat.services.pocket_tts.tts import PocketTTSService, PocketTTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.text.base_text_aggregator import AggregationType
@@ -55,11 +55,13 @@ from hands.core.playback import (
 from hands.core.trace import Span
 from hands.sessions.audit import BargeIn, Entry
 from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import playback_tools
 from hands.voice.clips import ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText
 from hands.voice.player import LineFrame, LineText, Player, RoutedText, SkippedLine, line_frame, said
 from hands.voice.spoken import SpokenForm
+from hands.voice.synthesis import SpeakingIn
 from hands.voice.tool import audited
 from hands.voice.voices import ClientVoice, SaidInTTS
 
@@ -591,6 +593,43 @@ async def test_hands_tts_hands_each_line_on_still_whose_it_is_and_says_which_it_
     assert handed.will_be_spoken
     assert isinstance(skipped, SkippedLine)
     assert skipped.line == hands_says("  ")
+
+
+class Sampled(Stubbed):
+    """`Stubbed`, saying each sentence through hands' own `run_tts`, over Pocket's model, which the test makes say a
+    single sample."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._clock = VirtualClock()
+
+    @override
+    async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        async for frame in SaidInTTS.run_tts(self, text, context_id):
+            yield frame
+
+
+async def test_hands_tts_makes_each_sentence_knowing_the_line_it_is_of_paragraph_break_and_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def sample(_service: PocketTTSService, _text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        yield TTSAudioRawFrame(b"\x01\x00", 16000, 1, context_id=context_id)
+
+    monkeypatch.setattr(PocketTTSService, "run_tts", sample)
+    tts, heard, news = Sampled(), Heard(), hands_says("Session docs has exited.")
+    async with running([tts, heard]):
+        await tts.queue_frame(line_frame(news))
+        await tts.queue_frame(ReplyStarted(reply_to="desk"))
+        # The reply's pieces as `Lines` hands them on: the list keeps the paragraph break ahead of it.
+        for piece in ("Which one do you want?", "\n\n- docs\n- billing\n"):
+            await tts.queue_frame(AggregatedTextFrame(piece, AggregationType.SENTENCE))
+        await tts.queue_frame(LLMFullResponseEndFrame())
+        made = await heard.until(3, SpeakingIn)
+    assert [frame.synthesis.line for frame in made if isinstance(frame, SpeakingIn)] == [
+        news,
+        Own("Which one do you want?"),
+        Own("\n\n- docs\n- billing\n"),
+    ]
 
 
 async def test_hands_tts_refuses_a_line_that_says_not_whose_it_is() -> None:

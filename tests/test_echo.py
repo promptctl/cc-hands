@@ -7,6 +7,7 @@ import pytest
 from echoes import CANCELLED, NO_ECHO, OPENING, double_talk_onset, replayed, take
 from fakedtln import pass_through, silencing
 
+from hands.core.playback import Own
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import RATE, SLOT, Playhead, Reference, Sound, Synthesis
@@ -16,8 +17,8 @@ from hands.voice.echo import Cancelled, EchoCanceller, EchoPath, Reading, echo_p
 CAPTURE_RATE, REFERENCE_RATE = 16000, 24000
 
 # Two sentences of hands', in two voices, as the speaker played some of each.
-ALBA = Playhead(Synthesis("alba", "Hands here.", begun(VirtualClock())), 0.0)
-MARY = Playhead(Synthesis("mary", "Turn ended.", begun(VirtualClock())), 0.5)
+ALBA = Playhead(Synthesis("alba", "Hands here.", begun(VirtualClock()), line=Own("Hands here.")), 0.0)
+MARY = Playhead(Synthesis("mary", "Turn ended.", begun(VirtualClock()), line=Own("Turn ended.")), 0.5)
 
 
 def _power_db(audio: bytes) -> float:

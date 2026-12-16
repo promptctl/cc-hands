@@ -296,7 +296,9 @@ class SaidInTTS(PocketTTSService):
     # The line whose LineFrame is being made into speech, for the one call that makes it (`_push_tts_frames`): None while
     # the model's text is.
     _making: LineFrame | None = None
-    _sentence_receipt: PlaybackReceipt | None = None
+    # The sentence being made into speech, whose it is and the receipt its playing settles, for the one call that makes it
+    # (`_push_tts_frames`), the call inside which Pipecat calls `run_tts`.
+    _sentence: LineText | None = None
     _reply_to: ReplyTo | None = None
     _turn_id: str | None = None
     _clip: Clip | None = None
@@ -353,11 +355,11 @@ class SaidInTTS(PocketTTSService):
             reply_to=self._reply_to,
             receipt=receipt,
         )
-        self._sentence_receipt = receipt
+        self._sentence = sentence
         try:
             await super()._push_tts_frames(sentence, *args, **kwargs)
         finally:
-            self._sentence_receipt = None
+            self._sentence = None
         if not sentence.will_be_spoken:
             await super().push_frame(SkippedLine(line, self._reply_to))
 
@@ -372,7 +374,11 @@ class SaidInTTS(PocketTTSService):
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         # [LAW:no-ambient-temporal-coupling] yielded, never pushed, so each keeps its place among the audio in Pipecat's
         # audio context; a barge-in may drop either, and the speaker ends what it opened (`hands.voice.synthesis`).
-        receipt = self._sentence_receipt
+        sentence = self._sentence
+        if sentence is None:
+            # [LAW:no-silent-failure] a synthesis must say whose words it is; Pipecat calls this only from `_push_tts_frames`.
+            raise RuntimeError(f"{text!r} reached run_tts outside _push_tts_frames, with no sentence saying whose it is")
+        receipt = sentence.receipt
         preview = self._making is not None and self._making.sample_voice is not None
         if isinstance(self._reply_to, ClientCall) and self._client is not None and not preview:
             match await self._client.speak_on_client(self._reply_to, text, self._turn_id):
@@ -391,6 +397,7 @@ class SaidInTTS(PocketTTSService):
             self._reply_to,
             self._turn_id,
             self._clip,
+            line=sentence.line,
         )
         yield SpeakingIn(synthesis, receipt)
         made, failure = 0.0, None

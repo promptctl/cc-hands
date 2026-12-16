@@ -51,14 +51,15 @@ def turn_start(opener: Opener) -> TurnStart:
 def described(mode: ListeningMode, word: Word) -> str:
     """What hands says of a listening mode: its name, and how to talk in it, `word` being the wake word."""
     held = "Hold right Shift to talk and release it to send."
-    follow_up = "You can follow up for five seconds after each reply."
+    # Conversation mode has no follow-up window: speech opens every turn there (`hands.voice.desk`).
+    follow_up = "After I ask you something, you can just answer for five seconds."
     match mode:
         case "off":
             return f"Push-to-talk. {held} {follow_up} Triple-tap right Command for the wake word or right Shift for conversation."
         case "wake word":
             return f"Say {word.phrase}, then your question. {follow_up} Triple-tap right Command to return to push-to-talk."
         case "conversation":
-            return f"Conversation mode. Speak without a wake word. Triple-tap right Shift to return to push-to-talk. {follow_up}"
+            return "Conversation mode. Speak without a wake word. Triple-tap right Shift to return to push-to-talk."
 
 
 # The trigger of a turn the phone's page opens by its detector hearing the wake word.
