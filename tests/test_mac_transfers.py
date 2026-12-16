@@ -17,8 +17,9 @@ from hands.daemon import cli, speech
 from hands.daemon.operations import Cancellation
 from hands.daemon.speech import download
 
+pytestmark = pytest.mark.outside
 
-@pytest.mark.outside
+
 @pytest.mark.parametrize("reply", ["range", "full", "wrong offset", "wrong body", "refused"])
 def test_resume_negotiates_with_the_server_before_publishing(tmp_path: Path, reply: str) -> None:
     mac = Mac(tmp_path)
@@ -65,7 +66,6 @@ def test_resume_negotiates_with_the_server_before_publishing(tmp_path: Path, rep
             worker.join()
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize("outer_first", [True, False])
 def test_account_and_speech_share_exclusion_through_the_last_exit(tmp_path: Path, outer_first: bool) -> None:
     from contextlib import ExitStack
@@ -97,3 +97,37 @@ with open(sys.argv[1], "a+b") as descriptor:
         assert not another_process()
     assert owner.holder() is None
     assert another_process()
+
+
+async def test_mac_settings_selects_the_live_speaker_over_the_existing_gallery(tmp_path: Path) -> None:
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from conftest import RealWall
+    from test_gallerypage import TOKEN, Desk, Listening, Own, Speaker, Voicing
+    from test_native_call import Endpoint
+
+    from hands.daemon.soundsettings import live_choice
+    from hands.sessions.home import Home
+    from hands.virtualclock import VirtualClock
+    from hands.voice.gallerypage import Gallery, gallery_routes
+    from hands.voice.modelswitch import Switches
+    from hands.voice.phoneaddress import own_certificate, server_context
+    from hands.voice.voicechoice import Voice
+    from hands.voice.wakeword import HEY_HANDS
+
+    home = Home(tmp_path, application=True)
+    clock = VirtualClock()
+    voices = Voicing()
+    gallery = Gallery(voices, Listening(), Desk(), Own(), Switches(Speaker(clock)), HEY_HANDS)
+    app = web.Application()
+    _ = app.add_routes(gallery_routes(clock, gallery, TOKEN, lambda _: None))
+    server = TestServer(app, host="127.0.0.1", scheme="https")
+    endpoint: Endpoint = server
+    await endpoint.start_server(ssl=server_context(*own_certificate(RealWall(), home)))
+    try:
+        assert server.port
+        await live_choice(home, TOKEN, Voice("alba"), server.port)
+        assert voices.speaking_in() == "alba"
+        assert voices.used_asked == ["alba"]
+    finally:
+        await endpoint.close()
