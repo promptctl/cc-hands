@@ -6,17 +6,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hands.brain import configdir
-from hands.daemon import cli, terminal
-from hands.daemon.guidance import STOP_VOICE, Page
+from hands.daemon import terminal
+from hands.daemon.guidance import Page
 from hands.daemon.registration import Action, Client, Listing, Restricted, check_release
 from hands.daemon.shellcommands import Pair
-from hands.sessions import loginshell, wide, wrapper
-from hands.sessions.child import Children, Ran
-from hands.sessions.files import replace_whole
+from hands.sessions import wide, wrapper
+from hands.sessions.child import Children
 from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.marketplace import NAME, Catalog
 from hands.sessions.payload import Rejected
-from hands.sessions.waitstatus import Exited
 
 
 @dataclass(frozen=True)
@@ -63,26 +61,6 @@ def unregister(client: Client, catalog: Catalog, offer: Offer, machine: configdi
             raise Restricted("Claude Code still lists this marketplace. Review the source and try again.")
 
 
-def terminal_window(catalog: Catalog, login: terminal.Login, config: Path) -> Path:
-    """A separate login window for testing. Existing windows and future ordinary logins keep their plugins."""
-    # Terminal has already run the login files. Re-sourcing them could select another account or
-    # replace the plugin after the user consented. Only the throwaway test shell skips a second read.
-    shell = [login.shell, "-f" if login.shell == "/bin/zsh" else "--norc", "-i"]
-    launch = catalog.home.root / "Hands Terminal.command"
-    text = f"""#!/bin/sh
-config=$(cd -P "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}" && pwd -P) || exit 1
-if [ "$HOME" != {shlex.quote(str(login.account))} ] || [ "$config" != {shlex.quote(str(config))} ]; then
-    echo "The Terminal account changed. Reopen Hands to connect the right account."
-    exit 1
-fi
-{loginshell.project_exports(catalog.home, catalog.folder)}
-cd "$HOME" || exit 1
-exec {shlex.join(shell)}
-"""
-    replace_whole(launch, text, 0o700)
-    return launch
-
-
 @dataclass(frozen=True)
 class Setup:
     catalog: Catalog
@@ -90,63 +68,61 @@ class Setup:
     children: Children
     record: Callable[[wide.WideEvent], None]
     machine: configdir.Machine
-    proceed: Callable[[], Page] | None = None
 
     def page(
         self, consent: Offer | None = None, *, disconnect: Path | None = None, remove: Offer | None = None,
     ) -> Page:
-        home = self.catalog.home
         clock = self.children.clock
         profile: Path | None = None
         with wide.unit("setup.discovery", self.record, wide.begun(clock)):
             try:
-                with cli.during_setup(clock, home, self.record) as owner:
-                    if owner:
-                        return self.retry("Hands is busy", "Wait for voice or the other setup window to finish.")
-                    if disconnect:
-                        return self.disconnect(disconnect)
-                    with terminal.commands(self.login, self.children) as client:
-                        profile = client.found.profile
-                        config = client.found.config
-                        listing = Listing.read(client, config, self.machine)
-                        registration = Offer(client.found, listing, listing.action(self.catalog))
-                        # Shell selection and registration ownership are independent. Removing the
-                        # command block can reveal development's hands while our plugin is still active.
-                        owned = listing.owned(self.catalog)
-                        if remove == registration and owned:
-                            unregister(client, self.catalog, registration, self.machine)
-                            wide.annotate(plugin_removed=True)
-                            return Page(
-                                "Session plugin removed",
-                                "New sessions won’t load the app’s plugin. Quit Hands before moving it to the Trash. "
-                                "Your settings, history and sign-in stay on this Mac.",
-                                "Set up again", self.page,
-                            )
-                        try:
-                            action = listing.route(registration.action, self.catalog, client.found)
-                        except Restricted as error:
-                            if not owned:
-                                raise
-                            page = self.retry("Check plugin access", str(error))
-                            return self.with_removal(replace(page, alternative=self.removal(registration)), profile)
-                        offer = replace(registration, action=action)
-                        wide.annotate(connection=action.name, consent=offer == consent)
-                        if action == Action.CONNECTED:
-                            return self.commands(offer, consent)
-                        if consent != offer:
-                            page = self.ask(offer)
-                            if owned:
-                                page = replace(page, alternative=self.removal(registration))
-                            return self.with_removal(page, profile)
-                        if action == Action.SEPARATE:
-                            check_release(client)
-                            with self.catalog.publishing():
-                                Pair(self.catalog).install()
-                            return self.separate(offer)
+                if disconnect:
+                    return self.disconnect(disconnect)
+                with terminal.commands(self.login, self.children) as client:
+                    profile = client.found.profile
+                    config = client.found.config
+                    listing = Listing.read(client, config, self.machine)
+                    registration = Offer(client.found, listing, listing.action(self.catalog))
+                    # Shell selection and registration ownership are independent. Removing the
+                    # command block can reveal development's hands while our plugin is still active.
+                    owned = listing.owned(self.catalog)
+                    if remove == registration and owned:
+                        unregister(client, self.catalog, registration, self.machine)
+                        wide.annotate(plugin_removed=True)
+                        return Page(
+                            "Session plugin removed",
+                            "New sessions won’t load the app’s plugin. Quit Hands before moving it to the Trash. "
+                            "Your settings, history and sign-in stay on this Mac.",
+                            "Set up again", self.page,
+                        )
+                    try:
+                        action = listing.route(registration.action, self.catalog, client.found)
+                    except Restricted as error:
+                        if not owned:
+                            raise
+                        page = self.retry("Check plugin access", str(error))
+                        return self.with_removal(replace(page, alternative=self.removal(registration)), profile)
+                    offer = replace(registration, action=action)
+                    wide.annotate(connection=action.name, consent=offer == consent)
+                    if action == Action.CONNECTED:
+                        return self.commands(offer, consent)
+                    if action == Action.SEPARATE and self.catalog.current() and Pair(self.catalog).current():
+                        check_release(client)
+                        return self.with_removal(self.separate(registration), profile)
+                    if consent != offer:
+                        page = self.ask(offer)
+                        if owned:
+                            page = replace(page, alternative=self.removal(registration))
+                        return self.with_removal(page, profile)
+                    if action == Action.SEPARATE:
+                        check_release(client)
                         with self.catalog.publishing():
-                            connected = connect(client, self.catalog, offer, self.machine)
-                        updated = replace(offer, listing=connected, action=Action.CONNECTED)
-                        return self.commands(updated, None)
+                            Pair(self.catalog).install()
+                        return self.separate(registration)
+                    with self.catalog.publishing():
+                        connected = connect(client, self.catalog, offer, self.machine)
+                    updated = replace(offer, listing=connected, action=Action.CONNECTED)
+                    return self.commands(updated, updated)
             except (wrapper.Unpackaged, wrapper.Uninstallable):
                 return self.retry("Can’t prepare Terminal", "Check the app installation and available space.")
             except Restricted as error:
@@ -164,25 +140,20 @@ class Setup:
 
     def ask(self, offer: Offer) -> Page:
         if offer.action == Action.SEPARATE:
-            title = "Keep your current Terminal setup"
+            title = "Connect one project at a time"
             detail = (
-                "Use this app’s plugin, interactive claude and hands recall only in a new test terminal. "
-                "Other windows keep their own commands and plugin."
+                "Your shell already has commands or a plugin of its own. Get a command to run in your usual "
+                "terminal. Only that Claude session uses Hands. Your shell profile and installed plugins stay the same."
             )
         else:
-            title = "Connect your Claude Code sessions"
-            detail = f"Set up {PLUGIN_ID} from this app for your Terminal account in {offer.config}."
+            title = "Connect Claude Code"
+            detail = (f"Enable {PLUGIN_ID} for your Claude Code account in {offer.config}. "
+                      f"Add the hands and claude commands to new shells through {offer.found.profile}. "
+                      "You keep your existing Claude Code and sign-in.")
         return Page(
-            title,
-            f"{detail}\n\nThe plugin shares project activity and requests for decisions with Hands on this Mac. "
-            "It can report activity even when Hands is closed."
-            + (
-                " Hands can type in sessions you start there."
-                if offer.action == Action.SEPARATE
-                else " Typing into a session is a separate step."
-            ),
-            offer.action.value,
-            lambda: self.page(offer),
+            title, f"{detail}\n\nThe plugin shares project activity and requests for decisions with Hands on this Mac. "
+            "Fritter lets Hands type a confirmed draft into a connected session. You can disconnect here later.",
+            offer.action.value, lambda: self.page(offer),
         )
 
     def removal(self, offer: Offer) -> tuple[str, Callable[[], Page]]:
@@ -237,11 +208,11 @@ class Setup:
             wide.annotate(commands_verified=True)
         if active:
             return Page(
-                "Terminal is ready",
-                "Open a new window, go to your project and run claude. Review project trust there. "
-                "Run hands recall for this app’s history. Older sessions can be visible but need a fresh start for typing.",
-                "Continue" if self.proceed else "Check again",
-                self.proceed or self.page,
+                "Claude Code connected",
+                "In your usual terminal, open a new tab to load the commands. Go to your project and run claude. "
+                "Review project trust there. Use hands recall for history. Existing sessions may need "
+                "/reload-plugins for discovery and a fresh start for typing.",
+                "Refresh connection", self.page,
                 ("Remove commands", lambda: self.page(disconnect=profile)),
             )
         return Page(
@@ -254,54 +225,16 @@ class Setup:
             self.removal(offer),
         )
 
-    def project_window(self, back: Callable[[], Page], review: Callable[[], Page] | None = None) -> Page:
-        """The running service owns its home. This action can open a window, never register or repair a plugin."""
-        with wide.unit("app.terminal", self.record, wide.begun(self.children.clock)):
-            try:
-                with terminal.commands(self.login, self.children) as client:
-                    found = client.found
-                    listing = Listing.read(client, found.config, self.machine)
-                    choice = listing.select(self.catalog, found)
-                    wide.annotate(connection=choice.name)
-                    pair = Pair(self.catalog)
-                    if choice == Action.CONNECTED and pair.selected(found):
-                        return Page(
-                            "Use your usual terminal",
-                            "Open a new terminal in the project and run claude.",
-                            "Back to Hands",
-                            back,
-                        )
-                    if choice != Action.SEPARATE or not pair.current() or not self.catalog.current():
-                        raise Restricted("Your Terminal setup changed. Review session setup before connecting.")
-                    check_release(client)
-                    result = self.separate(Offer(found, listing, choice))
-                    return Page(result.title, result.detail, "Back to Hands", back)
-            except (terminal.Conflict, Restricted, OSError, Rejected, UnicodeError, wrapper.Unpackaged) as error:
-                wide.fail(type(error).__name__)
-                detail = (
-                    str(error) if isinstance(error, (Restricted, terminal.Conflict))
-                    else "Check access to your Terminal settings."
-                )
-                return Page(
-                    "Check your Terminal connection",
-                    f"{detail}\n\n{STOP_VOICE}" if review else detail,
-                    "Back to Hands",
-                    back,
-                    ("Stop voice and review setup", review) if review else None,
-                )
-
     def separate(self, offer: Offer) -> Page:
-        command = terminal_window(self.catalog, self.login, offer.config)
-        opened = self.children.run_blocking("/usr/bin/open", "-b", "com.apple.Terminal", str(command), limit=10)
-        if not isinstance(opened, Ran) or opened.ending != Exited(0):
-            return self.retry("Couldn’t open the test terminal", "Check that Terminal can open a new window.")
-        wide.annotate(terminal_requested=True)
+        pair = Pair(self.catalog)
         return Page(
-            "Start Claude Code in the test terminal",
-            "Run claude and hands recall in the new window for this app. Other terminals keep their current commands. "
-            "Review project trust there. Check that Hands sees the session before asking it to type.",
-            "Continue" if self.proceed else "Check again",
-            self.proceed or self.page,
+            "Project command ready",
+            "Copy this command into your usual terminal in the project folder. It starts Claude Code with "
+            "Hands for this session only. Exit Claude to disconnect. Your usual commands stay the same.\n\n"
+            f"{shlex.quote(str(pair.project))}\n\nFor this app’s history, run\n"
+            f"{shlex.quote(str(self.catalog.home.commands / 'hands'))} recall",
+            "Refresh connection", self.page,
+            self.removal(offer) if offer.listing.owned(self.catalog) else None,
         )
 
     def retry(self, title: str, detail: str) -> Page:

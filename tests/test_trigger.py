@@ -154,3 +154,11 @@ async def test_where_hands_is_at_the_phone_the_tools_say_the_phones_listening_mo
     chosen = await choose.body(mode="conversation")
     assert (chosen["mode"], PHONE_WAKE_BUTTON in str(chosen["readback"])) == (mode, True)
     assert (modes.mode, modes.unanswered) == ("off", 0)
+
+
+def test_spoken_instructions_follow_the_selected_talk_key() -> None:
+    from hands.voice.talkkey import Side
+
+    for mode in LISTENING_MODES:
+        spoken = described(mode, HEY_HANDS, Side.LEFT)
+        assert "left" in spoken and "right" not in spoken

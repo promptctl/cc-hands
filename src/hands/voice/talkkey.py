@@ -6,9 +6,27 @@ import os
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from hands.clock import Clock
+from hands.sessions.files import replace_whole
+
+
+class Side(StrEnum):
+    RIGHT = "right"
+    LEFT = "left"
+
+
+def side(root: Path) -> Side:
+    try:
+        return Side((root / "keyboard-side").read_text().strip())
+    except FileNotFoundError:
+        return Side.RIGHT
+
+
+def select(root: Path, selection: Side) -> None:
+    replace_whole(root / "keyboard-side", selection.value, 0o600)
 
 
 def directory() -> Path:
@@ -31,7 +49,7 @@ def key_file(root: Path) -> Path:
 
 
 def claim(root: Path, inherited: int | None = None) -> int | None:
-    """[LAW:single-enforcer] Setup, the desk and Hands Client contend on the same file description.
+    """[LAW:single-enforcer] Each installation claims its own key lock. The source desk and Hands Client share theirs.
     A service exec has the original description, so a restart never releases the key between taps."""
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = inherited if inherited is not None else os.open(key_file(root), os.O_RDWR | os.O_CREAT, 0o600)

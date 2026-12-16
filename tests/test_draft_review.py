@@ -84,6 +84,7 @@ class Conversation:
         self.ready: asyncio.Future[None] | None = None
         self.written: asyncio.Future[None] = asyncio.Future()
         self.answered: asyncio.Future[None] | None = None
+        self.replies: dict[SessionId, str] = {}
         self.refusal: Untyped | None = None
         self.uncertain: Unconfirmed | None = None
         self.terminal = FakeFritters({directory / "first.sock": 401, directory / "second.sock": 402})
@@ -131,7 +132,7 @@ class Conversation:
                 "ref": ref,
                 "kind": "standing",
                 "host_membership": session.generation,
-                "text": f"Reading {session.id}",
+                "text": self.replies.get(session.id, f"Reading {session.id}"),
             }
 
         details: ReadDetail = read

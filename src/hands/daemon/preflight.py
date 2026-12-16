@@ -172,8 +172,9 @@ def _fritter_refusals(home: Home, state: FritterState) -> tuple[str, ...]:
     # [LAW:no-silent-failure] every session this home's shim starts runs the home's copy of fritter, which updating hands
     # leaves as the older hands copied it, so this hands may ask it what it cannot do. No copy yet, or a hands that
     # carries none, is the survey's to say.
-    if home.application and (isinstance(state, Unread) or state == "stale"):
-        return ("Open Hands in Applications to repair the Terminal helper in setup.",)
+    # [LAW:decomposition] App voice runs on its bundled helper. Project commands have their own repair action.
+    if home.application:
+        return ()
     match state:
         case Unread(reason=reason):
             return (
@@ -203,8 +204,9 @@ def _shim_refusals(home: Home, state: ShimState) -> tuple[str, ...]:
     # The home's shim is the claude every session hands starts runs, and updating hands leaves it as the older hands wrote
     # it, without what this hands writes into it, its auto-updater switched off among the rest. A PATH whose claude is
     # not this home's shim is the survey's to say.
-    if home.application and (isinstance(state, Unread) or state == "stale"):
-        return ("Open Hands in Applications to repair the Terminal commands in setup.",)
+    # [LAW:decomposition] App voice runs on its bundled helper. Project commands have their own repair action.
+    if home.application:
+        return ()
     match state:
         case Unread(reason=reason):
             return (

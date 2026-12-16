@@ -1,4 +1,4 @@
-"""The two commands exposed by Hands.app in a login shell or in one isolated Terminal window."""
+"""The two commands exposed by Hands.app in a login shell or for a single project invocation."""
 
 import hashlib
 import json
@@ -16,7 +16,8 @@ from hands.sessions.marketplace import Catalog
 from hands.sessions.payload import Payload
 
 RECEIPT = ".hands-commands"
-FILES = ("bin/hands", "helpers/claude", "helpers/fritter")
+PROJECT_COMMAND = "helpers/hands-claude"
+FILES = ("bin/hands", "helpers/claude", "helpers/fritter", PROJECT_COMMAND)
 
 
 def digest(path: Path) -> str:
@@ -70,6 +71,17 @@ class Pair:
         return loginshell.command_path(self.catalog.home)
 
     @property
+    def project(self) -> Path:
+        return self.catalog.home.terminal / PROJECT_COMMAND
+
+    @property
+    def scoped(self) -> str:
+        # [LAW:effects-at-boundaries] Only the new process receives this app’s plugin and command path.
+        home = self.catalog.home
+        exports = loginshell.project_exports(home, self.catalog.folder)
+        return f'#!/bin/sh\n{exports}\nexec {shlex.quote(str(home.commands / "claude"))} "$@"\n'
+
+    @property
     def entry(self) -> bytes:
         home = self.catalog.home
         # If a component goes missing, a fresh login can still run the original Claude and reach setup.
@@ -89,6 +101,7 @@ class Pair:
             and all(
                 os.access(file, os.X_OK) for file in (home.commands / "claude", home.commands / "hands", home.fritter)
             )
+            and os.access(self.project, os.X_OK) and self.project.read_text() == self.scoped
             and (home.commands / "hands").read_text() == self.launch
             and wrapper.shim_of(home.commands / "claude") == wrapper.Shim(home.fritter, guarded=True)
             and wrapper.carried(home.fritter)
@@ -119,6 +132,9 @@ class Pair:
             launcher = commands / "hands"
             _ = launcher.write_text(self.launch)
             launcher.chmod(0o700)
+            scoped = stage / PROJECT_COMMAND
+            _ = scoped.write_text(self.scoped)
+            scoped.chmod(0o700)
             _ = (stage / RECEIPT).write_text(json.dumps({file: digest(stage / file) for file in FILES}))
             with tempfile.TemporaryDirectory(dir=home.root) as temp:
                 link = Path(temp) / "commands"

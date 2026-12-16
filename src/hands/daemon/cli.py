@@ -689,17 +689,18 @@ def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.Aud
     return 0
 
 
-def reserve_desk(root: Path) -> None:
+def reserve_desk(home: Home) -> None:
     """The service owns the talk key for its process lifetime just like the audio and home locks."""
     from hands.voice import talkkey
-    from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT
+    from hands.voice.phoneaddress import PHONE_HOST
 
+    root = home.root
     key = talkkey.claim(root, inherited(talkkey.key_file(root)))
     if key is None:
-        raise CannotStart("Right Shift belongs to another Hands or Hands Client.", remedy=Remedy.KEY)
+        raise CannotStart("The talk key for this installation is already in use.", remedy=Remedy.KEY)
     try:
         os.set_inheritable(key, True)
-        check_port(PHONE_HOST, PHONE_PORT)
+        check_port(PHONE_HOST, home.phone_port)
     except BaseException:
         os.close(key)
         raise
@@ -770,13 +771,13 @@ def run_daemon(
             if sys.platform == "darwin":
                 from hands.voice import talkkey
 
-                if hold(clock, DeskAudio(talkkey.directory()), audit_log.record, restarted=handover is not None):
+                if hold(clock, DeskAudio(home.root if home.application else talkkey.directory()), audit_log.record, restarted=handover is not None):
                     raise CannotStart(
                         "Another Hands installation is using audio. Quit it or finish its voice check first.",
                         remedy=Remedy.AUDIO,
                     )
                 if home.application:
-                    reserve_desk(talkkey.directory())
+                    reserve_desk(home)
         except CannotStart as cannot:
             run_start.ended(audit_log.record, cannot)
             refuse(cannot, held)

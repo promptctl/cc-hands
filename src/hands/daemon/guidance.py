@@ -1,10 +1,7 @@
-"""One screen and the action it offers in the serial Mac setup guide."""
+"""A local result and the actions available on it."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
-
-STOP_VOICE = "Stopping voice clears unsent drafts. Your project terminals stay open."
-
 
 @dataclass(frozen=True)
 class Page:

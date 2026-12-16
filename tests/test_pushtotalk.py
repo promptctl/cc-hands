@@ -533,3 +533,20 @@ def test_the_terminal_shows_hands_from_info_and_everything_else_from_warning() -
         "hands.sessions.tail WARNING",
         "pipecat.pipeline.worker WARNING",
     ]
+
+
+def test_other_keyboard_side_owns_only_its_own_gestures_and_ignores_chords() -> None:
+    from hands.voice.talkkey import Side
+
+    def left(code: int, flags: int) -> KeyEvent:
+        return eventtap.event_of(eventtap.FLAGS_CHANGED, code, flags, 5.0, Side.LEFT)
+
+    assert left(56, SHIFT | 0x2) == Pressed(5.0)
+    assert left(56, 0) == Released(5.0)
+    assert left(55, COMMAND | 0x8) == CommandPressed(5.0)
+    assert left(55, 0) == CommandReleased(5.0)
+    assert left(56, SHIFT | 0x6) == OtherInput(shift_chord=True)
+    assert left(55, COMMAND | 0x18) == OtherInput()
+    assert left(60, SHIFT | 0x4) == OtherInput()
+    assert left(54, COMMAND | 0x10) == OtherInput()
+    assert eventtap.event_of(eventtap.FLAGS_CHANGED, 56, SHIFT | 0x2, 5.0) == OtherInput()

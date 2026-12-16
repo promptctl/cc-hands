@@ -983,7 +983,7 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
     root = Path(tempfile.mkdtemp(prefix="hands-"))
     home = Home(root)
     # The system picks the hosts' port, so a hands running on this machine keeps its own.
-    monkeypatch.setattr(run, "HUB_PORT", 0)
+    monkeypatch.setattr(Home, "hub_port", 0)
     heart = heartbeat.Heart(
         root / "status.json",
         pid=4242,

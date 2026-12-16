@@ -55,7 +55,7 @@ from hands.sessions.wide import annotate
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
 from hands.voice.callprotocol import FRAME_SECS, silence_message
-from hands.voice.phoneaddress import PHONE_PORT, phone_token
+from hands.voice.phoneaddress import phone_token
 
 # Each stage of the pipeline, in the order the turns reach it: hands running; a session started from the `claude` on
 # PATH joined to hands under fritter; the call up; the user's words heard as text; hands answering aloud about the
@@ -452,7 +452,7 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
         _ = channel.on("message", message)
         try:
             await _called(home, caller)
-            smoked.reached("called", f"hands answered a call at https://127.0.0.1:{PHONE_PORT}")
+            smoked.reached("called", f"hands answered a call at https://127.0.0.1:{home.phone_port}")
             await _turns(smoked, caller, member.id, said, weights)
         finally:
             for task in caller.tasks:
@@ -546,7 +546,7 @@ async def _called(home: Home, caller: Caller) -> None:
         async with (
             aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=CALL_SECONDS)) as client,
             client.post(
-                f"https://127.0.0.1:{PHONE_PORT}/offer",
+                f"https://127.0.0.1:{home.phone_port}/offer",
                 json={
                     "sdp": caller.peer.localDescription.sdp,
                     "type": "offer",
@@ -563,7 +563,7 @@ async def _called(home: Home, caller: Caller) -> None:
                 raise NotReached("called", f"hands refused the call ({answered.status}): {await answered.text()}")
             answer: object = await answered.json()
     except (OSError, Rejected, aiohttp.ClientError, json.JSONDecodeError) as error:
-        raise NotReached("called", f"hands' phone page at port {PHONE_PORT} could not be called: {error}") from error
+        raise NotReached("called", f"hands' phone page at port {home.phone_port} could not be called: {error}") from error
     match answer:
         case {"sdp": str(sdp), "type": "answer"}:
             await caller.peer.setRemoteDescription(RTCSessionDescription(sdp, "answer"))

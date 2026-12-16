@@ -31,6 +31,10 @@ from hands.voice.voices import ClientVoice
 
 pytestmark = pytest.mark.outside
 
+class Endpoint(Protocol):
+    def start_server(self, *, ssl: ssl.SSLContext) -> Awaitable[None]: ...
+    def close(self) -> Awaitable[None]: ...
+
 class AudioDevices:
     def __init__(self) -> None:
         self.capture: Callable[[bytes], None] | None = None
@@ -83,10 +87,6 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
     app = web.Application()
     _ = app.add_routes(phone_routes(SYSTEM, phone, "test-bearer", lambda _: None))
     server = TestServer(app, host="127.0.0.1", scheme="https")
-    class Endpoint(Protocol):
-        def start_server(self, *, ssl: ssl.SSLContext) -> Awaitable[None]: ...
-        def close(self) -> Awaitable[None]: ...
-
     class Stops(Protocol):
         def stop(self) -> Awaitable[None]: ...
 
@@ -174,3 +174,30 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
         await hub.stop()
         await endpoint.close()
     assert hardware.capture is None
+
+
+async def test_mac_settings_selects_the_live_speaker_over_the_existing_gallery(tmp_path: Path) -> None:
+    from test_gallerypage import TOKEN, Desk, Listening, Own, Speaker, Voicing
+
+    from hands.daemon.soundsettings import live_choice
+    from hands.virtualclock import VirtualClock
+    from hands.voice.gallerypage import Gallery, gallery_routes
+    from hands.voice.modelswitch import Switches
+    from hands.voice.voicechoice import Voice
+    from hands.voice.wakeword import HEY_HANDS
+
+    home = Home(tmp_path, application=True)
+    clock = VirtualClock()
+    voices = Voicing()
+    gallery = Gallery(voices, Listening(), Desk(), Own(), Switches(Speaker(clock)), HEY_HANDS)
+    app = web.Application()
+    _ = app.add_routes(gallery_routes(clock, gallery, TOKEN, lambda _: None))
+    server = TestServer(app, host="127.0.0.1", scheme="https")
+    endpoint: Endpoint = server
+    await endpoint.start_server(ssl=server_context(*own_certificate(SYSTEM, home)))
+    try:
+        assert server.port
+        await live_choice(home, TOKEN, Voice("alba"), server.port)
+        assert voices.speaking_in() == "alba" and voices.used_asked == ["alba"]
+    finally:
+        await endpoint.close()

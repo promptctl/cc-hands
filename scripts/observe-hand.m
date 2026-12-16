@@ -21,14 +21,25 @@ void Observe(const char *folder) {
             NSStatusItem *hand = [guide valueForKey:@"hand"];
             NSTextField *heading = [guide valueForKey:@"title"];
             NSString *label = hand ? hand.button.title : @"none";
-            NSString *state = [NSString stringWithFormat:@"%@|%@", label, heading.stringValue];
+            NSWindow *window = [guide valueForKey:@"window"];
+            NSString *mode = NSApp.activationPolicy == NSApplicationActivationPolicyRegular ? @"regular" :
+                NSApp.activationPolicy == NSApplicationActivationPolicyAccessory ? @"accessory" : @"other";
+            NSString *state = [NSString stringWithFormat:@"%@|%@|%@|%@", label, heading.stringValue,
+                               window.visible ? @"visible" : @"hidden", mode];
             writeObservation(root, @"seen", state);
             NSString *file = [root stringByAppendingPathComponent:@"action"];
             NSString *action = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL];
             if (!action) return;
             if (![NSFileManager.defaultManager removeItemAtPath:file error:NULL]) abort();
-            if ([action isEqualToString:@"quit"]) {
-                NSInteger index = [hand.menu indexOfItemWithTitle:@"Quit Hands"];
+            if ([action isEqualToString:@"dismiss"]) {
+                NSEvent *key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                    modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+                    windowNumber:window.windowNumber context:nil characters:@"q" charactersIgnoringModifiers:@"q"
+                    isARepeat:NO keyCode:12];
+                if (![NSApp.mainMenu performKeyEquivalent:key]) abort();
+            } else if ([action isEqualToString:@"quit"] || [action isEqualToString:@"reopen"]) {
+                NSString *title = [action isEqualToString:@"quit"] ? @"Quit Hands" : @"Settings…";
+                NSInteger index = [hand.menu indexOfItemWithTitle:title];
                 if (!hand || index < 0) abort();
                 [hand.menu performActionForItemAtIndex:index];
             } else abort();

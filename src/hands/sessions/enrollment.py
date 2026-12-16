@@ -27,14 +27,13 @@ from hands.clock import Clock
 from hands.sessions.authority import signed
 from hands.sessions.connect import host_port
 from hands.sessions.files import place_new, replace_whole
-from hands.sessions.home import Home
+from hands.sessions.home import HUB_PORT as HUB_PORT, Home
 from hands.sessions.hostreport import HostName, host_name
 from hands.sessions.payload import Payload, Rejected
 
 # Where the hub listens for its hosts: every interface, of every address family, so every address a join code can name,
 # an IPv6 one among them, is one it is heard at; on the port beside the display route's 47615 and the phone's 47616.
 HUB_HOST = None
-HUB_PORT = 47617
 # Where a host connects to its hub, under its own name.
 HOSTS_ROUTE = "/hands/hosts/{name}"
 # The header a host names each connection by, so the hub's event of it and the host's own carry one id.
@@ -183,10 +182,10 @@ class HubAddress:
         return host_port(self.host, self.port)
 
 
-def hub_address(text: str) -> HubAddress:
+def hub_address(text: str, *, default_port: int = HUB_PORT) -> HubAddress:
     """[LAW:parse-dont-validate] a hub's address as host:port or [IPv6]:port, or a host or an IPv6 address alone at
-    HUB_PORT."""
-    host, port = _split(text)
+    the hub’s own port."""
+    host, port = _split(text, default_port)
     if not host:
         raise Rejected(f"a hub's address names its host: {text!r}")
     try:
@@ -198,18 +197,18 @@ def hub_address(text: str) -> HubAddress:
     return HubAddress(host, number)
 
 
-def _split(text: str) -> tuple[str, str]:
-    """The host and the port `text` names, an IPv6 address out of its brackets, and HUB_PORT where it names none."""
+def _split(text: str, default_port: int) -> tuple[str, str]:
+    """The host and the port `text` names, an IPv6 address out of its brackets, and the supplied port where it names none."""
     if text.startswith("["):
         inside, bracket, after = text[1:].partition("]")
         if not bracket or (after and not after.startswith(":")):
             raise Rejected(f"an IPv6 address in brackets is followed by its port alone: {text!r}")
-        return _ipv6(inside, text), after[1:] if after else str(HUB_PORT)
+        return _ipv6(inside, text), after[1:] if after else str(default_port)
     if text.count(":") > 1:
         # Written without brackets, an IPv6 address names no port.
-        return _ipv6(text, text), str(HUB_PORT)
+        return _ipv6(text, text), str(default_port)
     host, colon, port = text.partition(":")
-    return host, port if colon else str(HUB_PORT)
+    return host, port if colon else str(default_port)
 
 
 def _ipv6(host: str, text: str) -> str:

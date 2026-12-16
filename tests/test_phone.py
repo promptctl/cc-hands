@@ -1475,7 +1475,7 @@ async def _served(
         return next(asking)
 
     monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
-    monkeypatch.setattr(phonepage, "PHONE_PORT", 0)
+    monkeypatch.setattr(Home, "phone_port", 0)
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
@@ -1642,7 +1642,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
         return Untailed("the tailscale command is not on the PATH")
 
     monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
-    monkeypatch.setattr(phonepage, "PHONE_PORT", 0)
+    monkeypatch.setattr(Home, "phone_port", 0)
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
@@ -1749,7 +1749,7 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
         return Untailed("the tailscale command is not on the PATH")
 
     monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
-    monkeypatch.setattr(phonepage, "PHONE_PORT", 0)
+    monkeypatch.setattr(Home, "phone_port", 0)
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
@@ -1828,7 +1828,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
         return Untailed("the tailscale command is not on the PATH")
 
     monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
-    monkeypatch.setattr(phonepage, "PHONE_PORT", 0)
+    monkeypatch.setattr(Home, "phone_port", 0)
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,

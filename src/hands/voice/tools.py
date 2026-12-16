@@ -92,6 +92,7 @@ from hands.voice.selection import (
 from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Body, Result, Tool, read_back, tool
+from hands.voice import talkkey
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
 from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, Voice, parse_voice
 from hands.voice.voices import InterruptedPreview, Voices
@@ -207,7 +208,7 @@ def acts(
         *local,
         attention_tool(home),
         modality_tool(switch),
-        *listening_tools(modes, at_phone, wake),
+        *listening_tools(modes, at_phone, wake, talkkey.side(home.root) if home.application else talkkey.Side.RIGHT),
         *voice_tools(voices),
         *model_tools(own),
         *music,
@@ -856,7 +857,8 @@ def _modality_readback(modality: Modality) -> str:
 
 
 def listening_tools(
-    modes: Listening | None, at_phone: Callable[[], PhoneListeningMode | None], wake: Word
+    modes: Listening | None, at_phone: Callable[[], PhoneListeningMode | None], wake: Word,
+    side: talkkey.Side = talkkey.Side.RIGHT,
 ) -> list[Tool[Result]]:
     """How the place hands is at listens between the user's turns. At the Mac: saying the listening mode the desk is in,
     and choosing another while hands runs, as a triple tap does; `wake` is the wake word. At the phone, `at_phone` says
@@ -872,7 +874,7 @@ def listening_tools(
             case None:
                 if modes is None:
                     return {"readback": "There is no desk microphone on this hub."}
-                return {"mode": modes.mode, "readback": described(modes.mode, wake)}
+                return {"mode": modes.mode, "readback": described(modes.mode, wake, side)}
             case phone:
                 return {"mode": phone, "readback": described_at_phone(phone)}
 
@@ -901,7 +903,7 @@ def listening_tools(
         return {
             "mode": mode,
             "was": was,
-            "readback": f"{'Already' if was == mode else 'Okay'}. {described(mode, wake)}",
+            "readback": f"{'Already' if was == mode else 'Okay'}. {described(mode, wake, side)}",
         }
 
     return [tool(listening_mode), tool(set_listening_mode)]

@@ -129,7 +129,7 @@ def verify(shell: str, home: Path) -> None:
     installed = profile.read_text()
     _ = profile.write_text(installed + 'if [ -t 1 ]; then alias claude="other private"; fi\n')
     masked = guide.page()
-    assert "alias" in masked.detail, masked
+    assert terminal.resolve(login, children).separate(login.home), masked
     development = Home(home / "developer")
     shim = install(development).shim
     script = shim.read_text()
@@ -139,7 +139,7 @@ def verify(shell: str, home: Path) -> None:
         + 'export PATH="$HOME/developer/bin:$PATH" CLAUDE_CONFIG_DIR="$HOME/managed" TEST_PROVIDER=controlled\n'
     )
     _ = profile.write_text(existing)
-    again = click(masked, "Try again")
+    again = click(masked, "Check again")
     assert terminal.resolve(login, children).separate(login.home)
     _ = shim.write_text(script)
     assert "keep using" in again.detail, again

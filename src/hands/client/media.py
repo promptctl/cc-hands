@@ -128,7 +128,10 @@ class Devices:
         )
         try:
             # PortAudio becomes inactive after the final callback's buffer has finished playing.
+            deadline = self.clock.now() + size / (2 * audio.rate) + 1.0
             while stream.is_active():
+                if not self.active() or self.clock.now() >= deadline:
+                    return 0.0
                 await self.clock.sleep(0.01)
             return offset / (2 * audio.rate) if offset == size and not failed else 0.0
         finally:

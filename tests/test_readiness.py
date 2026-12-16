@@ -425,7 +425,7 @@ def test_the_app_can_see_an_older_session_without_treating_its_pane_as_a_safe_ke
     assert isinstance(result, Missing)
     assert "older terminal" in result.detail
     assert "4001" in result.step
-    assert "new window" in result.fix
+    assert "new session" in result.fix
 
 
 def unwrapped(pane: Keyboard) -> readiness.Finding:
@@ -525,7 +525,7 @@ def test_packaged_check_searches_the_ordinary_login_and_explains_an_old_pane(
     [found] = readiness.app_sessions(table, home, search, FakeFritters().inspect)
     assert isinstance(found, Missing)
     assert "4001" in found.step
-    assert "new window" in found.fix
+    assert "new session" in found.fix
 
 
 def test_a_claude_printing_or_piped_into_at_a_terminal_is_no_session(root: Path) -> None:
@@ -1524,7 +1524,7 @@ def test_a_terminal_held_at_trust_is_distinct_from_a_terminal_that_never_used_th
     state = root / ".claude.json"
     _ = state.write_text('{"hasCompletedOnboarding":true}')
     unwrapped_process = readiness.before_join(readiness.Unjoined(child_process, None))
-    assert "new window" in unwrapped_process.said
+    assert "new session" in unwrapped_process.said
     waiting = readiness.Unjoined(child_process, parent)
     trust = readiness.before_join(waiting)
     assert isinstance(trust, Missing)
@@ -1547,8 +1547,12 @@ def test_an_app_session_can_recover_from_a_lost_or_occupied_prompt_without_typin
     def inspect() -> readiness.Finding:
         return readiness.first_problem(readiness.app_sessions(table, home, path, terminals.inspect))
 
+    from hands.daemon.diagnostics import project_list
+
     assert inspect().step == "No sessions open"
+    assert not project_list(home, table, terminals.inspect).names
     member = joined(home, "shop", 4001, socket_path)
+    assert "shop · Visible" in project_list(home, table, terminals.inspect).detail
     assert "lost" in inspect().detail
     terminals.listening[socket_path] = 4001
     terminals.prompts[member.id] = "older"
@@ -1559,5 +1563,6 @@ def test_an_app_session_can_recover_from_a_lost_or_occupied_prompt_without_typin
     assert isinstance(inspect(), Unknown)
     terminals.prompts[member.id] = "available"
     assert isinstance(inspect(), Ready)
+    assert "shop · Ready for a draft" in project_list(home, table, terminals.inspect).detail
     assert not terminals.read
     assert not terminals.recipients

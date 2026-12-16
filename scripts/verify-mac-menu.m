@@ -1,15 +1,14 @@
-// Exercise the actual dispatch and action callbacks without creating NSApplication,
-// a status item, a Python interpreter or a window.
+// Exercise dispatch and layout without presenting a window or running Hands.
 #import "../mac-app/setup.m"
 #include <assert.h>
 #include <fcntl.h>
 #include <sys/file.h>
 
-typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Quitting };
+typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Dismiss, SaveAndClose, Quitting };
 
 @interface MenuCheck : HandsSetupWindow
 @property Scenario scenario;
-@property (strong) dispatch_semaphore_t quitEntered;
+@property BOOL admitted;
 @property NSInteger clicks;
 @property NSInteger quits;
 @end
@@ -23,53 +22,100 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 - (void)settle {
     [super settle];
     if (!self.busy && self.scenario != Quitting) {
-        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
+        assert(self.clicks == (self.scenario == SaveAndClose || self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Disconnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
         CFRunLoopStop(CFRunLoopGetMain());
     }
 }
 @end
 
-static bool check(void *context, HandsAction action) {
+static void checkLayout(void) {
+    [NSApplication sharedApplication];
+    HandsSetupWindow *guide = [HandsSetupWindow new];
+    [guide buildWindow];
+    assert(!guide.window.isVisible && guide.window.movable);
+    [guide.window.contentView layoutSubtreeIfNeeded];
+    NSDictionary *panel = @{@"title": @"Account", @"pane": @21, @"image": @"",
+        @"detail": @"Connect to Claude.", @"buttons": @[@{@"label": @"Switch Console account", @"note": @"Anthropic Console"}]};
+    [guide render:panel];
+    [guide.window.contentView layoutSubtreeIfNeeded];
+    NSRect title = [guide.title convertRect:guide.title.bounds toView:guide.scroll];
+    assert(NSContainsRect(guide.scroll.bounds, title));
+    assert(guide.scroll.flipped && NSMinY(title) < 60);
+    NSMutableDictionary *form = panel.mutableCopy;
+    form[@"title"] = @"Speech files";
+    form[@"detail"] = [@"Streaming and final transcription.\n" stringByPaddingToLength:1800
+        withString:@"An extra voice.\n" startingAtIndex:0];
+    [guide render:form];
+    assert(NSHeight(guide.content.frame) > NSHeight(guide.scroll.bounds));
+    assert(NSMinY(guide.scroll.documentVisibleRect) == 0);
+    form = panel.mutableCopy;
+    form[@"keyField"] = @YES;
+    [guide render:form];
+    assert(guide.keyField && guide.keyField.window == guide.window);
+    [guide render:panel];
+    assert(!guide.keyField && !guide.window.isVisible);
+}
+
+static bool check(void *context, HandsAction action, const char *input) {
+    assert(!input || action == HandsSaveKey);
     MenuCheck *guide = (__bridge MenuCheck *)context;
     // The poll is still inside the worker callback while the user acts.
-    switch (action) {
+    switch ((int)action) {
         case HandsPoll: {
             dispatch_sync(dispatch_get_main_queue(), ^{
-                if (guide.scenario == Phone) {
+                if (guide.scenario == SaveAndClose) {
+                    guide.keyField = [NSSecureTextField new];
+                    guide.keyField.stringValue = @"fixture";
+                    [guide perform:HandsSaveKey];
+                    [guide windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:guide]];
+                    assert(guide.keyField.stringValue.length == 0);
+                } else if (guide.scenario == Dismiss) {
+                    [guide windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:guide]];
+                    assert(guide.closing && !guide.quitting && !guide.stopped);
+                    [guide front];
+                    assert(!guide.closing);
+                } else if (guide.scenario == Phone) {
                     [guide perform:HandsConnectPhone];
                 } else if (guide.scenario == Setup) {
-                    [guide perform:HandsCheckSetup];
+                    [guide perform:HandsHelp];
                 } else if (guide.scenario == StillConnected || guide.scenario == Disconnected) {
                     [guide perform:HandsTerminal];
                     if (guide.scenario == Disconnected) [guide showMenu:nil detail:nil terminal:NO];
                 } else {
-                    [guide perform:HandsNext];
+                    [guide perform:(HandsAction)100];
                 }
                 if (guide.scenario == Quitting) [guide quit:nil];
             });
-            if (guide.scenario != Unchanged) HandsPage(context, "New choice", "", "Confirm", NULL, NULL);
-            if (guide.scenario == Quitting) dispatch_semaphore_wait(guide.quitEntered, DISPATCH_TIME_FOREVER);
+            if (guide.scenario != Unchanged && guide.scenario != SaveAndClose) HandsScreen(context, "{\"title\":\"New choice\",\"image\":\"\"}");
+            if (guide.scenario == Quitting) guide.admitted = YES;
             break;
         }
         case HandsConnectPhone:
             assert(guide.scenario == Phone && action == 8);
             guide.clicks += 1;
             break;
-        case HandsCheckSetup:
+        case HandsHelp:
             assert(guide.scenario == Setup && action == 7);
             guide.clicks += 1;
             break;
         case HandsTerminal:
-            assert(guide.scenario == StillConnected);
+            assert(guide.scenario == StillConnected || guide.scenario == Disconnected);
             guide.clicks += 1;
             break;
-        case HandsNext:
+        case 100:
             assert(guide.scenario == Unchanged);
             guide.clicks += 1;
             break;
+        case HandsSaveKey:
+            assert(guide.scenario == SaveAndClose && input && strcmp(input, "fixture") == 0);
+            guide.clicks += 1;
+            break;
+        case HandsDismiss:
+            assert(guide.scenario == Dismiss || (guide.scenario == SaveAndClose && guide.clicks == 1));
+            break;
         case HandsQuit:
             guide.quits += 1;
-            dispatch_semaphore_signal(guide.quitEntered);
+            assert(guide.admitted);
             break;
         default:
             abort();
@@ -164,15 +210,16 @@ int main(int argc, const char *argv[]) {
         handoff('R');
         handoff('P');
         puts("Early exit and stalled setup released the version lock. Only accepted setup continued.");
+        [NSApplication sharedApplication];
         for (Scenario scenario = Unchanged; scenario <= Quitting; scenario++) {
             MenuCheck *guide = [[MenuCheck alloc] init];
             guide.scenario = scenario;
             guide.check = check;
-            guide.quitEntered = dispatch_semaphore_create(0);
             [guide perform:HandsPoll];
             CFRunLoopRun();
             assert(!guide.busy && (!guide.quitting || guide.stopped));
         }
+        checkLayout();
         puts("Status read preserved valid page and menu clicks, dropped stale ones and let Quit through.");
     }
     return 0;

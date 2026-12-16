@@ -18,7 +18,7 @@ from hands.core.drafts import AmendDraft, Reviewed, SendDraft, StageDraft
 from hands.core.effects import Fritter, Input, Submitted, Text, Type, Typed
 from hands.core.session import DraftName, PromptText, SessionId, Staged
 from hands.core.tmux import Keyboard
-from hands.daemon import desktop, discovery, terminal
+from hands.daemon import desktop, terminal
 from hands.daemon.shellcommands import Pair
 from hands.sessions import hookconfig, spool, wrapper
 from hands.sessions.audit import AuditLog, Transcribed
@@ -196,21 +196,23 @@ def window(login: terminal.Login, project: Path, separate: Path | None) -> Gener
     start = f"cd {shlex.quote(str(project))} && command -v claude && hands recall && exec claude"
     controller, tty = os.openpty()
     termios.tcsetwinsize(tty, (30, 100))
-    command = f"exec {shlex.quote(str(separate))}" if separate else start
+    command = start
+    if separate:
+        history = shlex.quote(str(login.home.commands / "hands"))
+        command = f"cd {shlex.quote(str(project))} && {history} recall && exec {shlex.quote(str(separate))}"
     with subprocess.Popen(
         [login.shell, "-ilc", command], stdin=tty, stdout=tty, stderr=tty, env=env, cwd=login.account
     ) as process:
         os.close(tty)
         try:
-            if separate:
-                _ = os.write(controller, start.encode() + b"\n")
             greeting = b""
             if project.name == "Shop Project":
                 for answer in (b"login\r", b"\x1b[A\r"):
                     greeting += until(controller, b"CHOOSE")
                     _ = os.write(controller, answer)
             greeting += until(controller, b"READY")
-            assert str(login.home.commands / "claude").encode() in greeting, greeting
+            if not separate:
+                assert str(login.home.commands / "claude").encode() in greeting, greeting
             assert b"app recording" in greeting, greeting
             assert b"development recording" not in greeting, greeting
             yield controller, receiver(login.home, project.name.split()[0])
@@ -287,7 +289,7 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
     if developer:
         # Match the consented setup step. Opening another window uses the existing commands.
         pair.install()
-        separate = discovery.terminal_window(catalog, login, root)
+        separate = pair.project
     else:
         separate = None
         pair.connect(login, profile)
@@ -339,8 +341,7 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
     assert b"app recording" not in development_history
     assert b"unit tests" not in development_history
     app_history = subprocess.check_output(
-        [shell, "-ilc", f"exec {shlex.quote(str(separate))}"] if separate else command,
-        input=b"hands recall\nexit\n" if separate else None,
+        [shell, "-ilc", f"{shlex.quote(str(home.commands / 'hands'))} recall"] if separate else command,
         env=env,
         cwd=root,
         timeout=20,

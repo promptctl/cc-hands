@@ -16,7 +16,7 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import annotate, fail
 from hands.voice.bearerroute import Handler, bearer_only
 from hands.voice.pairing import RESCAN, Grant, Invitation, Paired, Pairing
-from hands.voice.phoneaddress import PHONE_PORT, Tailnet, lan_addresses, page_addresses
+from hands.voice.phoneaddress import Tailnet, lan_addresses, page_addresses
 
 PREPARE = "/phone/wifi"
 REDEEM = "/phone/join"
@@ -121,9 +121,11 @@ def routes(wifi: Wifi, token: str, record: Record, disconnect: Disconnect) -> li
 
 
 async def current(
-    home: Home, token: str, *, port: int = PHONE_PORT, started: str | None = None, revoke: str | None = None,
+    home: Home, token: str, *, port: int | None = None, started: str | None = None, revoke: str | None = None,
 ) -> Invitation | Paired | None:
     """Only the installation can show a private code or revoke the pairing it was shown."""
+    if port is None:
+        port = home.phone_port
     headers = {"Authorization": bearer(token)}
     if started is not None:
         headers["Hands-Run"] = started

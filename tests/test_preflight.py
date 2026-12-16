@@ -693,3 +693,11 @@ async def test_settings_that_do_not_parse_are_said_again_as_the_homes_refusals_b
         await config.edited(home, LAID_OUT, UNMANAGED, {}, recorded.append, running, VirtualClock(), period=0)
     said = [cast(SettingsEdited, entry).refused or "" for entry in recorded]
     assert [("is not the shim this hands writes" in refused) for refused in said] == [False, True]
+
+
+def test_stale_project_helper_cannot_veto_installed_voice(tmp_path: Path) -> None:
+    home = Home(tmp_path, application=True)
+    _ = laid_out(home)
+    _stale_shim(home)
+    _ = home.fritter.write_bytes(b"old")
+    assert isinstance(preflight(home, LAID_OUT, UNMANAGED, {}).verdict, Startable)

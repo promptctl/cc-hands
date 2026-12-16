@@ -1,16 +1,31 @@
-# What it takes to deliver the Hands quickstart
+# Hands on a Mac
 
-The [README](../README.md) describes the intended Mac experience. **There is
-no public Hands.pkg yet.** [Release v0.2.0](https://github.com/promptctl/cc-hands/releases/tag/v0.2.0)
-contains a Python wheel and a constraints file. The source tree has since
-gained features that the release predates. The notes below describe the
-source tree as of December 15, 2026.
+The [quickstart](../README.md) describes the Mac candidate. Installation
+puts Hands in Applications. The hand stays in the menu bar when you quit
+Settings. You can return to the same controls at any time.
+
+## What still needs live validation
+
+The public release is the earlier command-line build. A private candidate
+can establish what actually works for someone installing the package.
+The release record lives on `promptctl-first-use-syin.7j0`. Record a real
+download, installation and voice turn on `promptctl-first-use-syin.m3y`.
+
+| Controlled evidence | Check with the downloaded candidate |
+| --- | --- |
+| The controller accepts or skips Help and opens each permanent setting. A partial 739 profile keeps its credentials, files and preferences. | Install from Finder on a clean Mac and upgrade the previous signed build. Confirm the hand appears promptly and the movable Settings window has a Dock icon. |
+| A disposable Claude account exercises sign-in, cancellation, switching after a usage limit and a pasted key. | Check browser return with a real account. Confirm the login in the usual terminal still works. |
+| Local speech fixtures exercise pause, cancellation, repair and resuming with completed files. Audio checks use controlled inputs. | Download from the public model hosts, grant microphone and Input Monitoring access, and try the selected voice on real speakers or headphones. |
+| The window adapter exercises menu actions. Controlled projects receive a corrected draft once, after confirmation. | Close Settings with ⌘Q, keep your terminal in front, ask which sessions are open and listen for a real project name. Correct and send one harmless question, then hear the answer. Reopen Settings from the hand and use Quit Hands to stop voice. |
+| The installed and development homes use distinct ports, locks and command paths. | Run both from their usual locations with distinct talk keys and confirm each reaches its own projects. |
 
 ## Using the current code on a Mac
 
 Use these steps for a development checkout. The checkout has its own
-settings and login under `~/.hands` by default. Only one voice service
-can use the microphone and talk key at a time.
+settings and login under `~/.hands` by default. To run both copies, choose **Use left keys**
+in the installed app’s **Talk key** pane and keep right Shift for the checkout.
+If the app offers a project command, use it in the projects you want
+to connect to that copy.
 
 1. On an Apple silicon Mac, start with native Claude Code, a working Claude
    login, Apple’s Command Line Tools and Homebrew. Use Go 1.26 or later.
@@ -59,48 +74,35 @@ For a phone, run `hands phone` while Hands is running. Use the private QR
 code only on a phone that can reach the address and trusts its certificate.
 If the browser warns about the certificate, stay on the Mac for now.
 
-## What still has to change
+## Using the installed app
 
-Each section pairs a promise in the guide with a way to check it on a real
-installation. The first three are prerequisites for the first conversation.
+**Home** shows voice status, the current account, speech downloads,
+permissions and connected projects. **How to use Hands** stays available
+from the hand menu. It uses the name of a project ready to receive a draft.
+The command-line tools in a checkout have their own installation path.
 
-### 1. Open one installer
-
-The [release workflow](../.github/workflows/release.yml) prepares the
-tested wheels. The [release Mac](release.md) signs and notarizes the
-installer and uploads it to a draft for live verification.
-The [wheel check](../scripts/verify-wheel.sh) already proves that the wheel
-can run without Go, but starts with uv and PortAudio available. A source
-install also builds a Go executable and a native launcher with Clang.
-`hands install-client` creates [Hands Client](../src/hands/client/app.py),
-which needs an existing hub. It cannot run the whole setup on a new Mac.
-The [source updater](../src/hands/daemon/update.py) builds from `master`.
-The installed app directs you to Hands.pkg instead.
-
-#### Update, repair or remove Hands
+### Update, repair or remove Hands
 
 Finish your draft and end any call. Choose **Quit Hands** from the hand
 menu. Closing the window leaves voice running. Keep project terminals open.
 Reopen Hands.pkg to update or repair, or open an earlier compatible package
 to go back. The installer checks the staged runtime before switching apps.
-The installer waits for the setup window to appear. If the new app stalls
-before setup, the installer stops that launch and restores the previous
+The installer waits for the Settings window to appear. If the new app stalls
+before showing Settings, the installer stops that launch and restores the previous
 app after the process exits. If macOS can’t confirm that Hands stopped,
 the installer leaves both copies in place. Quit Hands or restart the Mac
 before retrying. Other running copies still block replacement.
 
-Setup rechecks the Terminal connection. Choose **Review setup** if it
-changed. A different plugin version may need **Repair connection**.
-Apps with different data formats cannot replace one another. Sign-in,
-settings, speech files and history stay in the selected home. A phone
-needs a fresh code.
+Open **Settings → Claude Code** after an update. A changed plugin
+version may need **Repair connection**. Compatible packages keep sign-in,
+preferences, speech files and history. A phone needs a fresh code.
 
-To remove an ordinary Terminal connection, choose **Check setup → Check
-projects → Stop voice and review setup**. Continue to **Remove commands**,
-then **Review plugin → Remove session plugin**. Hands leaves independently
-managed or disabled plugins in place. If you used a separate test terminal,
-close that window when you finish. Quit Hands and move Hands from Applications
-to the Trash. Your local data stays on the Mac.
+To undo changes to new shells, use **Remove commands**, then **Review
+plugin → Remove session plugin**. A project opened with the separate
+command disconnects when you exit Claude. Quit Hands from the hand
+menu and move the app to the Trash to remove it. Your data stays on the Mac.
+
+### Build and check a development copy
 
 On an Apple silicon build machine with the tools in the manual route
 and `pkg-config` (Homebrew `pkgconf`), run `scripts/build-mac-app.sh` to
@@ -113,11 +115,6 @@ and toolchain record in `dist/Hands-sources.tar`. The build reads the minimum ma
 binaries (currently 15.2). The development signature is for local testing.
 Run `scripts/verify-mac-app.sh dist/Hands.app` to check a relocated copy with
 temporary accounts, including one with existing development data.
-
-The first page lists the microphone and speakers without recording.
-You can close setup and resume later. The app creates its own data folder
-under `~/Library/Application Support/com.promptctl.hands/`. Setup shows
-the location and remembers it across launches, repairs and updates.
 
 **Upgrading a local prototype?** An early build could store app data
 in `~/.hands`. If it did, the new app starts fresh. That folder may
@@ -139,7 +136,7 @@ the release page. The verifier asks Installer to evaluate the product,
 expands the payload into a temporary folder and exercises replacement,
 repair and rollback there. Use the same app that produced the package
 so the verifier reads settings through that build’s Python runtime.
-It simulates the login session and checks which copy setup would open.
+It simulates the login session and checks which copy macOS would open.
 The release job runs the signed app’s startup check. The authorization
 dialog, privileged install and handoff into the login session still
 need verification on a disposable Mac.
@@ -157,157 +154,64 @@ macOS protections on. Verify that setup opens as the signed-in user,
 reopening the package leaves one working app, and the user can return
 to an existing development installation without repairs.
 
-#### Check speech without a microphone
+### Local speech
 
-After Claude answers, choose **Continue** and **Download speech**. A
-fresh Mac needs about 4.61 GB for the current [speech files](../src/hands/voice/speechfiles.py).
-Setup checks free space and shows the current download. Reopen Hands after
-an interruption. It checks each completed file, keeps the good ones and
-offers to download what’s missing. This step can resume without contacting
-Claude or repeating the sign-in check. Choose **Check sign-in** on
-the speech page to reconnect an expired account.
+**Downloads** lists the [speech files](../src/hands/voice/speechfiles.py)
+and the remaining size before any transfer. The Mac needs both Nemotron
+for live interruption detection and Whisper for the final transcript.
+Pocket TTS provides the starting voice, Charles. Additional voices are
+optional. The phone wake word files are separate from the Mac download.
 
-**Local speech is ready** means Hands recognized a built-in recording and
-made a spoken reply without using your microphone or playing audio. The
-check also exercises live transcription, turn detection, echo cancellation
-and the Mac wake detector. Hands uses the public English voice Charles.
-Other voices and the phone’s browser still need separate checks.
+You can pause or cancel, change panes or close the window. Cancelling
+keeps completed files. An interrupted file starts over. With voice stopped,
+**Check and repair** can check completed files and show the size of any
+replacement before you download it. **Local speech is ready** means a
+built-in recording produced a reply locally. Try **Audio → Play test
+sound** to check your own output.
 
 On the build machine, run
 `uv run --locked python scripts/verify-mac-speech.py dist/Hands.app`
 for an empty cache and a second launch with the network blocked. If the
 model host is unreachable, add `--from-cache` followed by the data folder
 from a previous rehearsal. This verifies the installed speech path offline.
-Check the public downloads separately in the setup window.
+Check the public downloads separately in Settings → Downloads.
 
-**Ready when** a signed installer on a clean Mac supplies the runtime,
-native Claude Code if needed, audio support, tmux and speech models. Show
-download progress and offer a retry. Interrupt setup halfway, reopen the
-installer, then install a newer version. A failed update should leave the
-previous version usable. A successful one should preserve the account,
-settings and a single working installation.
+### Projects and account access
 
-### 2. Connect a normal Claude Code session
+**Account** controls the private Claude Code installation used for voice.
+Sign in with a browser or paste an API key. **Test connection** sends a
+short prompt when voice is stopped. A failed test leaves your sign-in and
+other settings in place. Switching accounts stops the conversation and
+clears unsent drafts. Remove a saved API key to use the browser login again.
 
-Choose **Continue** after the audio check. Setup opens a temporary
-login shell to see what a new Terminal window will run. It supports
-Apple’s zsh and bash. If `claude` is missing, **Install Claude Code**
-downloads a verified release for your account. If needed, **Set up
-Terminal** adds `~/.local/bin` after the directories already searched
-by your login shell. Setup shows which file it will change and checks
-a fresh shell afterward. Close the window to decline either change.
+**Claude Code** manages the command and plugin for your project sessions.
+It can install Claude Code or connect an existing zsh or bash login.
+Review the account and shell files it proposes to change. Open a new tab
+in your own terminal afterwards. For a session-only connection, copy the
+project command shown there. Existing prompts and shell commands stay
+where they are. Use the displayed history command for that installation.
 
-Setup checks Anthropic’s signature before asking Claude Code for its
-version and sign-in status. An alias or an unrelated program with the
-same name needs attention before setup can continue. If a wrapper
-already handles `claude`, setup checks the native command behind it
-directly. It leaves the wrapper and its helper alone.
-The first time you run `claude` in your project, sign in if prompted
-and review the trust question there. The
-[terminal rehearsal](../scripts/verify-mac-terminal.py) uses disposable
-shells with controlled accounts. The real first sign-in and prompt
-still need a clean Mac.
+A session can be visible while Claude is busy. **Refresh projects** shows
+the current prompt state without sending anything. Check for unfinished
+input and review any project trust decision in the terminal. Use
+`hands check -v` for more detail. It cannot verify macOS grants or hearing.
 
-After the speech check, [Connect sessions](../src/hands/daemon/discovery.py)
-asks permission to register the plugin bundled with this app. It uses the
-ordinary Terminal account. No checkout is needed. Start a new session or use
-`/reload-plugins` to pick it up. The plugin can report activity while Hands
-is closed.
+### Microphone, talk key and output
 
-**Connect commands** asks before adding a guarded entry to your zsh or bash
-login file. In a new window, `claude` starts your own Claude Code with a
-[typing connection](../src/hands/sessions/wrapper.py). `hands recall` reads
-this app’s history. **Remove commands** in setup restores the original
-command search in new windows. The plugin still reports activity. A session
-started before the change can become visible on reload. For typing, start
-`claude` again in a new window, including inside tmux.
+**Audio** and **Talk key** show their own permissions. If macOS doesn’t
+open a pane, go to System Settings → Privacy & Security and choose
+Microphone or Input Monitoring. Enable Hands, adding it from Applications
+if needed. Return to Settings to refresh. Use **Restart Hands** if macOS
+needs a restart to apply access. You can keep working on other settings.
 
-When your shell already has a wrapper, a `hands` command or an
-enabled plugin, **Use a test terminal** opens a separate window for the
-app’s commands and plugin. Other windows keep their current setup. The app
-keeps its history and recordings under `audit/app` and `clips/app` within
-its selected data folder.
+Changing the microphone or output restarts voice. **Show input level**
+doesn’t require audible output. Use **Play test sound** or **Choose voice…**
+for a preview. Leaving Audio stops a check. None of these actions is a
+condition for using the rest of the app.
 
-The [plugin rehearsal](../scripts/verify-mac-discovery.py) runs real
-Claude Code against a local test service and observes the submitted prompt
-at the matching session hook. The [command rehearsal](../scripts/verify-mac-commands.py)
-uses controlled interactive programs to inspect exactly which keys arrive in
-two windows and an existing tmux pane. It holds a redraw after a keystroke,
-moves the keyboard to another process, and checks ordinary login behavior
-after disconnect. The app refuses a send when it can’t verify an empty
-prompt. If you cancel keyboard input and Hands can’t verify that the prompt
-was cleared, start a fresh session.
+### Review, correct and send a prompt
 
-The rehearsals run the window command in disposable accounts. Opening
-Terminal from Finder, personal sign-in and project trust still need a
-live check on the release build.
-
-**Ready when** an ordinary new terminal finds the correct `claude` and
-`hands` without activation or PATH edits. Open two projects. Leave one
-at the trust prompt and verify that Hands does not answer it for you.
-After you accept it, Hands should name both sessions and deliver a
-confirmed prompt only to the project you named. Check that an older,
-unreachable session gets accurate recovery instructions.
-
-### 3. Sign in and check the microphone
-
-After checking Terminal, the development build of Hands.app offers
-**Set up Claude for Hands**. It verifies a [private copy of Claude Code](../src/hands/brain/pinned.py).
-Choose **Open sign-in** and follow Claude’s prompts in the temporary
-Terminal window and browser. Review the request to trust the empty
-Hands workspace. When you see Claude’s prompt, close that window and
-choose **Check sign-in** in Hands.
-
-[The guide](../src/hands/daemon/account.py) defaults to your Claude plan.
-For an Anthropic Console account, choose **Use API billing** and select
-Console in Claude’s window. Hands remembers your choice. You can switch
-back with **Use Claude plan**.
-
-Review the billing method, model and account details Claude reports before
-choosing **Ask Claude**. This sends one short question. If the reported
-account changes before you click, Hands shows the new choice for review.
-
-[The packaged rehearsal](../scripts/verify-mac-account.py) uses the real
-Claude Code release with a local test account and a simulated service.
-The release still needs a live browser sign-in, model reply and recovery
-from expiry. The command-line version still needs permissions for its
-terminal and can [stop at Input Monitoring](../src/hands/daemon/cli.py).
-
-#### Check your voice in the development app
-
-Once Terminal is ready, choose **Continue** in Hands. Review what each
-permission does before you allow it. Choose **Hands** for Microphone and
-Input Monitoring. If you decline, choose **Open Settings** to change
-your choice. Return to Hands and choose **Check again**. If macOS asks
-you to quit, reopen Hands from Applications to resume the check.
-
-Check the microphone and output names. **Sound settings** lets you
-change your Mac’s devices and volume. Choose **Start check**, hold right
-Shift by itself and wait for **Speak now**. Say a few words, then let
-go. Hands plays the recording back on the output it showed you. Choose
-**I heard myself** only if you heard the phrase clearly. Otherwise choose
-**Try again**. This recording stays in memory until the check ends. It
-never goes to Claude or your history.
-
-The [installed rehearsal](../scripts/verify-mac-discovery.py) supplies
-permission decisions, key events and sound at the device callbacks.
-It checks the playback after both Terminal setup paths. The signed
-release still needs a real permission prompt for each grant, a check
-of the Settings panes and a round trip with the built-in microphone and
-speakers. The [speech model check](#check-speech-without-a-microphone)
-alone cannot establish that the microphone works.
-
-**Ready when** setup guides the user through sign-in without copying
-credentials, explains each permission, and resumes after a declined grant
-or a relaunch. Withhold each permission in turn and check that the correct
-settings pane opens. Hold right Shift, say a few words and hear them
-played back on the selected speaker. Then ask a question and get a spoken
-answer from Claude. Neither a heartbeat nor a successful audio library
-import proves this works.
-
-### 4. Review, correct and send a prompt
-
-In the development app, listen for the destination and the whole draft
+Listen for the destination and the whole draft
 before saying “Send it.” If you started talking too early, ask Hands to
 read the draft again. The [local confirmation](../src/hands/voice/directed.py)
 applies to the version you heard. You can change projects on screen
@@ -349,87 +253,7 @@ ask for a decision after Shop’s first readback. Answer Billing, correct
 Shop’s question and check that only Shop gets the corrected prompt.
 Listen for the result. Also try a discard and a missed confirmation.
 
-### 5. Check setup, quit and reopen from the menu bar
-
-In the development build of Hands.app, **I heard myself** starts voice.
-Wait for **✋**. You can close the setup window and quit the installer.
-Choose **Show Hands** to see what’s happening. **Project Terminal…** can
-open another separate window when development owns your normal commands.
-Use that window for both `claude` and `hands recall`. An ordinary new
-terminal still belongs to development.
-
-Hands checks the login shell it saw at startup. If you change shells,
-reopen Hands under the new login and choose **Project Terminal…**.
-If the connection is broken, choose **Stop voice and review setup**.
-Hands checks for `claude` before it checks the plugin. You can leave
-this repair and reopen Hands to use voice with your existing sign-in.
-
-**Stopping voice clears unsent drafts.** This includes the local
-microphone check, Terminal repair, signing in again and **Quit Hands**.
-Finish editing or keep a copy first. Your project terminals stay open.
-Open Hands in Applications to start again.
-
-If another installation is using audio or the network port, quit it
-normally. If [Hands Client](../src/hands/voice/talkkey.py) has right Shift,
-disconnect it. Then choose **Try again**. If the Claude sign-in expires,
-open the hand and choose **Stop voice to sign in**. After signing in,
-ask a fresh question. Hands won’t repeat your last request.
-
-Check clicks and Quit during a status read without opening a window.
-The same check uses a helper to hold the application lock through a
-failed launch. It checks the lock again before rollback can begin.
-
-```sh
-mkdir -p build
-clang -arch arm64 -fobjc-arc -framework AppKit -framework AVFoundation \
-    -o build/check-menu scripts/verify-mac-menu.m
-build/check-menu
-```
-
-The installed smoke check opens one disposable copy of Hands. Run it
-when you need to verify the assembled menu and voice pipeline. Supply
-the prepared speech folder, the pinned Claude Code binary and the test
-provider.
-
-```sh
-scripts/verify-mac-lifecycle.sh dist/Hands.app "$speech_data" "$claude" "$mock_anthropic"
-```
-
-This check uses local speech models, a disposable login and a
-loopback server. It sends a recorded question through the microphone
-callback, captures the speaker output and transcribes it after quitting
-during the reply. It cannot verify the physical devices or a live account.
-
-In the development package, choose **Check setup** from the hand or
-the warning menu if voice has stopped. The menu names the first
-repair to try. A busy talk key and a missing Input Monitoring grant
-have different fixes.
-
-- **Check voice → Stop for local check** gives the microphone and
-  right Shift to setup. Try a phrase and confirm what you heard.
-  Close and reopen Hands to leave an optional check without finishing it.
-- **Check voice → Try Claude** uses the running voice service. Hold
-  right Shift and ask “Which sessions are open?” After releasing the
-  key, choose **Check result**. Hands reports whether Claude answered
-  a new question. Only you can tell whether you heard the answer.
-- **Check projects** inspects the plugin, commands and open prompts
-  without typing. Review any trust question in Terminal yourself.
-  An older terminal may need a fresh window. Finish or save an edit
-  before asking Hands to send anything. Check the intended terminal
-  before retrying a send, especially if history is incomplete.
-
-Use `hands check -v` in the app’s terminal for more detail. It can’t
-verify the app’s microphone and keyboard grants or confirm hearing.
-In a checkout, `hands devices` lists inputs and outputs.
-[`hands smoke`](../src/hands/daemon/smoke.py) uses a simulated phone
-call that bypasses the Mac’s microphone and talk key.
-
-**Still to verify on the signed build** · Exercise the Mac’s real grants,
-audio routes, conflicting shortcut, disconnected terminal and expired
-account. Quit, verify the microphone and key are free and ask a fresh
-question in the same project after reopening.
-
-### 6. Connect a phone on Wi-Fi
+### Connect a phone on Wi-Fi or Tailscale
 
 Choose **✋ → Connect phone**. Keep the Mac awake with your sessions
 open. Use the same Wi-Fi or connect both devices to Tailscale. If your
@@ -437,7 +261,7 @@ Mac has more than one address, **Try another address** shows the next
 QR code. Each code opens the same invitation. Scan once before the time
 shown and tap **Connect** to start audio.
 
-Anyone with the link can talk to your sessions. Choose **Close**
+Anyone with the link can talk to your sessions. Close Settings
 before sharing your screen. To cancel a code or end a pairing, choose
 **Connect phone → Disconnect and revoke**. The old link stops working
 even if someone scanned it just as you clicked. Choose **Show new code**
@@ -460,18 +284,10 @@ shows when scanning on ordinary Wi-Fi, whether it allows the microphone
 and whether a reply comes back on the phone. End the call and check
 right Shift on the Mac. Keep the pairing link out of screenshots and logs.
 
-## What already works
-
-The [desk controls](../src/hands/voice/desk.py) support hold-to-talk, a
-five-second follow-up, the wake word and conversation mode. [Attention
-settings](../src/hands/core/attention.py) keep routine summaries quiet by
-default. Questions, permission requests and plans still need an answer.
-
 ### What stays on your Mac
 
-Setup downloads speech models. The microphone check plays back your
-sample and discards it. During normal use Hands transcribes speech on
-the Mac and sends Claude the words and relevant session context.
+Hands transcribes speech on the Mac and sends Claude the words and
+relevant session context.
 
 - [Recordings](../src/hands/voice/recorder.py) go in `clips/app`.
   An opened clip can be saved even if the turn is discarded. Each run
@@ -484,9 +300,9 @@ the Mac and sends Claude the words and relevant session context.
   `hands recall` shows up to 20 recent exchanges, oldest first. Try
   `hands recall -n 50 Shop` to look further back for one project.
 
-These paths are relative to the app data folder shown in the voice check
+These paths are relative to the app data folder
 under `~/Library/Application Support/com.promptctl.hands/`. Only the
 owning account can enter new app data folders. Other programs running
 as you can read these files.
 Treat both folders as private project data. When development owns your
-usual terminal, use **Project Terminal…** for the app’s history.
+usual terminal, use the history command in **Settings → Claude Code**.

@@ -196,8 +196,12 @@ def inventory(home: Home) -> tuple[Asset, ...]:
         ),
         Asset("Wake word", home.wake_word / wakemodels.MELSPECTROGRAM.name, wakemodels.MELSPECTROGRAM, 1_087_958),
         Asset("Wake word", home.wake_word / wakemodels.EMBEDDING.name, wakemodels.EMBEDDING, 1_326_578),
-        *(
-            Asset("Phone wake word", home.onnx_runtime / file.pin.name, file.pin, size)
-            for file, size in zip(ortweb.BUILD.files, (77_024, 14_848_852), strict=True)
-        ),
+    )
+
+
+def phone_runtime(home: Home) -> tuple[Asset, ...]:
+    """The phone requests these files from the Mac when its browser loads the detector."""
+    return tuple(
+        Asset("Phone wake word", home.onnx_runtime / file.pin.name, file.pin, size)
+        for file, size in zip(ortweb.BUILD.files, (77_024, 14_848_852), strict=True)
     )

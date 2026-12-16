@@ -334,8 +334,8 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
 def app_plugin(
     children: Children, login: terminal.Login, machine: configdir.Machine, catalog: marketplace.Catalog
 ) -> tuple[Finding, Search]:
-    """[LAW:one-source-of-truth] Inspect the same login, command pair and plugin as Project Terminal."""
-    search: Search = Unfindable("Check the ordinary Claude Code command in Hands setup.")
+    """[LAW:one-source-of-truth] Inspect the same login, command pair and plugin as the project command."""
+    search: Search = Unfindable("Check the ordinary Claude Code command in Hands Settings.")
     try:
         with terminal.commands(login, children) as client:
             search = client.found
@@ -348,27 +348,27 @@ def app_plugin(
                 if pair.current() and catalog.current():
                     registration.check_release(client)
                     return Ready(
-                        "Separate terminal",
-                        "Your usual terminal has its own commands or plugin. Choose Project Terminal… in Hands.",
+                        "Project command",
+                        "Use the project command in Hands Settings → Claude Code in your usual terminal.",
                     ), search
-                return Missing("Separate terminal", "Your usual terminal has its own commands or plugin.",
-                               "Review setup to connect a test terminal"), search
+                return Missing("Project command", "Your usual terminal has its own commands or plugin.",
+                               "Enable the project command in Hands Settings → Claude Code"), search
     except (terminal.Conflict, registration.Restricted) as error:
-        return Missing("Terminal unavailable", str(error), "Review setup in Hands"), search
+        return Missing("Terminal unavailable", str(error), "Open Claude Code in Hands Settings"), search
     except (OSError, Rejected, UnicodeError, wrapper.Unpackaged):
-        return Unknown("Terminal", "Couldn’t verify the app’s plugin. Review setup in Hands."), search
+        return Unknown("Terminal", "Couldn’t verify the app’s plugin. Open Claude Code in Hands Settings."), search
     if mode == registration.Action.CONNECTED:
-        return Missing("Terminal commands", "New windows need this app’s commands.", "Connect commands in Hands setup"), search
-    return Missing("Plugin unavailable", "Terminal needs the app’s plugin.", f"Open Hands setup and choose {mode}"), search
+        return Missing("Terminal commands", "New windows need this app’s commands.", "Open Claude Code in Hands Settings"), search
+    return Missing("Plugin unavailable", "Terminal needs the app’s plugin.", f"Open Claude Code in Hands Settings and choose {mode}"), search
 
 
 def reply(turn: heartbeat.DeskTurn | None) -> Finding:
-    """Only a right Shift request through the running brain can establish a recent spoken exchange."""
+    """Only a talk key request through the running brain can establish a recent spoken exchange."""
     if turn is None:
-        return Unknown("Claude reply", "No right Shift question observed. Try Check setup in Hands.app.")
+        return Unknown("Claude reply", "No talk key question observed. Try asking “Which sessions are open?”")
     match turn.outcome:
         case "captured":
-            return Unknown("Claude reply", "Hands detected right Shift. No complete reply yet. Check the mic if this persists.")
+            return Unknown("Claude reply", "Hands detected the talk key. No complete reply yet. Check the mic if this persists.")
         case "interrupted":
             return Unknown("Claude reply", "That question was interrupted. Ask again when ready.")
         case "offline":
@@ -376,7 +376,7 @@ def reply(turn: heartbeat.DeskTurn | None) -> Finding:
         case "failed":
             return Missing("No reply", "Claude didn’t answer that question.", "Check your connection and ask a fresh question")
         case "answered":
-            return Ready("Claude answered", "Claude answered the last right Shift question. Only you can confirm hearing it.")
+            return Ready("Claude answered", "Claude answered the last talk key question. Only you can confirm hearing it.")
 
 
 def app_check(
@@ -388,18 +388,18 @@ def app_check(
     if isinstance(running, heartbeat.Up) and isinstance(writer := running.status.writer, heartbeat.Run):
         findings.append(Ready("Hands.app", "Voice is running." if running.status.lifecycle == "running" else "Voice is starting."))
         if heartbeat.LOGIN_EXPIRED in writer.degraded:
-            findings.append(Missing("Sign-in expired", "Hands needs to reconnect to Claude.", "Choose Stop voice to sign in"))
+            findings.append(Missing("Sign-in expired", "Hands needs to reconnect to Claude.", "Open Account in Hands Settings"))
         else:
             findings.append(reply(writer.desk_turn))
         if heartbeat.HISTORY_GAP in writer.degraded:
             findings.append(Missing("History incomplete", "Some requests couldn’t be saved.", "Check the intended terminal before retrying"))
         if heartbeat.NO_MICROPHONE in writer.degraded:
-            findings.append(Missing("Microphone unavailable", "Hands lost the microphone.", "Reconnect it and choose Check setup"))
+            findings.append(Missing("Microphone unavailable", "Hands lost the microphone.", "Reconnect it and open Audio in Hands Settings"))
     elif isinstance(running, heartbeat.Unreadable):
         findings.append(Unknown("Hands.app", "Can’t read voice status. Check folder access and reopen Hands."))
     else:
-        findings.append(Missing("Hands.app stopped", "The app isn’t responding.", "Open Hands in Applications and choose Check setup"))
-    findings.append(Unknown("App permissions and playback", "Choose Check setup in Hands.app to try Microphone, Input Monitoring and playback."))
+        findings.append(Missing("Hands.app stopped", "The app isn’t responding.", "Open Hands in Applications and check Home"))
+    findings.append(Unknown("App permissions and playback", "Open Audio and Talk key in Hands Settings to check permissions and playback."))
     try:
         catalog = marketplace.Catalog.bundled(home, Path(sys.prefix).parents[1] / "MacOS/Hands")
         connection, search = app_plugin(children, terminal.Login.of(os.environ, home), machine, catalog)
@@ -809,7 +809,7 @@ def _counted(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-APP_REOPEN = "Open a new window connected by Hands setup and run claude in the project"
+APP_REOPEN = "Start a new session in your project using the command in Hands Settings → Claude Code"
 
 
 def _unjoined(session: Unjoined, pane: Keyboard) -> Missing:

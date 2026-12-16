@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from hands.brain import pinned
 from hands.clock import Clock
@@ -24,7 +24,8 @@ from hands.sessions.home import HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
 
 if TYPE_CHECKING:
-    from hands.daemon.application import Application, Menu
+    from hands.daemon.application import Menu
+    from hands.daemon.settings import Settings
 
 
 def application_home(account: Path) -> Home:
@@ -125,15 +126,6 @@ def setup(
         )
 
 
-def checked(check: Callable[[], str | Failed], advance: Callable[[], Page] | None = None) -> Page:
-    """[LAW:one-source-of-truth] Open and Retry ask the same live prerequisites. No saved completion bit."""
-    match check():
-        case Failed(why=why):
-            return Page("Hands couldn’t check your audio", why, "Try again")
-        case str() as result:
-            return Page("Your audio devices", result, "Continue" if advance else "Check again", advance)
-
-
 @dataclass(frozen=True)
 class TerminalSetup:
     login: terminal.Login
@@ -174,7 +166,7 @@ class TerminalSetup:
                     return Page(
                         "Install Claude Code for Terminal",
                         "Hands didn’t find Claude Code. Download the verified Mac release from Anthropic for this account? "
-                        "It will live in ~/.local and keep its own updates. You can close setup to leave it uninstalled.",
+                        "It will live in ~/.local and keep its own updates. You can skip this and keep using voice.",
                         "Install Claude Code",
                         lambda: self.page(result),
                     )
@@ -188,6 +180,8 @@ class TerminalSetup:
                     )
                 case terminal.Ready():
                     wide.annotate(version=result.version, signed_in=result.signed_in)
+                    if self.proceed:
+                        return self.proceed()
                     account = (
                         "Claude Code reports a sign-in for Terminal. You’ll keep using that account."
                         if result.signed_in
@@ -196,17 +190,9 @@ class TerminalSetup:
                     return Page(
                         f"Claude Code {result.version} is ready for Terminal",
                         f"{account} Review any request to trust a folder in that terminal.\n\nHands uses its own sign-in, separate from Terminal.",
-                        "Continue" if self.proceed else "Check again",
-                        self.proceed or self.page,
+                        "Check again",
+                        self.page,
                     )
-
-
-def progress(title: str, detail: str) -> bool:
-    report = ctypes.CDLL(None).HandsProgress
-    report.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    report.restype = ctypes.c_bool
-    result: bool = report(title.encode(), detail.encode())
-    return result
 
 
 def publish(menu: "Menu | None") -> None:
@@ -219,49 +205,52 @@ def publish(menu: "Menu | None") -> None:
         show_menu(None, None, False)
 
 
-def guide(controller: "Application") -> None:
-    """AppKit owns the main thread. Quit addresses only the service, independently of the guide worker."""
+def guide(settings: "Settings") -> int:
+    """[LAW:effects-at-boundaries] The serial AppKit queue owns Settings actions. Only the main thread renders."""
     from hands.daemon.application import Action
-    from hands.daemon.connectphone import Code
+    from hands.daemon.panels import Panel
 
     native = ctypes.CDLL(None)
-    callback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int)
+    callback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p)
     native.HandsGuide.argtypes = [callback]
-    native.HandsGuide.restype = None
-    native.HandsPage.argtypes = [ctypes.c_void_p, *([ctypes.c_char_p] * 5)]
-    native.HandsPage.restype = None
+    native.HandsGuide.restype = ctypes.c_int
+    native.HandsRestart.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    native.HandsRestart.restype = None
+    native.HandsScreen.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    native.HandsScreen.restype = None
+    previous: bytes | None = None
 
-    current: Page | None = None
-
-    def refresh(context: int, command: int) -> bool:
-        nonlocal current
+    def refresh(context: int, command: int, value: bytes | None) -> bool:
+        nonlocal previous
         try:
+            if command == Action.DISMISS:
+                settings.dismiss()
+                return True
             if command == Action.QUIT:
-                return controller.quit()
-            page = controller.visit(current, Action(command))
+                return settings.shutdown()
+            view = settings.visit(command, value.decode() if value else "").render(settings.pane)
+            if settings.restart:
+                settings.restart = False
+                native.HandsRestart(context, int(settings.pane))
+                return True
         except Exception as error:
-            # An exception cannot unwind through the native callback. Keep Quit available on a status failure.
             if command == Action.QUIT:
                 return False
-            if controller.voice.active:
-                from hands.daemon.application import Menu
-
-                controller.show(Menu("⚠︎ Hands", "Can’t check voice"))
-            page = Page("Hands couldn’t finish the check", str(error), "Try again", controller.open)
-        if page is not current or command != Action.POLL:
-            current = page
-            other = page.alternative[0].encode() if page.alternative else None
-            image = page.image if isinstance(page, Code) else None
-            native.HandsPage(context, page.title.encode(), page.detail.encode(), page.action.encode(), other, image)
+            settings.buttons = ()
+            view = Panel("Couldn’t update Settings", str(error)).render(settings.pane)
+        if previous != view or command == Action.SHOW:
+            native.HandsScreen(context, view)
+            previous = view
         return True
 
-    native.HandsGuide(callback(refresh))
+    return cast(int, native.HandsGuide(callback(refresh)))
 
 
-def present(controller: "Application") -> None:
+def present(settings: "Settings") -> int:
     """[LAW:single-enforcer] Finder reopens the same window. Direct launches also share one menu owner."""
     from hands.daemon import cli
 
+    controller = settings.app
     with (controller.signed.home.root / "app-menu.lock").open("a+b") as lock:
         while True:
             try:
@@ -273,9 +262,9 @@ def present(controller: "Application") -> None:
                     front.argtypes = [ctypes.c_int]
                     front.restype = None
                     front(pid)
-                    return
+                    return 0
         try:
-            guide(controller)
+            return guide(settings)
         finally:
             if controller.voice.active and not controller.quit():
                 raise OSError("Hands could not confirm that its voice service stopped.")
@@ -306,9 +295,22 @@ def check_install(runtime: Path, build: str) -> None:
         print(f"Hands {catalog.release} ({build})")
 
 
+def reopen(children: Children, executable: Path, pane: int) -> None:
+    """[LAW:no-ambient-temporal-coupling] Launch a fresh process after releasing the menu lock."""
+    from hands.sessions.child import Ran
+    from hands.sessions.waitstatus import Exited
+
+    result = children.run_blocking(
+        "/usr/bin/open", "-n", str(executable.parents[2]), "--args", "--settings", str(pane), limit=10,
+    )
+    if not isinstance(result, Ran) or result.ending != Exited(0):
+        raise OSError("Couldn’t restart Hands. Open Hands in Applications.")
+
+
 def main() -> int:
     installing = len(sys.argv) == 3 and sys.argv[1] == "--finish-install"
-    gui = len(sys.argv) == 1 or installing
+    returning = len(sys.argv) == 3 and sys.argv[1] == "--settings"
+    gui = len(sys.argv) == 1 or installing or returning
     if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
         check_install(Path(sys.prefix), sys.argv[2])
         return 0
@@ -317,8 +319,7 @@ def main() -> int:
         configured = environment(os.environ, home, Path(sys.prefix))
         os.environ.clear()
         os.environ.update(configured)
-        login = len(sys.argv) == 3 and sys.argv[1] == "--setup-login"
-        if gui or login or sys.argv[1:] == ["--setup-status"]:
+        if gui or sys.argv[1:] == ["--setup-status"]:
             from hands.clock import SYSTEM
             from hands.daemon.cli import audit_log_of, open_portaudio
 
@@ -328,7 +329,7 @@ def main() -> int:
             def check() -> str | Failed:
                 return setup(home, clock, open_portaudio, audit_log_of(clock, home).record)
 
-            if gui or login:
+            if gui:
                 from concurrent.futures import ThreadPoolExecutor
                 from dataclasses import replace
                 from threading import Event
@@ -340,12 +341,13 @@ def main() -> int:
                     connectphone,
                     diagnostics,
                     discovery,
-                    readiness,
                     service,
                     speech,
                 )
                 from hands.daemon.application import Application, Checking, Checks
                 from hands.daemon.cli import parties_on, spawned_children
+                from hands.daemon.panels import Pane
+                from hands.daemon.settings import Settings
                 from hands.sessions import heartbeat
                 from hands.sessions.child import Probes
                 from hands.sessions.marketplace import Catalog
@@ -360,62 +362,27 @@ def main() -> int:
                 shell = terminal.Login.of(configured, home)
                 private = parties.children_on(clock, lambda _: None)
 
-                def sessions() -> Page:
-                    return connection.page()
+                def progress(_title: str, _detail: str) -> bool:
+                    return not stopping.is_set()
 
-                local = speech.setup(
-                    home,
-                    private,
-                    configured,
-                    Path(sys.executable),
-                    record,
-                    progress,
-                    lambda: signed.page(),
-                    sessions,
-                )
-                signed = account.setup(home, configured, app, parties, clock, record, local.page)
-                if login:
-                    return signed.login(sys.argv[2])
+                stopping = Event()
+                local = speech.setup(home, private, configured, Path(sys.executable), record, progress)
+                signed = account.setup(home, configured, parties, clock, record)
                 ordinary = TerminalSetup(
                     shell,
                     parties.children_on(clock, record),
                     record,
                     pinned.PIN,
                     pinned.RELEASE,
-                    signed.introduction,
                 )
-                voice = audiosetup.setup(
-                    home, signed.checkpoint, private, record, progress, local.page, lambda: controller.confirmed()
-                )
+                voice = audiosetup.Setup(private, audiosetup.Permissions.installed())
                 connection = discovery.Setup(
-                    Catalog.bundled(home, app), shell, private, record, parties.machine, voice.begin
+                    Catalog.bundled(home, app), shell, private, record, parties.machine
                 )
 
                 def reconnect() -> Page:
                     # The new login may need the guided PATH step before it can even list plugins.
-                    discover = replace(connection, proceed=controller.start)
-                    return replace(ordinary, proceed=discover.page).page()
-
-                def projects(owner: service.Observed) -> Checking:
-                    probes = Probes()
-                    cancelled = Event()
-                    checks = spawned_children(clock, lambda _: None, probes=probes)
-
-                    def cancel() -> None:
-                        cancelled.set()
-                        probes.close()
-
-                    result = worker.submit(
-                        diagnostics.projects, owner, replace(connection, children=checks), parties.processes,
-                        parties.inspect_prompt, cancelled.is_set, controller.check_projects, lambda: controller.review(owner),
-                    )
-                    return Checking(result, cancel)
-
-                def project(owner: service.Observed) -> Checking:
-                    probes = Probes()
-                    checks = spawned_children(clock, lambda _: None, probes=probes)
-                    action = replace(connection, children=checks).project_window
-                    return Checking(worker.submit(action, controller.status, lambda: controller.review(owner)), probes.close)
+                    return replace(ordinary, proceed=connection.page).page()
 
                 async def pairing(owner: service.Observed, revoke: str | None) -> Page:
                     try:
@@ -444,8 +411,8 @@ def main() -> int:
                     return Checking(future, cancel)
 
                 with (
+                    ThreadPoolExecutor(max_workers=3, thread_name_prefix="Hands Settings") as tasks,
                     service.launcher(spawned_children(clock, record), home, configured) as (launch, supervisor),
-                    ThreadPoolExecutor(max_workers=1, thread_name_prefix="Hands Terminal") as worker,
                 ):
                     managed = service.Service(
                         launch,
@@ -456,17 +423,21 @@ def main() -> int:
                         managed,
                         signed,
                         voice,
-                        lambda: checked(check, ordinary.page),
-                        local.page,
-                        Checks(project),
+                        Checks(),
                         reconnect,
                         publish,
                         guide_probes.close,
-                        projects,
                         phone,
-                        lambda: readiness.app_plugin(private, shell, parties.machine, connection.catalog)[0],
                     )
-                    present(controller)
+                    settings = Settings(controller, local, tasks)
+                    if returning:
+                        settings.select(Pane(int(sys.argv[2])))
+                    try:
+                        restart_at = present(settings)
+                    finally:
+                        stopping.set()
+                if restart_at:
+                    reopen(spawned_children(clock, record), app, restart_at)
                 return 0
             # Probe only the binding here. The diagnostic must never request or change access.
             from hands.daemon.audiosetup import Permissions

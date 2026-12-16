@@ -2285,3 +2285,10 @@ async def test_spoken_title_is_checked_on_the_host_before_its_next_report(tmp_pa
         assert (await follow.body(which="selected"))["kind"] == "absent"
         assert (await follow.body(which="listed", name="Shop cart"))["project"] == "Shop"
         assert clock.now() == 0
+
+
+def test_a_host_only_address_uses_the_installations_hub_port(tmp_path: Path) -> None:
+    installed = Home(tmp_path, application=True)
+    for address in ("mac.local", "[::1]", "::1"):
+        assert hub_address(address, default_port=installed.hub_port).port == installed.hub_port
+    assert hub_address("mac.local:8000", default_port=installed.hub_port).port == 8000

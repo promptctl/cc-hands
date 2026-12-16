@@ -8,11 +8,24 @@ from hands.core.session import SessionId
 from hands.sessions.payload import Rejected
 from hands.sessions.spool import SPOOL
 
+PHONE_PORT = 47616
+HUB_PORT = 47617
+
 
 @dataclass(frozen=True)
 class Home:
     root: Path
     application: bool = False
+
+    # [LAW:one-source-of-truth] The same installation chooses the listeners and the
+    # addresses we give to its clients, regardless of the order the apps start in.
+    @property
+    def phone_port(self) -> int:
+        return 47626 if self.application else PHONE_PORT
+
+    @property
+    def hub_port(self) -> int:
+        return 47627 if self.application else HUB_PORT
 
     @property
     def application_marker(self) -> Path:

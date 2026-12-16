@@ -1,7 +1,6 @@
-// The main thread owns AppKit. One worker checks the installation at a time.
+// The main thread owns AppKit. Settings callbacks run in order alongside the resident voice service.
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
-#include <stdatomic.h>
 #include <notify.h>
 #include <poll.h>
 #include <sys/event.h>
@@ -102,14 +101,6 @@ static BOOL acknowledgeSetup(NSString *receipt) {
     return accepted;
 }
 
-// One serialized guide. The CoreAudio thread needs to reject a buffer after Close
-// without entering AppKit, even if the window has been brought forward again.
-static atomic_bool checking;
-
-bool HandsChecking(void) {
-    return atomic_load(&checking);
-}
-
 // Calls from the embedded interpreter always address this process. Authorization
 // can outlive the setup window. The completion handler must not call into Python.
 const char *HandsBundleID(void) {
@@ -126,38 +117,63 @@ void HandsAskMic(void) {
 
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
-    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup, HandsConnectPhone
+    HandsOpen, HandsPoll = 3, HandsShow, HandsTerminal, HandsQuit, HandsHelp, HandsConnectPhone, HandsSaveKey, HandsDismiss
 };
-typedef bool (*HandsCheck)(void *, HandsAction);
+typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
 @interface HandsSetupWindow : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
 @property (strong) NSTextField *title;
 @property (strong) NSTextField *detail;
-@property (strong) NSButton *action;
-@property (strong) NSButton *alternative;
-@property (strong) NSProgressIndicator *progress;
+@property (strong) NSStackView *sidebar;
+@property (strong) NSStackView *content;
+@property (strong) NSStackView *buttons;
+@property (strong) NSScrollView *scroll;
+@property NSInteger pane;
+@property (strong) NSArray *choices;
+@property (strong) NSSecureTextField *keyField;
 @property HandsCheck check;
+@property (strong) dispatch_queue_t callbacks;
 @property BOOL busy;
 @property (strong) NSNumber *afterStatus;
+@property (strong) NSNumber *choice;
+@property (copy) NSString *savedInput;
 @property BOOL closing;
 @property BOOL quitting;
+@property BOOL terminating;
 @property BOOL stopped;
+@property int restartPane;
+@property BOOL dismissPending;
 @property (strong) NSStatusItem *hand;
 @property (strong) NSMenuItem *state;
 @property (strong) NSMenuItem *terminal;
 @property (strong) NSMenuItem *phone;
 @property (strong) NSImageView *code;
 @property (strong) NSTimer *timer;
-@property (strong) NSTextField *welcome;
-@property (strong) NSTextField *overview;
-@property (strong) NSTextField *hint;
+@end
+
+// Place short panes at the top of the viewport and let long ones scroll down.
+@interface HandsContent : NSStackView
+@end
+
+@implementation HandsContent
+- (BOOL)isFlipped { return YES; }
 @end
 
 @implementation HandsSetupWindow
 
+- (instancetype)init {
+    if ((self = [super init])) {
+        // [LAW:single-enforcer] Quit cancels every admitted operation, including one still starting.
+        _callbacks = dispatch_queue_create("com.promptctl.hands.settings", DISPATCH_QUEUE_SERIAL);
+    }
+    return self;
+}
+
 - (void)front {
     self.closing = NO;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    if (self.window.miniaturized) [self.window deminiaturize:nil];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
@@ -173,6 +189,10 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     [self.hand.menu cancelTracking];
     if (self.hand) [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
     self.hand = nil;
+    if (self.terminating) {
+        [NSApp replyToApplicationShouldTerminate:YES];
+        return;
+    }
     [NSApp stop:nil];
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
         location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
@@ -182,34 +202,39 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 - (void)settle {
     if (self.busy) return;
     // All Python callbacks must return before the embedded interpreter exits.
-    if (self.quitting ? self.stopped : (self.closing && !self.hand)) [self finish];
+    if (self.quitting && self.stopped) [self finish];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
-    atomic_store(&checking, false);
+    // [LAW:decomposition] Settings owns the Dock presence. The resident app owns the service.
     self.closing = YES;
+    if (self.check) [self perform:HandsDismiss];
+    self.keyField.stringValue = @"";
+    self.afterStatus = nil;
     self.code.image = nil;
-    [self settle];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
 
 - (void)quit:(id)sender {
     if (self.quitting) return;
     self.quitting = YES;
-    atomic_store(&checking, false);
     self.hand.button.title = @"Stopping…";
     self.state.title = @"Stopping Hands…";
-    self.action.enabled = NO;
-    self.alternative.enabled = NO;
-    // The supervisor is independent of long guide actions. It can end the child while
-    // a Terminal check is outstanding without running an AppKit event on that worker.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        bool stopped = self.check((__bridge void *)self, HandsQuit);
+    self.window.ignoresMouseEvents = YES;
+    dispatch_async(self.callbacks, ^{
+        bool stopped = self.check((__bridge void *)self, HandsQuit, NULL);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (stopped) {
                 self.stopped = YES;
                 [self settle];
             } else {
+                self.restartPane = 0;
                 self.quitting = NO;
+                self.window.ignoresMouseEvents = NO;
+                if (self.terminating) {
+                    self.terminating = NO;
+                    [NSApp replyToApplicationShouldTerminate:NO];
+                }
                 [self front];
                 self.title.stringValue = @"Hands is still stopping";
                 self.detail.stringValue = @"Choose Quit Hands again to finish closing voice.";
@@ -219,20 +244,21 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    self.terminating = YES;
     [self quit:nil];
-    return NSTerminateCancel;
+    return NSTerminateLater;
 }
 
 - (void)showVoice:(id)sender {
     if (self.quitting) return;
     [self front];
-    if (self.hand) [self perform:HandsShow];
+    [self perform:HandsShow];
 }
 
-- (void)checkSetup:(id)sender {
+- (void)showHelp:(id)sender {
     if (self.quitting) return;
     [self front];
-    [self perform:HandsCheckSetup];
+    [self perform:HandsHelp];
 }
 
 - (void)connectPhone:(id)sender {
@@ -248,37 +274,42 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 }
 
 - (void)poll:(NSTimer *)timer {
-    if (self.hand) [self perform:HandsPoll];
+    [self perform:HandsPoll];
 }
 
-- (void)refresh:(id)sender {
-    [self perform:sender == self.alternative ? HandsOther : HandsNext];
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    if (self.timer) [self perform:HandsShow];
+}
+
+- (void)selected:(NSButton *)sender {
+    if (sender.tag == self.pane && sender.tag >= 20) sender.state = NSControlStateValueOn;
+    [self perform:(HandsAction)sender.tag];
 }
 
 - (void)perform:(HandsAction)action {
     if (self.quitting) return;
     if (self.busy) {
-        // A page choice belongs to that page. A menu choice belongs to the live service.
-        if (!HandsChecking() && action != HandsPoll && !self.afterStatus) self.afterStatus = @(action);
+        if (action == HandsDismiss) {
+            self.dismissPending = YES;
+            return;
+        }
+        if (action >= 100 || action == HandsSaveKey) {
+            self.choice = @(action);
+            if (action == HandsSaveKey) {
+                self.savedInput = self.keyField.stringValue;
+                self.keyField.stringValue = @"";
+            }
+            return;
+        }
+        // A poll cannot swallow a menu choice. A newer pane supersedes an earlier navigation.
+        if (action != HandsPoll && (action != HandsShow || !self.afterStatus)) self.afterStatus = @(action);
         return;
     }
     self.busy = YES;
-    BOOL checkingPage = action != HandsPoll && action != HandsShow;
-    if (checkingPage) {
-        self.code.image = nil;
-        atomic_store(&checking, true);
-        self.action.enabled = NO;
-        self.alternative.enabled = NO;
-        self.title.stringValue = action == HandsOpen ? @"Checking this Mac…" :
-            action == HandsConnectPhone ? @"Connecting phone…" :
-            action == HandsTerminal ? @"Checking Terminal…" :
-            action == HandsCheckSetup ? @"Checking Hands…" :
-            action == HandsOther ? self.alternative.title : self.action.title;
-        self.detail.stringValue = @"You can close this window and reopen Hands later.";
-        self.progress.indeterminate = YES;
-        [self.progress startAnimation:nil];
-    }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSString *input = action == HandsSaveKey ? (self.savedInput ?: self.keyField.stringValue) : nil;
+    self.savedInput = nil;
+    if (action == HandsSaveKey) self.keyField.stringValue = @"";
+    dispatch_async(self.callbacks, ^{
         @autoreleasepool {
             NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
             if (action == HandsOpen && arguments.count == 3 && [arguments[1] isEqual:@"--finish-install"] &&
@@ -286,19 +317,25 @@ typedef bool (*HandsCheck)(void *, HandsAction);
                 dispatch_async(dispatch_get_main_queue(), ^{ [self finish]; });
                 return;
             }
-            self.check((__bridge void *)self, action);
+            self.check((__bridge void *)self, action, input.UTF8String);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            atomic_store(&checking, false);
             self.busy = NO;
+            // [LAW:no-ambient-temporal-coupling] An accepted edit precedes dismissal and navigation.
+            if (self.choice && !self.quitting) {
+                NSInteger choice = self.choice.integerValue;
+                self.choice = nil;
+                [self perform:(HandsAction)choice];
+                return;
+            }
+            if (self.dismissPending && !self.quitting) {
+                self.dismissPending = NO;
+                [self perform:HandsDismiss];
+                return;
+            }
             NSNumber *pending = self.afterStatus;
             self.afterStatus = nil;
             if (pending && !self.closing && !self.quitting) [self perform:(HandsAction)pending.intValue];
-            if (checkingPage && !self.quitting) {
-                [self.progress stopAnimation:nil];
-                self.action.enabled = YES;
-                self.alternative.enabled = YES;
-            }
             [self settle];
         });
     });
@@ -306,111 +343,197 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 
 - (void)showMenu:(NSString *)text detail:(NSString *)detail terminal:(BOOL)allowed {
     if (self.quitting) return;
-    if (!allowed && (self.afterStatus.intValue == HandsTerminal || self.afterStatus.intValue == HandsConnectPhone))
+    if (!allowed && self.afterStatus.intValue == HandsConnectPhone)
         self.afterStatus = nil;
-    if (!text) {
-        self.afterStatus = nil;
-        if (self.hand) {
-            [self.hand.menu cancelTracking];
-            [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
-            self.hand = nil;
-            self.window.title = @"Set up Hands";
-            self.welcome.stringValue = @"Check Hands";
-            self.overview.stringValue = @"Your project sessions stay open while you check setup.";
-            self.hint.stringValue = @"Close and reopen Hands to resume setup.";
-            [self front];
-        }
-        return;
-    }
-    if (!self.hand) {
-        self.hand = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-        NSMenu *menu = [[NSMenu alloc] init];
-        self.state = [menu addItemWithTitle:detail action:nil keyEquivalent:@""];
-        self.state.enabled = NO;
-        [menu addItem:NSMenuItem.separatorItem];
-        [menu addItemWithTitle:@"Show Hands" action:@selector(showVoice:) keyEquivalent:@""].target = self;
-        [menu addItemWithTitle:@"Check setup" action:@selector(checkSetup:) keyEquivalent:@""].target = self;
-        self.terminal = [menu addItemWithTitle:@"Project Terminal…" action:@selector(project:) keyEquivalent:@""];
-        self.terminal.target = self;
-        self.phone = [menu addItemWithTitle:@"Connect phone" action:@selector(connectPhone:) keyEquivalent:@""];
-        self.phone.target = self;
-        [menu addItem:NSMenuItem.separatorItem];
-        [menu addItemWithTitle:@"Quit Hands" action:@selector(quit:) keyEquivalent:@"q"].target = self;
-        self.hand.menu = menu;
-        self.window.title = @"Hands";
-        self.welcome.stringValue = @"Hands";
-        self.overview.stringValue = @"Talk to your Claude Code sessions from any app.";
-        self.hint.stringValue = @"Close this window to keep Hands in the menu bar.";
-    }
-    self.state.title = detail;
-    self.hand.button.title = text;
-    self.hand.button.toolTip = detail;
-    self.terminal.hidden = !allowed;
+    self.state.title = detail ?: @"Voice needs setup";
+    self.hand.button.title = text ?: @"✋";
+    self.hand.button.toolTip = self.state.title;
+    self.terminal.hidden = NO;
     self.phone.hidden = !allowed;
+}
+
+- (void)installMenus {
+    NSMenu *bar = [NSMenu new];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"Hands"];
+    [bar addItemWithTitle:@"Hands" action:nil keyEquivalent:@""].submenu = app;
+    [app addItemWithTitle:@"Hide Hands" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItem:NSMenuItem.separatorItem];
+    // [LAW:single-enforcer] Every window dismissal goes through windowWillClose:.
+    [app addItemWithTitle:@"Quit Settings" action:@selector(performClose:) keyEquivalent:@"q"].target = self.window;
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+    [bar addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
+    [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"].target = self.window;
+    [file addItemWithTitle:@"Quit Settings" action:@selector(performClose:) keyEquivalent:@""].target = self.window;
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [bar addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    NSApp.mainMenu = bar;
+
+    self.hand = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSMenu *menu = [NSMenu new];
+    self.state = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Settings…" action:@selector(showVoice:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"How to use Hands" action:@selector(showHelp:) keyEquivalent:@""].target = self;
+    self.terminal = [menu addItemWithTitle:@"Claude Code…" action:@selector(project:) keyEquivalent:@""];
+    self.terminal.target = self;
+    self.phone = [menu addItemWithTitle:@"Connect phone" action:@selector(connectPhone:) keyEquivalent:@""];
+    self.phone.target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Quit Hands" action:@selector(quit:) keyEquivalent:@""].target = self;
+    self.hand.menu = menu;
+    [self showMenu:nil detail:nil terminal:NO];
 }
 
 - (NSTextField *)text:(NSString *)value size:(CGFloat)size bold:(BOOL)bold {
     NSTextField *field = [NSTextField wrappingLabelWithString:value];
     field.font = [NSFont systemFontOfSize:size weight:bold ? NSFontWeightSemibold : NSFontWeightRegular];
     field.selectable = YES;
-    field.lineBreakMode = NSLineBreakByWordWrapping;
-    field.preferredMaxLayoutWidth = 454;
-    [field.widthAnchor constraintEqualToConstant:454].active = YES;
+    field.preferredMaxLayoutWidth = 458;
+    [field.widthAnchor constraintEqualToConstant:458].active = YES;
     return field;
 }
 
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 518, 512)
+- (NSStackView *)column:(CGFloat)spacing {
+    NSStackView *stack = [HandsContent new];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = spacing;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    return stack;
+}
+
+- (void)render:(NSDictionary *)screen {
+    if (self.quitting) return;
+    // [LAW:no-ambient-temporal-coupling] A choice in a replaced panel no longer names the same operation.
+    BOOL sameChoices = self.pane == [screen[@"pane"] integerValue] && [self.choices isEqual:screen[@"buttons"]];
+    if (!sameChoices && self.choice.integerValue >= 100) self.choice = nil;
+    if (self.choice.integerValue == HandsSaveKey && ![screen[@"keyField"] boolValue]) {
+        self.choice = nil;
+        self.savedInput = nil;
+    }
+    BOOL resetScroll = self.pane != [screen[@"pane"] integerValue] || ![self.title.stringValue isEqual:screen[@"title"]];
+    if (!self.sidebar.arrangedSubviews.count) {
+        for (NSDictionary *tab in screen[@"tabs"]) {
+            NSButton *item = [NSButton buttonWithTitle:tab[@"name"] target:self action:@selector(selected:)];
+            item.tag = [tab[@"id"] integerValue];
+            item.bezelStyle = NSBezelStyleRecessed;
+            [item setButtonType:NSButtonTypePushOnPushOff];
+            item.alignment = NSTextAlignmentLeft;
+            item.controlSize = NSControlSizeLarge;
+            item.image = [NSImage imageWithSystemSymbolName:tab[@"icon"] accessibilityDescription:nil];
+            item.imagePosition = NSImageLeft;
+            [item.widthAnchor constraintEqualToConstant:157].active = YES;
+            [self.sidebar addArrangedSubview:item];
+        }
+    }
+    NSInteger pane = [screen[@"pane"] integerValue];
+    for (NSButton *item in self.sidebar.arrangedSubviews)
+        item.state = item.tag == pane ? NSControlStateValueOn : NSControlStateValueOff;
+    self.title.stringValue = screen[@"title"];
+    self.detail.stringValue = screen[@"detail"];
+    NSData *png = [[NSData alloc] initWithBase64EncodedString:screen[@"image"] options:0];
+    self.code.image = png.length && !self.closing ? [[NSImage alloc] initWithData:png] : nil;
+    self.code.hidden = !self.code.image;
+    self.choices = screen[@"buttons"];
+    for (NSView *view in self.buttons.arrangedSubviews) [view removeFromSuperview];
+    if ([screen[@"keyField"] boolValue]) {
+        if (!self.keyField) {
+            self.keyField = [NSSecureTextField new];
+            self.keyField.placeholderString = @"Anthropic API key";
+            self.keyField.accessibilityLabel = @"Anthropic API key";
+            [self.keyField.widthAnchor constraintEqualToConstant:420].active = YES;
+        }
+        [self.buttons addArrangedSubview:self.keyField];
+        NSButton *save = [NSButton buttonWithTitle:@"Save API key" target:self action:@selector(selected:)];
+        save.tag = HandsSaveKey;
+        save.keyEquivalent = @"\r";
+        [self.buttons addArrangedSubview:save];
+        [self.window makeFirstResponder:self.keyField];
+    } else {
+        self.keyField = nil;
+    }
+    NSInteger index = 100;
+    for (NSDictionary *choice in screen[@"buttons"]) {
+        NSButton *button = [NSButton buttonWithTitle:choice[@"label"] target:self action:@selector(selected:)];
+        button.tag = index++;
+        button.controlSize = NSControlSizeLarge;
+        if ([choice[@"note"] length]) {
+            CGFloat width = MAX(158, button.fittingSize.width);
+            [button.widthAnchor constraintEqualToConstant:width].active = YES;
+            NSTextField *note = [NSTextField wrappingLabelWithString:choice[@"note"]];
+            note.textColor = NSColor.secondaryLabelColor;
+            [note.widthAnchor constraintEqualToConstant:442 - width].active = YES;
+            NSStackView *row = [NSStackView stackViewWithViews:@[button, note]];
+            row.spacing = 12;
+            [self.buttons addArrangedSubview:row];
+        } else {
+            [self.buttons addArrangedSubview:button];
+        }
+    }
+    [self.content layoutSubtreeIfNeeded];
+    self.content.frame = NSMakeRect(0, 0, 514, self.content.fittingSize.height);
+    if (resetScroll) [self.content scrollPoint:NSZeroPoint];
+    self.pane = pane;
+}
+
+- (void)buildWindow {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 716, 490)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
         backing:NSBackingStoreBuffered defer:NO];
     self.window = window;
     window.releasedWhenClosed = NO;
-    window.title = @"Set up Hands";
+    window.title = @"Hands Settings";
+    window.movableByWindowBackground = YES;
     window.delegate = self;
-    NSTextField *welcome = [self text:@"Work with Claude Code by voice" size:23 bold:YES];
-    NSTextField *overview = [self text:@"Hands connects to Claude Code in your terminal. Setup will check Claude Code, connect a separate login for Hands, download speech models and walk you through microphone and talk key access."
-        size:14 bold:NO];
-    self.title = [self text:@"" size:17 bold:YES];
-    self.detail = [self text:@"" size:13 bold:NO];
+    NSVisualEffectView *material = [NSVisualEffectView new];
+    material.material = NSVisualEffectMaterialSidebar;
+    material.translatesAutoresizingMaskIntoConstraints = NO;
+    [window.contentView addSubview:material];
+    self.sidebar = [self column:5];
+    [material addSubview:self.sidebar];
+    self.content = [self column:18];
+    self.content.translatesAutoresizingMaskIntoConstraints = YES;
+    self.content.edgeInsets = NSEdgeInsetsMake(26, 28, 26, 28);
+    self.title = [self text:@"Hands" size:24 bold:YES];
+    self.detail = [self text:@"Opening Settings…" size:14 bold:NO];
+    self.buttons = [self column:10];
     self.code = [[NSImageView alloc] init];
     self.code.hidden = YES;
     self.code.imageScaling = NSImageScaleProportionallyDown;
     self.code.accessibilityLabel = @"Private phone pairing code";
-    [self.code.widthAnchor constraintEqualToConstant:454].active = YES;
-    [self.code.heightAnchor constraintEqualToConstant:244].active = YES;
-    self.progress = [[NSProgressIndicator alloc] init];
-    self.progress.displayedWhenStopped = NO;
-    self.progress.style = NSProgressIndicatorStyleBar;
-    [self.progress.widthAnchor constraintEqualToConstant:454].active = YES;
-    NSTextField *resume = [self text:@"You can close setup at any time. Open Hands in Applications to pick up where you left off." size:12 bold:NO];
-    resume.textColor = NSColor.secondaryLabelColor;
-    NSButton *close = [NSButton buttonWithTitle:@"Close" target:window action:@selector(performClose:)];
-    close.keyEquivalent = @"\033";
-    self.action = [NSButton buttonWithTitle:@"Check again" target:self action:@selector(refresh:)];
-    self.action.keyEquivalent = @"\r";
-    self.alternative = [NSButton buttonWithTitle:@"" target:self action:@selector(refresh:)];
-    self.alternative.hidden = YES;
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[close, self.alternative, self.action]];
-    buttons.spacing = 12;
-    NSStackView *stack = [NSStackView stackViewWithViews:@[welcome, overview, self.title, self.progress, self.code, self.detail, resume, buttons]];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 14;
-    stack.edgeInsets = NSEdgeInsetsMake(28, 32, 28, 32);
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [window.contentView addSubview:stack];
+    [self.code.widthAnchor constraintEqualToConstant:458].active = YES;
+    [self.code.heightAnchor constraintEqualToConstant:215].active = YES;
+    for (NSView *item in @[self.title, self.detail, self.code, self.buttons]) [self.content addArrangedSubview:item];
+    self.scroll = [NSScrollView new];
+    self.scroll.hasVerticalScroller = YES;
+    self.scroll.drawsBackground = NO;
+    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scroll.documentView = self.content;
+    [window.contentView addSubview:self.scroll];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor],
-        [stack.topAnchor constraintEqualToAnchor:window.contentView.topAnchor],
-        [stack.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor],
-        [stack.bottomAnchor constraintLessThanOrEqualToAnchor:window.contentView.bottomAnchor]
+        [material.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor],
+        [material.topAnchor constraintEqualToAnchor:window.contentView.topAnchor],
+        [material.bottomAnchor constraintEqualToAnchor:window.contentView.bottomAnchor],
+        [material.widthAnchor constraintEqualToConstant:180],
+        [self.sidebar.leadingAnchor constraintEqualToAnchor:material.leadingAnchor constant:11],
+        [self.sidebar.topAnchor constraintEqualToAnchor:material.topAnchor constant:20],
+        [self.scroll.leadingAnchor constraintEqualToAnchor:material.trailingAnchor],
+        [self.scroll.topAnchor constraintEqualToAnchor:window.contentView.topAnchor],
+        [self.scroll.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:window.contentView.bottomAnchor]
     ]];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    [self buildWindow];
+    [self installMenus];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(showVoice:)
         name:@"com.promptctl.hands.show" object:@(NSProcessInfo.processInfo.processIdentifier).stringValue];
-    self.welcome = welcome;
-    self.overview = overview;
-    self.hint = resume;
-    [window center];
+    [self.window center];
     [self front];
     [self perform:HandsOpen];
     self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(poll:) userInfo:nil repeats:YES];
@@ -435,48 +558,24 @@ void HandsFront(int pid) {
     }
 }
 
-// [LAW:effects-at-boundaries] Copy the worker's strings before returning ownership to Python.
-void HandsPage(void *context, const char *title, const char *detail, const char *action, const char *alternative, const char *code) {
+// [LAW:effects-at-boundaries] Copy the immutable view before returning to Python.
+void HandsScreen(void *context, const char *json) {
     HandsSetupWindow *controller = (__bridge HandsSetupWindow *)context;
-    NSString *heading = [NSString stringWithUTF8String:title];
-    NSString *body = [NSString stringWithUTF8String:detail];
-    NSString *button = [NSString stringWithUTF8String:action];
-    NSString *other = alternative ? [NSString stringWithUTF8String:alternative] : @"";
-    NSData *png = code ? [[NSData alloc] initWithBase64EncodedString:[NSString stringWithUTF8String:code] options:0] : nil;
+    NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+    NSDictionary *view = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    dispatch_async(dispatch_get_main_queue(), ^{ [controller render:view]; });
+}
+
+void HandsRestart(void *context, int pane) {
+    HandsSetupWindow *controller = (__bridge HandsSetupWindow *)context;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (controller.quitting) return;
-        if (controller.afterStatus.intValue == HandsNext || controller.afterStatus.intValue == HandsOther)
-            controller.afterStatus = nil;
-        BOOL showing = png && !controller.closing;
-        controller.code.image = showing ? [[NSImage alloc] initWithData:png] : nil;
-        controller.code.hidden = !showing;
-        controller.welcome.hidden = showing;
-        controller.overview.hidden = showing;
-        controller.hint.hidden = showing;
-        controller.title.stringValue = heading;
-        controller.detail.stringValue = body;
-        controller.action.title = button;
-        controller.alternative.title = other;
-        controller.alternative.hidden = other.length == 0;
+        controller.restartPane = pane;
+        [controller quit:nil];
     });
 }
 
-// The setup worker waits for the window to consume each update. A queued backlog of
-// downloads must never overwrite the final page or keep downloading after Close.
-bool HandsProgress(const char *title, const char *detail) {
-    __block bool open = false;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
-        if (controller && HandsChecking()) {
-            controller.title.stringValue = [NSString stringWithUTF8String:title];
-            controller.detail.stringValue = [NSString stringWithUTF8String:detail];
-            open = true;
-        }
-    });
-    return open;
-}
-
-void HandsGuide(HandsCheck check) {
+int HandsGuide(HandsCheck check) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     HandsSetupWindow *controller = [[HandsSetupWindow alloc] init];
@@ -485,4 +584,5 @@ void HandsGuide(HandsCheck check) {
     [NSApp run];
     NSApp.delegate = nil;
     controller.window.delegate = nil;
+    return controller.stopped && !controller.terminating ? controller.restartPane : 0;
 }

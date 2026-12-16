@@ -10,145 +10,25 @@ import sys
 import tempfile
 import termios
 from collections import Counter
-from collections.abc import Callable, Coroutine, Mapping
-from contextlib import nullcontext
+from collections.abc import Coroutine
 from dataclasses import replace
 from pathlib import Path
-from typing import cast, override
 
 from hands.brain.configdir import this_machine
-from hands.client.media import Devices, Stream
-from hands.clock import SYSTEM, Clock
+from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Text, Type
 from hands.core.session import PromptText
-from hands.daemon import audiosetup, cli, desktop, discovery, loopback, terminal
-from hands.daemon.guidance import Page
-from hands.daemon.loopback import supervised
+from hands.daemon import cli, desktop, discovery, terminal
 from hands.daemon.starting import invocation
 from hands.sessions import hookconfig, spool
-from hands.sessions.child import Captured, Outcome, Ran, SpawnedChildren
+from hands.sessions.child import SpawnedChildren
 from hands.sessions.home import Home
 from hands.sessions.marketplace import Catalog
 from hands.sessions.payload import Payload
 from hands.sessions.terminals import Untyped, type_into
 from hands.sessions.tmux import found_in
 from hands.sessions.typing import FritterSockets, Typist
-from hands.sessions.waitstatus import Exited
 from hands.voice import talkkey
-from hands.voice.devicechoice import Endpoint
-from hands.voice.pushtotalk import KeyEvent, Pressed, Released
-
-
-class Fixture:
-    """Supply frames at the PortAudio edge. Only this check's own input can satisfy its playback."""
-
-    def __init__(self, phrase: bytes) -> None:
-        self.phrase = phrase
-        self.played = b""
-        self.held: Callable[[KeyEvent], None] | None = None
-        self.input = False
-        self.closed = False
-        self.requests: list[str] = []
-
-    def tap(self, clock: Clock, heard: Callable[[KeyEvent], None], _lost: Callable[[], None]) -> Callable[[], None]:
-        self.held = heard
-        heard(Pressed(clock.now()))
-
-        def stop() -> None:
-            self.held = None
-
-        return stop
-
-    def open(self, **settings: object) -> Stream:
-        assert not self.input
-        self.input = bool(settings.get("input"))
-        if self.input:
-            assert self.held
-            deliver = cast(Callable[[bytes, int, object, int], tuple[None, int]], settings["stream_callback"])
-            _ = deliver(self.phrase, len(self.phrase) // 2, None, 0)
-            self.held(Released())
-        else:
-            assert not self.held
-            take = cast(Callable[[None, int, object, int], tuple[bytes, int]], settings["stream_callback"])
-            self.played, _ = take(None, len(self.phrase) // 2, None, 0)
-        return self
-
-    def is_active(self) -> bool:
-        return self.input
-
-    def close(self) -> None:
-        self.input = False
-
-    def terminate(self) -> None:
-        self.closed = True
-
-    def guide(self, home: Home, account: Path, windows: SpawnedChildren) -> audiosetup.Setup:
-        access = audiosetup.Permissions(
-            lambda: (
-                audiosetup.Authorization.AUTHORIZED if "mic" in self.requests else audiosetup.Authorization.UNDETERMINED
-            ),
-            lambda: self.requests.append("mic"),
-            lambda: "key" in self.requests,
-            lambda: self.requests.append("key"),
-        )
-        route = loopback.Route(Endpoint(1, "Mic", None), Endpoint(2, "Speakers", None))
-        trial = loopback.Trial(
-            SYSTEM,
-            lambda: route,
-            lambda _, active: Devices(SYSTEM, self, active=active),
-            lambda *_: True,
-            self.tap,
-            lambda _: nullcontext(),
-        )
-
-        def check(expected: loopback.Route) -> None:
-            def run(operation: loopback.Operation) -> None:
-                replace(trial, progress=operation.report).check(expected, operation)
-
-            work: Coroutine[object, object, None] = supervised(SYSTEM, lambda: True, trial.progress, run)
-            asyncio.run(work)
-
-        return audiosetup.Setup(
-            home,
-            home.root / "setup-speech",
-            account / "desk",
-            windows,
-            lambda _: None,
-            access,
-            trial.route,
-            check,
-            lambda: Page("Review", "", "Continue"),
-        )
-
-    def verify(self, page: Page) -> None:
-        for label in ("Continue", "Request Microphone", "Request Input Monitoring", "Start check"):
-            assert page.action == label, page.title
-            assert page.advance
-            page = page.advance()
-        assert self.requests == ["mic", "key"]
-        assert self.closed
-        assert self.played == self.phrase
-        assert page.title == "Did you hear yourself?"
-        assert page.alternative
-        assert page.alternative[0] == "I heard myself"
-        assert page.alternative[1]().title == "Voice check complete"
-        print("After Terminal, both simulated grants led to fresh PCM playback and explicit confirmation.", flush=True)
-
-
-class Windows(SpawnedChildren):
-    """Capture the command for a new Terminal window so we can run it inside the disposable account."""
-
-    launch: Path | None = None
-
-    @override
-    def run_blocking(
-        self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None
-    ) -> Outcome:
-        if argv[0] == "/usr/bin/open":
-            assert argv[1:3] == ("-b", "com.apple.Terminal")
-            self.launch = Path(argv[3])
-            return Ran(Exited(0), Captured(b""), Captured(b""))
-        return super().run_blocking(*argv, limit=limit, cwd=cwd, env=env)
 
 
 def received(home: Home) -> Counter[str]:
@@ -168,7 +48,7 @@ def interactive(home: Home, env: dict[str, str], separate: Path | None) -> None:
     start = 'cd "$HOME/Shop Project" && exec claude --model sonnet'
     master, tty = os.openpty()
     termios.tcsetwinsize(tty, (34, 110))
-    script = f"exec {shlex.quote(str(separate))}" if separate else start
+    script = start.replace("exec claude", f"exec {shlex.quote(str(separate))}") if separate else start
     with subprocess.Popen(
         ["/bin/zsh", "-ilc", script],
         env={**env, "LANG": "en_US.UTF-8"},
@@ -179,8 +59,6 @@ def interactive(home: Home, env: dict[str, str], separate: Path | None) -> None:
     ) as child:
         os.close(tty)
         try:
-            if separate:
-                _ = os.write(master, start.encode() + b"\n")
             sent = False
             reason = "waiting for SessionStart"
             end = SYSTEM.now() + 20
@@ -289,17 +167,16 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
 
     app = Path(sys.prefix).parents[1] / "MacOS/Hands"
     catalog = Catalog.bundled(home, app)
-    windows = Windows(SYSTEM, lambda _: None)
-    fixture = Fixture((b"\x40\x19" if existing else b"\x13\x28") * 320)
-    audio = fixture.guide(home, root, windows)
-    guide = discovery.Setup(catalog, login, windows, lambda _: None, this_machine(), audio.begin)
+    profile = root / ".zlogin"
+    original = profile.read_text()
+    guide = discovery.Setup(catalog, login, SpawnedChildren(SYSTEM, lambda _: None), lambda _: None, this_machine())
     if not existing:
         source = Payload.parse((app.parents[1] / "Resources/cc-hands.json").read_bytes())
         earlier = Catalog.prepare(home, app, "0.0.1", source)
         previous = replace(guide, catalog=earlier)
         first = previous.page()
         assert first.advance
-        assert first.advance().action == "Connect commands"
+        assert first.advance().title == "Claude Code connected"
     other = root / "Development source"
     for relative, contents in catalog.files.items():
         target = other / relative
@@ -309,7 +186,7 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         _ = target.write_text(contents)
     if existing:
         # The developer registered a plugin but has never created ~/.hands by using it.
-        restart(audio.desk)
+        restart(root / "development-desk")
         assert home.root != development.root
         assert home.spool != development.spool
         # The application restart goes through its own native entry point.
@@ -318,8 +195,7 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         assert shell(f"claude plugin marketplace add {shlex.quote(str(other))} --scope user --json") == 0
         assert shell("claude plugin install hands@cc-hands --scope user --json") == 0
     # A shell-local setting cannot grant consent for editing another account.
-    profile = root / ".zlogin"
-    original = profile.read_text()
+    current_profile = profile.read_text()
     _ = profile.write_text('export PATH="$HOME/.local/bin:/usr/bin:/bin"\nCLAUDE_CONFIG_DIR="$HOME/other"\n')
     default = root / ".claude"
     default.mkdir(exist_ok=True)
@@ -327,38 +203,25 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     _ = disabled_choice.write_text('{"enabledPlugins":{"hands@cc-hands":false}}')
     preserved = disabled_choice.read_bytes()
     assert "disabled" in guide.page().detail
-    _ = profile.write_text(original)
+    _ = profile.write_text(current_profile)
     before = settings.read_bytes()
     ask = guide.page()
-    assert ask.action == ("Use a test terminal" if existing else "Repair connection"), (ask.title, ask.detail)
+    assert ask.action == ("Enable project command" if existing else "Repair connection"), (ask.title, ask.detail)
     assert ask.advance
     result = ask.advance()
     turn = 'cd "$HOME/Shop Project" && claude -p "say hello" --max-turns 1 --model sonnet </dev/null'
+    with cli.during_setup(SYSTEM, home, lambda _: None) as held:
+        assert not held
+        reopened = guide.page()
+        assert reopened.title == result.title, (reopened.title, reopened.detail)
     if existing:
-        assert result.title == "Start Claude Code in the test terminal", (result.title, result.detail)
-        assert windows.launch
-        fixture.verify(result)
-        with cli.during_setup(SYSTEM, home, lambda _: None) as held:
-            assert not held
-            reopened = guide.project_window(lambda: result)
-            assert reopened.title == result.title, (reopened.title, reopened.detail)
+        assert result.title == "Project command ready", (result.title, result.detail)
+        launch = discovery.Pair(catalog).project
         assert profile.read_text() == original
-        assert shell("exec " + shlex.quote(str(windows.launch)), turn + "\nexit $?\n") == 1
+        assert shell(turn.replace("&& claude ", f"&& {shlex.quote(str(launch))} ")) == 1
         assert settings.read_bytes() == before
     else:
-        assert result.title == "Session discovery is set up", (result.title, result.detail)
-        assert guide.page().title == result.title
-        assert result.advance
-        assert result.action == "Connect commands"
-        connected = result.advance()
-        assert connected.title == "Terminal is ready", (connected.title, connected.detail)
-        assert guide.page().title == connected.title
-        fixture.verify(connected)
-        with cli.during_setup(SYSTEM, home, lambda _: None) as held:
-            assert not held
-            ordinary = guide.project_window(lambda: connected)
-            assert ordinary.title == "Use your usual terminal", (ordinary.title, ordinary.detail)
-            assert not windows.launch
+        assert result.title == "Claude Code connected", (result.title, result.detail)
         assert shell(turn) == 1
     # The mock requests a harmless permission. One turn is the limit and no permission is given.
     expected = Counter(["SessionStart", "UserPromptSubmit", "PermissionRequest", "SessionEnd"])
@@ -372,8 +235,8 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
         assert received(development) == expected, received(development)
         assert settings.read_bytes() == before
         assert not (project / "permission-sentinel").exists()
-        interactive(home, env, windows.launch)
-        print("A test terminal reached the app alone. The next ordinary login reached development alone.")
+        interactive(home, env, discovery.Pair(catalog).project)
+        print("A scoped session reached the app alone. The next ordinary login reached development alone.")
     else:
         # Start from a normal app installation, then use a checkout for just one project.
         # The next ordinary session must still reach the app without repairing a registration.
