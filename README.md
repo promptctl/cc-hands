@@ -54,6 +54,17 @@ project command** instead, copy the command it shows into your project
 terminal. That connects just that session and keeps your usual commands
 intact.
 
+The **Claude Code** pane shows the plugin’s folder and the open projects
+Hands can see. Once the plugin is enabled for your Claude Code account,
+run `/reload-plugins` in an already-open session. The next prompt announces
+the project to Hands. Start a fresh session through the connected command
+to receive drafts. Choose **Refresh projects** to check the result.
+
+If the pane reports **iTerm2 Automation denied**, open **System Settings →
+Privacy & Security → Automation**, expand **Hands**, and enable **iTerm**.
+Hands uses this access to identify the front iTerm2 tab when you ask about
+the project on screen.
+
 ## Send your first prompt
 
 Ask **“Which sessions are open?”** again. Use the name you hear in place

@@ -4,19 +4,27 @@ import asyncio
 import threading
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import override
 
 import pytest
+from fakeprocesses import Running
+from faketerminals import FakeFritters
 from test_application import MacApp
+from test_discovery import Account as TerminalAccount
 from test_speech_setup import Mac
 
 from hands.brain.pinned import Write
+from hands.core.session import Membership, SessionId
 from hands.daemon.application import Action
+from hands.daemon.audiosetup import ITermAutomation
 from hands.daemon.operations import Operation
-from hands.daemon.panels import FIRST_BUTTON, Pane
+from hands.daemon.panels import FIRST_BUTTON, Pane, Panel
 from hands.daemon.settings import Settings
 from hands.daemon.speech import Sink
+from hands.sessions.membership import record_hook
+from hands.sessions.processes import ControllingTerminal
 
 
 def test_returning_to_settings_after_an_incomplete_setup_keeps_the_chosen_pane(tmp_path: Path) -> None:
@@ -69,6 +77,95 @@ class Manual(Executor):
 def finish[T](work: Operation[T]) -> None:
     assert work.pending
     _ = work.pending.result()
+
+
+def test_settings_shows_projects_before_connection_and_rechecks_iterm2_access(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    terminal = TerminalAccount(tmp_path)
+    mac.app.connection = terminal.setup.page
+    mac.desk.iterm = ITermAutomation.from_status(-1744)
+    fritters = FakeFritters()
+    signed = mac.app.signed
+    mac.app.signed = replace(signed, parties=replace(signed.parties, inspect_prompt=fritters.inspect))
+    table = mac.mac.processes
+    project = tmp_path / "Shop"
+    opened = Running(
+        4001, cwd=project, path=terminal.command, terminal=ControllingTerminal(5, foreground=True),
+        environment={"CLAUDE_CONFIG_DIR": str(terminal.config)}, stdin=5, stdout=5,
+    )
+    table.add(opened)
+    work = Manual()
+    window = Settings(mac.app, Mac(tmp_path).guide(), work)
+
+    def settled() -> Panel:
+        panel = window.visit(Action.POLL)
+        while work.queue:
+            work.run()
+            panel = window.visit(Action.POLL)
+        return panel
+
+    def click(panel: Panel, label: str) -> Panel:
+        index = next(i for i, button in enumerate(panel.buttons) if button.label == label)
+        return window.visit(FIRST_BUTTON + index)
+
+    pending = window.visit(Action.TERMINAL)
+    assert "Checking for open Claude Code projects" in pending.results
+    before = settled()
+    assert "Shop · Open, connection needed" in before.results
+    assert "Prompt ready" not in before.results
+    assert "iTerm2 Automation needs consent" in before.detail
+    assert not mac.desk.permissions
+    _ = click(before, "Request iTerm2 access")
+    assert mac.desk.permissions == ["automation"]
+
+    mac.desk.iterm = ITermAutomation.from_status(-1743)
+    _ = click(before, "Refresh projects")
+    denied = settled()
+    assert "iTerm2 Automation denied" in denied.detail
+    assert "Privacy & Security → Automation" in denied.detail
+    assert str(terminal.catalog.folder) in denied.detail
+
+    _ = click(denied, "Open Automation settings")
+    before = settled()
+    assert mac.desk.children.asked[-1].argv[-1].endswith("?Privacy_Automation")
+    assert "Shop · Open, connection needed" in before.results
+    assert before.title == "Connect Claude Code"
+    _ = click(before, "Connect sessions")
+    connected = settled()
+    assert "/reload-plugins" in connected.detail
+    plugin_checks = len(terminal.asked)
+
+    member = Membership(SessionId("shop"), opened.pid, project, project / "transcript.jsonl", None)
+    now = signed.clock.wall().timestamp()
+    record_hook(table, signed.home, "UserPromptSubmit", member, now)
+    _ = click(connected, "Refresh projects")
+    visible = settled()
+    assert "Shop · Visible" in visible.results
+    assert "connection needed" not in visible.results
+    assert "Prompt ready" not in visible.results
+    assert "iTerm2 Automation denied" in visible.detail
+
+    table.end(opened.pid)
+    table.add(replace(opened, pid=4002))
+    socket = tmp_path / "shop.sock"
+    fritters.listening[socket] = 4002
+    record_hook(table, signed.home, "SessionStart", replace(member, pid=4002, fritter=socket), now)
+    _ = click(visible, "Refresh projects")
+    ready = settled()
+    assert "Shop · Connected · Prompt ready" in ready.results
+    assert "Start voice in Home" in ready.results
+    assert "iTerm2 Automation denied" in ready.detail
+
+    mac.desk.iterm = ITermAutomation.from_status(0)
+    _ = click(ready, "Refresh projects")
+    recovered = settled()
+    assert recovered.results == ready.results
+    assert "iTerm2 Automation allowed" in recovered.detail
+    assert "Automation denied" not in recovered.detail
+    assert all(button.label != "Open Automation settings" for button in recovered.buttons)
+    assert len(terminal.asked) == plugin_checks
+    assert not fritters.read
+    assert mac.desk.permissions == ["automation"]
 
 
 def test_a_late_transfer_cannot_replace_the_selected_pane(tmp_path: Path) -> None:

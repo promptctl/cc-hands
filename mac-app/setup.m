@@ -1,6 +1,7 @@
 // The main thread owns AppKit. Settings callbacks run in order alongside the resident voice service.
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreServices/CoreServices.h>
 #include <notify.h>
 #include <poll.h>
 #include <sys/event.h>
@@ -115,6 +116,28 @@ void HandsAskMic(void) {
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {}];
 }
 
+static OSStatus automationStatus(const char *bundle, Boolean ask) {
+    AEDesc target;
+    OSStatus status = AECreateDesc(typeApplicationBundleID, bundle, strlen(bundle), &target);
+    if (status != noErr) return status;
+    status = AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, ask);
+    AEDisposeDesc(&target);
+    return status;
+}
+
+int HandsAutomationStatus(const char *bundle) {
+    // [LAW:effects-at-boundaries] A refresh checks without launching the terminal or asking for consent.
+    return automationStatus(bundle, false);
+}
+
+void HandsAskAutomation(const char *bundle) {
+    NSString *identifier = [NSString stringWithUTF8String:bundle];
+    // [LAW:no-ambient-temporal-coupling] An unanswered macOS prompt must not hold the Settings callback or Quit.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        (void)automationStatus(identifier.UTF8String, true);
+    });
+}
+
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
     HandsOpen, HandsPoll = 3, HandsShow, HandsTerminal, HandsQuit, HandsHelp, HandsConnectPhone, HandsSaveKey, HandsDismiss
@@ -125,6 +148,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 @property (strong) NSWindow *window;
 @property (strong) NSTextField *title;
 @property (strong) NSTextField *detail;
+@property (strong) NSTextField *results;
 @property (strong) NSStackView *sidebar;
 @property (strong) NSStackView *content;
 @property (strong) NSStackView *buttons;
@@ -439,6 +463,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
         item.state = item.tag == pane ? NSControlStateValueOn : NSControlStateValueOff;
     self.title.stringValue = screen[@"title"];
     self.detail.stringValue = screen[@"detail"];
+    self.results.stringValue = screen[@"results"] ?: @"";
+    self.results.hidden = self.results.stringValue.length == 0;
     NSData *png = [[NSData alloc] initWithBase64EncodedString:screen[@"image"] options:0];
     self.code.image = png.length && !self.closing ? [[NSImage alloc] initWithData:png] : nil;
     self.code.hidden = !self.code.image;
@@ -504,6 +530,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     self.content.edgeInsets = NSEdgeInsetsMake(26, 28, 26, 28);
     self.title = [self text:@"Hands" size:24 bold:YES];
     self.detail = [self text:@"Opening Settings…" size:14 bold:NO];
+    self.results = [self text:@"" size:14 bold:NO];
+    self.results.hidden = YES;
     self.buttons = [self column:10];
     self.code = [[NSImageView alloc] init];
     self.code.hidden = YES;
@@ -511,7 +539,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     self.code.accessibilityLabel = @"Private phone pairing code";
     [self.code.widthAnchor constraintEqualToConstant:458].active = YES;
     [self.code.heightAnchor constraintEqualToConstant:215].active = YES;
-    for (NSView *item in @[self.title, self.detail, self.code, self.buttons]) [self.content addArrangedSubview:item];
+    for (NSView *item in @[self.title, self.detail, self.code, self.buttons, self.results])
+        [self.content addArrangedSubview:item];
     self.scroll = [NSScrollView new];
     self.scroll.hasVerticalScroller = YES;
     self.scroll.drawsBackground = NO;

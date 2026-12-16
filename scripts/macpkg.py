@@ -28,20 +28,26 @@ def run(*args: str | Path) -> bytes:
 def runtime_permissions(app: Path, *, distribution: bool) -> dict[Path, dict[str, bool]]:
     """[LAW:one-source-of-truth] Only the launcher and the speech subprocess host Python.
     LLVM uses mprotect for generated code. The MAP_JIT entitlement alone leaves macOS
-    killing Numba at import. Only the launcher also captures microphone input.
+    killing Numba at import. The launcher also records audio and reads the front tab.
     """
-    audio = {"com.apple.security.device.audio-input": True}
+    grants: dict[str, bool] = plistlib.loads(
+        (Path(__file__).resolve().parents[1] / "mac-app/Hands.entitlements").read_bytes()
+    )
     if not distribution:
-        return {app: audio}
+        return {app: grants}
     speech = {"com.apple.security.cs.allow-unsigned-executable-memory": True}
-    return {app: audio | speech, app / "Contents/Resources/runtime/bin/python3.12": speech}
+    return {app: grants | speech, app / "Contents/Resources/runtime/bin/python3.12": speech}
 
 
 def check_permissions(app: Path, *, distribution: bool) -> None:
+    info: dict[str, object] = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    purpose = info.get("NSAppleEventsUsageDescription")
+    if not isinstance(purpose, str) or not purpose.strip():
+        raise ValueError("Hands.app needs an Apple Events usage description for terminal access.")
     for host, expected in runtime_permissions(app, distribution=distribution).items():
         signed = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", host)
         if plistlib.loads(signed) != expected:
-            raise ValueError(f"Unexpected microphone or speech runtime entitlements on {host.name}.")
+            raise ValueError(f"Unexpected runtime entitlements on {host.name}.")
 
 
 @dataclass(frozen=True)

@@ -5,13 +5,13 @@ from pathlib import Path
 
 from hands.core.session import identifier
 from hands.daemon import readiness, service
-from hands.sessions.payload import Rejected
-from hands.sessions.transcript import session_name
 from hands.daemon.guidance import Page
 from hands.sessions import liveness, recall
 from hands.sessions.home import Home
+from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.terminals import InspectPrompt
+from hands.sessions.transcript import session_name
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -46,11 +46,14 @@ class ProjectList:
 
     @property
     def summary(self) -> str:
-        return ", ".join(self.names) if self.names else self.detail
+        return ", ".join(self.names) if self.names else "Connect a project"
 
 
-def project_list(home: Home, processes: Processes, inspect: InspectPrompt, *, history_gap: bool = False) -> ProjectList:
-    """[LAW:one-source-of-truth] Only joined projects count. Inspect a prompt without sending anything."""
+def project_list(
+    home: Home, processes: Processes, inspect: InspectPrompt, *,
+    shell: readiness.Search | None = None, history_gap: bool = False,
+) -> ProjectList:
+    """Show open projects even before their first hook, with a prompt check only for joined sessions."""
     members, unreadable = liveness.live(processes, home)
     lines: list[str] = []
     names: list[str] = []
@@ -63,11 +66,25 @@ def project_list(home: Home, processes: Processes, inspect: InspectPrompt, *, hi
         label = identifier(member.cwd, name) or str(member.cwd)
         names.append(label)
         result = readiness.prompt(member, inspect)
-        status = "Ready for a draft" if isinstance(result, readiness.Ready) else f"Visible · {result.said}"
+        status = "Connected · Prompt ready" if isinstance(result, readiness.Ready) else f"Visible · {result.said}"
         if isinstance(result, readiness.Ready) and example is None:
             example = label
         lines.append(f"{label} · {status}")
     if unreadable:
         lines.append("Some session information couldn’t be read.")
-    return ProjectList(tuple(names), "\n".join(lines) or "No connected projects open", example,
+
+    if shell is not None:
+        # [LAW:single-enforcer] The installed CLI and Settings use the same process and login matching.
+        match readiness.unrecorded(processes, home, shell, {member.pid for member in members}):
+            case readiness.Unfindable(said=reason):
+                lines.append(f"Couldn’t look for other open Claude Code projects. {reason}")
+            case readiness.Unrecorded(sessions=open_sessions, unread=unread):
+                for item in sorted(open_sessions, key=lambda session: (session.process.cwd, session.process.pid)):
+                    finding = readiness.before_join(item)
+                    next_step = f" {finding.fix}." if isinstance(finding, readiness.Missing) else ""
+                    lines.append(f"{item.process.cwd} · Open, connection needed\n{finding.detail}{next_step}")
+                if unread:
+                    lines.append("Some open Claude Code projects couldn’t be checked.")
+    empty = "No open projects found for this Claude Code login" if shell is not None else "No projects connected to Hands"
+    return ProjectList(tuple(names), "\n\n".join(lines) or empty, example,
                        last_send(home.audit, history_gap))

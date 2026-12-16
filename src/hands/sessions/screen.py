@@ -8,6 +8,8 @@ from typing import Protocol
 
 from hands.core.front import FrontUnread
 
+ITERM2_BUNDLE = "com.googlecode.iterm2"
+
 
 @dataclass(frozen=True)
 class FrontTab:

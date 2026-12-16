@@ -12,7 +12,7 @@ from fakechildren import FakeChildren, exited
 
 from hands.client.media import Devices, Stream
 from hands.daemon import desktop
-from hands.daemon.audiosetup import Authorization, Permissions, Setup
+from hands.daemon.audiosetup import Authorization, ITermAutomation, Permissions, Setup
 from hands.virtualclock import VirtualClock
 from hands.voice.devicechoice import Choices, Named
 
@@ -52,6 +52,7 @@ class Desk:
         self.permissions: list[str] = []
         self.microphone = Authorization.AUTHORIZED
         self.keyboard = True
+        self.iterm = ITermAutomation.NOT_RUNNING
         self.attempts = 0
         self.fault = fault
         self.ports: list[Port] = []
@@ -68,7 +69,8 @@ class Desk:
 
     def setup(self) -> Setup:
         access = Permissions(
-            lambda: self.microphone, lambda: self.grant("mic"), lambda: self.keyboard, lambda: self.grant("key")
+            lambda: self.microphone, lambda: self.grant("mic"), lambda: self.keyboard, lambda: self.grant("key"),
+            lambda: self.iterm, lambda: self.permissions.append("automation"),
         )
         return Setup(self.children, access)
 

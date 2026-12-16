@@ -40,6 +40,7 @@ class Panel:
     buttons: tuple[Button, ...] = ()
     image: bytes | None = None
     key_field: bool = False
+    results: str = ""
 
     def render(self, pane: Pane) -> bytes:
         return json.dumps({
@@ -47,5 +48,6 @@ class Panel:
                      for (key, name), icon in zip(NAMES.items(), ICONS, strict=True)],
             "keyField": self.key_field, "pane": int(pane), "title": self.title, "detail": self.detail,
             "buttons": [{"label": button.label, "note": button.note} for button in self.buttons],
+            "results": self.results,
             "image": self.image.decode("ascii") if self.image else "",
         }, ensure_ascii=False).encode()

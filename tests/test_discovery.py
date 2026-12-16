@@ -146,6 +146,8 @@ def test_interruption_resumes_at_install_and_a_second_setup_is_read_only(tmp_pat
     repair = click(retry, "Try again")
     ready = click(repair, "Repair connection")
     assert "/reload-plugins" in ready.detail
+    assert str(account.catalog.folder) in ready.detail
+    assert "next prompt" in ready.detail
     assert account.setup.page().title == ready.title
     assert account.edits == ["add", "install", "install"]
 
@@ -205,6 +207,12 @@ def test_no_mutation_without_an_unambiguous_enabled_owner(tmp_path: Path, choice
             raise AssertionError(choice)
     problem = account.setup.page()
     assert problem.title == "Check plugin access"
+    if choice == "disabled":
+        assert "/plugin → Installed" in problem.detail
+        assert "enable hands@cc-hands" in problem.detail
+    if choice == "uninstalled":
+        assert str(account.config / "settings.json") in problem.detail
+        assert "Remove that entry from enabledPlugins" in problem.detail
     assert account.edits == []
 
 
@@ -468,6 +476,8 @@ def test_scoped_command_works_alongside_existing_shell_commands_without_a_window
         ready = click(account.setup.page(), "Enable project command")
         assert ready.title == "Project command ready", ready.detail
         assert str(discovery.Pair(account.catalog).project) in ready.detail
+        assert str(account.catalog.folder) in ready.detail
+        assert "for this session" in ready.detail
         assert account.setup.page().title == ready.title
         assert not account.edits
         assert all(call.argv[0] != "/usr/bin/open" for call in account.asked)
