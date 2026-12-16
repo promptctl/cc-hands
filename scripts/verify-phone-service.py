@@ -12,11 +12,11 @@ from aiohttp import web
 
 from hands.clock import SYSTEM
 from hands.daemon.desktop import application_home, environment
+from hands.sessions.home import PHONE_ZONE_VARIABLE
 from hands.voice.pairing import Grant, Invitation
 from hands.voice.phoneaddress import Untailed, phone_token
 from hands.voice.phonepage import WIFI, serve_phone
 from hands.voice.wifi import SERVICE_SECONDS, Wifi, routes
-from hands.voice.wifiname import ZONE
 
 
 def terminal(account: Path) -> str:
@@ -33,7 +33,7 @@ def terminal(account: Path) -> str:
 
 async def verify(account: Path, zone: str) -> None:
     home = application_home(account)
-    if not zone or environment({}, home, Path(sys.prefix)).get(ZONE) != zone:
+    if not zone or environment({}, home, Path(sys.prefix)).get(PHONE_ZONE_VARIABLE) != zone:
         raise ValueError("The installed service must match the operator’s zone.")
     token = phone_token(SYSTEM, home)
     service = Wifi(SYSTEM, home.phone, zone)

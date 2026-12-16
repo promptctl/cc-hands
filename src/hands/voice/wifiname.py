@@ -9,8 +9,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
 
-ZONE = "HANDS_PHONE_ZONE"
-
 
 @dataclass(frozen=True)
 class Network:

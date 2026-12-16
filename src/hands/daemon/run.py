@@ -94,7 +94,7 @@ from hands.sessions.delta import Deltas
 from hands.sessions.enrollment import HUB_HOST, HUB_PORT, enrolled, hub_identity, own_host
 from hands.sessions.front import read_front
 from hands.sessions.hearing import Hearing, hear
-from hands.sessions.home import Home
+from hands.sessions.home import PHONE_ZONE_VARIABLE, Home
 from hands.sessions.hostlink import serve_hosts
 from hands.sessions.hostlistener import Listener
 from hands.sessions.hostregistry import HostRegistry
@@ -161,7 +161,6 @@ from hands.voice.utterance import Utterances
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word
 from hands.voice.wifi import Wifi
-from hands.voice.wifiname import ZONE
 from hands.voice.working import Playing, keep_playing
 
 
@@ -1037,7 +1036,7 @@ async def converse(
                             runtime,
                             read_detail=read_detail,
                             wifi=Wifi(clock, home.phone, zone, started=heart.started_at.isoformat())
-                            if (zone := environment.get(ZONE)) else None,
+                            if (zone := environment.get(PHONE_ZONE_VARIABLE)) else None,
                         ),
                         home,
                         partial(tailnet, children, home),

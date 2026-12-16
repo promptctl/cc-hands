@@ -16,10 +16,9 @@ from hands.brain import configdir, pinned
 from hands.core.session import Runnable
 from hands.sessions import wrapper
 from hands.sessions.files import Unread
-from hands.sessions.home import HOME_VARIABLE, Home
+from hands.sessions.home import HOME_VARIABLE, PHONE_ZONE_VARIABLE, Home
 from hands.sessions.payload import Rejected
 from hands.voice import voicechoice
-from hands.voice.wifiname import ZONE
 
 # What the home's copy of fritter is to this hands, or why that cannot be told.
 type FritterState = wrapper.Copy | Unread
@@ -142,7 +141,7 @@ def start_refusal(refusals: Iterable[str]) -> str:
 
 def _stray(home: Home, environment: Mapping[str, str]) -> tuple[str, ...]:
     """The packaged launcher supplies its own Wi-Fi zone from the installed resources."""
-    used = (HOME_VARIABLE, ZONE) if home.application else (HOME_VARIABLE,)
+    used = (HOME_VARIABLE, PHONE_ZONE_VARIABLE) if home.application else (HOME_VARIABLE,)
     return tuple(sorted(name for name in environment if name.startswith("HANDS_") and name not in used))
 
 

@@ -64,7 +64,7 @@ from hands.daemon.starting import (
 from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
 from hands.sessions.bound import PortBusy
 from hands.sessions.child import Children, ChildrenOn, Probes, SpawnedChildren
-from hands.sessions.home import Home, default_home
+from hands.sessions.home import PHONE_ZONE_VARIABLE, Home, default_home
 from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, Processes, parse_pid
@@ -227,9 +227,8 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
 
     from hands.voice.phoneaddress import Untailed, lan_addresses, page_urls, phone_token, tailnet_name
     from hands.voice.wifi import SAME_WIFI, Unavailable, current
-    from hands.voice.wifiname import ZONE
 
-    if os.environ.get(ZONE):
+    if os.environ.get(PHONE_ZONE_VARIABLE):
         from hands.voice.pairing import Invitation, Paired
 
         try:
