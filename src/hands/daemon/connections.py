@@ -69,6 +69,7 @@ class Projects:
         self.automation_settings = Operation[bool](worker)
         self.iterm: audiosetup.ITermAutomation | None = None
         self.automation_message = ""
+        self.recheck_permission = False
         self.page: Page | None = None
         self.projects = diagnostics.ProjectList((), "Checking for open Claude Code projects…")
         self.failed = False
@@ -95,7 +96,11 @@ class Projects:
 
     def rescan_projects(self) -> None:
         self.read_projects()
-        if not self.permission.busy:
+        self.read_automation()
+
+    def read_automation(self) -> None:
+        self.recheck_permission = self.permission.busy
+        if not self.recheck_permission:
             # [LAW:effects-at-boundaries] Read TCC as the installed app, off the Settings callback.
             self.permission.begin(self.app.audio.access.iterm_automation)
 
@@ -131,7 +136,11 @@ class Projects:
             if self.rescan:
                 self.read_projects()
         if access := self.permission.take():
-            self.iterm = audiosetup.ITermAutomation.UNKNOWN if isinstance(access, Failure) else access
+            # [LAW:no-ambient-temporal-coupling] A refresh after a grant supersedes a check still in flight.
+            if self.recheck_permission:
+                self.read_automation()
+            else:
+                self.iterm = audiosetup.ITermAutomation.UNKNOWN if isinstance(access, Failure) else access
         if (opened := self.automation_settings.take()) is not None:
             self.automation_message = "" if opened is True else (
                 "Couldn’t open System Settings. Follow the Automation path above."

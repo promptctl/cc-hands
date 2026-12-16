@@ -156,6 +156,10 @@ def test_settings_shows_projects_before_connection_and_rechecks_iterm2_access(tm
     assert "Start voice in Home" in ready.results
     assert "iTerm2 Automation denied" in ready.detail
 
+    # Complete both reads while macOS still denies access, before Settings collects them.
+    _ = click(ready, "Refresh projects")
+    work.run()
+    work.run()
     mac.desk.iterm = ITermAutomation.from_status(0)
     _ = click(ready, "Refresh projects")
     recovered = settled()
