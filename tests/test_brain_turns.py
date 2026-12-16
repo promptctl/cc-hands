@@ -12,7 +12,7 @@ import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import cast, override
 
 import pytest
 from brains import dialogs, permissions, unasked
@@ -78,7 +78,6 @@ from hands.brain.session import BrainSession
 from hands.core.effects import (
     Allow,
     Deny,
-    Effect,
     HookReply,
     Submitted,
     Summarise,
@@ -101,13 +100,13 @@ from hands.core.events import (
 from hands.core.runningon import NoReport, RunningOn
 from hands.core.session import (
     DenyAndInterrupt,
-    Held,
     Keystroke,
     Membership,
     Permission,
     PromptId,
     RequestId,
     Runnable,
+    Session,
     SessionId,
 )
 from hands.core.status import Busy, Idle, Report, Stamp
@@ -117,12 +116,14 @@ from hands.core.wire import MainTurn, Sent
 from hands.daemon import readiness
 from hands.sessions import heartbeat, statusfile
 from hands.sessions.audit import Entry, LoginReported, Record
+from hands.sessions.delta import Changes, NoChanges
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS
-from hands.sessions.hooks import hook_output
+from hands.sessions.hooks import Hook, PermissionHook, hook_output
 from hands.sessions.payload import Rejected
 from hands.sessions.reader import Reader
+from hands.sessions.registry import StopHeld
 from hands.sessions.terminals import Untyped
 from hands.sessions.tmux import tmux_key
 from hands.sessions.waitstatus import Exited, Signalled
@@ -236,7 +237,7 @@ async def test_a_turn_whose_input_keeps_its_words_is_untaken_saying_its_prompt_h
     brain, keys = _built(clock, recorded.append)
     keys.claude_code.type("a person's words")
     # An input the brain's keys do not reach: they are pressed, and the words stay.
-    keys.press = lambda key: keys.pressed.append(key)
+    keys.reaches = False
     asking = asyncio.ensure_future(brain.ask("and now?", unasked))
     # Each look sees the words, settles, and empties them; the screen still shows them, so the next look sees them again.
     for _ in range(3):
@@ -384,6 +385,76 @@ async def _unread(_reader: Reader) -> None:
     await asyncio.Event().wait()
 
 
+# The brain's reader with one step of it faulted, each the reader `start` gives a brain but for that step: a test builds its
+# brain with one (`_built`'s `reader`), so the brain under test is the one hands runs.
+
+
+class _UnreadReader(Reader):
+    """Its every read of Claude Code through now fails, as a transcript gone from under it does."""
+
+    @override
+    async def read(self) -> None:
+        raise OSError("the transcript went")
+
+
+class _UnholdingReader(Reader):
+    """Its model never holds a permission request it is asked to."""
+
+    @override
+    def asked(
+        self, hook: PermissionHook, *, delivered: "asyncio.Future[bool] | None" = None
+    ) -> "asyncio.Future[HookReply]":
+        raise RuntimeError("the model is gone")
+
+
+class _UnhearingReader(Reader):
+    """Its model hears no hook it is given."""
+
+    @override
+    async def hooked(self, hook: Hook) -> StopHeld | None:
+        raise RuntimeError("the model broke")
+
+
+def _heard_late(clock: VirtualClock) -> type[Reader]:
+    """A reader under which every hook is heard a second past the bound hands has to answer it in, counted from the hook's
+    arrival: how long the hook took, as `_ordered` reads it, whatever point of its hearing the clock moved at."""
+
+    class Late(Reader):
+        @override
+        async def hooked(self, hook: Hook) -> StopHeld | None:
+            arrived = clock.at
+            held = await super().hooked(hook)
+            clock.advance_to(max(clock.at, arrived + TAKE_SECONDS + 1))
+            return held
+
+    return Late
+
+
+def _watched(held: list[Session | None]) -> type[Reader]:
+    """A reader that keeps, in `held`, the brain's session as its model holds it as each of its reads through now begins."""
+
+    class Watched(Reader):
+        @override
+        async def read(self) -> None:
+            held.append(self._sessions.live_session(SessionId(SESSION)))
+            await super().read()
+
+    return Watched
+
+
+class _ComparedOnGate(NoChanges):
+    """Reads no repository, and compares a turn told only once `gate` is set: every Summarise is decided after its
+    Compare, on its session's one chain (reducer `_summarised`), so the telling, and all the model decided after it, wait
+    with it."""
+
+    def __init__(self, gate: asyncio.Event) -> None:
+        self._gate = gate
+
+    @override
+    async def compare(self, session: SessionId, again: bool) -> None:
+        await self._gate.wait()
+
+
 # The brain's Claude Code, as `_built` builds it: its session, its pid, the directory it works in, and its config directory.
 SESSION, PID, CWD, CONFIG = "b1", 4242, "/brain/cwd", Path("/brain")
 # The process of the pane the brain runs in.
@@ -408,6 +479,10 @@ def _envelope(config_dir: Path = CONFIG) -> dict[str, str]:
     }
 
 
+# What the brain's model reads of the repository its turns ran in, unless a test gates it: nothing.
+_NO_CHANGES = NoChanges()
+
+
 def _built(
     clock: VirtualClock,
     record: Record = lambda _entry: None,
@@ -416,10 +491,13 @@ def _built(
     sockets: Path = Path("/brain/sockets"),
     config_dir: Path = CONFIG,
     launched: Span | None = None,
+    changes: Changes = _NO_CHANGES,
+    reader: type[Reader] = Reader,
     reading: Callable[[Reader], Awaitable[None]] = _unread,
 ) -> tuple[Brain, "_Keys"]:
     """A brain built as `start` builds it, of fakes: its terminal and typist the test's, fritter 4241 wrapping Claude
-    Code PID in session SESSION, working in CWD; read as `reading` reads it, on `clock`, which only the test moves."""
+    Code PID in session SESSION, working in CWD; its model reading `changes` of its turns' repository, and read by
+    `reader`, `start`'s own unless a test faults it; read as `reading` reads it, on `clock`, which only the test moves."""
     keys = _Keys()
     # What the brain lets go of as it stops beside its terminal: a listener and a socket dir the test can see go.
     taken = contextlib.AsyncExitStack()
@@ -436,6 +514,8 @@ def _built(
         record,
         _launch(clock) if launched is None else launched,
         clock,
+        changes,
+        reader,
         reading,
     )
     return brain, keys
@@ -864,9 +944,12 @@ def _permission_hook(prompt: str, path: str = "/tmp/x") -> bytes:
     return _hooked("PermissionRequest", prompt, tool_name="Write", tool_input={"file_path": path})
 
 
-async def _in_turn(record: Record, asks: Callable[[Asked], None], config_dir: Path = CONFIG) -> tuple[Brain, _Turn]:
-    """A brain (`_built`) with a turn in flight that Claude Code took as p1, which the model holds running."""
-    brain, _ = _built(VirtualClock(), record, config_dir=config_dir)
+async def _in_turn(
+    record: Record, asks: Callable[[Asked], None], config_dir: Path = CONFIG, reader: type[Reader] = Reader
+) -> tuple[Brain, _Turn]:
+    """A brain (`_built`, read by `reader`) with a turn in flight that Claude Code took as p1, which the model holds
+    running."""
+    brain, _ = _built(VirtualClock(), record, config_dir=config_dir, reader=reader)
     turn = await _typed_turn(brain, "write", asks)
     await brain._apply(Located(Membership(SessionId(SESSION), PID, Path(CWD), Path(TRANSCRIPT))))
     await brain._apply(Prompted(SessionId(SESSION), 0.0, "default", PromptId("p1"), "write"))
@@ -881,29 +964,26 @@ async def test_a_permission_request_is_held_in_the_model_before_anything_is_awai
     for its record is held in the model while the Stop's post is still open, before its own read of Claude Code."""
     recorded: list[Entry] = []
     asked: list[Asked] = []
-    brain, _ = await _in_turn(recorded.append, asked.append)
-    seen: list[tuple[tuple[Held, ...], bool]] = []
-    read = brain._reader.read
+    # The brain's session as the model holds it as each read of Claude Code through now begins.
+    seen: list[Session | None] = []
+    brain, _ = await _in_turn(recorded.append, asked.append, reader=_watched(seen))
     # A Stop under an id no record names yet, with the turn read busy: held until the transcript says whose it is.
     await brain._apply(StatusReported(SessionId(SESSION), Report(Busy(), Stamp(2000)), 2.0))
     stopping = asyncio.ensure_future(
         brain.posted("Stop", _hooked("Stop", "p9", last_assistant_message="", stop_hook_active=False))
     )
-
-    async def reading() -> None:
-        # What the model holds as the permission's own read of Claude Code begins, and whether the Stop is still open.
-        seen.append((dialogs(brain), stopping.done()))
-        await read()
-
     await until(lambda: any(stop.prompt == "p9" for stop in brain._modelled().stops))
-    brain._reader.read = reading
+    # The Stop's own read is behind it: what is read from here is the permission's.
+    before = len(seen)
     asking = asyncio.ensure_future(brain.posted("PermissionRequest", _permission_hook("p1")))
     await until(lambda: len(asked) == 1)
-    [(held, stopped)] = seen
-    assert [dialog.on for dialog in held] == [Permission("Write", {"file_path": "/tmp/x"})]
-    assert not stopped
+    [held] = seen[before:]
+    assert held is not None
+    assert [dialog.on for dialog in held.dialogs] == [Permission("Write", {"file_path": "/tmp/x"})]
     asked[0].settle(Allow())
     assert await asking == hook_output(Allow())
+    # Still open once the dialog was answered, so open as its read began: a post that is done stays done.
+    assert not stopping.done()
     stopping.cancel()
     await asyncio.wait({stopping})
 
@@ -948,12 +1028,7 @@ async def test_a_permission_whose_read_breaks_is_no_turns_and_is_refused_said_on
     errors: list[str],
 ) -> None:
     recorded: list[Entry] = []
-    brain, turn = await _in_turn(recorded.append, unasked)
-
-    async def broken() -> None:
-        raise OSError("the transcript went")
-
-    brain._reader.read = broken
+    brain, turn = await _in_turn(recorded.append, unasked, reader=_UnreadReader)
     assert await brain.posted("PermissionRequest", _permission_hook("p1")) == hook_output(Deny(BROKEN))
     assert taken(errors) == ["the brain's own work failed: OSError('the transcript went')"]
     assert (dialogs(brain), turn.broken) == ((), None)
@@ -968,25 +1043,32 @@ async def test_a_permission_whose_read_breaks_is_no_turns_and_is_refused_said_on
 
 async def test_a_permission_the_model_could_not_hold_is_refused_at_its_hook_and_said_once(errors: list[str]) -> None:
     recorded: list[Entry] = []
-    brain, _ = await _in_turn(recorded.append, unasked)
-
-    def unheld(_hook: object) -> "asyncio.Future[HookReply]":
-        raise RuntimeError("the model is gone")
-
-    brain._reader.asked = unheld
+    brain, _ = await _in_turn(recorded.append, unasked, reader=_UnholdingReader)
     assert await brain.posted("PermissionRequest", _permission_hook("p1")) == hook_output(Deny(BROKEN))
     assert taken(errors) == ["the brain's own work failed: RuntimeError('the model is gone')"]
     assert permissions(recorded) == [("p1", "Write", Deny(BROKEN))]
 
 
-async def test_a_dialog_of_a_turn_hands_broke_is_refused_and_never_put_to_the_user() -> None:
+async def test_a_dialog_asked_once_hands_broke_its_turn_is_refused_and_never_put_to_the_user(errors: list[str]) -> None:
     recorded: list[Entry] = []
     asked: list[Asked] = []
-    brain, turn = await _in_turn(recorded.append, asked.append)
-    # Broken once Claude Code took it, and its prompt cleared any ending the model held: its stop is still to come.
-    turn.broken = RuntimeError("no voice")
-    assert await brain.posted("PermissionRequest", _permission_hook("p1")) == hook_output(Deny(BROKEN))
-    assert (asked, permissions(recorded)) == ([], [("p1", "Write", Deny(BROKEN))])
+
+    def voiceless(held: Asked) -> None:
+        asked.append(held)
+        raise RuntimeError("no voice")
+
+    brain, turn = await _in_turn(recorded.append, voiceless)
+    keys = _keys(brain)
+    # The turn breaks as its first dialog cannot be put to the user, and its stop's Escape goes.
+    assert await brain.posted("PermissionRequest", _permission_hook("p1")) == hook_output(DenyAndInterrupt(BROKEN))
+    await until(lambda: "escape" in keys.pressed)
+    # Claude Code starts new work before it is read stopping p1, which clears the ending the model held: the stop is still
+    # under way, and a dialog of the new work is the broken turn's to refuse.
+    await brain._apply(Prompted(SessionId(SESSION), 1.0, "default", PromptId("p2"), NOTICE))
+    assert await brain.posted("PermissionRequest", _permission_hook("p2")) == hook_output(Deny(BROKEN))
+    assert (turn.broken is not None, turn.answered.done(), len(asked)) == (True, False, 1)
+    assert permissions(recorded) == [("p1", "Write", DenyAndInterrupt(BROKEN)), ("p2", "Write", Deny(BROKEN))]
+    assert taken(errors) == ["the brain's own work failed: RuntimeError('no voice')"]
 
 
 async def _interrupted(brain: Brain, prompt: str) -> None:
@@ -1124,10 +1206,15 @@ async def test_a_permission_whose_event_cannot_be_written_is_refused_at_its_hook
 NOTICE = "<task-notification>\n<task-id>b74jw7b5h</task-id>\n<status>completed</status>\n</task-notification>"
 
 
-def _owning(clock: VirtualClock, record: Record = lambda _entry: None, launched: Span | None = None) -> Brain:
-    """A brain built on `clock` (`_built`), heard only through what its model hands over: the words each prompt hook filed
-    (`_took`), and each telling (`_told`)."""
-    brain, _ = _built(clock, record, launched=launched)
+def _owning(
+    clock: VirtualClock,
+    record: Record = lambda _entry: None,
+    launched: Span | None = None,
+    reader: type[Reader] = Reader,
+) -> Brain:
+    """A brain built on `clock` (`_built`, read by `reader`), heard only through what its model hands over: the words each
+    prompt hook filed (`_took`), and each telling (`_told`)."""
+    brain, _ = _built(clock, record, launched=launched, reader=reader)
     return brain
 
 
@@ -1199,12 +1286,20 @@ async def test_a_turn_told_under_an_id_its_hook_did_not_name_ends_its_own_turn_b
 
 
 async def test_words_claude_code_takes_before_a_turn_pasted_its_own_are_never_that_turns() -> None:
-    # An untaken turn's words, taken late as its clear goes, while the same words asked again wait for the input.
-    brain = _owning(VirtualClock())
-    turn = await _typed_turn(brain, "hello")
-    turn.pasted = False
+    # The same words taken from elsewhere (an untaken turn's, taken late as its clear goes) while a turn of them waits,
+    # unpasted, for a dialog to give way to the prompt input.
+    clock = VirtualClock()
+    brain, keys = _built(clock)
+    keys.claude_code.at_dialog()
+    asking = asyncio.ensure_future(brain.ask("hello", unasked))
+    await until(lambda: keys.looked == 1)
+    turn = brain._turn
+    assert turn is not None
+    assert not turn.pasted
     _took(brain, "p1", "hello")
     assert (turn.taken.done(), [running.opener for running in brain._claude_turns.open]) == (False, ["other"])
+    # Its asker still waits on it at the dialog: nothing it raised went unseen.
+    assert not asking.done()
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -1383,6 +1478,10 @@ class _Keys:
         self.drawn: str | None = None
         # Why its screen cannot be read, as a pane that has gone gives: None while it can be.
         self.unreadable: BrainGone | None = None
+        # Why typing into it fails, as a terminal gone from under it fails: None while it types.
+        self.jammed: OSError | None = None
+        # Whether the keys pressed reach Claude Code's input: False for an input they do not reach, whose words stay.
+        self.reaches = True
         # What its fritter wrote to its stderr, None while none is made, or why it could not be read.
         self.err: str | Unread = ""
         # How what ends it at hands' end ended while it ran, None while it has not; and what its stop could not do.
@@ -1399,6 +1498,8 @@ class _Keys:
     def type(self, text: str, submit: str) -> None:
         # Every turn is sent by the brain's own chord, never by Return.
         assert submit == SUBMIT
+        if self.jammed is not None:
+            raise self.jammed
         self.pressed.append(text)
         self.claude_code.paste(text)
         self.claude_code.key(CHORD)
@@ -1407,7 +1508,8 @@ class _Keys:
         self.pressed.append(key)
         if key in self.before:
             self.before[key]()
-        self.claude_code.key(tmux_key(key))
+        if self.reaches:
+            self.claude_code.key(tmux_key(key))
 
     async def stop(self) -> Unfinished:
         # A brain that ended before its stop keeps the ending it had, as a real terminal's does.
@@ -1488,25 +1590,12 @@ async def test_a_brain_stop_let_go_undecided_fails_every_turn_open_and_the_turn_
     assert taken(errors) == ["the brain lost the order of its turns: the Stop of q was let go before it was decided"]
 
 
-def _heard_late(brain: Brain, clock: VirtualClock) -> None:
-    """What the brain built of fakes hears is heard a second past the bound hands has to answer a hook posted now in: its every
-    hearing, however many a hook's answer waits on, at that one time."""
-    heard, posted = brain._heard, clock.at
-
-    async def late() -> None:
-        clock.advance_to(max(clock.at, posted + TAKE_SECONDS + 1))
-        await heard()
-
-    brain._heard = late
-
-
 async def test_a_brain_prompt_hook_answered_past_its_timeout_fails_every_turn_open(errors: list[str]) -> None:
     # Answered later than Claude Code waits on it, the turn's first request may have left before hands heard its id.
     clock = VirtualClock()
-    brain = _owning(clock)
+    brain = _owning(clock, reader=_heard_late(clock))
     turn = await _typed_turn(brain, "hello")
     _took(brain, "p1", "hello")
-    _heard_late(brain, clock)
     await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p2", prompt=NOTICE))
     with pytest.raises(process.OrderLost):
         turn.answered.result()
@@ -1810,12 +1899,11 @@ async def test_a_brain_prompt_hook_that_does_not_parse_fails_every_turn_open_as_
 async def test_a_brain_stop_answered_past_its_bound_fails_every_turn_open(errors: list[str]) -> None:
     # Decided in its hold, but answered later than hands has to: Claude Code may have gone on, so its order is not trusted.
     clock = VirtualClock()
-    brain = _owning(clock)
+    brain = _owning(clock, reader=_heard_late(clock))
     turn = await _typed_turn(brain, "hello")
     _took(brain, "p1", "hello")
     _took(brain, "n1", NOTICE)
     (notified,) = brain._claude_turns.opened_itself
-    _heard_late(brain, clock)
     await brain.posted("Stop", _hooked("Stop", "p1", last_assistant_message="Hi.", stop_hook_active=False))
     # The turn it told is answered; the one still open is not trusted to be the one Claude Code runs next.
     assert turn.answered.result() == BrainAnswered(PromptId("p1"), None)
@@ -1934,9 +2022,10 @@ def _session_hook(event: str, session: str, **fields: object) -> bytes:
     ).encode()
 
 
-async def _moving(config_dir: Path, recorded: list[Entry]) -> Brain:
-    """A brain launched in b1 long since, holding its conversation under `config_dir`, with a turn in flight as p1."""
-    brain, _ = await _in_turn(recorded.append, unasked, config_dir)
+async def _moving(config_dir: Path, recorded: list[Entry], reader: type[Reader] = Reader) -> Brain:
+    """A brain launched in b1 long since, holding its conversation under `config_dir`, with a turn in flight as p1, read
+    by `reader`."""
+    brain, _ = await _in_turn(recorded.append, unasked, config_dir, reader)
     return brain
 
 
@@ -2401,12 +2490,7 @@ async def test_a_start_from_a_source_hands_does_not_know_still_moves_the_brain(
 async def test_a_start_the_model_fails_to_apply_still_moves_the_brain(tmp_path: Path, errors: list[str]) -> None:
     # Claude Code moved whatever the model made of it.
     recorded: list[Entry] = []
-    brain = await _moving(tmp_path, recorded)
-
-    async def broken(hook: object) -> None:
-        raise RuntimeError("the model broke")
-
-    brain._reader.hooked = broken
+    brain = await _moving(tmp_path, recorded, _UnhearingReader)
     await brain.posted("SessionStart", _session_hook("SessionStart", "b2", source="clear"))
     assert brain._session.id() == SessionId("b2")
     assert process.held(tmp_path).read_text() == "b2\n"
@@ -2447,10 +2531,9 @@ async def test_a_conversation_that_cannot_be_held_is_said_and_leaves_the_brain_a
 async def test_an_end_answered_past_its_bound_fails_every_turn_open_as_the_order_lost(errors: list[str]) -> None:
     # Claude Code may have entered the next session before the model heard this one end.
     clock = VirtualClock()
-    brain = _owning(clock)
+    brain = _owning(clock, reader=_heard_late(clock))
     turn = await _typed_turn(brain, "hello")
     _took(brain, "p1", "hello")
-    _heard_late(brain, clock)
     await brain.posted("SessionEnd", _session_hook("SessionEnd", SESSION, reason="clear"))
     # The leaving ended the turn; answered late, which turn Claude Code opens next is not guessed either.
     with pytest.raises(process.SessionLeft):
@@ -2685,8 +2768,9 @@ async def test_a_stopped_turn_ends_with_the_id_it_was_told_under_however_far_the
     # [LAW:no-ambient-temporal-coupling] the model has decided the stopped turn told, and the telling is still to be
     # performed: the turn is over only once the telling is heard, under its id, and the stop's Ctrl-C goes only then.
     recorded: list[Entry] = []
-    brain, keys = _built(VirtualClock(), recorded.append)
+    # A telling the model decided is performed only once the test lets it, and what is decided after it waits.
     performing = asyncio.Event()
+    brain, keys = _built(VirtualClock(), recorded.append, changes=_ComparedOnGate(performing))
     # Each stop key as it is pressed, with whether the telling was performed by then.
     pressed: list[tuple[Keystroke, bool]] = []
     keys.before["escape"] = lambda: pressed.append(("escape", performing.is_set()))
@@ -2694,15 +2778,6 @@ async def test_a_stopped_turn_ends_with_the_id_it_was_told_under_however_far_the
     await brain._apply(Located(Membership(SessionId(SESSION), PID, Path(CWD), Path(TRANSCRIPT))))
     turn = await _typed_turn(brain, "wait")
     await brain._apply(Prompted(SessionId(SESSION), 0.0, "default", PromptId("p1"), "wait"))
-    perform = brain._sessions._perform
-
-    async def told_late(effect: Effect) -> None:
-        # A telling the model decided is performed only once the test lets it, and what is decided after it waits.
-        if isinstance(effect, Summarise):
-            await performing.wait()
-        await perform(effect)
-
-    brain._sessions._perform = told_late
     assert brain.interrupt(brain.answering()) is True
     await until(lambda: "escape" in keys.pressed)
     # Claude Code stops what the Escape stopped: the model decides the turn told, and its telling waits to be performed.
@@ -2764,19 +2839,14 @@ async def test_a_turn_whose_typing_fails_unexpectedly_fails_its_asker_says_so_on
     recorded: list[Entry] = []
     clock = VirtualClock()
     brain, keys = _built(clock, recorded.append)
-    typing = keys.type
-
-    def jammed(_text: str, _submit: str) -> None:
-        # A typist that fails as a terminal gone from under it does: not the Untyped a stale socket raises.
-        raise OSError("jammed")
-
-    keys.type = jammed
+    # A typist that fails as a terminal gone from under it does: not the Untyped a stale socket raises.
+    keys.jammed = OSError("jammed")
     asking = asyncio.ensure_future(brain.ask("what is running?", unasked))
     await passed(clock, SETTLE_SECONDS)
     with pytest.raises(OSError, match="jammed"):
         await asking
     await brain.drained()
-    keys.type = typing
+    keys.jammed = None
     turn = await _typed_turn(brain, "and now?")
     _took(brain, "p1", "and now?")
     _told(brain, "p1", ["p1"])
@@ -3143,12 +3213,7 @@ async def test_a_turns_hook_the_model_could_not_hear_loses_the_order_of_the_brai
     errors: list[str],
 ) -> None:
     recorded: list[Entry] = []
-    brain, turn = await _in_turn(recorded.append, unasked)
-
-    async def broken(_hook: object) -> None:
-        raise RuntimeError("the model broke")
-
-    brain._reader.hooked = broken
+    brain, turn = await _in_turn(recorded.append, unasked, reader=_UnhearingReader)
     assert (
         await brain.posted("Stop", _hooked("Stop", "p1", last_assistant_message="Done.", stop_hook_active=False)) == {}
     )

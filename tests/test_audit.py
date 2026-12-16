@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any, override
 
 import pytest
-from conftest import leveled, new_sessions, patiently
+from conftest import leveled, patiently
 from fakeparties import main_on_fakes
 from fixtures.clocks import Interrupting
+from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from pipecat.utils.errors import ErrorCategory
 

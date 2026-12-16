@@ -2,7 +2,7 @@
 
 from typing import cast
 
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 
 from hands.core.delta import Delta
 from hands.core.drilldown import LADDER, drill

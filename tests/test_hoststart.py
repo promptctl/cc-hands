@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol, override
@@ -7,13 +7,12 @@ from typing import Protocol, override
 import pytest
 from fakeprocesses import processes
 from faketerminals import FakeTerminals
+from fixtures.sessionregistry import new_sessions
 
 from hands.brain.mcp import CallSpans
 from hands.core.bearer import bearer
-from hands.core.effects import Input, Type
 from hands.core.place import ClientCall
 from hands.core.session import Membership, SessionId
-from hands.core.tmux import Keyboard
 from hands.sessions import hoststart, startsession
 from hands.sessions.channel import HostEnd, HubEnd, InProcess
 from hands.sessions.enrollment import Token
@@ -23,7 +22,6 @@ from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import HostName
 from hands.sessions.hoststart import NoStart, PossibleStart, Starter, StartsProjects, Target, resolve
 from hands.sessions.overview import selected_reader
-from hands.sessions.registry import Sessions, unread, untyped
 from hands.sessions.reporter import Reported, Reporter
 from hands.sessions.startsession import Project, Started
 from hands.sessions.wide import root
@@ -127,9 +125,7 @@ async def connected(
     admission = listener.admits(name, bearer("token"), scope)
     assert isinstance(admission, Enrolled)
     link = InProcess(action_scope=scope, launch_supported=supports_start)
-    typist: Callable[[Type[Input]], Coroutine[object, object, None]] = untyped
-    keyboards: Callable[[Sequence[int]], Coroutine[object, object, list[Keyboard]]] = unread
-    sessions = Sessions(clock, lambda _: None, typist=typist, keyboards=keyboards)
+    sessions = new_sessions(clock=clock)
     reporter: Reports = Reporter(sessions, asyncio.Event(), clock, 10.0, starter)
     serving_host: Serves = listener
     registry.ready = asyncio.get_running_loop().create_future()

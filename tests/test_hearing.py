@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from conftest import new_sessions
 from fakeprocesses import Running, processes
+from fixtures.sessionregistry import new_sessions
 from spooled import CLAUDE, heard_by, listening, running, spool
 
 from hands.core.effects import Summarise, ToldByStop

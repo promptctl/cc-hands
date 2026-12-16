@@ -172,6 +172,7 @@ PERMANENT: Mapping[str, Permanent] = {
     "drain.py": Permanent(PYTEST_TIMEOUT, {"time"}),
     "test_timeouts_contract_spawned.py": Permanent("it runs suites in a process of their own under pytest-timeout, whose timer only the machine's time fires, and a job's deadline, which is on the wall clock", {".time", "time", "time.sleep"}),
     "timeouts.py": Permanent(f"{PYTEST_TIMEOUT}, and a job's deadline is on the wall clock the job is held to", {".time", "time"}),
+    "runwatchdog.py": Permanent("it ends a run whose test's bound cannot end it, from a process of its own, on the machine's time, which runs on while the run's Python does not", {"time"}),
     "fixtures/brain_dies.py": Permanent("it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started", {"hands.clock.SYSTEM"}),
     "fixtures/lifeline_dies.py": Permanent("it arms a real lifeline, waiting on the machine's clock for the real shell to say its trap is set, as a hands that dies before it asks tmux for the session, and only the lifeline's read, ended as the real terminal hands held closes, takes the claim", {"hands.clock.SYSTEM"}),
     "test_children_contract_spawned.py": Permanent("its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time", {".wait", "hands.clock.SystemClock"}),
@@ -181,7 +182,7 @@ PERMANENT: Mapping[str, Permanent] = {
     "test_deskdriver_models.py": Permanent("Smart Turn's own code reads the machine's time as it takes audio", set()),
     "test_native_call.py": Permanent("the real aiortc peers exchange ICE, DTLS and RTP on the event loop on the machine clock", {"asyncio.timeout", "hands.clock.SYSTEM"}),
     "test_hostlink.py": Permanent("aiohttp pings each end of a host's websocket, and finds a silent one dead, on the loop's time, the machine's", {"asyncio.timeout", "hands.clock.SYSTEM"}),
-    "test_launchservices_lsappinfo.py": Permanent("it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs", {"hands.clock.SYSTEM"}),
+    "test_lsappinfo_contract_mac.py": Permanent("it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs", {"hands.clock.SYSTEM"}),
     "test_pages.py": Permanent(REAL_CHROME, {"hands.clock.SYSTEM"}),
     "test_phonewakepage.py": Permanent(REAL_CHROME, {"asyncio.sleep", "hands.clock.SYSTEM"}),
     "test_pinned_brain.py": Permanent(REAL_CLAUDE_CODE, set()),
@@ -282,7 +283,7 @@ class Watch:
         # What each module's tests' own work was seen to reach as the run went, which `verdict` takes apart from what the code
         # scan reads in its source, by name: only the scan's reads are the same on every run.
         self.seen: defaultdict[str, set[str]] = defaultdict(set)
-        # [LAW:nothing-unseen] what was reached as no test's own work, by where the run was: outside what the watch proves,
+        # [LAW:no-silent-failure] what was reached as no test's own work, by where the run was: outside what the watch proves,
         # and named for it.
         self.unowned: defaultdict[str, set[str]] = defaultdict(set)
         self.verdict = Verdict({}, frozenset(), {}, Unchecked(("the session has not finished",)), {})
@@ -429,7 +430,7 @@ class Watch:
         )
         match self.verdict.stale:
             case Unchecked(why=why):
-                # [LAW:nothing-unseen] a run that could not tell says so, so it never reads as one that checked and found none.
+                # [LAW:no-silent-failure] a run that could not tell says so, so it never reads as one that checked and found none.
                 _section(
                     terminalreporter,
                     "not checked: whether each module TO_MOVE or PERMANENT holds for its run's reaches alone still reaches anything",

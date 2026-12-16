@@ -14,7 +14,7 @@
 
 ## Tests
 
-`make check` runs the unit layer, the tests that pass with everything outside the process refused by the OS, plus the type checks: it is the run to make on every turn, and it takes about a minute. Green on it is not green on CI, whose PR run is the unit layer in shards and the type checks, every job inside 5 minutes (test.yml), and whose `outside` run (daily, outside.yml) runs the rest: the tests marked `outside`, planned into jobs of 5 minutes as the run starts (`make outside-plan` prints the plan), and `make check-subprojects` (fritter's Go tests and wake-training's suite). A test that needs a process, a socket or the speech models is marked `@pytest.mark.outside`; docs/testing.md has the layers and where a new test belongs.
+`make check` runs the unit layer, the tests that pass with everything outside the process refused by the OS, plus the type checks: it is the run to make on every turn, and it takes about a minute. Green on it is not green on CI, whose PR run is the unit layer in shards and the type checks, every job inside 5 minutes (test.yml), and whose `outside` run (daily, outside.yml) runs the rest: the tests marked `outside`, planned into jobs of 5 minutes as the run starts (`make outside-plan` prints the plan), and `make check-subprojects` (fritter's Go tests and wake-training's suite). A test that needs a process, a socket, the speech models or a system service is marked `@pytest.mark.outside`; docs/testing.md has the layers and where a new test belongs.
 
 <!-- BEGIN LIT INTEGRATION -->
 ## lit Agent-Native Workflow

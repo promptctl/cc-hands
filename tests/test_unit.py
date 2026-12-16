@@ -1,14 +1,23 @@
 """The unit layer is what passes with the outside refused by the OS (tests/offline.py, tests/unit.sb): in a `--layer` run a
-test cannot start a process, bind a socket, or read the weights the run fetched, and in any other run it can. These are
-unit tests, so they run in the layer's own hold and prove it from inside it, since a held process cannot start another
-held one; and they pass in the full run, where the same calls are allowed."""
+test cannot start a process, bind a socket, read the weights the run fetched, or look up a system service but Metal's
+shader compiler, and in any other run it can. These are unit tests, so they run in the layer's own hold and prove it from
+inside it, since a held process cannot start another held one; and they pass in the full run, where the same calls are
+allowed."""
 
 import shutil
 import socket
 import subprocess
+import zlib
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Protocol, cast
 
+import mlx.core as mx
 import pytest
 from conftest import REFUSED, RUN, held, layered, refused
+
+from hands.voice import mlxthread
+from hands.voice.mlxthread import OnMLX
 
 
 def test_a_process_start_is_refused_in_a_layer_run_and_made_in_any_other(pytestconfig: pytest.Config) -> None:
@@ -38,6 +47,46 @@ def test_the_fetched_weights_are_unread_in_a_layer_run_and_read_in_any_other(pyt
         assert weights.is_dir()
 
 
+class _Kernel(Protocol):
+    """A custom Metal kernel as MLX calls one, which mlx's stub leaves an object."""
+
+    def __call__(
+        self,
+        *,
+        inputs: Sequence[mx.array],
+        grid: tuple[int, int, int],
+        threadgroup: tuple[int, int, int],
+        output_shapes: Sequence[Sequence[int]],
+        output_dtypes: Sequence[mx.Dtype],
+    ) -> list[mx.array]: ...
+
+
+def test_a_metal_kernel_no_cache_holds_is_compiled_in_a_layer_run_and_in_any_other(tmp_path: Path) -> None:
+    # Metal's shader compiler is the one system service the unit layer lets through (tests/unit.sb). The kernel is named
+    # for this run's own folder, which no earlier run had, so no shader cache holds it and Metal compiles it there.
+    kernel = cast(
+        _Kernel,
+        mx.fast.metal_kernel(
+            name=f"unit_layer_{zlib.crc32(str(tmp_path).encode())}",
+            input_names=["given"],
+            output_names=["plus_one"],
+            source="uint i = thread_position_in_grid.x; plus_one[i] = given[i] + 1.0f;",
+        ),
+    )
+
+    def run(_: OnMLX) -> object:
+        (plus_one,) = kernel(
+            inputs=[mx.zeros(1)],
+            grid=(1, 1, 1),
+            threadgroup=(1, 1, 1),
+            output_shapes=[(1,)],
+            output_dtypes=[mx.float32],
+        )
+        return plus_one.tolist()
+
+    assert mlxthread.call(run) == [1.0]
+
+
 def test_a_look_at_a_tool_finds_it_where_a_process_cannot_be_started() -> None:
     assert shutil.which("true") is not None
 
@@ -48,6 +97,7 @@ REACHES = {
     "starts_a_process": "import subprocess\n\ndef test_it():\n    subprocess.run(['/usr/bin/true'], check=False)\n",
     "binds_a_socket": "import socket\n\ndef test_it():\n    socket.create_server(('127.0.0.1', 0)).close()\n",
     "reads_the_weights": "from pathlib import Path\n\ndef test_it():\n    Path({weights!r}).stat()\n",
+    "looks_up_a_system_service": "import offline\n\ndef test_it():\n    assert offline.looked_up(offline.COREAUDIOD) == 'KERN_SUCCESS'\n",
 }
 
 

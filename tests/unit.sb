@@ -8,11 +8,18 @@
 ; on itself still answers. No other process is signalled, so a fake's pid that some process of the Mac's has is never
 ; sent one; but the sandbox lets a process signal its own process group, which `uv run` starts the run in as uv's. Both rules are needed, as probed on macOS 26: without the sysctl one, kern.proc and
 ; kern.procargs2 answer for every pid; and a process-info deny of `(target others)` leaves the run's parent and children
-; read. The weights the run fetched are unread: tests/offline.py appends a deny of each folder that holds them after this
-; file.
+; read. No system service is looked up over mach: not coreaudiod, nor LaunchServices, nor any other of launchd's, but
+; Metal's shader compiler. The unit layer's tests run MLX on the GPU, and Metal compiles there each kernel its cache does
+; not hold, so with it refused a test's verdict would turn on what the Mac's shader cache holds: CI's fresh runners hold
+; none, and test_memory's MLX tests failed there. What a test gets in place of any other is docs/testing.md's. A port the
+; process took before the hold stays its own, since a lookup is what is refused, so conftest's session start stops a run
+; whose CoreAudio still lists a device inside the hold. The weights the run fetched are unread: tests/offline.py appends a
+; deny of each folder that holds them after this file.
 (deny process-fork)
 (deny network*)
 (deny sysctl-read (sysctl-name-prefix "kern.proc"))
 (deny process-info*)
 (allow process-info* (target self))
 (deny signal (target others))
+(deny mach-lookup)
+(allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))

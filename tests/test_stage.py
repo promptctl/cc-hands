@@ -18,6 +18,7 @@ from typing import Any, Literal, Protocol
 import pytest
 from conftest import patiently, running, settled
 from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeServer, FakeTerminals
+from fixtures.sessionregistry import new_sessions
 from hosthub import HUB, Hub
 from pipecat.frames.frames import (
     ErrorFrame,
@@ -115,6 +116,7 @@ from hands.core.wire import (
 from hands.daemon.run import report_own
 from hands.sessions.audit import AuditLog, Entry
 from hands.sessions.delivery import Connecting
+from hands.sessions.delta import NoChanges
 from hands.sessions.model_facts import (
     ModelActedUntold,
     ModelFact,
@@ -463,7 +465,7 @@ async def stage_on(
 ) -> AsyncGenerator[Rig, None]:
     clock = VirtualClock()
     # The brain's model on the stage's one clock: what it holds is timed as the stage times it.
-    brain = FakeBrain(sessions=model(clock, lambda _: None, lambda _: None, lambda _: None))
+    brain = FakeBrain(sessions=model(NoChanges(), clock, lambda _: None, lambda _: None, lambda _: None))
     recorded: list[Entry] = []
     standing = [TAIL]
     refocused: list[tuple[SessionId, int]] = []
@@ -3433,7 +3435,7 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
 
     read_keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = keyboards
     changed = asyncio.Event()
-    sessions = Sessions(clock, lambda _: None, typist=type_input, keyboards=read_keyboards, changed=changed.set)
+    sessions = new_sessions(clock=clock, typist=type_input, keyboards=read_keyboards, changed=changed.set)
     member = Membership(FIRST, 4001, Path("/code/1"), tmp_path / "log", fritter if wrapped else None)
     await sessions.apply(Joined(member, "startup"))
     call = ClientCall("phone", "first")

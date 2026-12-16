@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 
 from hands.core.effects import Allow
 from hands.core.events import Joined, PermissionRequested, Prompted, Stopped

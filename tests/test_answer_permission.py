@@ -8,7 +8,8 @@ from collections.abc import AsyncIterator, Coroutine, Mapping
 from pathlib import Path
 
 import pytest
-from conftest import new_sessions, patiently
+from conftest import patiently
+from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from spooled import Listening, Waiting, append, listening, record
 from test_draft_review import Conversation

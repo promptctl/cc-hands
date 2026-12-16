@@ -99,15 +99,10 @@ class Tmux:
         tmux = shutil.which("tmux")
         assert tmux is not None, "the contract is held to tmux, and no tmux is on the PATH"
         self._tmux = tmux
-        # A server started with the world's config, which tmux reads under this home, and none of the user's, nor any under
-        # its XDG one. Outside tmux.
-        self._environment = {
-            "PATH": os.environ["PATH"],
-            "TMUX_TMPDIR": str(root),
-            "HOME": str(root),
-            "XDG_CONFIG_HOME": str(root),
-            "TERM": "xterm-256color",
-        }
+        # The test's environment, with a server of the world's own: its socket under the root, and the world's config,
+        # which tmux reads under this home, in place of the user's; and the terminal a client of it attaches with.
+        # Outside tmux.
+        self._environment = {**os.environ, "TMUX_TMPDIR": str(root), "HOME": str(root), "TERM": "xterm-256color"}
         # [LAW:no-ambient-temporal-coupling] each server rings for what a wait on it looks at from its start, before any
         # window's program can end it: by hooks, which append to `rings` as a client attaches or detaches or a pane ends,
         # and by each pane's output, piped to a file of its own by the command that makes the pane.
@@ -145,7 +140,8 @@ class Tmux:
 
     @property
     def socket(self) -> Path:
-        return self._root / f"tmux-{os.getuid()}" / "default"
+        # tmux names its socket by the directory's real path.
+        return self.directory.resolve() / "default"
 
     @property
     def environment(self) -> dict[str, str]:
@@ -474,7 +470,7 @@ async def test_tmux_opens_no_window_where_its_socket_directory_is_one_another_us
         tmux = shutil.which("tmux")
         assert tmux is not None
         match await TmuxTerminals(SpawnedChildren(SYSTEM, lambda _: None), Path(tmux), PATIENT, PATIENT).open(
-            "work", root, ("true",), {}, {"PATH": os.environ["PATH"], "TMUX_TMPDIR": str(root), "HOME": str(root)}
+            "work", root, ("true",), {}, {**os.environ, "TMUX_TMPDIR": str(root)}
         ):
             case Unopened(reason=reason):
                 assert "unsafe permissions" in reason

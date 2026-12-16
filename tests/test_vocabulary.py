@@ -6,8 +6,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import new_sessions, spawned_on
+from conftest import spawned_on
 from fakechildren import FakeChildren
+from fixtures.sessionregistry import new_sessions
 from mlx_whisper.tokenizer import get_encoding
 
 from hands.core.session import Membership, Running, Session, SessionId

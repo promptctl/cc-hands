@@ -6553,13 +6553,6 @@
       "severity": "error"
     },
     {
-      "column": 28,
-      "path": "src/hands/sessions/front.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `front` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "src/hands/sessions/front.py",
       "name": "partially-unknown-type",
@@ -7019,13 +7012,6 @@
       "path": "src/hands/sessions/kernel.py",
       "name": "explicit-any-use",
       "concise_description": "The type of `filled` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "missing-module-attribute",
-      "concise_description": "Could not import `NSAppleScript` from `Foundation`",
       "severity": "error"
     },
     {
@@ -15653,20 +15639,6 @@
       "severity": "error"
     },
     {
-      "column": 57,
-      "path": "tests/conftest.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 73,
-      "path": "tests/conftest.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 16,
       "path": "tests/conftest.py",
       "name": "partially-unknown-type",
@@ -16801,52 +16773,10 @@
       "severity": "error"
     },
     {
-      "column": 44,
-      "path": "tests/offline.py",
-      "name": "implicit-any-empty-container",
-      "concise_description": "Cannot infer type of empty container; it will be treated as containing `Any`",
-      "severity": "error"
-    },
-    {
       "column": 23,
       "path": "tests/offline.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/offline.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `CompletedProcess[bytes]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/offline.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `stat_result` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -16861,13 +16791,6 @@
       "path": "tests/offline.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `filename` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "tests/offline.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -26174,13 +26097,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `press`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -26615,13 +26531,6 @@
       "severity": "error"
     },
     {
-      "column": 12,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of `read` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 18,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -26668,13 +26577,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_modelled` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `read`",
       "severity": "error"
     },
     {
@@ -26776,13 +26678,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `read`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -26797,24 +26692,10 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `asked`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_reader` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_brain_turns.py",
-      "name": "bad-assignment",
-      "concise_description": "`(_hook: object) -> Future[HookReply]` is not assignable to attribute `asked` with type `(hook: PermissionHook) -> Future[HookReply]`",
       "severity": "error"
     },
     {
@@ -27291,20 +27172,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_heard` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_brain_turns.py",
-      "name": "protected-access",
-      "concise_description": "Protected attribute `_heard` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `_heard`",
       "severity": "error"
     },
     {
@@ -27938,20 +27805,6 @@
       "severity": "error"
     },
     {
-      "column": 22,
-      "path": "tests/test_brain_turns.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `hook` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `hooked`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -28295,20 +28148,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `_perform`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -28358,20 +28197,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `type`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "bad-assignment",
-      "concise_description": "`(_text: str, _submit: str) -> None` is not assignable to attribute `type` with type `(text: str, submit: str) -> None`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -28390,13 +28215,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `type`",
       "severity": "error"
     },
     {
@@ -28897,24 +28715,10 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_brain_turns.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `hooked`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_reader` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_brain_turns.py",
-      "name": "bad-assignment",
-      "concise_description": "`(_hook: object) -> Coroutine[Unknown, Unknown, None]` is not assignable to attribute `hooked` with type `(hook: Hook) -> Coroutine[Unknown, Unknown, Literal['decided', 'let go', 'released'] | None]`",
       "severity": "error"
     },
     {
@@ -42096,13 +41900,6 @@
       "path": "tests/test_input_tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_launchservices_lsappinfo.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `NSRunningApplication` in module `AppKit`",
       "severity": "error"
     },
     {

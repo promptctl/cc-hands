@@ -7,13 +7,19 @@ how they fall here.
 
 A test is in the unit layer when it passes with everything outside the process refused by the OS. `pytest --layer=unit`
 runs every test not marked `@pytest.mark.outside` inside a macOS sandbox (tests/offline.py, tests/unit.sb) that refuses a
-process start, a socket bound or connected (loopback and local ones too), a read of any other process, and a read of the
-speech models' weights the run fetched. A test that depends on one fails with the OS's `PermissionError`, naming the path or the address, and says
-what to do: mark it `outside`, or take the reach out. A fixture that does it fails every test that uses it.
+process start, a socket bound or connected (loopback and local ones too), a read of any other process, a read of the
+speech models' weights the run fetched, and a lookup of any system service over mach (coreaudiod among them) but Metal's
+shader compiler, which the GPU work MLX does in a unit test needs wherever the Mac's shader cache lacks a kernel. A test that
+depends on a file, a socket or a process fails with the OS's `PermissionError`, naming the path or the address, and says
+what to do: mark it `outside`, or take the reach out. A fixture that does it fails every test that uses it. A refused
+lookup raises nothing: a test that depends on a system service gets what its library makes of the refusal, and fails on
+that. CoreAudio lists no audio device and says nothing failed, so a test of the Mac's devices fails where it finds none
+(tests/test_coreaudio.py).
 
 What code under test makes of a refusal is its own. `PermissionError` is an `OSError`, so a function that answers "absent"
 or "unknown" on one answers it here, and a test whose verdict holds on that answer does not need the outside: it is a unit
-test. The hold is what makes an unmarked test unit, and it is checked on every `make check`.
+test. The same holds for a system service's answer to a refused lookup. The hold is what makes an unmarked test unit, and
+it is checked on every `make check`.
 
 Everything else is marked `outside` (a module's `pytestmark` or a test's decorator). The mark names what the test needs,
 not a layer: whether an outside test proves an adapter, a contract or the assembled system is not this mark's to say. CI's
@@ -107,6 +113,17 @@ session's program read of what was typed into it. What hands relies on of tmux a
 tests/terminalscontract.py, run against the fake in `make check` (test_terminals_contract.py) and against a tmux server of
 the test's own and the fritter this checkout carries, `outside` (test_terminals_contract_tmux.py).
 
+`LaunchServices` is hands' own logic over two parties it is given: lsappinfo, run through `Children`, and the app in
+front's AppleScript, run through `AppleScript` (hands.sessions.applescript), whose real adapter,
+hands.sessions.nsapplescript's `NSAppleScripts`, only a composition root imports. tests/test_launchservices.py reads what
+is in front from lsappinfo's recorded answers (tests/fakelsappinfo.py) and tests/fakeapplescript.py. What hands relies on
+of lsappinfo is a contract, tests/lsappinfocontract.py, run against every recording in `make check`
+(test_lsappinfo_contract.py) and against the Mac's own lsappinfo `outside` (test_lsappinfo_contract_mac.py).
+`NSAppleScripts` is tested `outside` (test_nsapplescript.py), on scripts that address no app, which holds the fake's
+recorded answer to a `missing value` result: what iTerm2 and Terminal answer their own scripts would need the user's
+consent to ask, so no run holds it. `FakeScreen` (tests/faketerminals.py) answers the value its test builds it with, for
+tests of what is read on top of the screen.
+
 ## The phone's pages
 
 tests/test_pages.py runs each phone page's own code in the installed Google Chrome, driven by Playwright, against
@@ -176,5 +193,6 @@ waits on: its jobs are many times the five runners.
 ## Placing a new test
 
 Write it as a unit test: in process, on fakes, on a virtual clock. If `make check` says the unit layer refused it, ask
-whether the behavior can be proven without the process, the socket or the weights; usually it can, behind a port you own.
-When it cannot, because the test is about the process, the socket or the models, mark it `outside`.
+whether the behavior can be proven without the process, the socket, the weights or the system service; usually it can,
+behind a port you own. When it cannot, because the test is about the process, the socket, the models or the service, mark
+it `outside`.

@@ -9,8 +9,11 @@ import errno
 import os
 import socket
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import NamedTuple, cast
 
 import pytest
 
@@ -30,6 +33,13 @@ POLICY_PLIST = "com.anthropic.claudecode.plist"
 # TEST-NET-1 (RFC 5737), routed nowhere: outside the sandbox a connection to it times out, inside it the OS refuses it
 # at once.
 UNROUTED = ("192.0.2.1", 443)
+# coreaudiod's mach service, which every Mac has, CI's virtual ones among them: the one the unit layer's hold is proven
+# to refuse a lookup of.
+COREAUDIOD = "com.apple.audio.audiohald"
+# What the bootstrap server answers a lookup, by the names mach's kern_return.h and servers/bootstrap.h give it: a port
+# given, a lookup the sandbox refuses, and a service launchd does not have.
+_NOT_PRIVILEGED = "BOOTSTRAP_NOT_PRIVILEGED"
+_LOOKUPS = {0: "KERN_SUCCESS", 1100: _NOT_PRIVILEGED, 1102: "BOOTSTRAP_UNKNOWN_SERVICE"}
 
 
 def sandboxable(release: str) -> None:
@@ -53,13 +63,13 @@ def hold(unit: Unit | None = None) -> str:
     """The calling process in the OFFLINE sandbox, or with `unit`, the unit layer's, which every process it starts inherits
     and none can leave, so a connection a test, or any child of one, makes past loopback is refused by the OS before a
     packet leaves, and the machine's Claude Code policy is nowhere it looks; and how it is held. The unit layer's is
-    refused more: a process started, a socket bound or connected anywhere, another process read, a fetched weight read.
-    It is macOS's sandbox_init, the call sandbox-exec makes, on the run's own process, as Bazel's macOS sandbox holds a
-    test with the network denied.
+    refused more: a process started, a socket bound or connected anywhere, another process read, a fetched weight read,
+    a system service but Metal's shader compiler looked up over mach. It is macOS's sandbox_init, the call sandbox-exec makes, on the run's own
+    process, as Bazel's macOS sandbox holds a test with the network denied.
 
     [LAW:single-enforcer] what is proven is what the profile promises, a connection past loopback refused, loopback
-    open and no policy found (the unit layer's: loopback closed, a process start, each read of another process and each
-    weights folder refused, the process's own record still read), not
+    open and no policy found (the unit layer's: loopback closed, a process start, each read of another process, each
+    weights folder and a lookup of coreaudiod refused, the process's own record still read), not
     that this call applied it: a run started inside a held one, as wake-training's test of its own conftest starts one,
     is held by its parent's sandbox, and macOS 15 refuses a second sandbox_init in a process held already.
     [LAW:no-silent-failure] a run that is not so held stops before any test, with the OS's reason, whether the run was in
@@ -78,21 +88,15 @@ def hold(unit: Unit | None = None) -> str:
     sandbox.sandbox_init.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_char_p)]
     sandbox.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
     error = ctypes.c_char_p()
-    # Found before the hold, which refuses the read that finds it.
-    outside = None if unit is None else _outside()
+    # The process outside the run's group is found before the hold, which refuses the read that finds it.
+    probe = partial(_held, _ANSWERED) if unit is None else partial(_unit, roots, _outside())
     sandbox.sandbox_init(profile.encode(), 0, ctypes.byref(error))
-    refused, looped, found = _refused(), _looped(), policy_found()
-    forked, unread, scanned = (True, True, []) if outside is None else (_forked(), _unread(roots), _scanned(outside))
-    kept = refused and not found and (looped if unit is None else not looped and forked and unread and not scanned)
-    if not kept:
+    # [LAW:one-source-of-truth] a probe's verdict and its words in the stop are read from its one row.
+    missed = [f"{tried}: {got}, held to {holds}" for tried, (got, holds) in probe().items() if got != holds]
+    if missed:
         in_one = bool(sandbox.sandbox_check(os.getpid(), None, 0))
-        more = (
-            ""
-            if unit is None
-            else f"; a process start refused: {forked}; weights unread: {unread}; process reads and signals not held as the unit layer holds them: {scanned}"
-        )
         raise pytest.UsageError(
-            f"the run cannot hold itself to {held}: {error.value!r}; in a sandbox already: {in_one}; past loopback refused: {refused}; loopback open: {looped}; Claude Code policy found: {found}{more}"
+            f"the run cannot hold itself to {held}: {error.value!r}; in a sandbox already: {in_one}; {'; '.join(missed)}"
         )
     return (
         held
@@ -106,13 +110,62 @@ def _quoted(path: Path) -> str:
     return str(path).replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _forked() -> bool:
-    """Whether the OS refuses this process a child."""
+class _Probe(NamedTuple):
+    """What a probe of a hold got, and what the hold holds it to."""
+
+    got: object
+    holds: object
+
+
+# Each probe of a hold, by what it tried.
+type _Probes = dict[str, _Probe]
+
+
+def _held(loopback: str) -> _Probes:
+    """What every hold holds a run to: a connection past loopback refused, one on loopback answered as `loopback`
+    says, and no Claude Code policy found."""
+    return {
+        "a connection past loopback": _Probe(_got(partial(_connected, UNROUTED)), _REFUSED),
+        "a connection on loopback": _Probe(_got(_looped), loopback),
+        "Claude Code policy found": _Probe(policy_found(), []),
+    }
+
+
+def _unit(roots: tuple[Path, ...], outside: int) -> _Probes:
+    """What the unit layer holds a run to: every hold's, loopback closed, a process start refused, a look at each of
+    `roots` refused, the process reads and signals _scanned holds, and a lookup of coreaudiod refused."""
+    return {
+        **_held(_REFUSED),
+        "a process start": _Probe(_got(partial(subprocess.run, ["/usr/bin/true"], check=False)), _REFUSED),
+        **{f"a look at {root}": _Probe(_got(partial(os.stat, root)), _REFUSED) for root in roots},
+        **_scanned(outside),
+        f"a lookup of {COREAUDIOD}": _Probe(looked_up(COREAUDIOD), _NOT_PRIVILEGED),
+    }
+
+
+def _got(act: Callable[[], object]) -> str:
+    """What the OS answers `act`: ANSWERED, or the name of the errno it refused it with, or the words of a failure that
+    carries none, as a timeout's."""
     try:
-        subprocess.run(["/usr/bin/true"], check=False)
-    except PermissionError:
-        return True
-    return False
+        _ = act()
+    except OSError as failed:
+        return str(failed) if failed.errno is None else errno.errorcode.get(failed.errno, f"errno {failed.errno}")
+    return _ANSWERED
+
+
+def looked_up(service: str) -> str:
+    """What the bootstrap server answers this process's lookup of the mach service `service`, by its name: KERN_SUCCESS
+    as it gives a port for it, BOOTSTRAP_NOT_PRIVILEGED where the sandbox refuses the lookup, BOOTSTRAP_UNKNOWN_SERVICE
+    where launchd has no such service. libSystem's bootstrap_look_up, which the profile's mach-lookup rule holds as it
+    holds the lookup CoreAudio makes."""
+    libc = ctypes.CDLL(None)
+    look_up = libc.bootstrap_look_up
+    look_up.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32)]
+    # kern_return_t, which ctypes hands back as an int.
+    look_up.restype = ctypes.c_int
+    bootstrap = ctypes.c_uint32.in_dll(libc, "bootstrap_port").value
+    answer = cast(int, look_up(bootstrap, service.encode(), ctypes.byref(ctypes.c_uint32())))
+    return _LOOKUPS.get(answer, f"kern_return_t {answer}")
 
 
 # The kernel's answers about a process: sysctl's CTL_KERN names, and libproc's PROC_PIDTBSDINFO with its record's size.
@@ -120,7 +173,7 @@ _KERN_PROC_ALL, _KERN_PROC_PID, _KERN_PROCARGS2 = (1, 14, 0), (1, 14, 1), (1, 49
 _PROC_PIDTBSDINFO, _BSDINFO_SIZE = 3, 136
 # struct proc_bsdinfo's pbi_ppid, after its flags, status, exit status and pid.
 _BSDINFO_PPID_AT = 16
-# What a read the unit layer refuses gets, and what one it lets through does.
+# What an act a hold refuses gets, and what one it lets through does.
 _REFUSED, _ANSWERED = errno.errorcode[errno.EPERM], "answered"
 
 
@@ -139,61 +192,45 @@ def _outside() -> int:
     return int.from_bytes(record.raw[_BSDINFO_PPID_AT : _BSDINFO_PPID_AT + 4], "little")
 
 
-def _scanned(outside: int) -> list[str]:
-    """Each read or signal of a process that did not get what the unit layer holds it to, with what it got: of another
-    process, the run's parent, the process table, its record (its start among it), what it was started as, the list of
-    pids, and libproc's word on it, each refused with EPERM, as a signal to `outside` is; of this process, its own record,
+def _scanned(outside: int) -> _Probes:
+    """Each read or signal of a process, with what it got and what the unit layer holds it to: of another process, the
+    run's parent, the process table, its record (its start among it), what it was started as, the list of pids, and
+    libproc's word on it, each refused with EPERM, as a signal to `outside` is; of this process, its own record,
     libproc's word on it, and a signal to it, each answered. [LAW:no-silent-failure] a read that failed otherwise, as one into too small a buffer would, is no refusal:
     each sysctl asks only for the size of its answer, which needs no buffer."""
     libc = ctypes.CDLL(None, use_errno=True)
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
 
-    def got(answered: bool) -> str:
-        return _ANSWERED if answered else errno.errorcode.get(ctypes.get_errno(), f"errno {ctypes.get_errno()}")
+    def answered(succeeded: bool) -> None:
+        # A C call says it failed by what it returns and the errno it sets: raised as a Python call raises it, so _got
+        # names it as it names every probe's.
+        if not succeeded:
+            raise OSError(code := ctypes.get_errno(), os.strerror(code))
 
-    def sysctl(*mib: int) -> str:
-        return got(
-            libc.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), None, ctypes.byref(ctypes.c_size_t(0)), None, 0) == 0
-        )
+    def sysctl(*mib: int) -> None:
+        mibs = (ctypes.c_int * len(mib))(*mib)
+        answered(cast(int, libc.sysctl(mibs, len(mib), None, ctypes.byref(ctypes.c_size_t(0)), None, 0)) == 0)
 
-    def pidinfo(pid: int) -> str:
-        return got(
-            libproc.proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, ctypes.create_string_buffer(_BSDINFO_SIZE), _BSDINFO_SIZE)
-            > 0
-        )
+    def pidinfo(pid: int) -> None:
+        record = ctypes.create_string_buffer(_BSDINFO_SIZE)
+        answered(cast(int, libproc.proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, record, _BSDINFO_SIZE)) > 0)
 
-    def kill(pid: int) -> str:
-        # Signal 0, which is checked as any signal is and delivers none.
-        try:
-            os.kill(pid, 0)
-        except OSError as error:
-            return errno.errorcode.get(error.errno or 0, f"errno {error.errno}")
-        return _ANSWERED
+    def pids() -> None:
+        answered(cast(int, libproc.proc_listallpids(None, 0)) > 0)
 
     parent, own = os.getppid(), os.getpid()
-    held = {
-        "kern.proc.all": (sysctl(*_KERN_PROC_ALL), _REFUSED),
-        f"kern.proc.pid.{parent}": (sysctl(*_KERN_PROC_PID, parent), _REFUSED),
-        f"kern.procargs2.{parent}": (sysctl(*_KERN_PROCARGS2, parent), _REFUSED),
-        "proc_listallpids": (got(libproc.proc_listallpids(None, 0) > 0), _REFUSED),
-        f"proc_pidinfo of {parent}": (pidinfo(parent), _REFUSED),
-        f"kill of {outside}": (kill(outside), _REFUSED),
-        f"kern.proc.pid.{own}": (sysctl(*_KERN_PROC_PID, own), _ANSWERED),
-        f"proc_pidinfo of {own}": (pidinfo(own), _ANSWERED),
-        f"kill of {own}": (kill(own), _ANSWERED),
+    # A kill sends signal 0, which is checked as any signal is and delivers none.
+    return {
+        "kern.proc.all": _Probe(_got(partial(sysctl, *_KERN_PROC_ALL)), _REFUSED),
+        f"kern.proc.pid.{parent}": _Probe(_got(partial(sysctl, *_KERN_PROC_PID, parent)), _REFUSED),
+        f"kern.procargs2.{parent}": _Probe(_got(partial(sysctl, *_KERN_PROCARGS2, parent)), _REFUSED),
+        "proc_listallpids": _Probe(_got(pids), _REFUSED),
+        f"proc_pidinfo of {parent}": _Probe(_got(partial(pidinfo, parent)), _REFUSED),
+        f"kill of {outside}": _Probe(_got(partial(os.kill, outside, 0)), _REFUSED),
+        f"kern.proc.pid.{own}": _Probe(_got(partial(sysctl, *_KERN_PROC_PID, own)), _ANSWERED),
+        f"proc_pidinfo of {own}": _Probe(_got(partial(pidinfo, own)), _ANSWERED),
+        f"kill of {own}": _Probe(_got(partial(os.kill, own, 0)), _ANSWERED),
     }
-    return [f"{read} {said}" for read, (said, holds) in held.items() if said != holds]
-
-
-def _unread(roots: tuple[Path, ...]) -> bool:
-    """Whether the OS refuses this process a look at each of `roots`."""
-    for root in roots:
-        try:
-            os.stat(root)
-        except PermissionError:
-            continue
-        return False
-    return True
 
 
 def policy_found() -> list[str]:
@@ -223,20 +260,13 @@ def _absent(path: Path) -> bool:
     return False
 
 
-def _refused() -> bool:
-    """Whether the OS refuses this process a connection past loopback."""
-    try:
-        socket.create_connection(UNROUTED, timeout=1).close()
-    except OSError as failed:
-        return failed.errno == errno.EPERM
-    return False
+def _connected(address: tuple[str, int]) -> None:
+    """A connection to `address`, closed as it is made."""
+    socket.create_connection(address, timeout=1).close()
 
 
-def _looped() -> bool:
-    """Whether this process can listen on loopback and connect to what listens there."""
-    try:
-        with socket.create_server(("127.0.0.1", 0)) as server:
-            socket.create_connection(server.getsockname(), timeout=1).close()
-    except OSError:
-        return False
-    return True
+def _looped() -> None:
+    """A listener on loopback, and a connection to it."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        # An AF_INET socket's name is its (host, port), which typeshed leaves Any.
+        _connected(cast(tuple[str, int], server.getsockname()))

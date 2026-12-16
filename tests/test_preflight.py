@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import laid_out, new_sessions, shell_without_hands_settings, while_fritter_tapped
+from conftest import laid_out, shell_without_hands_settings, while_fritter_tapped
 from fakechildren import FakeChildren
 from fakeprocesses import processes
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED, managed
 from fixtures.pins import LAID_OUT
+from fixtures.sessionregistry import new_sessions
 from test_daemon_config import caught_up
 
 from hands.brain import configdir, process

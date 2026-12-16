@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import new_sessions
 from fakeprocesses import Running, processes
+from fixtures.sessionregistry import new_sessions
 
 from hands.core.effects import SessionGone
 from hands.core.events import Attached, Died, Joined, MovedOn, Observed
