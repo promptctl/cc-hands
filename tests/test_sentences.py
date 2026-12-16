@@ -42,14 +42,15 @@ async def test_a_package_that_hashes_to_its_pin_is_unzipped_under_the_pin_s_name
     pin = Pin(URL, hashlib.sha256(body).hexdigest(), "tokenizers")
     fetched: list[str] = []
 
-    data = await install(pin, tmp_path, serving(body, fetched))
+    cache = tmp_path / "empty" / "nltk"
+    data = await install(pin, cache, serving(body, fetched))
 
-    assert data == pin.data(tmp_path)
+    assert data == pin.data(cache)
     starters = data / "tokenizers" / "punkt_tab" / "english" / "sent_starters.txt"
     assert await asyncio.to_thread(starters.read_text) == "however\n"
-    assert await install(pin, tmp_path, serving(body, fetched)) == data
+    assert await install(pin, cache, serving(body, fetched)) == data
     assert fetched == [URL]
-    assert await asyncio.to_thread(os.listdir, tmp_path) == [pin.sha256]
+    assert await asyncio.to_thread(os.listdir, cache) == [pin.sha256]
 
 
 async def test_a_package_that_does_not_hash_to_its_pin_leaves_nothing(tmp_path: Path) -> None:

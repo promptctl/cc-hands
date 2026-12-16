@@ -43,15 +43,19 @@ def save(brain: Path, key: Key | None) -> None:
     state = read(brain / STATE)
     answers = Payload.of(state.fields.get("customApiKeyResponses", {}), "key choices")
     previous = environment(settings).optional_text(SOURCE)
-    # [LAW:one-source-of-truth] Claude identifies the approved key by its trimmed suffix.
-    changed = {value.strip()[-20:] for value in (previous, key) if value}
+    changed = {configdir.key_id(value) for value in (previous, key) if value}
     approved = [item for item in answers.optional_items("approved") if item not in changed]
     rejected = [item for item in answers.optional_items("rejected") if item not in changed]
     if key is None:
         _ = env.pop(SOURCE, None)
     else:
         env[SOURCE] = key
-        approved.append(key[-20:])
+        approved.append(configdir.key_id(key))
     choices = {**answers.fields, "approved": approved, "rejected": rejected}
     replace_whole(brain / STATE, json.dumps({**state.fields, "customApiKeyResponses": choices}), 0o600)
-    replace_whole(brain / configdir.SETTINGS, json.dumps({**settings.fields, "env": env}), 0o600)
+    try:
+        replace_whole(brain / configdir.SETTINGS, json.dumps({**settings.fields, "env": env}), 0o600)
+    except OSError:
+        # [LAW:no-ambient-temporal-coupling] Keep the old selection approved if the new one could not be saved.
+        replace_whole(brain / STATE, json.dumps(state.fields), 0o600)
+        raise

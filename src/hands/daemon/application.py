@@ -1,8 +1,8 @@
 """The voice service status and actions presented by the resident Mac app."""
 
 import threading
-from collections.abc import Callable
-from concurrent.futures import Future
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TypeGuard
@@ -11,6 +11,7 @@ from hands.daemon import account, audiosetup, indicator, service
 from hands.daemon.connectphone import Code
 from hands.daemon.diagnostics import Inspection
 from hands.daemon.guidance import Page
+from hands.daemon.operations import Cancellation
 from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
 from hands.voice import talkkey
@@ -42,6 +43,12 @@ class Menu:
 class Checking:
     result: Future[Page]
     stop: Callable[[], None]
+
+    @classmethod
+    def start(cls, worker: Executor, request: Callable[[], Awaitable[Page]]) -> "Checking":
+        # [LAW:no-ambient-temporal-coupling] Quit drains the worker after the HTTP request unwinds.
+        stop = Cancellation()
+        return cls(worker.submit(stop.run, request), stop.stop)
 
 
 class Checks:
@@ -86,6 +93,7 @@ class Application:
     stop_checks: Callable[[], None]
     phone: Callable[[service.Observed, str | None], Checking]
     menu: Menu | None = field(default=None, init=False)
+    side: talkkey.Side = talkkey.Side.RIGHT
 
     def show(self, menu: Menu | None) -> None:
         # [LAW:one-source-of-truth] None clears voice status. AppKit owns the hand.
@@ -133,13 +141,16 @@ class Application:
         )
 
     def start(self) -> Page:
+        return self.display(self.launch())
+
+    def launch(self) -> service.State:
         with wide.unit("app.start", self.signed.record, wide.begun(self.signed.clock)):
             outcome = self.voice.start()
             if isinstance(outcome, Remedy):
                 wide.fail(outcome.name)
             else:
                 wide.annotate(result=type(outcome).__name__)
-            return self.display(outcome)
+            return outcome
 
     def status(self) -> Page:
         return self.display(self.voice.read())
@@ -188,7 +199,7 @@ class Application:
             )
         writer = verdict.status.writer
         mode = writer.mode if isinstance(writer, heartbeat.Run) else "off"
-        side = talkkey.side(self.signed.home.root)
+        side = self.side
         match mode:
             case "off":
                 label, tip = "Push-to-talk", f"Hold {side} Shift on its own. {_ANSWER}"
@@ -261,9 +272,10 @@ class Application:
 
     def quit(self) -> bool:
         with wide.unit("app.quit", self.signed.record, wide.begun(self.signed.clock)):
-            self.checks.cancel(closing=True)
-            self.stop_checks()
             ended = self.voice.quit()
+            if ended:
+                self.checks.cancel(closing=True)
+                self.stop_checks()
             wide.annotate(stopped=ended)
             if not ended:
                 wide.fail("service did not exit")

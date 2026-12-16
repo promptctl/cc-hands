@@ -86,8 +86,10 @@ class Desk:
 
     def open(self, **settings: object) -> Stream:
         self.attempts += 1
-        assert self.watching and not self.terminated
-        assert settings.get("input") and settings["input_device_index"] == 1
+        assert self.watching
+        assert not self.terminated
+        assert settings.get("input")
+        assert settings["input_device_index"] == 1
         self.capture = cast(Capture, settings["stream_callback"])
         port = Port(True)
         self.ports.append(port)
@@ -117,7 +119,8 @@ def test_preferences_keep_independent_devices_and_a_voice_without_playback(tmp_p
     assert voicechoice.chosen(desktop.application_home(tmp_path)) == voice
     _ = soundsettings.choose(home, desk.clock, False, voicechoice.DEFAULT)
     assert voicechoice.chosen(home) == voicechoice.DEFAULT
-    assert not desk.ports and not desk.permissions
+    assert not desk.ports
+    assert not desk.permissions
 
 
 def test_meter_runs_on_request_with_muted_output_and_no_keyboard_then_releases_input(tmp_path: Path) -> None:
@@ -151,7 +154,8 @@ def test_meter_runs_on_request_with_muted_output_and_no_keyboard_then_releases_i
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(desk, "open", opened)
         _ = meter.run("Fixture microphone", False, None)
-    assert desk.terminated and not desk.permissions
+    assert desk.terminated
+    assert not desk.permissions
     assert desk.ports[0].closed
 
 
@@ -186,33 +190,40 @@ def test_a_preview_cancelled_during_synthesis_cannot_play_after_return(tmp_path:
             controls.pick("Voice")
         finally:
             release.set()
-        assert controls.job and controls.job.result() == ""
-    assert not outputs and voicechoice.chosen(desk.home) == voicechoice.DEFAULT
+        assert controls.preview.pending
+        assert controls.preview.pending.result() == ""
+    assert not outputs
+    assert voicechoice.chosen(desk.home) == voicechoice.DEFAULT
 
 
 async def test_stop_and_deadline_release_a_stalled_preview_without_a_callback() -> None:
-    from hands.client.controller import Audio
+    await stalled_preview(cancel=True)
+    await stalled_preview(cancel=False)
 
+
+async def stalled_preview(*, cancel: bool) -> None:
+    from hands.client.controller import Audio
     from hands.daemon.soundsettings import Sound
 
-    for cancel in (True, False):
-        clock = Ticking()
-        port = Port(True)
+    clock = Ticking()
+    port = Port(True)
 
-        class Output:
-            def open(self, **_settings: object) -> Stream:
-                if cancel:
-                    _ = asyncio.get_running_loop().call_soon(cancelled.set)
-                return port
+    class Output:
+        def open(self, **_settings: object) -> Stream:
+            if cancel:
+                _ = asyncio.get_running_loop().call_soon(cancelled.set)
+            return port
 
-            def terminate(self) -> None:
-                assert port.closed
+        def terminate(self) -> None:
+            assert port.closed
 
-        cancelled = threading.Event()
-        devices: Sound = Devices(clock, hardware=Output(), active=lambda: not cancelled.is_set())
-        async def finish(sound: Sound) -> float:
-            return await sound.play(Audio(bytes(320), 16000))
+    cancelled = threading.Event()
+    devices: Sound = Devices(clock, hardware=Output(), active=lambda: not cancelled.is_set())
 
-        assert await finish(devices) == 0
-        assert port.closed and cancelled.is_set() == cancel
-        devices.close()
+    async def finish(sound: Sound) -> float:
+        return await sound.play(Audio(bytes(320), 16000))
+
+    assert await finish(devices) == 0
+    assert port.closed
+    assert cancelled.is_set() == cancel
+    devices.close()

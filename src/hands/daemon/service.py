@@ -7,10 +7,8 @@ from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol
 
-from hands.daemon import cli
 from hands.daemon.starting import Remedy, invocation
 from hands.sessions import child, heartbeat
 from hands.sessions.home import Home
@@ -31,47 +29,25 @@ class Process(Protocol):
     def stopped(self, grace: float) -> Coroutine[object, object, child.Ending | child.Lost | child.Unreaped]: ...
 
 
-def submit[T](loop: asyncio.AbstractEventLoop, work: Callable[[], Awaitable[T]]) -> Future[T]:
-    """Start a guide request on the supervisor. A withdrawn request may still be winding down."""
+def on_supervisor[T](loop: asyncio.AbstractEventLoop, work: Callable[[], Awaitable[T]]) -> T:
+    """Only launch and stop need the voice supervisor. Both wait for their result."""
     result = Future[T]()
 
     def completed(done: asyncio.Future[T]) -> None:
-        # Keep cancellation available until the last step. Claim publication atomically,
-        # after taking the task's outcome even if its page has gone.
         try:
-            value = done.result()
+            result.set_result(done.result())
         except BaseException as error:
-            if result.set_running_or_notify_cancel():
-                result.set_exception(error)
-        else:
-            if result.set_running_or_notify_cancel():
-                result.set_result(value)
+            result.set_exception(error)
 
     def schedule() -> None:
-        if result.cancelled():
-            return
         try:
-            task = asyncio.ensure_future(work())
+            asyncio.ensure_future(work()).add_done_callback(completed)
         except BaseException as error:
-            if result.set_running_or_notify_cancel():
-                result.set_exception(error)
-            return
-
-        def finished(page: Future[T]) -> None:
-            if page.cancelled():
-                _ = tell(loop, task.cancel)
-
-        task.add_done_callback(completed)
-        result.add_done_callback(finished)
+            result.set_exception(error)
 
     if not tell(loop, schedule):
         raise RuntimeError("The Hands supervisor is closed.")
-    return result
-
-
-def on_supervisor[T](loop: asyncio.AbstractEventLoop, work: Callable[[], Awaitable[T]]) -> T:
-    """Launch and stop wait off the main thread for the supervisor's result."""
-    return submit(loop, work).result()
+    return result.result()
 
 
 @dataclass(frozen=True)
@@ -100,7 +76,7 @@ type Launch = Callable[[], Voice | child.NeverStarted]
 
 
 @contextmanager
-def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[str, str]) -> Generator[tuple[Launch, asyncio.AbstractEventLoop]]:
+def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[str, str]) -> Generator[Launch]:
     """[LAW:effects-at-boundaries] The child and its reaper have one loop across all the guide's callbacks."""
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, name="Hands service supervision")
@@ -122,21 +98,12 @@ def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[s
         return on_supervisor(loop, launching)
 
     try:
-        yield launch, loop
+        yield launch
     finally:
         if not tell(loop, loop.stop):
             raise RuntimeError("The Hands supervisor closed unexpectedly.")
         thread.join()
         loop.close()
-
-
-def owner(path: Path) -> int | None:
-    """Inspect the service lock only from the controller, never from the process holding it."""
-    try:
-        with path.open("rb") as lock:
-            return cli.holder(lock.fileno())
-    except FileNotFoundError:
-        return None
 
 
 @dataclass(frozen=True)
@@ -231,8 +198,11 @@ class Service:
 
     def quit(self) -> bool:
         with self._lock:
+            # [LAW:no-ambient-temporal-coupling] AppKit resumes callbacks after a refused quit.
+            if not self._stop():
+                return False
             self._quitting = True
-            return self._stop()
+            return True
 
     def _stop(self) -> bool:
         if self._child is not None:

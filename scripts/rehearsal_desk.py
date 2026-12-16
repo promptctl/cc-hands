@@ -111,7 +111,8 @@ class Audio:
 def tap(
     clock: Clock, into: Callable[[KeyEvent], None], *, side: Side, interrupted: Callable[[], None] | None = None,
 ) -> Callable[[], None]:
-    assert side == Side.RIGHT and interrupted is None
+    assert side == Side.RIGHT
+    assert interrupted is None
     root = Path.home()
     done = threading.Event()
 
@@ -184,7 +185,7 @@ def turn(app: Path, root: Path, home: Home) -> None:
     from numpy import asarray
     from soxr import resample
 
-    from hands.daemon import service
+    from hands.daemon import cli
     from hands.voice import mlxthread, talkkey, transcription
     from hands.voice.clips import RATE, decoded
 
@@ -208,11 +209,11 @@ def turn(app: Path, root: Path, home: Home) -> None:
         try:
             until(lambda state: state == "✋|Hands is ready|visible|regular")
             assert (root / "identity").read_text() == f"com.promptctl.hands {guide.pid}"
-            owner = service.owner(home.lock)
+            owner = cli.lock_owner(home.lock)
             assert owner
             replace_whole(root / "action", "dismiss", 0o600)
             until(lambda state: state == "✋|Hands is ready|hidden|accessory")
-            assert service.owner(home.lock) == owner
+            assert cli.lock_owner(home.lock) == owner
             replace_whole(root / "press", "yes", 0o600)
             until(lambda state: state == "✋ 🎙|Hands is listening|hidden|accessory")
             replace_whole(root / "speak", "yes", 0o600)
@@ -231,13 +232,13 @@ def turn(app: Path, root: Path, home: Home) -> None:
             until(speaking)
             replace_whole(root / "action", "reopen", 0o600)
             until(lambda state: state.endswith("|visible|regular"))
-            assert service.owner(home.lock) == owner
+            assert cli.lock_owner(home.lock) == owner
             replace_whole(root / "action", "quit", 0o600)
             assert guide.wait(timeout=25) == 0
         finally:
             if guide.poll() is None:
                 guide.terminate()
-    assert service.owner(home.lock) is None
+    assert cli.lock_owner(home.lock) is None
     with talkkey.ownership(home.root) as key:
         assert key
     for name in ("tap", "input", "output"):

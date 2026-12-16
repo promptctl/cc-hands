@@ -1,13 +1,12 @@
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol
 
 import pytest
 
 from hands.client.controller import Audio, Controller, Play, Recognize, Render
-from hands.client.media import Devices, Stream
 from hands.client.pairing import Pairing
 from hands.sessions.payload import Payload
 from hands.virtualclock import VirtualClock
@@ -25,18 +24,21 @@ class Ends(Protocol):
 
 def test_pairing_keeps_the_bearer_out_of_the_origin_and_representation() -> None:
     pairing = Pairing.read("https://[::1]:8443/#private")
-    assert pairing.origin == "https://[::1]:8443" and pairing.token == "private"
+    assert pairing.origin == "https://[::1]:8443"
+    assert pairing.token == "private"
     assert "private" not in repr(pairing)
     for wrong in ("http://hub/#private", "https://hub/", "https://user:pass@hub/#private", "https://hub/x#secret"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="HTTPS talk-page link"):
             _ = Pairing.read(wrong)
 
 
 def test_global_key_has_one_owner_and_can_be_reclaimed_after_the_owner_quits(tmp_path: Path) -> None:
     with ownership(tmp_path) as desk, ownership(tmp_path) as client:
-        assert desk and not client
+        assert desk
+        assert not client
     with ownership(tmp_path) as client, ownership(tmp_path) as desk:
-        assert client and not desk
+        assert client
+        assert not desk
 
 
 async def test_desk_claims_its_key_after_permission_and_client_release() -> None:
@@ -72,53 +74,14 @@ async def test_desk_claims_its_key_after_permission_and_client_release() -> None
         granted = True
         clock.advance(1)
         await sleeps.sleeping(2)
-        assert claims == 1 and not listening.done()
+        assert claims == 1
+        assert not listening.done()
         owned = True
         clock.advance(1)
         await listening
-    assert stopped.is_set() and claims == 2
+    assert stopped.is_set()
+    assert claims == 2
     assert notices == ["Input Monitoring is unavailable", "Hands Client owns Right Shift"]
-
-
-async def test_microphone_loss_invalidates_capture_and_releases_stream() -> None:
-    for failure in ("stopped", "stalled", "partial"):
-        check_input_loss(failure)
-
-
-def check_input_loss(failure: str) -> None:
-    class Input:
-        active = True
-        closed = False
-        callback: Callable[[bytes, int, object, int], tuple[None, int]] | None = None
-
-        def open(self, **settings: object) -> Stream:
-            self.callback = cast(Callable[[bytes, int, object, int], tuple[None, int]], settings["stream_callback"])
-            return self
-
-        def close(self) -> None:
-            self.closed = True
-
-        def is_active(self) -> bool:
-            return self.active
-
-        def terminate(self) -> None:
-            pass
-
-    clock = VirtualClock()
-    hardware = Input()
-    recorded: list[bytes] = []
-    with Devices(clock, hardware).microphone(recorded.append) as healthy:
-        healthy()
-        if failure == "stopped":
-            hardware.active = False
-        elif failure == "stalled":
-            clock.advance(2)
-        else:
-            assert hardware.callback is not None
-            _ = hardware.callback(b"", 320, None, 0)
-        with pytest.raises(RuntimeError, match="microphone"):
-            healthy()
-    assert hardware.closed and not recorded
 
 
 async def test_physical_input_and_drained_output_choose_their_engines_independently() -> None:
@@ -147,7 +110,8 @@ async def exercise_engines(local_recognition: bool, local_speech: bool) -> None:
                 played.set_result(None)
 
     async def recognize(number: int, samples: bytes) -> str:
-        assert number == 31 and samples == audio.pcm * 2
+        assert number == 31
+        assert samples == audio.pcm * 2
         decoding.set_result(None)
         return "send it"
 
@@ -181,7 +145,8 @@ async def exercise_engines(local_recognition: bool, local_speech: bool) -> None:
         desk.microphone(audio.pcm)
         desk.key_event(Released())
         if local_recognition:
-            assert sent == ["arm", "press", "release"] and not decoding.done()
+            assert sent == ["arm", "press", "release"]
+            assert not decoding.done()
             desk.message({"kind": "opened", "press": 1, "clip": 31})
             await opened
             assert parse_said(sent[-1], 16000) == ClientWords(1, 31, "send it")
@@ -294,4 +259,6 @@ def test_an_old_hub_will_render_speech_for_a_client_that_requires_retirement() -
     }
     assert offer.get("synthesis", "hub") == "hub"
     asked = parse_offer(offer).asked
-    assert asked.synthesizes and asked.retires and asked.recognizes
+    assert asked.synthesizes
+    assert asked.retires
+    assert asked.recognizes

@@ -4,7 +4,7 @@ import asyncio
 import socket
 import threading
 from collections.abc import Awaitable
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
@@ -137,7 +137,8 @@ def test_an_existing_lock_holder_cannot_be_adopted_or_stopped(tmp_path: Path) ->
     fixture.holder = 998
     assert "Quit it normally" in fixture.app.start().detail
     assert fixture.app.quit()
-    assert not fixture.started and not fixture.mac.children.asked
+    assert not fixture.started
+    assert not fixture.mac.children.asked
     assert not fixture.mac.processes.signalled
 
 
@@ -160,7 +161,8 @@ def test_a_single_hand_follows_only_the_claimed_child_and_no_project_is_normal(t
     assert app.menu.title == "✋"
     fixture.report(listening=True)
     assert app.status().title == "Hands is listening"
-    assert app.menu and app.menu.title == "✋ 🎙"
+    assert app.menu
+    assert app.menu.title == "✋ 🎙"
     assert len(fixture.started) == 1
     assert not fixture.mac.requests
     assert not fixture.mac.children.asked
@@ -186,10 +188,12 @@ def test_failure_offers_recovery_without_restart_loop(tmp_path: Path, code: int)
     fixture.started[0].result = Exited(code)
     fixture.holder = None
     failed = fixture.app.status()
-    assert failed.detail and fixture.app.status() == failed
+    assert failed.detail
+    assert fixture.app.status() == failed
     if code == Remedy.WAKE:
         assert "Hey Hands" in failed.detail
-    assert fixture.app.menu and "Voice stopped" in fixture.app.menu.detail
+    assert fixture.app.menu
+    assert "Voice stopped" in fixture.app.menu.detail
     assert len(fixture.started) == 1
     assert fixture.app.start().title == "Starting voice"
     assert len(fixture.started) == 2
@@ -374,45 +378,41 @@ def test_phone_code_and_disconnect_belong_to_the_offering_run(tmp_path: Path, ac
         assert actions == [None, invite.reference]
 
 
-def test_withdrawing_a_guide_request_before_start_or_while_waiting_leaves_the_supervisor_available() -> None:
-    loop = Untimed()
+def test_withdrawing_phone_checks_before_start_and_while_waiting_drains_only_started_work() -> None:
+    from hands.daemon.operations import Stopped
+
     entered = threading.Event()
     retired = threading.Event()
     visits: list[str] = []
 
-    async def slow() -> None:
+    async def slow() -> Page:
         visits.append("started")
         entered.set()
         try:
-            await asyncio.Future[None]()
+            return await asyncio.Future[Page]()
         finally:
+            # The caller can quit immediately. Cleanup still gets another turn on the loop.
+            done = asyncio.Future[None]()
+            _ = asyncio.get_running_loop().call_soon(done.set_result, None)
+            await done
             retired.set()
 
-    def request() -> Awaitable[None]:
+    def request() -> Awaitable[Page]:
         return slow()
 
-    # Before the supervisor takes its first callback there is no coroutine to abandon.
-    first = service.submit(loop, request)
-    assert first.cancel()
-    held = service.submit(loop, request)
-    worker = threading.Thread(target=loop.run_forever)
-    worker.start()
-    try:
-        assert entered.wait()
-        assert held.cancel()
-        assert retired.wait()
-
-        def next_page() -> Awaitable[str]:
-            ready = loop.create_future()
-            ready.set_result("ready")
-            return ready
-
-        assert service.on_supervisor(loop, next_page) == "ready"
-        assert visits == ["started"]
-    finally:
-        assert tell(loop, loop.stop)
-        worker.join()
-        loop.close()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        held = Checking.start(worker, request)
+        try:
+            assert entered.wait()
+            queued = Checking.start(worker, request)
+            queued.stop()
+        finally:
+            held.stop()
+    assert retired.is_set()
+    assert visits == ["started"]
+    for check in (held, queued):
+        with pytest.raises(Stopped):
+            _ = check.result.result()
 
 
 @pytest.mark.parametrize("mode", LISTENING_MODES)

@@ -227,13 +227,17 @@ def guide(settings: "Settings") -> int:
                 settings.dismiss()
                 return True
             if command == Action.QUIT:
-                return settings.shutdown()
+                return settings.resident.shutdown()
             view = settings.visit(command, value.decode() if value else "").render(settings.pane)
             if settings.restart:
                 settings.restart = False
                 native.HandsRestart(context, int(settings.pane))
                 return True
         except Exception as error:
+            signed = settings.resident.controller.signed
+            with wide.unit("settings.refresh", signed.record, wide.begun(signed.clock)):
+                wide.annotate(command=command, pane=settings.pane.name)
+                wide.fail(type(error).__name__)
             if command == Action.QUIT:
                 return False
             settings.buttons = ()
@@ -250,7 +254,7 @@ def present(settings: "Settings") -> int:
     """[LAW:single-enforcer] Finder reopens the same window. Direct launches also share one menu owner."""
     from hands.daemon import cli
 
-    controller = settings.app
+    controller = settings.resident.controller
     with (controller.signed.home.root / "app-menu.lock").open("a+b") as lock:
         while True:
             try:
@@ -266,7 +270,7 @@ def present(settings: "Settings") -> int:
         try:
             return guide(settings)
         finally:
-            if controller.voice.active and not controller.quit():
+            if not settings.resident.shutdown():
                 raise OSError("Hands could not confirm that its voice service stopped.")
 
 
@@ -332,7 +336,6 @@ def main() -> int:
             if gui:
                 from concurrent.futures import ThreadPoolExecutor
                 from dataclasses import replace
-                from threading import Event
 
                 from hands.brain.configdir import this_machine
                 from hands.daemon import (
@@ -362,12 +365,8 @@ def main() -> int:
                 shell = terminal.Login.of(configured, home)
                 private = parties.children_on(clock, lambda _: None)
 
-                def progress(_title: str, _detail: str) -> bool:
-                    return not stopping.is_set()
-
-                stopping = Event()
-                local = speech.setup(home, private, configured, Path(sys.executable), record, progress)
                 signed = account.setup(home, configured, parties, clock, record)
+                local = speech.setup(signed.access, private, configured, Path(sys.executable), lambda *_: None)
                 ordinary = TerminalSetup(
                     shell,
                     parties.children_on(clock, record),
@@ -403,20 +402,17 @@ def main() -> int:
                     def request() -> Awaitable[Page]:
                         return pairing(owner, revoke)
 
-                    future = service.submit(supervisor, request)
-
-                    def cancel() -> None:
-                        _ = future.cancel()
-
-                    return Checking(future, cancel)
+                    return Checking.start(tasks, request)
 
                 with (
-                    ThreadPoolExecutor(max_workers=3, thread_name_prefix="Hands Settings") as tasks,
-                    service.launcher(spawned_children(clock, record), home, configured) as (launch, supervisor),
+                    service.launcher(spawned_children(clock, record), home, configured) as launch,
+                    # Each operation admits a single job. A paused network peer or an input meter
+                    # must not exhaust a three-thread pool and strand unrelated controls.
+                    ThreadPoolExecutor(thread_name_prefix="Hands Settings") as tasks,
                 ):
                     managed = service.Service(
                         launch,
-                        lambda: service.owner(home.lock),
+                        signed.access.holder,
                         lambda: heartbeat.look(parties.processes, home.status, clock.wall()),
                     )
                     controller = Application(
@@ -435,7 +431,10 @@ def main() -> int:
                     try:
                         restart_at = present(settings)
                     finally:
-                        stopping.set()
+                        if not settings.resident.closed:
+                            guide_probes.close()
+                            settings.resident.stop_work()
+                        tasks.shutdown(cancel_futures=True)
                 if restart_at:
                     reopen(spawned_children(clock, record), app, restart_at)
                 return 0

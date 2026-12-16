@@ -99,7 +99,7 @@ def run_check(
             if expired:
                 user = identity.status(guide).user
                 assert user
-                result = identity.test_connection(guide, user)
+                result = identity.check_connection(guide, user)
                 assert "rejected" in result.detail, result.detail
                 print("The rejected login offers a fresh sign-in.", flush=True)
                 return
@@ -114,10 +114,12 @@ def run_check(
             process.hold(home.brain, SessionId("previous"))
             print(f"Claude Code {pinned.PIN.version} offered sign-in, then recognized the test login.", flush=True)
             consent = identity.status(guide)
-            assert consent.user and "Claude plan" in consent.detail
+            assert consent.user
+            assert "Claude plan" in consent.detail
             assert "user@mock-anthropic.invalid" in consent.title
             assert "Mock Organization" in consent.title
-            answer = identity.test_connection(guide, consent.user)
+            answer = identity.check_connection(guide, consent.user)
+            assert isinstance(answer, identity.Identity)
             assert "Claude answered" in answer.detail, (answer.title, answer.detail)
             assert process.held(home.brain).read_text().strip() == "previous"
             print("The model answered through the packaged proxy. The previous conversation was retained.")

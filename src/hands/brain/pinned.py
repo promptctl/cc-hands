@@ -234,10 +234,16 @@ async def install(config_dir: Path, pin: Pin, source: Source) -> Installed:
 DOWNLOAD_FAILURES = (aiohttp.ClientError, TimeoutError)
 
 
-async def download(stall: float, url: str, write: Write) -> None:
+async def download(
+    stall: float, url: str, write: Write, *, offset: int = 0,
+    response_start: Callable[[int, str | None], None] | None = None,
+) -> None:
     """The body at `url`, written as it arrives, failing on a `stall` of that many seconds rather than hanging."""
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=stall, sock_read=stall)
-    async with aiohttp.ClientSession(timeout=timeout, raise_for_status=True) as http, http.get(url) as response:
+    headers = {"Range": f"bytes={offset}-", "Accept-Encoding": "identity"} if offset else {}
+    async with aiohttp.ClientSession(timeout=timeout, raise_for_status=True) as http, http.get(url, headers=headers) as response:
+        if response_start:
+            response_start(response.status, response.headers.get("Content-Range"))
         async for chunk in response.content.iter_chunked(_CHUNK):
             write(chunk)
 
