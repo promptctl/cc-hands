@@ -244,6 +244,11 @@ class Service:
                 return False
             return self._stop()
 
+    def pause(self) -> bool:
+        """Release this controller's voice child for an explicit settings change."""
+        with self._lock:
+            return not self._quitting and self._stop()
+
     def quit(self) -> bool:
         with self._lock:
             self._quitting = True

@@ -229,6 +229,7 @@ def guide(settings: "Settings") -> None:
         nonlocal previous
         try:
             if command == Action.QUIT:
+                settings.cancel_login()
                 return settings.app.quit()
             view = settings.visit(command).render(settings.pane)
         except Exception as error:

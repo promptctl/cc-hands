@@ -52,3 +52,43 @@ def test_a_late_transfer_cannot_replace_the_selected_pane(tmp_path: Path) -> Non
         assert window.pane == Pane.ACCOUNT
         assert window.visit(Pane.DOWNLOADS).title == "Installed"
         assert not mac.mac.requests
+
+
+def test_a_limit_keeps_the_identity_and_same_plan_switch_available(tmp_path: Path) -> None:
+    from claudelogin import auth_status
+    from fakechildren import FakeChildren, exited
+
+    from hands.brain.check import Result
+    from hands.daemon import identity
+
+    mac = MacApp(tmp_path)
+    login = mac.mac
+    login.signed_in()
+    setup = mac.app.signed
+    auth = FakeChildren(login.clock, {str(login.path): exited(0)})
+    first = identity.change(setup, auth, "claudeai")
+    assert first.user and "brain@example.com" in first.title
+    assert not login.requests
+    login.result = Result.LIMIT
+    limited = identity.test_connection(setup, first.user)
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        window.account = limited
+        account = window.visit(Pane.ACCOUNT)
+        assert "usage limit" in account.detail.lower() and "brain@example.com" in account.title
+        assert {"Switch account", "Sign out"} <= {item.label for item in account.buttons}
+        _ = window.visit(Action.SHOW)
+        assert len(login.requests) == 1
+    changed = auth_status(True).replace("brain@example.com", "different@example.com")
+    login.children.programs[str(login.path)] = exited(0, changed.encode())
+    second = identity.change(setup, auth, "claudeai")
+    assert second.user and second.user.email == "different@example.com"
+    assert identity.status(login.guide()).user == second.user
+    assert all(call.env and call.env["CLAUDE_CONFIG_DIR"] == str(login.home.brain) for call in auth.asked)
+    auth.programs[str(login.path)] = exited(1)
+    cancelled = identity.change(setup, auth, "claudeai")
+    assert cancelled.user == second.user and "didn’t finish" in cancelled.detail
+    auth.programs[str(login.path)] = exited(0)
+    login.signed_out()
+    assert identity.change(setup, auth, None).user is None
+    assert auth.asked[-1].argv[1:] == ("auth", "logout")

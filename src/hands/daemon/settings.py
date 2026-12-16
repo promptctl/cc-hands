@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from enum import IntEnum
 from functools import partial
 
-from hands.daemon import audiosetup, speech
+from hands.brain import process
+from hands.daemon import audiosetup, cli, identity, speech
+from hands.sessions.child import Children, Probes
 from hands.daemon.application import Action, Application, Menu
 from hands.daemon.connectphone import Code
 from hands.daemon.guidance import Page
@@ -100,6 +102,10 @@ class Settings:
         self.pages: dict[Pane, Page] = {}
         self.jobs: dict[Pane, Future[Page]] = {}
         self.buttons: tuple[Button, ...] = ()
+        self.login: Probes | None = None
+        self.account: identity.Identity | None = None
+        self.account_error = ""
+        self.resume_voice = False
 
     def select(self, pane: Pane) -> None:
         self.pane = pane
@@ -121,20 +127,33 @@ class Settings:
                 except Exception as error:
                     self.pages[pane] = Page(f"Couldn’t finish in {NAMES[pane]}", str(error), "")
                 self.refresh()
+                if pane == Pane.ACCOUNT:
+                    result = self.pages.pop(pane)
+                    self.login = None
+                    if isinstance(result, identity.Identity):
+                        self.account = result
+                        self.account_error = ""
+                    else:
+                        self.account_error = result.detail
+                    if self.resume_voice and self.account and self.account.user:
+                        self.start()
+                    self.resume_voice = False
 
     def refresh(self) -> None:
         self.facts = facts(self.app, self.downloads.assets)
 
     def start(self) -> None:
         self.refresh()
-        if self.facts.can_start:
+        if self.facts.can_start and Pane.ACCOUNT not in self.jobs:
             self.voice = self.app.start()
 
     def home(self) -> Panel:
         f = self.facts
         account = "Check sign-in" if f.claude else "Connect your Claude account"
-        if self.app.menu and self.app.menu.terminal:
-            account = "Connected"
+        if self.account:
+            account = self.account.title
+        if Pane.ACCOUNT in self.jobs:
+            account = "Connecting…"
         actions = (
             self.link(Pane.ACCOUNT, account),
             self.link(Pane.DOWNLOADS, "In progress" if Pane.DOWNLOADS in self.jobs else (
@@ -144,7 +163,7 @@ class Settings:
             self.link(Pane.KEY, "Input Monitoring allowed" if f.keyboard else "Enable talking from other apps"),
             self.link(Pane.PROJECTS, "Review connections" if f.commands else "Optional · Connect project sessions"),
         )
-        if f.can_start and not self.app.voice.active:
+        if f.can_start and not self.app.voice.active and self.account and self.account.user:
             actions = (Button("Start voice", self.start), *actions)
         if self.voice:
             return Panel(self.voice.title, self.voice.detail, actions)
@@ -165,16 +184,77 @@ class Settings:
             choices.append(Button(label, partial(follow, run)))
         return Panel(page.title, page.detail, tuple(choices), page.image if isinstance(page, Code) else None)
 
+    def cancel_login(self) -> None:
+        if self.login:
+            self.login.close()
+
+    def change_account(self, operation: Callable[[Children], identity.Identity]) -> None:
+        if Pane.ACCOUNT in self.jobs:
+            return
+        self.resume_voice = self.app.voice.active
+        scope = Probes()
+        self.login = scope
+        signed = self.app.signed
+        self.voice = None
+        self.app.show(None)
+        self.app.checks.cancel()
+        _ = self.pages.pop(Pane.PHONE, None)
+
+        def change() -> Page:
+            if not self.app.voice.pause():
+                raise OSError("Voice is still stopping. Try changing accounts again.")
+            children = cli.spawned_children(signed.clock, lambda _: None, probes=scope)
+            return operation(children)
+
+        self.work(Pane.ACCOUNT, change)
+
+    def browser(self, method: process.Method | None) -> None:
+        self.change_account(lambda children: identity.change(self.app.signed, children, method))
+
+    def account_panel(self) -> Panel:
+        if Pane.ACCOUNT in self.jobs:
+            if self.login:
+                return Panel("Connecting to Claude", "Finish sign-in in your browser. You can continue using Settings.", (
+                    Button("Cancel", self.cancel_login),
+                ))
+            return Panel("Account", "Checking your Hands account…")
+        who = self.account
+        user = who.user if who else None
+        text = ["Hands uses its own account. Your Claude Code login in the terminal stays the same."]
+        if who and who.detail:
+            text.insert(0, who.detail)
+        if self.account_error:
+            text.insert(0, self.account_error)
+        if not self.facts.claude:
+            text.append("Signing in downloads Claude Code for Hands from Anthropic.")
+        text.append("Sign-in opens your browser and trusts only the empty workspace Hands uses for voice.")
+        if self.app.voice.active:
+            text.append("Changing accounts stops the current conversation and clears unsent drafts.")
+        actions = [
+            Button("Switch account" if user and user.method == "claude.ai" else "Sign in to Claude",
+                   partial(self.browser, "claudeai"), "Claude plan"),
+            Button("Switch Console account" if user and user.method == "api_key" else "Sign in to Console",
+                   partial(self.browser, "console"), "Anthropic Console in your browser"),
+        ]
+        if user:
+            actions.append(Button("Sign out", partial(self.browser, None)))
+            if not self.app.voice.active:
+                check = partial(identity.test_connection, self.app.signed, user)
+                actions.append(Button("Test connection", partial(self.work, Pane.ACCOUNT, check), "Sends one short prompt"))
+        if self.account_error:
+            actions.append(Button("Refresh account", partial(self.work, Pane.ACCOUNT, partial(identity.status, self.app.signed))))
+        return Panel(who.title if who else "Account", "\n\n".join(text), tuple(actions))
+
     def panel(self) -> Panel:
         pane = self.pane
         if pane == Pane.HOME:
             return self.home()
+        if pane == Pane.ACCOUNT:
+            return self.account_panel()
         if pane in self.jobs:
             return Panel(NAMES[pane], "Working… You can keep using Settings.")
         if pane in self.pages:
             return self.page(pane, self.pages[pane])
-        if pane == Pane.ACCOUNT:
-            return self.page(pane, self.app.signed.introduction())
         if pane == Pane.DOWNLOADS:
             return Panel("Speech downloads", f"{speech.amount(self.facts.remaining)} left for local speech.", (
                 Button("Review files", partial(self.work, pane, self.downloads.page)),
@@ -198,7 +278,9 @@ class Settings:
 
     def visit(self, command: int) -> Panel:
         if command == Action.OPEN:
-            self.start()
+            if self.facts.claude:
+                self.resume_voice = True
+                self.work(Pane.ACCOUNT, partial(identity.status, self.app.signed))
         elif command == Action.SHOW:
             self.refresh()
         elif command == Action.CHECK:
@@ -210,7 +292,7 @@ class Settings:
             self.connect()
         elif command == Action.POLL:
             self.collect()
-            if self.app.voice.active:
+            if self.app.voice.active and self.login is None:
                 if Pane.PHONE in self.pages:
                     self.pages[Pane.PHONE] = self.app.visit(self.pages[Pane.PHONE], Action.POLL)
                 self.voice = self.app.status()
