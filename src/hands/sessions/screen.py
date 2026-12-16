@@ -2,6 +2,7 @@
 `hands.sessions.launchservices.LaunchServices`, which only a composition root builds; every other module is handed a
 `Screen`."""
 
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -27,6 +28,7 @@ class FrontApp:
 
 
 class Screen(Protocol):
-    async def front(self) -> FrontTab | FrontApp | FrontUnread:
+    # An Awaitable, not an `async def`: pyrefly's strict mode reads an awaited async method's type as partially unknown.
+    def front(self) -> Awaitable[FrontTab | FrontApp | FrontUnread]:
         """The app in front now, or why it could not be read."""
         ...

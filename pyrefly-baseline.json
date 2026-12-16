@@ -6553,13 +6553,6 @@
       "severity": "error"
     },
     {
-      "column": 28,
-      "path": "src/hands/sessions/front.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `front` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "src/hands/sessions/front.py",
       "name": "partially-unknown-type",
@@ -7019,13 +7012,6 @@
       "path": "src/hands/sessions/kernel.py",
       "name": "explicit-any-use",
       "concise_description": "The type of `filled` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "missing-module-attribute",
-      "concise_description": "Could not import `NSAppleScript` from `Foundation`",
       "severity": "error"
     },
     {
@@ -41949,13 +41935,6 @@
       "path": "tests/test_input_tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_launchservices_lsappinfo.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `NSRunningApplication` in module `AppKit`",
       "severity": "error"
     },
     {

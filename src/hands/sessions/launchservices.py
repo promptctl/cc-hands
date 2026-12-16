@@ -3,17 +3,15 @@
 by AppleScript is asked."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
-
-from Foundation import NSAppleScript
 
 from hands.core.front import FrontUnread
 from hands.sessions import child, waitstatus
+from hands.sessions.applescript import AppleScript, ScriptError
 from hands.sessions.child import Children
 from hands.sessions.screen import FrontApp, FrontTab
 from hands.sessions.terminals import device
-from hands.threads import SerialThread
 
 # Each app that says by AppleScript which terminal its front tab shows, by bundle id. Only the app in front is asked:
 # telling an app anything launches it. The time limit is the Apple event's own, which otherwise waits two minutes on an
@@ -58,76 +56,55 @@ def launched(serial: str, info: str) -> Launched | FrontUnread:
             return FrontUnread(f"lsappinfo did not say which app {serial} is: {info!r}")
 
 
-class _Unread(Exception):
-    pass
-
-
-def _known[T](read: T | FrontUnread) -> T:
-    if isinstance(read, FrontUnread):
-        raise _Unread(read.reason)
-    return read
-
-
 async def launched_in_front(children: Children) -> Launched | FrontUnread:
     """The app in front, as LaunchServices names it: read through lsappinfo alone, run by `children`, which asks no app
-    anything. [LAW:decomposition] a read of its own, apart from the AppleScript ask, whose thread and scripts it needs
-    none of."""
-    try:
-        serial = _known(serial_of(await _ran(children, _LSAPPINFO, "front")))
-        return launched(
-            serial,
-            await _ran(
-                children, _LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", "-long", serial
-            ),
-        )
-    except _Unread as unread:
-        return FrontUnread(str(unread))
+    anything. [LAW:decomposition] a read of its own, apart from the AppleScript ask, which it needs nothing of."""
+    front = await _ran(children, _LSAPPINFO, "front")
+    serial = front if isinstance(front, FrontUnread) else serial_of(front)
+    return serial if isinstance(serial, FrontUnread) else await launched_as(children, serial)
 
 
-async def _ran(children: Children, *argv: str) -> str:
+async def launched_as(children: Children, serial: str) -> Launched | FrontUnread:
+    """The app LaunchServices knows by `serial`, read through lsappinfo, run by `children`."""
+    info = await _ran(
+        children, _LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", "-long", serial
+    )
+    return info if isinstance(info, FrontUnread) else launched(serial, info)
+
+
+async def _ran(children: Children, *argv: str) -> str | FrontUnread:
+    """What lsappinfo answered `argv` with, or the run that answered nothing, as why the screen is unread."""
     ran = await children.run(*argv, limit=2)
     match ran:
         case child.Ran(ending=waitstatus.Exited(code=0), out=out):
             return out.text()
         case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
-            raise _Unread(f"{' '.join(argv)} {child.said(ran)}")
+            return FrontUnread(f"{' '.join(argv)} {child.said(ran)}")
 
 
 class LaunchServices:
-    """The screen, read through lsappinfo, run by `children`, and the app in front's AppleScript."""
+    """The screen, read through lsappinfo, run by `children`, and the app in front's AppleScript, run by `scripts`."""
 
-    def __init__(self, children: Children) -> None:
+    def __init__(self, children: Children, scripts: AppleScript) -> None:
         self._children = children
-        # [LAW:no-shared-mutable-globals] NSAppleScript is not thread-safe: every script is compiled and run on this one
-        # thread, which owns the compiled scripts, and which a stopping daemon never waits on. Compiled once, on the first
-        # ask: the first costs ~170 ms, the ones after it ~5 ms (measured with iTerm2 3.6).
-        self._applescript = SerialThread("AppleScript")
-        self._scripts: dict[str, NSAppleScript] = {}
+        self._scripts = scripts
 
-    async def front(self) -> FrontTab | FrontApp | FrontUnread:
-        match await launched_in_front(self._children):
-            case FrontUnread() as unread:
-                return unread
-            case Launched(bundle=str(bundle), name=name) if bundle in _FRONT_TAB:
-                try:
-                    tty = await self._applescript.settles(lambda: self._asked(name, _FRONT_TAB[bundle]))
-                    return FrontTab(name, device(tty))
-                except _Unread as unread:
-                    return FrontUnread(str(unread))
-                except OSError as error:
-                    return FrontUnread(f"the terminal {name} named its front tab's could not be read: {error}")
-            case Launched(pid=pid, name=name):
-                return FrontApp(pid, name)
+    def front(self) -> Awaitable[FrontTab | FrontApp | FrontUnread]:
+        return _front(self._children, self._scripts)
 
-    def _asked(self, app: str, source: str) -> str:
-        if source not in self._scripts:
-            self._scripts[source] = NSAppleScript.alloc().initWithSource_(source)
-        answer, error = self._scripts[source].executeAndReturnError_(None)
-        if answer is None:
-            raise _Unread(
-                f"{app} did not say which tab is in front: {error.get('NSAppleScriptErrorMessage', error) if error else 'no answer'}"
-            )
-        # [LAW:no-silent-failure] an answer that is no text, as `missing value` for a window with no session, names no tab.
-        if (tty := answer.stringValue()) is None:
-            raise _Unread(f"{app} answered which tab is in front with no terminal: {answer.description()}")
-        return str(tty)
+
+async def _front(children: Children, scripts: AppleScript) -> FrontTab | FrontApp | FrontUnread:
+    match await launched_in_front(children):
+        case FrontUnread() as unread:
+            return unread
+        case Launched(bundle=str(bundle), name=name) if bundle in _FRONT_TAB:
+            match await scripts.text(_FRONT_TAB[bundle]):
+                case ScriptError(message=message):
+                    return FrontUnread(f"{name} did not say which tab is in front: {message}")
+                case tty:
+                    try:
+                        return FrontTab(name, device(tty))
+                    except OSError as error:
+                        return FrontUnread(f"the terminal {name} named its front tab's could not be read: {error}")
+        case Launched(pid=pid, name=name):
+            return FrontApp(pid, name)
