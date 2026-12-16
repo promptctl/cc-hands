@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from candidate import Build, check_sources, digest, release_version, verified_release
 from macapp import binaries
-from macpkg import Developer, accepted, require_digest
+from macpkg import Developer, accepted, require_digest, runtime_permissions
 
 
 @pytest.mark.parametrize("status", ["Invalid", "In Progress", "Rejected", "Unknown"])
@@ -20,6 +20,17 @@ def test_the_accepted_submission_can_be_identified_in_the_release_record() -> No
     with pytest.raises(ValueError, match="not accept"):
         _ = accepted(plistlib.dumps({"status": "Accepted"}))
     assert accepted(plistlib.dumps({"status": "Accepted", "id": "submission"})) == "submission"
+
+
+def test_only_the_two_speech_hosts_can_run_generated_code_and_only_the_app_can_record() -> None:
+    app = Path("Example.app")
+    speech = "com.apple.security.cs.allow-unsigned-executable-memory"
+    audio = "com.apple.security.device.audio-input"
+    assert runtime_permissions(app, distribution=True) == {
+        app: {audio: True, speech: True},
+        app / "Contents/Resources/runtime/bin/python3.12": {speech: True},
+    }
+    assert runtime_permissions(app, distribution=False) == {app: {audio: True}}
 
 
 def test_a_different_download_with_the_same_name_is_rejected(tmp_path: Path) -> None:
