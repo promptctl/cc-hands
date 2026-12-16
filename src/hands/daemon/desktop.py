@@ -218,20 +218,20 @@ def guide(settings: "Settings") -> None:
     from hands.daemon.settings import Panel
 
     native = ctypes.CDLL(None)
-    callback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int)
+    callback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p)
     native.HandsGuide.argtypes = [callback]
     native.HandsGuide.restype = None
     native.HandsScreen.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     native.HandsScreen.restype = None
     previous: bytes | None = None
 
-    def refresh(context: int, command: int) -> bool:
+    def refresh(context: int, command: int, value: bytes | None) -> bool:
         nonlocal previous
         try:
             if command == Action.QUIT:
                 settings.cancel_login()
                 return settings.app.quit()
-            view = settings.visit(command).render(settings.pane)
+            view = settings.visit(command, value.decode() if value else "").render(settings.pane)
         except Exception as error:
             if command == Action.QUIT:
                 return False

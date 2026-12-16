@@ -6,7 +6,7 @@ from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 
-from hands.brain import configdir, pinned, process
+from hands.brain import apikey, configdir, pinned, process
 from hands.brain.check import Result
 from hands.brain.pinned import install
 from hands.core.wire import Direct
@@ -25,17 +25,10 @@ class Identity(Page):
     user: Account | None
 
 
-def read(path: Path) -> Payload:
-    try:
-        return Payload.parse(path.read_bytes())
-    except FileNotFoundError:
-        return Payload({})
-
-
 def workspace(brain: Path) -> None:
     """Apply the person's approval of the empty voice workspace, leaving project choices alone."""
     folder = str(process.workdir(brain).resolve())
-    state = read(brain / STATE)
+    state = apikey.read(brain / STATE)
     projects = dict(Payload.of(state.fields.get("projects", {}), "projects").fields)
     project = Payload.of(projects.get(folder, {}), folder)
     projects[folder] = {**project.fields, "hasTrustDialogAccepted": True}
@@ -63,6 +56,8 @@ def status(setup: account.Setup, message: str = "") -> Identity:
         held = process.logged_in(setup.children, executable, brain, Direct(), setup.environment)
     except (pinned.Unpinned, process.SignedOut):
         return Identity("Signed out", message, "", user=None)
+    if held.key_source == apikey.SOURCE:
+        return Identity("API key", message or "Using the key saved in Hands.", "", user=held)
     who = " · ".join(filter(None, (held.email, held.organization or held.organization_id, held.key_source)))
     method = "Claude plan" if held.method == "claude.ai" else "Anthropic Console"
     return Identity(who or method, "\n".join(filter(None, (method, message))), "", user=held)
@@ -107,3 +102,13 @@ def test_connection(setup: account.Setup, user: Account) -> Identity:
         Result.UNCONFIRMED: "No reply was confirmed.",
     }[result]
     return status(setup, explanation)
+
+
+def use_key(setup: account.Setup, key: str | None) -> Identity:
+    if key is not None:
+        _ = prepare(setup)
+    apikey.save(setup.home.brain, key)
+    result = status(setup)
+    if key and (result.user is None or result.user.key_source != apikey.SOURCE):
+        raise ValueError("Claude didn’t select the saved API key. Replace it or remove it to use browser sign-in.")
+    return result

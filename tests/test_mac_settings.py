@@ -92,3 +92,44 @@ def test_a_limit_keeps_the_identity_and_same_plan_switch_available(tmp_path: Pat
     login.signed_out()
     assert identity.change(setup, auth, None).user is None
     assert auth.asked[-1].argv[1:] == ("auth", "logout")
+
+
+def test_paste_replace_and_remove_a_key_leave_the_browser_login_selected(tmp_path: Path) -> None:
+    from claudelogin import auth_status
+    from fakechildren import exited
+
+    from hands.brain import apikey, configdir, process
+    from hands.daemon import identity
+    from hands.sessions.payload import Payload
+
+    mac = MacApp(tmp_path)
+    login = mac.mac
+    login.signed_in()
+    setup = mac.app.signed
+    brain = login.home.brain
+    process.select_billing(brain, "claudeai")
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        account = window.visit(Pane.ACCOUNT)
+        open_field = next(button for button in account.buttons if button.label == "API key…")
+        open_field.run()
+        form = window.panel()
+        assert form.key_field
+        form.buttons[0].run()
+        assert not window.panel().key_field and not apikey.selected(brain)
+        status = auth_status(True, "api_key").replace("/login managed key", apikey.SOURCE)
+        login.children.programs[str(login.path)] = exited(0, status.encode())
+        for key in ("example-first-key-0000000001", "example-replacement-0000000002"):
+            window.edit_key()
+            _ = window.visit(Action.SAVE_KEY, key)
+            _ = window.jobs[Pane.ACCOUNT].result()
+            saved = window.visit(Action.POLL)
+            assert saved.title == "API key" and key.encode() not in saved.render(Pane.ACCOUNT)
+            state = Payload.parse((brain / configdir.SETTINGS).read_bytes())
+            assert state.mapping("env")[apikey.SOURCE] == key
+            assert not configdir.unanswered(configdir.read(brain, setup.release, setup.parties.machine))
+            assert process.selected_billing(brain) == "claudeai"
+        login.children.programs[str(login.path)] = exited(0, auth_status(True).encode())
+        restored = identity.use_key(setup, None)
+        assert restored.user and restored.user.method == "claude.ai"
+        assert not apikey.selected(brain) and not login.requests

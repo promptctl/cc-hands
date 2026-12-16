@@ -7,6 +7,7 @@ login is the one refusal the preflight leaves out: only a Claude Code can say it
 
 from collections.abc import Mapping
 
+from hands.brain import apikey
 from hands.core.session import Runnable
 from hands.core.wire import Direct
 from hands.daemon.config import Claude
@@ -32,7 +33,10 @@ def backend(
         # hands': only a brain is given that.
         account = logged_in(children, brain.claude.path, home.brain, Direct(), environment)
         if home.application:
-            choice = selected_billing(home.brain) or "claudeai"
+            pasted = apikey.selected(home.brain)
+            if pasted != (account.key_source == apikey.SOURCE):
+                raise Rejected("Claude Code did not use the selected credential. Check Account in Hands.")
+            choice = "console" if pasted else selected_billing(home.brain) or "claudeai"
             if account.method != AUTH_METHODS[choice]:
                 raise Rejected("The Hands login differs from the billing choice. Reopen Hands to sign in again.")
     except NotLoggedIn as error:

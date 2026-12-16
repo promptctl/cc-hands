@@ -126,9 +126,9 @@ void HandsAskMic(void) {
 
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
-    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup, HandsConnectPhone
+    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup, HandsConnectPhone, HandsSaveKey
 };
-typedef bool (*HandsCheck)(void *, HandsAction);
+typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
 @interface HandsSetupWindow : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
@@ -139,6 +139,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 @property (strong) NSStackView *buttons;
 @property (strong) NSScrollView *scroll;
 @property NSInteger pane;
+@property (strong) NSSecureTextField *keyField;
 @property HandsCheck check;
 @property BOOL busy;
 @property (strong) NSNumber *afterStatus;
@@ -195,6 +196,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     // [LAW:decomposition] Settings owns the Dock presence. The resident app owns the service.
     atomic_store(&checking, false);
     self.closing = YES;
+    self.keyField.stringValue = @"";
     self.afterStatus = nil;
     self.code.image = nil;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -210,7 +212,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     // The supervisor is independent of long guide actions. It can end the child while
     // a Terminal check is outstanding without running an AppKit event on that worker.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        bool stopped = self.check((__bridge void *)self, HandsQuit);
+        bool stopped = self.check((__bridge void *)self, HandsQuit, NULL);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (stopped) {
                 self.stopped = YES;
@@ -280,6 +282,8 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         return;
     }
     self.busy = YES;
+    NSString *input = action == HandsSaveKey ? self.keyField.stringValue : nil;
+    if (action == HandsSaveKey) self.keyField.stringValue = @"";
     if (action != HandsPoll && action != HandsShow) atomic_store(&checking, true);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
@@ -289,7 +293,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
                 dispatch_async(dispatch_get_main_queue(), ^{ [self finish]; });
                 return;
             }
-            self.check((__bridge void *)self, action);
+            self.check((__bridge void *)self, action, input.UTF8String);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             atomic_store(&checking, false);
@@ -395,6 +399,22 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     self.code.image = png.length && !self.closing ? [[NSImage alloc] initWithData:png] : nil;
     self.code.hidden = !self.code.image;
     for (NSView *view in self.buttons.arrangedSubviews) [view removeFromSuperview];
+    if ([screen[@"keyField"] boolValue]) {
+        if (!self.keyField) {
+            self.keyField = [NSSecureTextField new];
+            self.keyField.placeholderString = @"Anthropic API key";
+            self.keyField.accessibilityLabel = @"Anthropic API key";
+            [self.keyField.widthAnchor constraintEqualToConstant:420].active = YES;
+        }
+        [self.buttons addArrangedSubview:self.keyField];
+        NSButton *save = [NSButton buttonWithTitle:@"Save API key" target:self action:@selector(selected:)];
+        save.tag = HandsSaveKey;
+        save.keyEquivalent = @"\r";
+        [self.buttons addArrangedSubview:save];
+        [self.window makeFirstResponder:self.keyField];
+    } else {
+        self.keyField = nil;
+    }
     NSInteger index = 100;
     for (NSDictionary *choice in screen[@"buttons"]) {
         NSButton *button = [NSButton buttonWithTitle:choice[@"label"] target:self action:@selector(selected:)];

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from functools import partial
 
-from hands.brain import process
+from hands.brain import apikey, process
 from hands.daemon import audiosetup, cli, identity, speech
 from hands.sessions.child import Children, Probes
 from hands.daemon.application import Action, Application, Menu
@@ -47,12 +47,13 @@ class Panel:
     detail: str
     buttons: tuple[Button, ...] = ()
     image: bytes | None = None
+    key_field: bool = False
 
     def render(self, pane: Pane) -> bytes:
         return json.dumps({
             "tabs": [{"id": int(key), "name": name, "icon": icon}
                      for (key, name), icon in zip(NAMES.items(), ICONS, strict=True)],
-            "pane": int(pane), "title": self.title, "detail": self.detail,
+            "keyField": self.key_field, "pane": int(pane), "title": self.title, "detail": self.detail,
             "buttons": [{"label": button.label, "note": button.note} for button in self.buttons],
             "image": self.image.decode("ascii") if self.image else "",
         }, ensure_ascii=False).encode()
@@ -106,8 +107,11 @@ class Settings:
         self.account: identity.Identity | None = None
         self.account_error = ""
         self.resume_voice = False
+        self.key_form = False
+        self.has_key = apikey.selected(self.app.signed.home.brain)
 
     def select(self, pane: Pane) -> None:
+        self.key_form = False
         self.pane = pane
 
     def link(self, pane: Pane, note: str) -> Button:
@@ -135,12 +139,13 @@ class Settings:
                         self.account_error = ""
                     else:
                         self.account_error = result.detail
-                    if self.resume_voice and self.account and self.account.user:
+                    if self.resume_voice and self.account and self.account.user and not self.account_error:
                         self.start()
                     self.resume_voice = False
 
     def refresh(self) -> None:
         self.facts = facts(self.app, self.downloads.assets)
+        self.has_key = apikey.selected(self.app.signed.home.brain)
 
     def start(self) -> None:
         self.refresh()
@@ -211,7 +216,18 @@ class Settings:
     def browser(self, method: process.Method | None) -> None:
         self.change_account(lambda children: identity.change(self.app.signed, children, method))
 
+    def edit_key(self) -> None:
+        self.key_form = True
+
+    def key(self, value: str | None) -> None:
+        self.key_form = False
+        self.change_account(lambda _: identity.use_key(self.app.signed, value))
+
     def account_panel(self) -> Panel:
+        if self.key_form:
+            return Panel("API key", "Paste your Anthropic API key. Saving it selects the key for Hands and "
+                         "trusts the empty voice workspace. Your browser login stays available when you remove the key.",
+                         (Button("Cancel", partial(self.select, Pane.ACCOUNT)),), key_field=True)
         if Pane.ACCOUNT in self.jobs:
             if self.login:
                 return Panel("Connecting to Claude", "Finish sign-in in your browser. You can continue using Settings.", (
@@ -227,7 +243,8 @@ class Settings:
             text.insert(0, self.account_error)
         if not self.facts.claude:
             text.append("Signing in downloads Claude Code for Hands from Anthropic.")
-        text.append("Sign-in opens your browser and trusts only the empty workspace Hands uses for voice.")
+        if not self.has_key:
+            text.append("Sign-in opens your browser and trusts only the empty workspace Hands uses for voice.")
         if self.app.voice.active:
             text.append("Changing accounts stops the current conversation and clears unsent drafts.")
         actions = [
@@ -236,8 +253,14 @@ class Settings:
             Button("Switch Console account" if user and user.method == "api_key" else "Sign in to Console",
                    partial(self.browser, "console"), "Anthropic Console in your browser"),
         ]
+        if self.has_key:
+            actions = [Button("Replace API key…", self.edit_key),
+                       Button("Remove API key", partial(self.key, None), "Return to browser sign-in")]
+        else:
+            actions.append(Button("API key…", self.edit_key, "Paste a key from Anthropic"))
         if user:
-            actions.append(Button("Sign out", partial(self.browser, None)))
+            if not self.has_key:
+                actions.append(Button("Sign out", partial(self.browser, None)))
             if not self.app.voice.active:
                 check = partial(identity.test_connection, self.app.signed, user)
                 actions.append(Button("Test connection", partial(self.work, Pane.ACCOUNT, check), "Sends one short prompt"))
@@ -276,7 +299,7 @@ class Settings:
         if self.app.voice.active:
             self.pages[self.pane] = self.app.connect_phone()
 
-    def visit(self, command: int) -> Panel:
+    def visit(self, command: int, value: str = "") -> Panel:
         if command == Action.OPEN:
             if self.facts.claude:
                 self.resume_voice = True
@@ -296,6 +319,10 @@ class Settings:
                 if Pane.PHONE in self.pages:
                     self.pages[Pane.PHONE] = self.app.visit(self.pages[Pane.PHONE], Action.POLL)
                 self.voice = self.app.status()
+        elif command == Action.SAVE_KEY and self.pane == Pane.ACCOUNT and self.key_form:
+            if not value.strip():
+                return Panel("API key", "Paste your Anthropic API key to save it.", self.buttons, key_field=True)
+            self.key(value)
         elif command in Pane:
             self.select(Pane(command))
         elif FIRST_BUTTON <= command < FIRST_BUTTON + len(self.buttons):

@@ -26,6 +26,7 @@ class Action(IntEnum):
     QUIT = 6
     CHECK = 7
     PHONE = 8
+    SAVE_KEY = 9
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,7 @@ class Application:
                 return current.alternative[1]()
             case Action.NEXT:
                 return current.advance() if current and current.advance else self.open()
-            case Action.QUIT:
+            case Action.QUIT | Action.SAVE_KEY:
                 raise ValueError("Quit belongs to the controller.")
 
     @staticmethod

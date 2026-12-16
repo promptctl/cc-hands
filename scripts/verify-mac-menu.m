@@ -29,7 +29,8 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 }
 @end
 
-static bool check(void *context, HandsAction action) {
+static bool check(void *context, HandsAction action, const char *input) {
+    assert(!input);
     MenuCheck *guide = (__bridge MenuCheck *)context;
     // The poll is still inside the worker callback while the user acts.
     switch (action) {
