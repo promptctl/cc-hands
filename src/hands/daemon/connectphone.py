@@ -24,7 +24,7 @@ def qr(link: str) -> bytes:
 
 def page(
     owner: Observed, result: Invitation | Paired | None, back: Callable[[], Page],
-    again: Callable[[], Page], withdraw: Callable[[str], Page],
+    again: Callable[[], Page], withdraw: Callable[[str], Page], *, index: int = 0,
 ) -> Inspection:
     if result is None:
         return Inspection(
@@ -42,11 +42,17 @@ def page(
             "To switch phones, change Wi-Fi or replace a closed tab, disconnect and scan a new code.",
             "Back to Hands", back, ("Disconnect and revoke", revoke), owner=owner,
         )
+
+    def next_address() -> Page:
+        return page(owner, result, back, again, withdraw, index=index + 1)
+
+    links = result.links
+    more = index + 1 < len(links)
     return Code(
         "Scan with your phone’s camera",
-        f"Scan once before {result.expires.astimezone():%X}, then tap Connect. Keep both devices on the same Wi-Fi "
-        "and your Mac awake with sessions open.\n\nAnyone with the link can talk to your sessions. "
-        "Hide the code before sharing your screen. Hiding leaves access in place.",
-        "Hide code", back, ("Disconnect and revoke", revoke),
-        owner=owner, image=qr(result.link), expires=result.expires,
+        f"Scan once before {result.expires.astimezone():%X}, then tap Connect. Use the same Wi-Fi or Tailscale "
+        "and keep your Mac awake with sessions open.\n\nAnyone with the link can talk to your sessions. "
+        "Close this window before sharing your screen. Closing leaves access in place.",
+        "Try another address" if more else "Hide code", next_address if more else back, ("Disconnect and revoke", revoke),
+        owner=owner, image=qr(links[index]), expires=result.expires,
     )

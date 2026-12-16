@@ -174,6 +174,8 @@ uv pip install --quiet --no-deps --link-mode copy --python "$UV_PROJECT_ENVIRONM
 mv "$runtime/include" "$python/"
 mv "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages" "$stdlib/"
 site="$stdlib/site-packages"
+# DWARF companions contain debug records, even when the file inside ends in .so.
+find "$site" -type d -name '*.dSYM' -prune -exec rm -rf {} +
 rm "$site"/hands-*.dist-info/direct_url.json "$site"/_sounddevice_data/portaudio-binaries/*.dll
 mkdir "$site/av/.dylibs"
 cp -P "$stage"/media/lib/*.dylib "$site/av/.dylibs/"
@@ -207,6 +209,8 @@ for lib in "$site"/scipy/.dylibs/*.dylib; do codesign --force --sign - "$lib"; d
 clang -arch arm64 -fobjc-arc -Wl,-export_dynamic -framework AppKit -framework AVFoundation -o "$app/Contents/MacOS/Hands" mac-app/launcher.m mac-app/setup.m
 (cd "$sources" && shasum -a 256 uv.lock fritter/go.{mod,sum} scripts/* gcc.rb toolchain.txt) >> "$notices/sources.txt"
 "$runtime/bin/python3.12" -IB scripts/macapp.py "$app"
+# Installer owns the payload as root. Let ordinary users read the bundled terms.
+chmod -R a+rX "$notices"
 codesign --force --sign - --entitlements mac-app/Hands.entitlements "$app"
 codesign --verify --strict "$app"
 mkdir "$stage/test-home"

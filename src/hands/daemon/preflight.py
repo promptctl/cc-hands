@@ -19,7 +19,6 @@ from hands.sessions.files import Unread
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.payload import Rejected
 from hands.voice import voicechoice
-from hands.voice.wifiname import ZONE
 
 # What the home's copy of fritter is to this hands, or why that cannot be told.
 type FritterState = wrapper.Copy | Unread
@@ -92,7 +91,7 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
     shim = _shim(home)
     brain = configdir.runnable(config)
     voice = _voice(home)
-    stray = _stray(home, environment)
+    stray = _stray(environment)
     unread_policy = configdir.unread_policy(config)
     # [LAW:dataflow-not-control-flow] every file and the environment are weighed every time: one refused hides none after it.
     account = (
@@ -140,15 +139,13 @@ def start_refusal(refusals: Iterable[str]) -> str:
     return "; ".join((*refusals, "then run hands again"))
 
 
-def _stray(home: Home, environment: Mapping[str, str]) -> tuple[str, ...]:
-    """The packaged launcher supplies its own Wi-Fi zone from the installed resources."""
-    used = (HOME_VARIABLE, ZONE) if home.application else (HOME_VARIABLE,)
-    return tuple(sorted(name for name in environment if name.startswith("HANDS_") and name not in used))
+def _stray(environment: Mapping[str, str]) -> tuple[str, ...]:
+    return tuple(sorted(name for name in environment if name.startswith("HANDS_") and name != HOME_VARIABLE))
 
 
 def _environment_refusals(home: Home, stray: tuple[str, ...]) -> tuple[str, ...]:
     # [LAW:no-silent-failure] a setting in the environment would be one silently not applied: settings are the home's
-    # config.toml. The app also supplies its build’s phone service location.
+    # config.toml.
     if names := ", ".join(stray):
         return (
             f"{names} set, and hands reads no setting from the environment: unset {names}, and put the setting in {home.config}",

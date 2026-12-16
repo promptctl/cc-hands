@@ -1579,6 +1579,19 @@ async def test_each_renewal_of_the_tailnet_certificate_is_one_event_and_one_tail
 
 
 @pytest.mark.outside
+async def test_a_disconnected_tailnet_retires_its_name_until_it_reconnects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issued = own_certificate(SYSTEM, Home(tmp_path / "issued"))
+    recorded, shown = await _served(
+        Home(tmp_path), [_tailnet(issued), Untailed("Stopped", disconnected=True)], [DAY, 60.0], monkeypatch,
+    )
+    _, stopped = events(recorded, "phone.tailnet")
+    assert stopped.facts == {"asked_again_in": datetime.timedelta(minutes=1)}
+    assert shown[TAILNET] == shown[None]
+
+
+@pytest.mark.outside
 async def test_a_page_tailscale_refused_at_the_start_is_served_under_the_tailnet_name_within_a_minute_of_it_giving_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

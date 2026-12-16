@@ -227,9 +227,8 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
 
     from hands.voice.phoneaddress import Untailed, lan_addresses, page_urls, phone_token, tailnet_name
     from hands.voice.wifi import SAME_WIFI, Unavailable, current
-    from hands.voice.wifiname import ZONE
 
-    if os.environ.get(ZONE):
+    if home.application:
         from hands.voice.pairing import Invitation, Paired
 
         try:
@@ -242,7 +241,7 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
             print("A phone is paired. Choose Connect phone in the hand menu to disconnect and get a new code.")
             return 0
         segno.make(invitation.link).terminal(compact=True)
-        print(invitation.link)
+        print("\n".join(invitation.links))
         print(f"Scan once before {invitation.expires.astimezone():%X}.")
         print(f"Keep the code and link private. Anyone with the link can talk to your sessions. {SAME_WIFI}")
         return 0

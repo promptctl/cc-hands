@@ -50,7 +50,7 @@ def test_an_unverified_revision_cannot_supply_the_wheel_or_signing_job() -> None
 
 
 def test_retrieved_cli_and_native_app_must_agree_with_what_was_tested() -> None:
-    expected = Build("1.2.3", "a" * 40, "400", "connect.hands.test")
+    expected = Build("1.2.3", "a" * 40, "400")
     info = {
         "CFBundleIdentifier": "com.promptctl.hands",
         "HandsRelease": expected.version,
@@ -60,13 +60,13 @@ def test_retrieved_cli_and_native_app_must_agree_with_what_was_tested() -> None:
         "LSMinimumSystemVersion": "15.2",
     }
     cli = "hands 1.2.3"
-    assert expected.check(info, expected.version, cli, expected.zone) == "15.2"
+    assert expected.check(info, expected.version, cli) == "15.2"
     for key in ("HandsRevision", "CFBundleVersion", "HandsRelease", "CFBundleShortVersionString"):
         with pytest.raises(ValueError, match="release"):
-            _ = expected.check({**info, key: "other"}, expected.version, cli, expected.zone)
-    for wheel, output, zone in (("0.1", cli, expected.zone), (expected.version, "hands 0.1", expected.zone), (expected.version, cli, "")):
-        with pytest.raises(ValueError, match=r"release|zone"):
-            _ = expected.check(info, wheel, output, zone)
+            _ = expected.check({**info, key: "other"}, expected.version, cli)
+    for wheel, output in (("0.1", cli), (expected.version, "hands 0.1")):
+        with pytest.raises(ValueError, match="release"):
+            _ = expected.check(info, wheel, output)
 
 
 def test_the_source_companion_must_match_the_sealed_downloads_and_notices(tmp_path: Path) -> None:

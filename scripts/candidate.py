@@ -38,9 +38,8 @@ class Build:
     version: str
     revision: str
     number: str
-    zone: str
 
-    def check(self, info: Mapping[str, object], wheel_version: str, cli: str, zone: str) -> str:
+    def check(self, info: Mapping[str, object], wheel_version: str, cli: str) -> str:
         match info:
             case {
                 "CFBundleIdentifier": bundle, "HandsRelease": version, "HandsRevision": revision,
@@ -49,8 +48,6 @@ class Build:
                 bundle == APP_ID and version == self.version == wheel_version and revision == self.revision
                 and build == self.number and short == self.version.split(".dev")[0] and cli == f"hands {self.version}"
             ):
-                if not self.zone or self.zone != zone:
-                    raise ValueError("The installed phone service differs from the tested operator zone.")
                 return floor
             case _:
                 raise ValueError("The application, CLI, wheel or revision does not match the requested release.")
@@ -117,7 +114,7 @@ def inspect(
             [resources / "runtime/bin/hands", "--version"], text=True, timeout=60,
             env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"},
         ).strip()
-    floor = expected.check(info, wheel_version(wheel), cli, (resources / "phone-zone").read_text().strip())
+    floor = expected.check(info, wheel_version(wheel), cli)
     check_sources(companion, notices)
     # [LAW:verifiable-goals] Signing changes image hashes. Match the set and verify the final images.
     inventory = (notices / "native.tsv").read_text().splitlines()[1:]
@@ -128,7 +125,10 @@ def inspect(
         images[os.fspath(image.relative_to(app))] = digest(image)
     if not images or recorded != images.keys():
         raise ValueError("The downloaded native images differ from the build inventory.")
-    return {"minimum_macos": floor, "images": images, "wheel": digest(wheel), "sources": digest(companion)}
+    return {
+        "minimum_macos": floor, "data_format": info["HandsDataFormat"], "images": images,
+        "wheel": digest(wheel), "sources": digest(companion),
+    }
 
 
 if __name__ == "__main__":

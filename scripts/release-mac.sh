@@ -3,7 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${TAG:?}" "${REVISION:?}" "${TEAM:?}" "${PUBLISHER:?}" "${PROFILE:?}"
-: "${HANDS_PHONE_ZONE:?}" "${PHONE_OPERATOR:?}" "${PHONE_EVIDENCE:?}"
 : "${SPEECH_CACHE:?}" "${PINNED_CLAUDE:?}" "${MOCK_ANTHROPIC:?}"
 [[ "$(git rev-parse HEAD)" == "$REVISION" ]]
 [[ "$(git rev-parse --verify "refs/tags/$TAG^{commit}")" == "$REVISION" ]]
@@ -15,11 +14,8 @@ wheel=(inputs/*.whl)
 [[ "${#wheel[@]}" == 1 ]]
 number=$(git rev-list --count HEAD)
 identity=(--team "$TEAM" --publisher "$PUBLISHER" --version "${TAG#v}" --revision "$REVISION"
-          --number "$number" --zone "$HANDS_PHONE_ZONE" --wheel "${wheel[0]}")
+          --number "$number" --wheel "${wheel[0]}")
 scripts/build-mac-app.sh "${wheel[0]}"
-# Check the packaged phone listener with a new identity. The operator's independent
-# evidence covers quota, older clients and recovery, which one order cannot prove.
-dist/Hands.app/Contents/Resources/runtime/bin/python3.12 -IB scripts/verify-phone-service.py "$HANDS_PHONE_ZONE"
 python3.12 scripts/macpkg.py release dist/Hands.app "${identity[@]}" --sources dist/Hands-sources.tar \
     --notary-profile "$PROFILE"
 

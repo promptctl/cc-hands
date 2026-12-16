@@ -172,7 +172,7 @@ async def hands(
         wake=wake_word,
     )
     # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
-    wifi = Wifi(SYSTEM, home.phone, 'connect.hands.test', addresses=lambda: [])
+    wifi = Wifi(SYSTEM, addresses=lambda: [])
     pages = phone_pages(
         SYSTEM,
         HostRegistry(),

@@ -173,8 +173,7 @@ class Application:
         self.checks.begin(state, lambda owner: self.phone(owner, revoke))
         return Inspection(
             "Disconnecting phone…" if revoke else "Preparing a private code…",
-            "Voice stays available. You can return to Hands and choose Connect phone again. "
-            "The first code can take a minute.",
+            "Voice stays available. You can return to Hands and choose Connect phone again.",
             "Back to Hands", self.status, owner=state,
         )
 

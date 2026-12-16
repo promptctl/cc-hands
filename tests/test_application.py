@@ -720,14 +720,15 @@ def test_a_stale_terminal_repair_cannot_take_voice_or_supersede_renewal(tmp_path
     assert not fixture.started[0].stops
 
 
-@pytest.mark.parametrize("action", ["hide", "expire", "replace", "late", "revoke", "back"])
+@pytest.mark.parametrize("action", ["hide", "expire", "replace", "late", "revoke", "back", "switch"])
 def test_phone_code_and_disconnect_belong_to_the_offering_run(tmp_path: Path, action: str) -> None:
     fixture = MacApp(tmp_path)
     fixture.finish()
     fixture.report()
     app = fixture.app
     phone = Pairing(fixture.mac.clock)
-    invite = phone.invite("https://phone.example.test")
+    other = ("https://192.168.1.20",) if action == "switch" else ()
+    invite = phone.invite("https://phone.example.test", *other)
     assert isinstance(invite, Invitation)
     actions: list[str | None] = []
 
@@ -755,7 +756,13 @@ def test_phone_code_and_disconnect_belong_to_the_offering_run(tmp_path: Path, ac
     assert invite.code not in repr(shown)
     assert shown.image not in repr(shown).encode()
     assert invite.link not in str(fixture.published)
-    if action == "hide":
+    if action == "switch":
+        second = app.visit(shown, Action.NEXT)
+        assert isinstance(second, connectphone.Code)
+        assert second.image == connectphone.qr(invite.links[1])
+        assert app.visit(second, Action.OTHER).title == "Disconnecting phone…"
+        assert actions == [None, invite.reference]
+    elif action == "hide":
         assert app.visit(shown, Action.NEXT).title == "Hands is ready"
         assert phone.current == invite
     elif action == "expire":

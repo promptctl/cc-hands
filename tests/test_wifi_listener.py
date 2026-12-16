@@ -1,73 +1,36 @@
 """A phone address belongs to the listener the person requested it from, across renewal and changes of network."""
 
 import asyncio
-import datetime
-import socket
+import ssl
 from collections.abc import Awaitable, Coroutine
 from pathlib import Path
-from typing import Protocol, override
 
+import aiohttp
 import pytest
 from aiohttp import web
-from aiohttp.abc import AbstractResolver, ResolveResult
 from conftest import RealWall, events
-from playwright.async_api import Error as BrowserError
-from test_wifi import ZONE, Issuer
 
+from hands.core.bearer import bearer
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.voice import phonepage, wifi
 from hands.voice.pairing import Grant, Invitation, Paired
 from hands.voice.phoneaddress import Untailed, phone_token
 from hands.voice.phonepage import serve_phone
-from hands.voice.wifi import current, probe
+from hands.voice.wifi import body, current
 
 pytestmark = pytest.mark.outside
 
 
-class Tab(Protocol):
-    def goto(self, url: str) -> Awaitable[object]: ...
-    def close(self) -> Awaitable[None]: ...
-
-
-class Browser(Protocol):
-    def new_page(self) -> Awaitable[Tab]: ...
-
-
-class LocalDNS(AbstractResolver):
-    @override
-    async def resolve(
-        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET,
-    ) -> list[ResolveResult]:
-        return [
-            ResolveResult(hostname=host, host=ip, port=port, family=socket.AF_INET, proto=0, flags=0)
-            for ip in ("127.0.0.2", "127.0.0.1")
-        ]
-
-    @override
-    async def close(self) -> None:
-        pass
-
-
-async def test_a_real_listener_checks_the_issuer_and_name_while_the_tailnet_is_unavailable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chrome: Browser,
+async def test_the_listener_offers_lan_while_tailscale_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = Home(tmp_path)
     clock = RealWall()
     token = phone_token(clock, home)
     blocked: asyncio.Future[Untailed] = asyncio.Future()
     listening: asyncio.Future[None] = asyncio.Future()
-    issuer = Issuer(clock)
-    issuer.age = datetime.timedelta(days=65)
-    issuer.remaining = datetime.timedelta(days=25)
-    dns = LocalDNS()
-
-    def verified(address: str, listener: str) -> Awaitable[None]:
-        return probe(address, listener, trust=issuer.trust(), resolver=dns)
-
-    service = wifi.Wifi(
-        clock, home.phone, ZONE, addresses=lambda: ["127.0.0.2", "127.0.0.1"], register=issuer.register, check=verified,
-    )
+    service = wifi.Wifi(clock, addresses=lambda: ["127.0.0.1", "192.168.1.2"])
     pages = web.Application()
     recorded: list[Entry] = []
     pages[phonepage.WIFI] = service
@@ -97,39 +60,27 @@ async def test_a_real_listener_checks_the_issuer_and_name_while_the_tailnet_is_u
         assert isinstance(port, int)
         with pytest.raises(wifi.Unavailable):
             _ = await current(home, "wrong", port=port)
-        assert not issuer.orders
         with pytest.raises(wifi.Unavailable, match="changed"):
             _ = await current(home, token, port=port, started="earlier")
         invitation = await current(home, token, port=port)
         assert isinstance(invitation, Invitation)
-        url = invitation.address
-        assert url == f"https://{issuer.orders[0].host}:{port}"
-        first = service.route
-        assert first is not None
-        issuer.age = datetime.timedelta(hours=1)
-        issuer.remaining = datetime.timedelta(days=90)
+        assert invitation.address == f"https://127.0.0.1:{port}"
+        assert invitation.alternatives == (f"https://192.168.1.2:{port}",)
         assert await current(home, token, port=port) == invitation
-        assert service.route is not None
-        assert service.route.chain.ends > first.chain.ends
-        assert len(issuer.orders) == 2
-        await verified(url, service.listener)
-        with pytest.raises(wifi.Unavailable, match="verify"):
-            await probe(url, service.listener, resolver=dns)
-        with pytest.raises(wifi.Unavailable, match="verify"):
-            await verified(f"https://another.{ZONE}:{port}", service.listener)
-        with pytest.raises(wifi.Unavailable, match="Another listener"):
-            await verified(url, "old-run")
-        page = await chrome.new_page()
-        try:
-            with pytest.raises(BrowserError, match="ERR_CERT_AUTHORITY_INVALID"):
-                _ = await page.goto(f"https://127.0.0.1:{port}/")
-        finally:
-            await page.close()
         assert not blocked.done()
-        from hands.core.bearer import bearer
-
-        grant = service.pairing.redeem(bearer(invitation.code))
+        # The local client trusts this installation’s certificate. Phone browser trust is a live check.
+        context = ssl.create_default_context(cafile=home.phone / "own.crt")
+        async with (
+            aiohttp.ClientSession() as client,
+            client.post(
+                invitation.address + wifi.REDEEM, ssl=context, headers={"Authorization": bearer(invitation.code)},
+            ) as response,
+        ):
+            assert response.status == 200
+            access = await body(response)
+        grant = service.pairing.grant
         assert grant is not None
+        assert access == grant.token
         assert await current(home, token, port=port) == Paired(invitation.reference)
         with pytest.raises(wifi.Unavailable):
             _ = await current(home, grant.token, port=port, revoke=invitation.reference)

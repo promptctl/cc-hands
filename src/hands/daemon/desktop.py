@@ -22,7 +22,6 @@ from hands.sessions.child import Children
 from hands.sessions.files import replace_whole
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.voice.portaudio import Lists, default_input, default_output
-from hands.voice.wifiname import ZONE
 
 if TYPE_CHECKING:
     from hands.daemon.application import Application, Menu
@@ -83,10 +82,6 @@ def environment(inherited: Mapping[str, str], home: Home, runtime: Path) -> dict
         }
     }
     cache = home.root / "cache"
-    # Only the release builder supplies the managed phone domain.
-    zone = runtime.parent / "phone-zone"
-    if zone.is_file():
-        kept[ZONE] = zone.read_text().strip()
     return {
         **kept,
         HOME_VARIABLE: str(home.root),
@@ -424,8 +419,6 @@ def main() -> int:
 
                 async def pairing(owner: service.Observed, revoke: str | None) -> Page:
                     try:
-                        if not configured.get(ZONE):
-                            raise Unavailable("This build has no Wi-Fi address service. Use a release configured for phone access.")
                         result = await current(
                             home, phone_token(clock, home), started=owner.verdict.status.started_at.isoformat(), revoke=revoke,
                         )

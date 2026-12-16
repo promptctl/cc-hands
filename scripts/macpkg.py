@@ -1,4 +1,4 @@
-"""Build a local rehearsal or sign, notarize and check a Hands distribution on a protected Mac."""
+"""Build a local rehearsal or sign, notarize and check a Hands distribution on a release Mac."""
 
 import argparse
 import json
@@ -323,7 +323,6 @@ class Arguments(argparse.Namespace):
     revision: str
     version: str
     number: str
-    zone: str
     wheel: Path
     sources: Path
     expanded: Path
@@ -349,7 +348,7 @@ def main() -> None:
         for path in ("expanded", "report"):
             _ = check.add_argument("--" + path, type=Path, required=True)
     for check in (trusted, verify, local_check):
-        for field in ("version", "number", "revision", "zone"):
+        for field in ("version", "number", "revision"):
             _ = check.add_argument("--" + field, required=True)
         for path in ("wheel", "sources"):
             _ = check.add_argument("--" + path, type=Path, required=True)
@@ -360,7 +359,7 @@ def main() -> None:
         developer = Developer(args.team, args.publisher)
     if args.operation in ("verify", "inspect-rehearsal"):
         report = inspect_package(
-            args.package, args.sha256, args.expanded, Build(args.version, args.revision, args.number, args.zone),
+            args.package, args.sha256, args.expanded, Build(args.version, args.revision, args.number),
             args.wheel, args.sources, developer,
         )
         _ = args.report.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
@@ -371,7 +370,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=destination) as folder:
         if developer:
             developer.require_identities(run("/usr/bin/security", "find-identity", "-v").decode())
-            expected = Build(args.version, args.revision, args.number, args.zone)
+            expected = Build(args.version, args.revision, args.number)
             _ = inspect(args.app.resolve(), expected, args.wheel, args.sources, lambda _: None)
             product = release(args.app, Path(folder), developer, args.notary_profile)
         else:

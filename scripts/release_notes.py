@@ -43,8 +43,8 @@ Run `hands recall` in the project terminal to see recent exchanges. The voice ch
 data folder. Hands stores recordings in `clips/app` and history in `audit/app` there.
 You’ll find the folder under `~/Library/Application Support/com.promptctl.hands/`.
 
-**Phone privacy.** Audio travels directly between the phone and Mac. The address service receives
-the Mac’s local network addresses and public certificate request. Closing a call leaves companion
+**Phone privacy.** Audio travels directly between the phone and Mac. Use the same Wi-Fi
+or Tailscale on both devices. Closing a call leaves companion
 tabs authorized. Choose **Disconnect and revoke** or **Quit Hands** to end access.
 
 [Source bundle]({files}/Hands-sources.tar) · [Checksums]({files}/SHA256SUMS) · [Commit]({REPOSITORY}/commit/{commit})

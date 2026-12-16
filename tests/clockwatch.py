@@ -186,7 +186,7 @@ PERMANENT: Mapping[str, Permanent] = {
     "test_pages.py": Permanent(REAL_CHROME, {"hands.clock.SYSTEM"}),
     "test_phonewakepage.py": Permanent(REAL_CHROME, {"asyncio.sleep", "hands.clock.SYSTEM"}),
     "test_pinned_brain.py": Permanent(REAL_CLAUDE_CODE, set()),
-    "test_wifi_listener.py": Permanent("OpenSSL checks the test issuer and listener chain against the machine date supplied by RealWall", set()),
+    "test_wifi_listener.py": Permanent("OpenSSL checks the local listener certificate against the machine date supplied by RealWall", set()),
     "test_proxy_connect.py": Permanent("its clients verify the certificate the proxy's authority signs against the machine's own time, so the authority is made on it", {"hands.clock.SYSTEM"}),
     "test_pseudoterminals_contract_spawned.py": Permanent("its programs run on real terminals, and SpawnedChildren stops one within its grace, on the machine's time", {"hands.clock.SystemClock"}),
     "test_session_contract_pinned.py": Permanent("it shows a real Claude Code waits on an end's reply by holding the reply for seconds of the machine's time, the time Claude Code waits on", {"asyncio.sleep"}),
