@@ -171,16 +171,18 @@ can serve an older download if bytes are replaced at the same address.
    Check the versioned URL and save the public assets in a fresh directory.
    Run `check_download "$PUBLIC_DOWNLOAD"` and repeat the package and
    report verification above with the new directory and a fresh expansion.
-2. Open that browser download on a clean Mac. Complete setup, sign in,
-   fetch speech data, hear the session name, correct the Shop draft, send
+2. Open that browser download on a clean Mac. Open Settings, sign in,
+   fetch speech data, grant access and start voice. Press ⌘Q. Check that
+   the hand stays, the Dock icon disappears and the terminal keeps focus.
+   Ask which sessions are open, hear the session name, correct the Shop draft, send
    once and hear the answer. Check the terminal and `hands recall`.
    Use the same download to upgrade the earlier installation. Confirm
    settings, sign-in, live sessions and return to development. Check fresh
    phone pairing and a previously configured Mac on ordinary Wi-Fi.
 3. If those steps pass, remove the README preview, link the versioned
    package and state the verified macOS floor. Keep the walkthrough and
-   **Check setup** help. Describe **Project Terminal…** alongside development,
-   the data folder shown in the voice check and the phone privacy details
+   **How to use Hands** help. Describe the project command alongside
+   development, the app data folder and the phone privacy details
    from the release. Retire resolved [setup gaps](setup-gaps.md). Keep
    source setup clearly separate for contributors. Visit the landing page
    again to check the final links.

@@ -5,40 +5,63 @@ Claude just finished, and dictate the next prompt without switching windows.
 Hands reads the prompt back with the session name so you can change it before
 you send it.
 
-> This guide describes the experience we’re building. The Mac installer
-> and some menu controls aren’t available yet. To try Hands today, follow
-> the [manual setup guide](docs/setup-gaps.md#using-the-current-code-on-a-mac).
+> **Trying the Mac release candidate?** Use the **Hands.pkg** supplied with
+> your candidate. The [public releases](https://github.com/promptctl/cc-hands/releases)
+> still list the earlier command-line build. The [setup notes](docs/setup-gaps.md)
+> cover development installs and what still needs a live check.
 
-## Set up your Mac
+## Install Hands
 
-You’ll need a Mac with Apple silicon, a microphone, and an account with
-Claude Code access. The built-in mic and speakers are fine. Hands understands
-spoken English.
+Open **Hands.pkg** on an Apple silicon Mac. Once you see the hand in the
+menu bar, Hands is installed. Click **✋ → Settings…** whenever you want
+to change something. The first time, **How to use Hands** offers a few
+places to start. You can skip it and come back from the hand menu.
 
-1. Download **Hands.pkg** from [Releases](https://github.com/promptctl/cc-hands/releases)
-   and open it. Setup installs Claude Code if you need it, connects Hands
-   to your sessions, and downloads the speech models. Stay online until
-   setup finishes.
-2. **Sign in to Claude** when prompted. Hands has its own sign-in, even if
-   you already use Claude Code in Terminal.
-3. Allow **Microphone** so Hands can hear you and **Input Monitoring** so
-   the talk key works in any app. Follow the voice check to hear your own
-   words played back.
+Hands understands spoken English. You’ll need a microphone, speakers
+or headphones, and access to Claude. Your Mac’s built-in audio works.
 
-When **✋** appears in the menu bar, you can close the installer. To update
-later, open the latest **Hands.pkg**. It keeps your settings and sign-in.
+## Get ready to talk
+
+**Home** shows what’s ready. You can do these in any order.
+
+| In Settings | What to do |
+| --- | --- |
+| **Downloads** | Review the files and start the download. A fresh Mac needs about **4.59 GB** for local speech. Most of that is used to hear and transcribe you. Pocket TTS supplies the spoken reply. Extra voices are optional. |
+| **Account** | Sign in with your Claude plan or Anthropic Console account in a browser. **API key…** lets you paste a key directly. Hands keeps this account separate from the one you use in your terminal. |
+| **Audio** | Allow Microphone. You can choose a microphone, output and speaking voice here. The input meter, test sound and voice previews are optional. |
+| **Talk key** | Allow Input Monitoring so Hands can recognize the talk key while you work in another app. |
+
+You can close Settings during a download. When you’re ready, choose
+**Start voice** on Home. On later launches Hands starts voice when the
+account, files and permissions are ready.
+
+**Press ⌘Q in Settings.** The window and Dock icon disappear. Hands
+keeps running in the menu bar. In your usual app, hold **right Shift**
+on its own. When 🎙 appears beside the hand, ask **“Which sessions are
+open?”** Release Shift and listen. You can ask this before connecting
+a project.
+
+## Connect a project
+
+Open **✋ → Claude Code…**. If you need Claude Code, Hands offers to
+install it. Review the proposed changes to your shell and Claude Code,
+then choose **Connect sessions**. The plugin tells Hands which projects
+are open. The included Fritter helper types a draft after you confirm it.
+
+Open a new tab in your usual terminal, go to a project folder and run
+`claude`. Review any folder trust prompt there. If Hands offers **Enable
+project command** instead, copy the command it shows into your project
+terminal. That connects just that session and keeps your usual commands
+intact.
 
 ## Send your first prompt
 
-Open a new terminal in a project that has tests. Run `claude` and wait for
-the prompt. If Claude asks you to trust the folder, review it first.
+Ask **“Which sessions are open?”** again. Use the name you hear in place
+of *Shop* below. **Home** also lists connected projects. The **Claude
+Code** pane tells you when a project is ready for a draft.
 
-**Hold the right Shift key** on its own until you see 🎙 beside the hand.
-Say **“Which sessions are open?”** and release the key. Listen for your
-session’s name. Use that name in place of *Shop* below.
-
-For each turn, hold right Shift, speak, then release. You can skip the key
-if you start speaking within **five seconds** after Hands finishes.
+Hold right Shift for each turn and release to hear the reply. When Hands
+asks you a question, you have **five seconds** to answer without the key.
 
 > **You** — “Ask Shop how to run the tests. Don’t run them.”
 >
@@ -52,7 +75,7 @@ if you start speaking within **five seconds** after Hands finishes.
 >
 > **Hands** — “Sent the draft to Shop.”
 
-Only the corrected prompt should appear in Shop’s terminal. Before sending,
+Only the corrected prompt goes to Shop’s terminal. Before sending,
 you can keep editing or say **“Discard that draft.”**
 
 When Claude finishes, ask **“What did Shop say?”** Hands gives you the
@@ -78,14 +101,14 @@ away.** If you missed the question, ask Hands to repeat it before you answer.
 - **Wake word** — Tap right Command three times, then say “Hey Hands, what’s running?”
 - **Conversation** — Tap right Shift three times. Speak whenever you’re ready, without a wake word.
 
-Repeat the same triple tap to return to push-to-talk. The five-second
-follow-up still works. To stop listening completely, choose **✋ → Quit Hands**.
+Repeat the same triple tap to return to push-to-talk. You can switch
+both shortcuts to the left side of the keyboard in **Talk key**. To stop listening completely, choose **✋ → Quit Hands**.
 Open **Hands** from Applications to start again.
 
 ### Take the conversation to your phone
 
-Keep your Mac awake and your sessions open. On the same Wi-Fi network,
-choose **✋ → Connect phone** and scan the QR code. The phone listens for
+Keep your Mac awake and your sessions open. Connect both devices to the same
+Wi-Fi network or Tailscale. Choose **✋ → Connect phone** and scan the QR code. The phone listens for
 “Hey Hands” by default during a call. Turn off **Phone wake word** if you
 only want to use the button.
 
@@ -97,10 +120,17 @@ Keep the code and link private. Anyone with the link can talk to your sessions.
 
 ## If you don’t hear an answer
 
-- **No 🎙 when you hold right Shift?** Choose **✋ → Check setup** to review
-  permissions and try the microphone again.
-- **Hands hears you but can’t find your project?** Start a fresh `claude`
-  session in a new terminal, then ask “Which sessions are open?”
+- **No 🎙 when you hold Shift?** Open **Settings → Home**. Check **Audio**
+  and **Talk key**. If macOS doesn’t open the right pane, go to **System
+  Settings → Privacy & Security → Input Monitoring** and enable Hands.
+  Use **Restart Hands** in Talk key if macOS needs a restart.
+- **Claude reached a limit?** Your sign-in is saved. Wait for the limit
+  to reset or use **Account → Switch account**.
+- **Can’t hear the reply?** Choose your output in **Audio**, turn up the
+  volume and try **Play test sound**.
+- **Project missing or busy?** Open **Claude Code** in Settings and choose
+  **Refresh projects**. Check for a trust request or an unfinished prompt
+  in the project’s terminal.
 - **Unsure whether a prompt went through?** Check that session’s terminal
   before trying again. You can also run `hands recall` to see recent
   requests and replies.
@@ -108,7 +138,7 @@ Keep the code and link private. Anyone with the link can talk to your sessions.
 ## What gets saved
 
 Hands transcribes speech on your Mac. Claude receives the words and session
-context it needs to answer. The voice check shows your data folder under
+context it needs to answer. Your app data folder is under
 `~/Library/Application Support/com.promptctl.hands/`. Inside that folder,
 `clips/app` holds audio recordings and `audit/app` holds a history of what
 Hands heard, said, and sent. Treat both as private project data.

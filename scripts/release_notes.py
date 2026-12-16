@@ -29,19 +29,22 @@ def introduction(tag: str, revision: str, package_hash: str, report: dict[str, o
 
 **Hands {version}** for Apple silicon · macOS {floor} or later · English
 
-Open **Hands.pkg** and stay online for setup. Sign in with an account that has Claude Code access.
-After the voice check, open a new terminal in your project and start `claude`.
-Review any trust prompt there. Hold right Shift, ask
-“Which sessions are open?” and release. [Send your first prompt]({REPOSITORY}#send-your-first-prompt).
+Open **Hands.pkg**. Click the hand in the menu bar and choose **Settings…**.
+Use **Account** to sign in or paste an API key. Review the speech files in **Downloads**.
+**Audio** and **Talk key** explain the two macOS permissions. **Home** shows when you can start voice.
+
+In **Claude Code**, connect your projects. Open a new tab in your usual terminal and run
+`claude` in a project, or copy the project command shown there if you kept an existing command.
+Review any trust prompt. Press **⌘Q** in Settings. The hand stays in the menu bar.
+Hold right Shift, ask “Which sessions are open?” and release.
+[Send your first prompt]({REPOSITORY}#send-your-first-prompt).
 
 **Updating?** Finish your draft, end any call and choose **Quit Hands** from the hand menu.
 Leave your project terminals open. Open the package to update or repair Hands.
-If you also run Hands from source, stop that instance and use **Project Terminal…** for the app.
 
-**Need help?** Choose **Check setup** to try the microphone or check your projects.
-Run `hands recall` in the project terminal to see recent exchanges. The voice check shows the
-data folder. Hands stores recordings in `clips/app` and history in `audit/app` there.
-You’ll find the folder under `~/Library/Application Support/com.promptctl.hands/`.
+**Need help?** Choose **How to use Hands** from the hand menu. See recent exchanges with
+`hands recall`. Recordings and history are in `clips/app` and `audit/app` inside your
+data folder under `~/Library/Application Support/com.promptctl.hands/`.
 
 **Phone privacy.** Audio travels directly between the phone and Mac. Use the same Wi-Fi
 or Tailscale on both devices. Closing a call leaves companion

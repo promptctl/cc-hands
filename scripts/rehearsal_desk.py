@@ -17,7 +17,6 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Coroutine
-from functools import partial
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -28,6 +27,7 @@ from hands.sessions.files import replace_whole
 from hands.sessions.home import Home
 from hands.sessions.payload import Payload
 from hands.voice.pushtotalk import KeyEvent, Pressed, Released
+from hands.voice.talkkey import Side
 
 
 class Stream:
@@ -108,7 +108,10 @@ class Audio:
         pass
 
 
-def tap(clock: Clock, into: Callable[[KeyEvent], None]) -> Callable[[], None]:
+def tap(
+    clock: Clock, into: Callable[[KeyEvent], None], *, side: Side, interrupted: Callable[[], None] | None = None,
+) -> Callable[[], None]:
+    assert side == Side.RIGHT and interrupted is None
     root = Path.home()
     done = threading.Event()
 
@@ -132,7 +135,7 @@ def tap(clock: Clock, into: Callable[[KeyEvent], None]) -> Callable[[], None]:
 
 def child(home: Home | None) -> int:
     """Called in place of cli.entry *after* the real launcher has set the app environment."""
-    from hands.voice import keys
+    from hands.voice import eventtap
 
     root = Path.home()
     assert home
@@ -154,7 +157,7 @@ def child(home: Home | None) -> int:
 
     with (
         patch("pyaudio.PyAudio", Audio),
-        patch.object(keys, "tapped", partial(keys.tapped, tap=tap)),
+        patch.object(eventtap, "tap", tap),
         patch.object(run, "HUB_HOST", "127.0.0.1"),
         patch.object(Home, "hub_port", 0),
         patch.object(run, "UPSTREAM", address),
@@ -203,11 +206,15 @@ def turn(app: Path, root: Path, home: Home) -> None:
             raise RuntimeError(f"Unexpected guide state {state[:200]!r}")
 
         try:
-            until(lambda state: "✋|Hands is ready" in state)
+            until(lambda state: state == "✋|Hands is ready|visible|regular")
             assert (root / "identity").read_text() == f"com.promptctl.hands {guide.pid}"
-            assert service.owner(home.lock)
+            owner = service.owner(home.lock)
+            assert owner
+            replace_whole(root / "action", "dismiss", 0o600)
+            until(lambda state: state == "✋|Hands is ready|hidden|accessory")
+            assert service.owner(home.lock) == owner
             replace_whole(root / "press", "yes", 0o600)
-            until(lambda state: "✋ 🎙|Hands is listening" in state)
+            until(lambda state: state == "✋ 🎙|Hands is listening|hidden|accessory")
             replace_whole(root / "speak", "yes", 0o600)
             until(lambda state: "✋|Hands is ready" in state and (root / "release").exists())
             rate = int((root / "rate").read_text())
@@ -222,6 +229,9 @@ def turn(app: Path, root: Path, home: Home) -> None:
                 )
 
             until(speaking)
+            replace_whole(root / "action", "reopen", 0o600)
+            until(lambda state: state.endswith("|visible|regular"))
+            assert service.owner(home.lock) == owner
             replace_whole(root / "action", "quit", 0o600)
             assert guide.wait(timeout=25) == 0
         finally:
@@ -268,7 +278,6 @@ def rehearse(root: Path, app: Path, source: Path, pin: Path, mock: Path) -> None
     )
     assert process.starting_settings(home.brain)
     process.select_billing(home.brain, "claudeai")
-    replace_whole(home.root / "setup-speech", "ready", 0o600)
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         replace_whole(root / "port", str(cast(tuple[str, int], free.getsockname())[1]), 0o600)
@@ -309,7 +318,7 @@ def rehearse(root: Path, app: Path, source: Path, pin: Path, mock: Path) -> None
 
 def installed() -> None:
     """Only the disposable copy uses this bootstrap in place of daemon.desktop."""
-    from hands.daemon import audiosetup, cli, readiness
+    from hands.daemon import audiosetup, cli
     from hands.voice import phoneaddress
 
     root = Path.home()
@@ -326,8 +335,6 @@ def installed() -> None:
 
     grants = audiosetup.Permissions(lambda: audiosetup.Authorization.AUTHORIZED, forbidden, lambda: True, forbidden)
     with (
-        # This account has no projects. The login and plugin contract runs in verify-mac-discovery.
-        patch.object(readiness, "app_plugin", return_value=(readiness.Ready("Terminal connected", ""), None)),
         patch.object(audiosetup.Permissions, "installed", return_value=grants),
         patch.object(phoneaddress, "PHONE_HOST", "127.0.0.1"),
         patch.object(Home, "phone_port", int((root / "port").read_text())),

@@ -246,17 +246,21 @@ class Controls:
             ))
             return Panel(self.picker, f"Using {endpoint.description}. Changing a device restarts voice.", (back, *choices))
         chosen = voicechoice.chosen(self.home)
+        available = (DEFAULT, *(name for name, _, kept in files.extras if kept))
         voice = spoken(chosen)
+        if chosen not in available:
+            voice += f" is unavailable. Hands uses {spoken(DEFAULT)}. Check Downloads."
         speaker = hardware.speaker.name if hardware else None
         if self.picker == "Voice":
             choices = [back, downloads]
-            for name in (DEFAULT, *(name for name, _, kept in files.extras if kept)):
+            for name in available:
                 label = spoken(name) + (" (default)" if name == DEFAULT else "")
                 if speaker and files.can_speak:
                     choices.append(Button(f"Preview {label}", partial(self.listen, speaker, True, name)))
-                if name != chosen:
+                # Reinstalling an optional voice restores its files while the live service keeps its fallback.
+                if running or name != chosen:
                     choices.append(Button(f"Use {label}", partial(self.use, running, name)))
-            return Panel("Speaking voice", f"Selected · {voice}\n{self.message}", tuple(choices))
+            return Panel("Speaking voice", f"Preference · {voice}\n{self.message}", tuple(choices))
         details = [self.message, f"Speaking voice · {voice}", access.title, access.detail]
         buttons = list(access.buttons)
         if hardware:

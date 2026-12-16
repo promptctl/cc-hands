@@ -390,3 +390,200 @@ def test_rebinding_keys_replaces_the_running_tap_and_persists(tmp_path: Path) ->
         assert len(mac.started) == 2 and mac.started[0].stops == 1
         assert "Hold left Shift" in window.panel().detail
         assert "left Command" in Settings(mac.launch(), files.guide(), work).visit(Pane.KEY).detail
+
+
+async def test_first_question_and_project_reply_after_taking_help(tmp_path: Path) -> None:
+    await project_reply(tmp_path, help_first=True)
+
+
+async def test_first_question_and_project_reply_after_skipping_help(tmp_path: Path) -> None:
+    await project_reply(tmp_path, help_first=False)
+
+
+async def project_reply(tmp_path: Path, *, help_first: bool) -> None:
+    from fakechildren import FakeChildren, exited
+    from test_draft_review import CORRECTED, QUESTION, SHOP, Conversation, call, start
+    from test_draft_submission import apply, confirm
+    from test_playback import ended, spoken
+
+    from hands.daemon.panels import Panel
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    login = mac.mac
+    auth = FakeChildren(login.clock, {str(login.path): exited(1)})
+    mac.desk.keyboard = False
+    with ThreadPoolExecutor(max_workers=2) as work:
+        window = Settings(mac.app, files.guide(), work, lambda _: auth)
+
+        def choose(panel: Panel, label: str) -> Panel:
+            index = next(i for i, item in enumerate(panel.buttons) if item.label.startswith(label))
+            return window.visit(FIRST_BUTTON + index)
+
+        first = window.visit(Action.OPEN)
+        home = first if help_first else choose(first, "Home")
+        _ = choose(choose(home, "Downloads"), "Download ")
+        _ = window.jobs[Pane.DOWNLOADS].result()
+        assert "Local speech is ready" in window.visit(Action.POLL).detail
+        _ = choose(window.visit(Pane.ACCOUNT), "Sign in to Claude")
+        _ = window.jobs[Pane.ACCOUNT].result()
+        retry = window.visit(Action.POLL)
+        assert "didn’t finish" in retry.detail and not mac.started
+        login.signed_in()
+        auth.programs[str(login.path)] = exited(0)
+        _ = choose(retry, "Sign in to Claude")
+        _ = window.jobs[Pane.ACCOUNT].result()
+        assert "brain@example.com" in window.visit(Action.POLL).title
+        _ = choose(window.visit(Pane.KEY), "Request Input Monitoring")
+        _ = choose(window.visit(Pane.HOME), "Start voice")
+        mac.report()
+        assert window.visit(Action.POLL).title == "Hands is ready"
+        window.dismiss()
+        mac.report(listening=True)
+        _ = window.visit(Action.POLL)
+        assert mac.app.menu and "🎙" in mac.app.menu.title
+        assert not login.requests and mac.desk.permissions == ["key"]
+
+        desk = Conversation(tmp_path)
+        assert "No sessions" in str((await call(desk, "session_overview", include_quiet=True))["says"])
+        await start(desk)
+        assert "Shop" in str((await call(desk, "session_overview", include_quiet=True))["says"])
+        for discard in (True, False):
+            staged = await call(desk, "stage_draft", session="Shop", text=QUESTION, resolutions=[])
+            assert staged["says"] == f"Draft for Shop: {QUESTION}"
+            edited = await call(desk, "amend_draft", original="the tests", text="just the unit tests", resolutions=[])
+            assert edited["says"] == f"New draft for Shop: {CORRECTED}"
+            assert not desk.writes
+            if discard:
+                _ = await call(desk, "discard_draft")
+                assert not desk.sessions.pending_drafts
+        receipt = confirm(desk)
+        sent = await apply(desk, receipt)
+        assert sent.message == "Sent the draft to Shop."
+        assert desk.terminal.recipients == [SHOP]
+        assert desk.shop.fritter and CORRECTED in desk.terminal.read[desk.shop.fritter]
+        desk.replies[SHOP] = "Use make unit. No tests were run."
+        result = await call(desk, "follow_session", which="listed", name="Shop")
+        assert result["text"] == desk.replies[SHOP]
+        line = str(result["text"])
+        desk.player.handed(spoken(line))
+        desk.player.played(ended(line))
+        assert mac.app.voice.active and not mac.started[0].stops
+        assert window.shutdown() and mac.started[0].stops == 1
+
+
+@pytest.mark.parametrize("stage", ["voice", "ready"])
+def test_739_reuses_login_speech_and_preferences_without_repeating_old_checks(tmp_path: Path, stage: str) -> None:
+    from hands.daemon import identity
+    from hands.voice import talkkey, voicechoice
+
+    mac = MacApp(tmp_path)
+    home = mac.mac.home
+    mac.mac.signed_in()
+    _ = identity.prepare(mac.app.signed)
+    _ = (home.root / "setup-speech").write_text(stage)
+    files = Mac(tmp_path)
+    for asset in files.assets:
+        asset.path.parent.mkdir(parents=True, exist_ok=True)
+        _ = asset.path.write_bytes(files.data[asset.component])
+    selected = voicechoice.Voice("alba")
+    voicechoice.keep(home, selected)
+    talkkey.select(home.root, talkkey.Side.LEFT)
+    mac.desk.keyboard = stage == "ready"
+    with ThreadPoolExecutor(max_workers=2) as work:
+        app = mac.launch()
+        window = Settings(app, files.guide(), work)
+        _ = window.visit(Action.OPEN)
+        assert window.pane == Pane.HOME
+        _ = window.jobs[Pane.ACCOUNT].result()
+        _ = window.visit(Action.POLL)
+        assert window.account and window.account.user and "brain@example.com" in window.account.title
+        assert app.voice.active == (stage == "ready")
+        if stage == "voice":
+            _ = window.visit(Pane.KEY)
+            mac.desk.keyboard = True
+            assert "Hold left Shift" in window.visit(Action.SHOW).detail
+            next(button for button in window.visit(Pane.HOME).buttons if button.label == "Start voice").run()
+        mac.report()
+        assert "left Shift" in window.visit(Action.POLL).detail
+        assert voicechoice.chosen(app.signed.home) == selected
+        assert not mac.mac.requests and not mac.desk.permissions and not files.downloads
+        assert window.shutdown()
+
+
+def test_cancel_while_preparing_never_opens_browser_and_allows_retry(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from fakechildren import FakeChildren, exited
+
+    mac = MacApp(tmp_path)
+    account = mac.mac
+    auth = FakeChildren(account.clock, {str(account.path): exited(0)})
+    entered, release = threading.Event(), threading.Event()
+
+    def fetch(url: str, write: Write) -> Awaitable[None]:
+        entered.set()
+        _ = release.wait()
+        return account.fetch(url, write)
+
+    mac.app.signed = replace(mac.app.signed, source=replace(mac.app.signed.source, fetch=fetch))
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work, lambda _: auth)
+        window.visit(Pane.ACCOUNT).buttons[0].run()
+        try:
+            _ = entered.wait()
+            progress = window.panel()
+            assert progress.title == "Preparing Claude Code"
+            assert [item.label for item in progress.buttons] == ["Cancel"]
+            progress.buttons[0].run()
+        finally:
+            release.set()
+        _ = window.jobs[Pane.ACCOUNT].result()
+        retry = window.visit(Action.POLL)
+        assert "cancelled" in retry.detail and not auth.asked
+        account.signed_in()
+        retry.buttons[0].run()
+        _ = window.jobs[Pane.ACCOUNT].result()
+        assert "brain@example.com" in window.visit(Action.POLL).title and len(auth.asked) == 1
+
+
+def test_bad_private_account_file_does_not_prevent_opening_settings(tmp_path: Path) -> None:
+    from hands.brain import configdir
+
+    mac = MacApp(tmp_path)
+    brain = mac.mac.home.brain
+    brain.mkdir(parents=True, exist_ok=True)
+    settings = brain / configdir.SETTINGS
+    _ = settings.write_text('{"env":42}')
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        _ = window.visit(Action.OPEN)
+        assert "Speech" in window.visit(Pane.DOWNLOADS).title
+        problem = window.visit(Pane.ACCOUNT)
+        assert str(settings) in problem.detail
+        _ = settings.write_text("{}")
+        problem.buttons[0].run()
+        _ = window.jobs[Pane.ACCOUNT].result()
+        assert window.visit(Action.POLL).title == "Signed out"
+
+
+def test_restore_a_missing_preferred_voice_during_a_conversation(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from hands.daemon.panels import Button, Panel
+    from hands.voice import voicechoice
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, files.guide(), work)
+        voice, asset, _ = window.files.extras[0]
+        voicechoice.keep(files.home, voice)
+        window.sound.pick("Voice")
+        link = Button("Downloads", lambda: None)
+        access = Panel("Allowed", "")
+        missing = window.sound.panel(access, True, window.files, True, link)
+        assert "unavailable" in missing.detail and voicechoice.spoken(voicechoice.DEFAULT) in missing.detail
+        restored = replace(window.files, extras=((voice, asset, True),))
+        choices = window.sound.panel(access, True, restored, True, link)
+        assert f"Use {voicechoice.spoken(voice)}" in [item.label for item in choices.buttons]

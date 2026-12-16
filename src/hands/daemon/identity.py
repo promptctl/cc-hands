@@ -2,8 +2,9 @@
 
 import asyncio
 import json
-from collections.abc import Coroutine
-from dataclasses import dataclass
+import threading
+from collections.abc import Awaitable, Coroutine
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hands.brain import apikey, configdir, pinned, process
@@ -63,14 +64,51 @@ def status(setup: account.Setup, message: str = "") -> Identity:
     return Identity(who or method, "\n".join(filter(None, (method, message))), "", user=held)
 
 
-def change(setup: account.Setup, children: Children, method: process.Method | None) -> Identity:
+class Cancelled(Exception):
+    """The user left before Claude could open a browser."""
+
+
+class Login:
+    def __init__(self) -> None:
+        self.cancelled = threading.Event()
+        self.browser = threading.Event()
+
+    def check(self) -> None:
+        if self.cancelled.is_set():
+            raise Cancelled
+
+    def prepare(self, setup: account.Setup) -> Path:
+        def download(url: str, write: pinned.Write) -> Awaitable[None]:
+            def chunk(data: bytes) -> object:
+                self.check()
+                return write(data)
+
+            self.check()
+            return setup.source.fetch(url, chunk)
+
+        self.check()
+        path = prepare(replace(setup, source=replace(setup.source, fetch=download)))
+        self.check()
+        self.browser.set()
+        return path
+
+
+def change(
+    setup: account.Setup, children: Children, method: process.Method | None, login: Login | None = None,
+) -> Identity:
     brain = setup.home.brain
-    executable = prepare(setup) if method else setup.release.verified(brain).path
+    attempt = login or Login()
     arguments = ("login", f"--{method}") if method else ("logout",)
-    ran = children.run_blocking(
-        str(executable), "auth", *arguments, cwd=process.workdir(brain),
-        env=process.environment(brain, Direct(), setup.environment), limit=300 if method else 15,
-    )
+    try:
+        executable = attempt.prepare(setup) if method else setup.release.verified(brain).path
+        ran = children.run_blocking(
+            str(executable), "auth", *arguments, cwd=process.workdir(brain),
+            env=process.environment(brain, Direct(), setup.environment), limit=300 if method else 15,
+        )
+    except (Cancelled, InterruptedError):
+        if not attempt.cancelled.is_set():
+            raise
+        return status(setup, "Sign-in cancelled.")
     # [LAW:one-source-of-truth] A browser callback may have committed even if the process was cancelled.
     current = status(setup)
     if current.user:
@@ -83,6 +121,8 @@ def change(setup: account.Setup, children: Children, method: process.Method | No
             return current
         if method and current.user and current.user.method == process.AUTH_METHODS[method]:
             return current
+    if attempt.cancelled.is_set():
+        return replace(current, detail="Sign-in cancelled.")
     message = "Sign-in didn’t finish. Choose an account to try again." if method else "Couldn’t sign out."
     return Identity(current.title, f"{current.detail}\n{message}".strip(), "", user=current.user)
 

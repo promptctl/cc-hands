@@ -5,7 +5,7 @@ from concurrent.futures import Executor, Future
 from dataclasses import dataclass
 from functools import partial
 
-from hands.brain import apikey, process
+from hands.brain import apikey, configdir, process
 from hands.daemon import audiosetup, cli, diagnostics, identity, soundsettings, speech
 from hands.daemon.downloads import State, Transfer, extra, inventory
 from hands.sessions.child import Children, Probes
@@ -13,6 +13,7 @@ from hands.daemon.application import Action, Application, Menu
 from hands.daemon.connectphone import Code
 from hands.daemon.guidance import Page
 from hands.daemon.panels import FIRST_BUTTON, NAMES, Button, Pane, Panel
+from hands.sessions.payload import Rejected
 from hands.voice import talkkey
 from hands.voice.voicechoice import spoken
 
@@ -81,11 +82,18 @@ class Settings:
         self.buttons: tuple[Button, ...] = ()
         self.login: Probes | None = None
         self.signing_in: process.Method | None = None
+        self.attempt: identity.Login | None = None
         self.retry_login = False
         self.account: identity.Identity | None = None
         self.account_error = ""
         self.key_form = False
-        self.has_key = apikey.selected(self.app.signed.home.brain)
+        self.has_key = self.key_selected()
+
+    def key_selected(self) -> bool | None:
+        try:
+            return apikey.selected(self.app.signed.home.brain)
+        except (OSError, Rejected):
+            return None
 
     def select(self, pane: Pane) -> None:
         if self.pane == Pane.AUDIO:
@@ -133,6 +141,7 @@ class Settings:
                     result = self.pages.pop(pane)
                     changing = self.login is not None
                     self.login = None
+                    self.attempt = None
                     if self.retry_login and self.signing_in:
                         self.retry_login = False
                         self.browser(self.signing_in)
@@ -154,12 +163,12 @@ class Settings:
     def refresh(self) -> None:
         self.files = inventory(self.downloads)
         self.facts = facts(self.app, self.files.remaining)
-        self.has_key = apikey.selected(self.app.signed.home.brain)
+        self.has_key = self.key_selected()
 
     def start(self) -> None:
         self.refresh()
         self.start_when_ready = self.transfer is not None or Pane.ACCOUNT in self.jobs
-        if not self.start_when_ready and self.facts.can_start and self.account and self.account.user:
+        if not self.start_when_ready and self.facts.can_start and self.has_key is not None and self.account and self.account.user:
             self.voice = self.app.start()
 
     def dismiss(self) -> None:
@@ -210,7 +219,9 @@ class Settings:
         account = "Check sign-in" if f.claude else "Connect your Claude account"
         if self.account:
             account = self.account.title
-        if Pane.ACCOUNT in self.jobs:
+        if self.has_key is None:
+            account = "Check Claude settings"
+        elif Pane.ACCOUNT in self.jobs:
             account = "Connecting…"
         actions = (
             self.link(Pane.ACCOUNT, account),
@@ -221,7 +232,7 @@ class Settings:
             self.link(Pane.KEY, "Input Monitoring allowed" if f.keyboard else "Enable talking from other apps"),
             self.link(Pane.PROJECTS, self.projects.summary if f.commands or self.projects.names else "Connect a project"),
         )
-        if f.can_start and not self.app.voice.active and self.account and self.account.user:
+        if f.can_start and self.has_key is not None and not self.app.voice.active and self.account and self.account.user:
             actions = (Button("Start voice", self.start), *actions)
         if self.app.voice.active and (not f.microphone or not f.keyboard):
             missing = "Audio" if not f.microphone else "Talk key"
@@ -254,6 +265,8 @@ class Settings:
 
     def cancel_login(self, *, again: bool = False) -> None:
         self.retry_login = again
+        if self.attempt:
+            self.attempt.cancelled.set()
         if self.login:
             self.login.close()
 
@@ -277,7 +290,9 @@ class Settings:
 
     def browser(self, method: process.Method | None) -> None:
         self.signing_in = method
-        self.change_account(lambda children: identity.change(self.app.signed, children, method))
+        attempt = identity.Login() if method else None
+        self.attempt = attempt
+        self.change_account(lambda children: identity.change(self.app.signed, children, method, attempt))
 
     def edit_key(self) -> None:
         self.key_form = True
@@ -286,18 +301,35 @@ class Settings:
         self.key_form = False
         self.change_account(lambda _: identity.use_key(self.app.signed, value))
 
+    def refresh_account(self) -> None:
+        self.refresh()
+        if self.has_key is not None:
+            self.work(Pane.ACCOUNT, partial(identity.status, self.app.signed))
+
     def account_panel(self) -> Panel:
+        if self.has_key is None:
+            path = self.app.signed.home.brain / configdir.SETTINGS
+            return Panel("Can’t read Claude settings", f"Check the settings saved for Hands at {path}. "
+                         "After correcting the file, refresh your account.",
+                         (Button("Refresh account", self.refresh_account),))
         if self.key_form:
             return Panel("API key", "Paste your Anthropic API key. Saving it selects the key for Hands and "
                          "trusts the empty voice workspace. Your browser login stays available when you remove the key.",
                          (Button("Cancel", partial(self.select, Pane.ACCOUNT)),), key_field=True)
         if Pane.ACCOUNT in self.jobs:
-            if self.login and self.signing_in:
+            if self.attempt and self.signing_in:
+                if self.attempt.cancelled.is_set():
+                    return Panel("Cancelling sign-in", "You can keep using Settings.")
+                if not self.attempt.browser.is_set():
+                    return Panel("Preparing Claude Code", "Checking and downloading Claude Code for Hands before "
+                                 "opening your browser.", (Button("Cancel", self.cancel_login),))
                 destination = "Claude" if self.signing_in == "claudeai" else "Anthropic Console"
                 return Panel(f"Connecting to {destination}", "Finish sign-in in your browser. You can continue using Settings.", (
                     Button("Open browser again", partial(self.cancel_login, again=True), "Restarts this sign-in"),
                     Button("Cancel", self.cancel_login),
                 ))
+            if self.login and not self.facts.claude:
+                return Panel("Preparing Claude Code", "Downloading Claude Code for Hands before saving your key.")
             return Panel("Account", "Checking your Hands account…")
         who = self.account
         user = who.user if who else None
@@ -330,7 +362,7 @@ class Settings:
                 check = partial(identity.test_connection, self.app.signed, user)
                 actions.append(Button("Test connection", partial(self.work, Pane.ACCOUNT, check), "Sends one short prompt"))
         if self.account_error:
-            actions.append(Button("Refresh account", partial(self.work, Pane.ACCOUNT, partial(identity.status, self.app.signed))))
+            actions.append(Button("Refresh account", self.refresh_account))
         return Panel(who.title if who else "Account", "\n\n".join(text), tuple(actions))
 
     def download(self, consent: int) -> None:
@@ -515,7 +547,7 @@ class Settings:
             else:
                 if self.pane == Pane.HOME and not (root / "setup-speech").exists() and not self.facts.claude:
                     self.select(Pane.HELP)
-            if self.facts.claude:
+            if self.facts.claude and self.has_key is not None:
                 self.start_when_ready = True
                 self.work(Pane.ACCOUNT, partial(identity.status, self.app.signed))
         elif command == Action.SHOW:
