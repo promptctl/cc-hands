@@ -181,7 +181,7 @@ PERMANENT: Mapping[str, Permanent] = {
     "test_deskdriver_models.py": Permanent("Smart Turn's own code reads the machine's time as it takes audio", set()),
     "test_native_call.py": Permanent("the real aiortc peers exchange ICE, DTLS and RTP on the event loop on the machine clock", {"asyncio.timeout", "hands.clock.SYSTEM"}),
     "test_hostlink.py": Permanent("aiohttp pings each end of a host's websocket, and finds a silent one dead, on the loop's time, the machine's", {"asyncio.timeout", "hands.clock.SYSTEM"}),
-    "test_launchservices_lsappinfo.py": Permanent("it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs", {"hands.clock.SYSTEM"}),
+    "test_lsappinfo_contract_mac.py": Permanent("it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs", {"hands.clock.SYSTEM"}),
     "test_pages.py": Permanent(REAL_CHROME, {"hands.clock.SYSTEM"}),
     "test_phonewakepage.py": Permanent(REAL_CHROME, {"asyncio.sleep", "hands.clock.SYSTEM"}),
     "test_pinned_brain.py": Permanent(REAL_CLAUDE_CODE, set()),

@@ -116,13 +116,13 @@ the test's own and the fritter this checkout carries, `outside` (test_terminals_
 `LaunchServices` is hands' own logic over two parties it is given: lsappinfo, run through `Children`, and the app in
 front's AppleScript, run through `AppleScript` (hands.sessions.applescript), whose real adapter,
 hands.sessions.nsapplescript's `NSAppleScripts`, only a composition root imports. tests/test_launchservices.py reads what
-is in front from lsappinfo's recorded answers and tests/fakeapplescript.py. What hands relies on of lsappinfo is a
-contract, tests/lsappinfocontract.py, run against those recordings in `make check` (test_launchservices.py) and against
-the Mac's own lsappinfo `outside` (test_launchservices_lsappinfo.py). What it relies on of AppleScript is a contract,
-tests/applescriptcontract.py, run against the fake in `make check` (test_applescript_contract.py) and against
-NSAppleScript `outside` (test_applescript_contract_nsapplescript.py), on scripts that address no app: what iTerm2 and
-Terminal answer their own scripts would need the user's consent to ask, so no run holds it. `FakeScreen`
-(tests/faketerminals.py) answers the value its test builds it with, for tests of what is read on top of the screen.
+is in front from lsappinfo's recorded answers (tests/fakelsappinfo.py) and tests/fakeapplescript.py. What hands relies on
+of lsappinfo is a contract, tests/lsappinfocontract.py, run against every recording in `make check`
+(test_lsappinfo_contract.py) and against the Mac's own lsappinfo `outside` (test_lsappinfo_contract_mac.py).
+`NSAppleScripts` is tested `outside` (test_nsapplescript.py), on scripts that address no app, which holds the fake's
+recorded answer to a `missing value` result: what iTerm2 and Terminal answer their own scripts would need the user's
+consent to ask, so no run holds it. `FakeScreen` (tests/faketerminals.py) answers the value its test builds it with, for
+tests of what is read on top of the screen.
 
 ## The phone's pages
 

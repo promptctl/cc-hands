@@ -1,12 +1,12 @@
 """AppleScript as values: each script a test runs answers as the test says, and none is run
-(hands.sessions.applescript.AppleScript). tests/applescriptcontract.py holds it to NSAppleScripts."""
+(hands.sessions.applescript.AppleScript)."""
 
 from collections.abc import Awaitable, Mapping
 
 from hands.sessions.applescript import ScriptError
 
 # What NSAppleScripts answers a script whose result is `missing value`, as iTerm2's is asked the terminal of a window
-# with no session: recorded on macOS 27.3.
+# with no session: recorded on macOS 27.3, and held to NSAppleScripts by test_nsapplescript.py.
 MISSING_VALUE = ScriptError("its result is no text: <NSAppleEventDescriptor: 'msng'>")
 
 

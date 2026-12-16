@@ -28,6 +28,7 @@ class FrontApp:
 
 
 class Screen(Protocol):
+    # An Awaitable, not an `async def`: pyrefly's strict mode reads an awaited async method's type as partially unknown.
     def front(self) -> Awaitable[FrontTab | FrontApp | FrontUnread]:
         """The app in front now, or why it could not be read."""
         ...

@@ -1387,7 +1387,7 @@ def loaded(
         from hands.voice import memory, mlxthread
 
         mlxthread.call(memory.limit_cache)
-        screen = LaunchServices(children, NSAppleScripts())
+        screen = LaunchServices(children, NSAppleScripts(clock, record))
     else:
         screen = None
     start_brain = brain_start(parties)

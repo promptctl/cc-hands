@@ -1,7 +1,6 @@
 """What is in front, as LaunchServices reads it from lsappinfo's answers and the app in front's AppleScript. Each
-lsappinfo answer here is the real tool's to the command it is keyed by, on the macOS release its name or test id names:
-lsappinfocontract.py holds them to the real lsappinfo, and applescriptcontract.py holds the fake AppleScript to
-NSAppleScript."""
+lsappinfo answer here is the real tool's to the command it is keyed by, on the macOS release its test id or recording
+names: fakelsappinfo.py's recordings are held to the real lsappinfo by lsappinfocontract.py."""
 
 import asyncio
 import os
@@ -11,16 +10,14 @@ from pathlib import Path
 import pytest
 from fakeapplescript import MISSING_VALUE, FakeAppleScript
 from fakechildren import NOT_THERE, ByArguments, FakeChildren, Hung, Program, exited
-from lsappinfocontract import UNKNOWN, LsappinfoContract
+from fakelsappinfo import ASKED, CHATGPT_IN_FRONT, ITERM2_IN_FRONT, LSAPPINFO, NO_APP_ON_27_3
+from lsappinfocontract import UNKNOWN
 
 from hands.core.front import FrontUnread
 from hands.sessions.applescript import ScriptError
-from hands.sessions.child import Children
 from hands.sessions.launchservices import Launched, LaunchServices, launched, serial_of
 from hands.sessions.screen import FrontApp, FrontTab
 from hands.virtualclock import VirtualClock
-
-LSAPPINFO = "/usr/bin/lsappinfo"
 
 SERIAL = "ASN:0x0-0x3d03d:"
 
@@ -81,56 +78,6 @@ def test_an_app_gone_since_it_was_named_in_front_is_left_unread(gone: str) -> No
     assert launched(SERIAL, gone) == FrontUnread(f"lsappinfo did not say which app {SERIAL} is: {gone!r}")
 
 
-ASKED = ("info", "-only", "pid", "-only", "bundleid", "-only", "name")
-# lsappinfo on macOS 27.3 with ChatGPT in front: what it answers `front`, the fields asked, with -long and without, and
-# the fields asked of a serial no app has.
-ON_27_3 = ByArguments(
-    {
-        ("front",): exited(0, f"{SERIAL}\n".encode()),
-        (*ASKED, "-long", SERIAL): exited(
-            0,
-            b'"CFBundleIdentifier"="com.openai.codex"\n"LSASN"=ASN:0x0-0x3d03d:\n"LSDisplayName"="ChatGPT"\n"pid"=1434\n',
-        ),
-        (*ASKED, SERIAL): exited(
-            0,
-            b'"ChatGPT" ASN:0x0-0x3d03d: (in front) \n    bundleID="com.openai.codex"\n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n    pid = 1434 !cgsConnection !signalled type=[ NULL ]  flavor=[ NULL ]  Version=[ NULL ]  Arch=!!none \n\n',
-        ),
-        (*ASKED, "-long", UNKNOWN): exited(0),
-    }
-)
-
-
-class Recorded:
-    """lsappinfo as ON_27_3 records it, and the app it was recorded with in front."""
-
-    def __init__(self) -> None:
-        self.children: Children = FakeChildren(VirtualClock(), {LSAPPINFO: ON_27_3})
-
-    def known(self, pid: int) -> tuple[str | None, str | None] | None:
-        return {1434: ("com.openai.codex", "ChatGPT")}.get(pid)
-
-
-@pytest.fixture
-def world() -> Recorded:
-    return Recorded()
-
-
-class TestTheRecording(LsappinfoContract):
-    pass
-
-
-ITERM2 = "ASN:0x0-0x40040:"
-# lsappinfo on macOS 27.3, recorded 2026-12-15, with iTerm2 named in front: `front` answers the serial its fields' LSASN
-# gives, as it did for Safari in front that day.
-ITERM2_IN_FRONT = ByArguments(
-    {
-        ("front",): exited(0, f"{ITERM2}\n".encode()),
-        (*ASKED, "-long", ITERM2): exited(
-            0,
-            b'"CFBundleIdentifier"="com.googlecode.iterm2"\n"LSASN"=ASN:0x0-0x40040:\n"LSDisplayName"="iTerm2"\n"pid"=1436\n',
-        ),
-    }
-)
 # The script iTerm2 is asked which terminal its front tab shows.
 ITERM2_TAB = (
     'with timeout of 2 seconds\ntell application id "com.googlecode.iterm2" to tty of current session of current window\n'
@@ -145,16 +92,18 @@ def screen(lsappinfo: Program, scripts: Mapping[str, str | ScriptError] | None =
 
 
 async def test_an_app_that_cannot_be_asked_which_tab_is_in_front_is_the_app_lsappinfo_names() -> None:
-    assert await screen(ON_27_3).front() == FrontApp(1434, "ChatGPT")
+    assert await screen(CHATGPT_IN_FRONT.lsappinfo).front() == FrontApp(1434, "ChatGPT")
 
 
 async def test_an_app_that_can_be_asked_shows_the_terminal_its_front_tab_names(tmp_path: Path) -> None:
     # /dev/null stands for the terminal: a device on whatever Mac the test runs on.
-    assert await screen(ITERM2_IN_FRONT, {ITERM2_TAB: "/dev/null"}).front() == FrontTab(
+    assert await screen(ITERM2_IN_FRONT.lsappinfo, {ITERM2_TAB: "/dev/null"}).front() == FrontTab(
         "iTerm2", os.stat("/dev/null").st_rdev
     )
     # A terminal closed since the app named it shows nothing.
-    assert await screen(ITERM2_IN_FRONT, {ITERM2_TAB: str(tmp_path / "ttys003")}).front() == FrontTab("iTerm2", None)
+    assert await screen(ITERM2_IN_FRONT.lsappinfo, {ITERM2_TAB: str(tmp_path / "ttys003")}).front() == FrontTab(
+        "iTerm2", None
+    )
 
 
 async def test_an_app_that_names_no_terminal_that_can_be_read_leaves_the_front_unread() -> None:
@@ -179,15 +128,15 @@ async def test_an_app_that_names_no_terminal_that_can_be_read_leaves_the_front_u
             ),
         ),
     ]
-    assert [await screen(ITERM2_IN_FRONT, {ITERM2_TAB: answer}).front() for answer, _ in answered] == [
+    assert [await screen(ITERM2_IN_FRONT.lsappinfo, {ITERM2_TAB: answer}).front() for answer, _ in answered] == [
         unread for _, unread in answered
     ]
 
 
 async def test_an_app_gone_since_lsappinfo_named_it_in_front_leaves_the_front_unread() -> None:
-    # lsappinfo on macOS 27.3 answers a serial no app has with nothing, and exits 0.
-    gone = ByArguments({("front",): exited(0, f"{SERIAL}\n".encode()), (*ASKED, "-long", SERIAL): exited(0)})
-    assert await screen(gone).front() == FrontUnread(f"lsappinfo did not say which app {SERIAL} is: ''")
+    # Named in front by a serial its app has since given up, which lsappinfo answers as it answers one no app has.
+    gone = ByArguments({("front",): exited(0, f"{UNKNOWN}\n".encode()), **NO_APP_ON_27_3})
+    assert await screen(gone).front() == FrontUnread(f"lsappinfo did not say which app {UNKNOWN} is: ''")
 
 
 async def test_an_lsappinfo_that_fails_leaves_the_front_unread_saying_which_run_and_how() -> None:

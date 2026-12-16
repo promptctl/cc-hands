@@ -1,7 +1,8 @@
-"""What hands relies on of lsappinfo, as LaunchServices' read asks it, as one contract held to two parties: the recorded
-answers front()'s tests run on, in `make check` (test_launchservices.py), and the Mac's own lsappinfo, outside
-(test_launchservices_lsappinfo.py). The cases are written once, here, and each of those modules runs them against its own
-`world`, so an answer recorded that the real lsappinfo no longer gives fails the outside run, and it is recorded again."""
+"""What hands relies on of lsappinfo, as LaunchServices' read asks it, as one contract held to two parties: every recorded
+answer front()'s tests run on (fakelsappinfo.py), in `make check` (test_lsappinfo_contract.py), and the Mac's own
+lsappinfo, outside (test_lsappinfo_contract_mac.py). The cases are written once, here, and each of those modules runs them
+against its own `world`, so an answer recorded that the real lsappinfo no longer gives fails the outside run, and it is
+recorded again."""
 
 from typing import Protocol
 
@@ -33,7 +34,7 @@ class LsappinfoContract:
         # Held by the pid read, so the front changing between the two reads changes nothing.
         match await launched_in_front(world.children):
             case Launched(pid=pid, bundle=bundle, name=name):
-                assert world.known(pid) == (bundle, name)
+                assert world.known(pid) == (bundle, name), f"the app read in front runs as pid {pid}"
             case unread:
                 pytest.fail(f"nothing read in front: {unread}")
 

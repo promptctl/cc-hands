@@ -56,46 +56,30 @@ def launched(serial: str, info: str) -> Launched | FrontUnread:
             return FrontUnread(f"lsappinfo did not say which app {serial} is: {info!r}")
 
 
-class _Unread(Exception):
-    pass
-
-
-def _known[T](read: T | FrontUnread) -> T:
-    if isinstance(read, FrontUnread):
-        raise _Unread(read.reason)
-    return read
-
-
 async def launched_in_front(children: Children) -> Launched | FrontUnread:
     """The app in front, as LaunchServices names it: read through lsappinfo alone, run by `children`, which asks no app
     anything. [LAW:decomposition] a read of its own, apart from the AppleScript ask, which it needs nothing of."""
-    try:
-        serial = _known(serial_of(await _ran(children, _LSAPPINFO, "front")))
-    except _Unread as unread:
-        return FrontUnread(str(unread))
-    return await launched_as(children, serial)
+    front = await _ran(children, _LSAPPINFO, "front")
+    serial = front if isinstance(front, FrontUnread) else serial_of(front)
+    return serial if isinstance(serial, FrontUnread) else await launched_as(children, serial)
 
 
 async def launched_as(children: Children, serial: str) -> Launched | FrontUnread:
     """The app LaunchServices knows by `serial`, read through lsappinfo, run by `children`."""
-    try:
-        return launched(
-            serial,
-            await _ran(
-                children, _LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", "-long", serial
-            ),
-        )
-    except _Unread as unread:
-        return FrontUnread(str(unread))
+    info = await _ran(
+        children, _LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", "-long", serial
+    )
+    return info if isinstance(info, FrontUnread) else launched(serial, info)
 
 
-async def _ran(children: Children, *argv: str) -> str:
+async def _ran(children: Children, *argv: str) -> str | FrontUnread:
+    """What lsappinfo answered `argv` with, or the run that answered nothing, as why the screen is unread."""
     ran = await children.run(*argv, limit=2)
     match ran:
         case child.Ran(ending=waitstatus.Exited(code=0), out=out):
             return out.text()
         case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
-            raise _Unread(f"{' '.join(argv)} {child.said(ran)}")
+            return FrontUnread(f"{' '.join(argv)} {child.said(ran)}")
 
 
 class LaunchServices:
