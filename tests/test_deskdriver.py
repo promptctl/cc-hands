@@ -22,7 +22,6 @@ from test_draft_review import call as draft_call
 from test_draft_review import start as start_conversation
 
 from hands.clock import Clock
-from hands.core.playback import Asked
 from hands.fanout import Fanout
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
@@ -636,7 +635,7 @@ async def test_a_conversation_mode_turn_open_to_the_limit_is_sent_as_it_stands(m
 
 
 WINDOWED = [Made(move, "follow-up window") for move in ("listen", "arm", "start", "stop", "deafen")]
-ASKED = Asked("Should I push?")
+ASKED = ("Should I push?",)
 STOPPED_SPEAKING = HandsStoppedSpeaking(0.0, "desk", ASKED)
 
 
@@ -870,7 +869,7 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     await rig.hear(b"s", b"S", b"q")
     await rig.settle(len(WINDOWED))
     await stopped(driving)
-    assert rig.windows == [FollowUpWindowOpened(FollowUpWindowOver(FOLLOW_UP_WINDOW_SECONDS))]
+    assert rig.windows == [FollowUpWindowOpened(FollowUpWindowOver(FOLLOW_UP_WINDOW_SECONDS), ASKED)]
     assert rig.made_by == WINDOWED
     # Heard from the window's start, with nothing of the room before it.
     assert rig.turn_detector.resets == 1
@@ -881,17 +880,17 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     } == {"hands_stopped_speaking": 1, "windows": 1, "closed_answered": 1, "by_follow_up_window": 5, "heard": 3}
     # Each stop is its own event, with the words the window was opened for.
     stops = [event.facts for event in rig.events if event.event == "desk.hands_stopped"]
-    assert stops == [{"to": "desk", "asked": "Should I push?", "window": "opened"}]
+    assert stops == [{"asked": ASKED, "window": "opened", "until": FOLLOW_UP_WINDOW_SECONDS}]
 
 
 async def test_off_after_words_that_ask_nothing_the_quiet_and_the_stop_hear_nothing_and_say_why() -> None:
     rig = Rig(verdicts=[True])
     driving = rig.start()
-    await rig.say(DeskQuiet(None))
+    await rig.say(DeskQuiet(()))
     # Speech in the quiet after news is the room's, heard by nothing and kept for nothing.
     await rig.hear(b"s", b"S", b"q")
     await rig.drained()
-    await rig.say(HandsStoppedSpeaking(0.0, "desk", None))
+    await rig.say(HandsStoppedSpeaking(0.0, "desk", ()))
     # Answered once everything told before it has been stepped, the stop included: it opened nothing for the driver to serve.
     _ = await rig.choose("off")
     await rig.hear(b"s", b"S", b"q")
@@ -902,7 +901,7 @@ async def test_off_after_words_that_ask_nothing_the_quiet_and_the_stop_hear_noth
     (desk,) = (event for event in rig.events if event.event == "desk")
     assert (desk.counts["hands_stopped_speaking"], desk.counts["no_window_not_asked"], desk.counts["heard"]) == (1, 1, 0)
     stops = [event.facts for event in rig.events if event.event == "desk.hands_stopped"]
-    assert stops == [{"to": "desk", "asked": None, "window": "not asked"}]
+    assert stops == [{"asked": (), "window": "not asked"}]
 
 
 @pytest.mark.parametrize("exit_wake", [False, True])

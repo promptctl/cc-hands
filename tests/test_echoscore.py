@@ -24,13 +24,14 @@ from echoscore import (
     words_of,
 )
 
+from hands.core.playback import Own
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice import mlxthread, streaming
 from hands.voice.clips import RATE, SLOT, Playhead, Synthesis
 from hands.voice.streaming import Said
 
-HANDS = (Playhead(Synthesis("charles", "Hands here.", begun(VirtualClock())), 0.0),)
+HANDS = (Playhead(Synthesis("charles", "Hands here.", begun(VirtualClock()), line=Own("Hands here.")), 0.0),)
 
 
 def built(person: tuple[Line, ...], playing: tuple[float, float], seconds: float = 12.0, captured: float = 0.1) -> Take:

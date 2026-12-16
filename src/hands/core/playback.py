@@ -18,7 +18,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from hands.core.place import ReadbackReceipt, ReplyTo, SelectionReceipt
-from hands.core.summarytree import asked_in
 
 # How many cut-off readings are kept to go back to. Each barge-in that is never resumed leaves one, so the stack is
 # bounded by the user's own barging in, and past this the oldest goes: nobody goes back nine readings by voice.
@@ -52,31 +51,6 @@ def recording(line: Line) -> Line:
     if isinstance(line, Labelled) and line.receipt is not None and not isinstance(line.receipt, SelectionReceipt):
         return replace(line, receipt=None)
     return line
-
-
-@dataclass(frozen=True)
-class Asked:
-    """Words of hands' that put something to the user, to answer: a choice, a decision to confirm, or a question."""
-
-    text: str
-
-
-def asks(said: Labelled | tuple[Own, ...]) -> Asked | None:
-    """What `said` puts to the user, if anything: a line hands says as written, alone, or the brain's reply as said so far.
-
-    [LAW:single-enforcer] the one rule for whether hands' words ask the user something. A readback whose audible end makes
-    a choice or proposed action available asks by its receipt, whatever its words: "Docs asks: may it run make check? Say
-    yes or no." asks, though no sentence of it is put to the listener. Any other words ask where `asked_in` finds a
-    question in them, and the brain's are read as the whole reply it has said so far, the text `asked_in` was made to read:
-    "Should I push? Once you say so I will open the PR." asks by its first sentence, which its last alone would not."""
-    match said:
-        case Labelled(text=text, receipt=ReadbackReceipt() as receipt) if not isinstance(receipt, SelectionReceipt):
-            return Asked(text)
-        case Labelled(text=text):
-            asked = asked_in(text)
-        case tuple():
-            asked = asked_in(" ".join(own.text for own in said))
-    return Asked(" ".join(asked)) if asked else None
 
 
 def hands_says(text: str, *, sample_voice: str | None = None) -> Labelled:

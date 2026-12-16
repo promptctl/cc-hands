@@ -679,15 +679,6 @@ async def drive(
                         restart_word = True
                     if isinstance(each, HandsStoppedSpeaking):
                         count(hands_stopped_speaking=1)
-                        # [LAW:nothing-unseen] each time hands stops speaking is its own event: where it spoke, what its
-                        # last words asked, which the window is opened for, and the window opened or why none was.
-                        [window] = [
-                            "opened" if isinstance(act, FollowUpWindowOpened) else act.why
-                            for act in acts
-                            if isinstance(act, FollowUpWindowOpened | NoFollowUpWindow)
-                        ]
-                        with unit("desk.hands_stopped", emit, wide.begun(clock)):
-                            annotate(to=each.to, asked=None if each.asked is None else each.asked.text, window=window)
                     for act in acts:
                         match act:
                             case Judging(turn=judged):
@@ -696,13 +687,19 @@ async def drive(
                                     count(held_open=1)
                             case FollowUpWindowClosed(by=closer):
                                 count(**{_named("closed", closer): 1})
-                            case NoFollowUpWindow(why=why):
+                            case NoFollowUpWindow(why=why, asked=asked):
                                 count(**{_named("no_window", why): 1})
+                                # [LAW:nothing-unseen] each time hands stops speaking is its own event: what its words
+                                # asked, and the window opened for them or why none was.
+                                with unit("desk.hands_stopped", emit, wide.begun(clock)):
+                                    annotate(asked=asked, window=why)
                             case Made(move=move, by=by):
                                 count(**{move: 1, _named("by", by): 1})
                                 await served(act)
-                            case FollowUpWindowOpened(end=end):
+                            case FollowUpWindowOpened(end=end, asked=asked):
                                 count(windows=1)
+                                with unit("desk.hands_stopped", emit, wide.begun(clock)):
+                                    annotate(asked=asked, window="opened", until=end.until)
                                 # [LAW:no-ambient-temporal-coupling] the end the desk asked for, told as it is due: it
                                 # names the window it is for, so it closes no window opened after it.
                                 clock.call_at(end.until, partial(events.put_nowait, end))

@@ -9,12 +9,12 @@ alone opens each turn. In every mode Right Shift held alone opens a turn and its
 mode (`hands.voice.taps`); either switches straight from the other, and the brain's tools and the pages' mode
 buttons choose a mode as a tap does.
 
-Off and under the wake word, hands' words that ask the user something (`hands.core.playback.asks`) open a follow-up
+Off and under the wake word, hands' words that ask the user something (`hands.voice.handsvoice.asks`) open a follow-up
 window once they have played at the desk. Until `FOLLOW_UP_WINDOW_SECONDS` have passed, speech alone opens a turn, so the
-user can answer with no push-to-talk and no wake word. Conversation mode has none, since speech there opens every turn.
-Hands speaking again closes it, and so do its time and a change to conversation mode; speech that started in it goes on
-past any of them, to the turn it opens or to nothing. A turn the voice opened is closed by end-of-turn detection, by the rules of any voice turn's
-end (`hands.voice.voiceturn`).
+user can answer with no push-to-talk and no wake word. Conversation mode has none, since speech there opens every turn, so
+choosing it closes the window and drops speech begun in it. Hands speaking again closes it too, and so does its time;
+speech that started in it goes on past either, to the turn it opens or to nothing. A turn the voice opened is closed by
+end-of-turn detection, by the rules of any voice turn's end (`hands.voice.voiceturn`).
 
 [LAW:types-are-the-program] the desk is one value whose variants carry the mode, in a field, in what let the voice open
 what it has open, or, for Woke, which exists under the wake word alone, in the variant itself, so whether it hears the
@@ -25,7 +25,6 @@ voice turn are never open together, and the gate is told the desk hears exactly 
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
-from hands.core.playback import Asked
 from hands.voice import voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.floorcontrol import Move
@@ -101,7 +100,9 @@ class FollowUpWindowOver:
 # the voice opened set itself, hands' own voice, and the follow-up window's end.
 VoiceEvent = Woken | Told | HandsVoice | FollowUpWindowOver
 Event = KeyEvent | VoiceEvent | Chosen | ModelsLoaded | InputChanged
-# What the desk hears beside hands' words playing out, which `answerable` decides alone.
+# Hands' words at the desk played out, its sender with more to say or done: what `answerable` decides the window by.
+PlayedOut = DeskQuiet | HandsStoppedSpeaking
+# What the desk hears beside hands' words playing out.
 Heard = Woken | Told | HandsStartedSpeaking | FollowUpWindowOver
 
 
@@ -110,8 +111,8 @@ class Resting:
     """No turn open and push-to-talk up: deaf under "off", listening under the other two."""
 
     mode: ListeningMode
-    # Hands' last sample out, its words asking the user something, and its sender still deciding whether another sentence
-    # follows: the desk hears the room as the window they open would, so an answer begun now is kept for it.
+    # Hands' last sample out, a window due to open after its words, and its sender still deciding whether another sentence
+    # follows: the desk hears the room as that window would, so an answer begun now is kept for it.
     quiet: bool = False
 
     @property
@@ -345,9 +346,11 @@ class ModeChanged:
 
 @dataclass(frozen=True)
 class FollowUpWindowOpened:
-    """The follow-up window opened: its cue plays, and `end` is to be told as it is due."""
+    """The follow-up window opened for an answer to what hands' words `asked`: its cue plays, and `end` is to be told as
+    it is due."""
 
     end: FollowUpWindowOver
+    asked: tuple[str, ...]
 
 
 # What closed the follow-up window: speech in it opening a turn, the wake word said in it, its time, hands speaking again,
@@ -371,9 +374,10 @@ Unopened = Literal["phone", "deaf desk", "undelivered", "loading", "conversation
 
 @dataclass(frozen=True)
 class NoFollowUpWindow:
-    """Hands stopped speaking and no follow-up window opened, for `why`."""
+    """Hands stopped speaking, its words having `asked` what they did, and no follow-up window opened, for `why`."""
 
     why: Unopened
+    asked: tuple[str, ...]
 
 
 # What the desk does that the one serving it carries out: the gate's moves, a change of mode, and the follow-up window's cue.
@@ -488,7 +492,9 @@ def _stepped(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
             case Loaded():
                 reset = Loaded(Resting(desk.mode))
         return replace(desk, models=reset, attached=False, taps=Taps()), _abandon(desk.phase)
-    if isinstance(event, HandsStoppedSpeaking | DeskQuiet):
+    # [LAW:single-enforcer] hands' words played out are `answerable`'s alone to decide, a detached or loading desk
+    # included, so they reach it ahead of the guards below.
+    if isinstance(event, PlayedOut):
         return _played_out(desk, event)
     if not desk.attached and isinstance(event, KeyEvent | VoiceEvent):
         return desk, ()
@@ -529,51 +535,69 @@ def _stepped(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
             return toggled_desk, (*acts, *more)
 
 
-def answerable(desk: Desk, to: Spoken, asked: Asked | None) -> PushToTalkUnderVoice | Unopened:
+@dataclass(frozen=True)
+class Opens:
+    """The follow-up window opens, over Right Shift as it is: up, or down as what may yet be the exit gesture."""
+
+    push_to_talk: PushToTalkUnderVoice
+
+
+def answerable(desk: Desk, to: Spoken, asked: tuple[str, ...]) -> Opens | Unopened:
     """Whether hands' words, played out `to` where they went having `asked` the user what they did, open the follow-up
-    window at `desk`: Right Shift as the window would open over it, or why no window opens.
+    window at `desk`, or why none opens.
 
     [LAW:single-enforcer] the one decision of it, for each time hands stops speaking and for the quiet before it, so the
-    desk hears the room in the quiet exactly where the window would open after it."""
+    desk hears the room in the quiet exactly where the window would open after it. The first reason that holds is the one
+    recorded: a desk that can hear nothing says so before where hands spoke, and where it spoke before what it asked."""
     if not desk.attached:
         return "deaf desk"
     if isinstance(desk.models, Loading):
         return "loading"
     if to != "desk":
         return to
-    if desk.mode == "conversation":
+    if not _window_opens_in(desk.mode):
         return "conversation"
-    if asked is None:
+    if not asked:
         return "not asked"
     match desk.phase:
         case Resting():
-            return Idle()
+            return Opens(Idle())
         # A short Shift press spanning the last sample can still be part of the exit gesture.
         case ByHand(push_to_talk=Arming() | Typing() as down):
-            return down
-        case _:
+            return Opens(down)
+        case ByHand() | HeldAnswer() | InWindow() | Starting() | Woke() | ByVoice():
             return "busy"
 
 
-def _played_out(desk: Desk, played: HandsStoppedSpeaking | DeskQuiet) -> tuple[Desk, tuple[Act, ...]]:
+def _window_opens_in(mode: ListeningMode) -> bool:
+    """Whether the follow-up window opens in `mode`: off and under the wake word, never in conversation mode, where
+    speech alone opens every turn.
+
+    [LAW:single-enforcer] the one rule of it, for a window opening and for one kept across a change of mode."""
+    return mode != "conversation"
+
+
+def _played_out(desk: Desk, played: PlayedOut) -> tuple[Desk, tuple[Act, ...]]:
     """The desk once hands' words at it have played out, its sender with more to say (`DeskQuiet`) or done
     (`HandsStoppedSpeaking`), and what became of the follow-up window they could open, as `answerable` decides."""
     match played:
+        # The quiet is published only at a desk that hears, so the words in it were spoken to the desk.
         case DeskQuiet(asked=asked):
-            return _quiet(desk, isinstance(answerable(desk, "desk", asked), Idle)), ()
+            return _quiet(desk, isinstance(answerable(desk, "desk", asked), Opens)), ()
         case HandsStoppedSpeaking(at=at, to=to, asked=asked):
             match answerable(desk, to, asked):
-                case Idle() | Arming() | Typing() as down:
+                case Opens(push_to_talk=down):
                     window = FollowUpWindow(desk.mode, at + FOLLOW_UP_WINDOW_SECONDS)
                     disarm = (Made("disarm", "push-to-talk"),) if isinstance(down, Arming) else ()
-                    opened = FollowUpWindowOpened(FollowUpWindowOver(window.until))
+                    opened = FollowUpWindowOpened(FollowUpWindowOver(window.until), asked)
                     return replace(desk, models=Loaded(InWindow(window, down))), (*disarm, opened)
                 case why:
-                    return _quiet(desk, False), (NoFollowUpWindow(why),)
+                    return _quiet(desk, False), (NoFollowUpWindow(why, asked),)
 
 
 def _quiet(desk: Desk, quiet: bool) -> Desk:
-    """`desk` at rest, in the quiet after hands' words or out of it; anywhere but at rest, as it is."""
+    """`desk` at rest, in the quiet after hands' words or out of it; anywhere but at rest, as it is, since only a desk at
+    rest has a quiet: anything open already says what the room is heard for."""
     match desk.models:
         case Loaded(phase=Resting(mode=mode)):
             return replace(desk, models=Loaded(Resting(mode, quiet)))
@@ -685,10 +709,10 @@ def _change_mode(phase: Phase, now: ListeningMode, by: Chooser) -> tuple[Phase, 
         # A push-to-talk turn goes on as it is, in the new mode.
         case ByHand() | HeldAnswer():
             return replace(phase, mode=now), (changed,)
-        # The follow-up window, and speech begun in it, go on between off and the wake word. Conversation mode has none.
-        case InWindow(window=window) if now != "conversation":
+        # The follow-up window, and speech begun in it, go on into a mode the window opens in, and close into any other.
+        case InWindow(window=window) if _window_opens_in(now):
             return replace(phase, window=replace(window, mode=now)), (changed,)
-        case Starting(by=FollowUpWindow() as window) if now != "conversation":
+        case Starting(by=FollowUpWindow() as window) if _window_opens_in(now):
             return replace(phase, by=replace(window, mode=now)), (changed,)
         case InWindow() | Starting() | Woke() | ByVoice():
             rest, left = _rest(now, phase.push_to_talk, *_left(phase))

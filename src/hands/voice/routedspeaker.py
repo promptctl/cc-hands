@@ -22,14 +22,13 @@ from pipecat.transports.base_transport import TransportParams
 
 from hands.clock import Clock
 from hands.core.place import ClientCall, PlaybackReceipt, ReadbackReceipt, ReplyTo
-from hands.core.playback import Asked
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
 from hands.voice.clips import Synthesis
 from hands.voice.cues import Cue, sound
 from hands.voice.echo import seconds
 from hands.voice.floorcontrol import FloorControl
-from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken, asks
 from hands.voice.phone import Phone, ReadbackPlayer
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses
 from hands.voice.turnstop import TurnOpened
@@ -37,11 +36,9 @@ from hands.voice.turnstop import TurnOpened
 
 @dataclass
 class _DeskTail:
-    """One chunk's last audible sample, and what hands' words had asked once its sentence is said. Only a complete
-    sentence has a receipt waiting on it."""
+    """One chunk's last audible sample. Only a complete sentence has a receipt waiting on it."""
 
     played: asyncio.Future[bool]
-    asked: Asked | None
     receipt: PlaybackReceipt | None = None
     due: float | None = None
 
@@ -99,6 +96,10 @@ class RoutedSpeaker(BaseOutputTransport):
         self._tail: _DeskTail | None = None
         self._last_sound: _DeskTail | None = None
         self._quiet_at: float | None = None
+        # [LAW:one-source-of-truth] the sentences heard at the desk since hands last stopped speaking, in the order they
+        # played, each once though it is many chunks (a dict as an ordered set): what hands' words asked is read off all of
+        # them, at each quiet and at the stop.
+        self._heard: dict[Synthesis, None] = {}
         self.syntheses = Syntheses(record)
 
     @override
@@ -267,13 +268,14 @@ class RoutedSpeaker(BaseOutputTransport):
                 pass
         await super().push_frame(frame, direction)
 
-    def desk_chunk(self, asked: Asked | None) -> _DeskTail:
-        """A chunk of a sentence that, said, leaves hands' words having `asked` the user what they did. A later chunk
-        supersedes a queued stop, including a pause between sentences."""
+    def desk_chunk(self, synthesis: Synthesis) -> _DeskTail:
+        """A chunk of `synthesis` heard at the desk. A later chunk supersedes a queued stop, including a pause between
+        sentences."""
         if self._quiet_at is not None:
             self._spoken.publish(HandsStartedSpeaking())
         self._delivered_to = "desk"
-        self._tail = self._last_sound = _DeskTail(asyncio.get_running_loop().create_future(), asked)
+        self._heard[synthesis] = None
+        self._tail = self._last_sound = _DeskTail(asyncio.get_running_loop().create_future())
         self._quiet_at = None
         return self._tail
 
@@ -289,7 +291,7 @@ class RoutedSpeaker(BaseOutputTransport):
         if self.hands_speaking:
             self._quiet_at = at
             if not self.desk_deaf():
-                self._spoken.publish(DeskQuiet(tail.asked))
+                self._spoken.publish(DeskQuiet(self._asked()))
         else:
             self._stopped(at)
 
@@ -307,11 +309,15 @@ class RoutedSpeaker(BaseOutputTransport):
         destination = self._delivered_to
         if destination == "desk" and self.desk_deaf():
             destination = "deaf desk"
-        # The last tail played is the last sentence heard, so what it asked is what hands' words asked.
-        asked = None if self._tail is None else self._tail.asked
+        asked = self._asked()
         self._delivered_to = "undelivered"
         self._tail = self._quiet_at = None
+        self._heard = {}
         self._spoken.publish(HandsStoppedSpeaking(at, destination, asked))
+
+    def _asked(self) -> tuple[str, ...]:
+        """What hands' words heard at the desk since it last stopped speaking have asked the user."""
+        return asks(synthesis.line for synthesis in self._heard)
 
     @override
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:

@@ -5,7 +5,6 @@ from typing import Literal
 
 import pytest
 
-from hands.core.playback import Asked
 from hands.voice.clips import Trigger
 from hands.voice.cues import mode_cue
 from hands.voice.desk import (
@@ -68,7 +67,7 @@ from hands.voice.voiceturn import (
 
 T1, T2 = TurnId(1), TurnId(2)
 # What hands' last words put to the user, which a window opens for.
-ASKED = Asked("Should I push?")
+ASKED = ("Should I push?",)
 # The desk once the models it hears with are loaded, as every test but the load's starts.
 LOADED = Desk(Loaded(Resting("off")))
 
@@ -453,7 +452,7 @@ LISTEN, DEAFEN, ARM, DISARM, START, STOP = (
 )
 STOPPED_SPEAKING = HandsStoppedSpeaking(1.0, "desk", ASKED)
 UNTIL = 1.0 + FOLLOW_UP_WINDOW_SECONDS
-OPENED = FollowUpWindowOpened(FollowUpWindowOver(UNTIL))
+OPENED = FollowUpWindowOpened(FollowUpWindowOver(UNTIL), ASKED)
 # The listening modes in which speech alone opens no turn between turns.
 Unasked = Literal["off", "wake word"]
 WOKEN = Woken(2.0, over_hands=False, built_in=False)
@@ -481,8 +480,8 @@ def test_hands_asking_something_at_the_desk_opens_the_window_cued_its_end_asked_
         (at("conversation"), STOPPED_SPEAKING, "conversation"),
         (run([SpeechStarted(0.5)], at("conversation"))[0], STOPPED_SPEAKING, "conversation"),
         # Hands' last words put nothing to the user: news of a session, an acknowledgement.
-        (at("off"), HandsStoppedSpeaking(1.0, "desk", None), "not asked"),
-        (at("wake word"), HandsStoppedSpeaking(1.0, "desk", None), "not asked"),
+        (at("off"), HandsStoppedSpeaking(1.0, "desk", ()), "not asked"),
+        (at("wake word"), HandsStoppedSpeaking(1.0, "desk", ()), "not asked"),
         (
             at("off"),
             HandsStoppedSpeaking(1.0, "undelivered", ASKED),
@@ -515,7 +514,7 @@ def test_hands_asking_something_at_the_desk_opens_the_window_cued_its_end_asked_
 def test_hands_stopping_speaking_where_no_window_can_open_opens_none_and_says_why(
     desk: Desk, stopped: HandsStoppedSpeaking, why: Unopened
 ) -> None:
-    assert run([stopped], desk) == (desk, [NoFollowUpWindow(why)])
+    assert run([stopped], desk) == (desk, [NoFollowUpWindow(why, stopped.asked)])
 
 
 @pytest.mark.parametrize(("mode", "listen", "deafen"), [("off", [LISTEN], [DEAFEN]), ("wake word", [], [])])
@@ -695,7 +694,7 @@ def test_an_exit_gesture_spanning_the_end_of_playback_leaves_conversation_mode_w
     first, *rest = taps(0.98)
     desk, acts = run([first, STOPPED_SPEAKING, *rest], at("conversation"))
     assert desk.phase == Resting("off")
-    assert NoFollowUpWindow("conversation") in acts
+    assert NoFollowUpWindow("conversation", ASKED) in acts
 
 
 def test_a_press_spanning_the_end_of_playback_off_is_disarmed_into_the_window_it_may_be_the_exit_gesture_of() -> None:
@@ -709,19 +708,19 @@ def test_a_press_spanning_the_end_of_playback_off_is_disarmed_into_the_window_it
     [
         # Off, the room is heard in the quiet only after words that ask, as the window they open hears it.
         ("off", ASKED, True, [LISTEN]),
-        ("off", None, False, []),
+        ("off", (), False, []),
         # Under the wake word the room is heard throughout; the quiet keeps what is said for the window.
         ("wake word", ASKED, True, []),
-        ("wake word", None, False, []),
+        ("wake word", (), False, []),
         # Conversation mode has no window to keep it for.
         ("conversation", ASKED, False, []),
     ],
 )
 def test_the_quiet_after_hands_words_is_kept_for_an_answer_only_where_the_window_would_open_after_them(
-    mode: ListeningMode, asked: Asked | None, quiet: bool, made: list[Act]
+    mode: ListeningMode, asked: tuple[str, ...], quiet: bool, made: list[Act]
 ) -> None:
     desk, acts = run([DeskQuiet(asked)], at(mode))
     assert (desk.phase, acts) == (Resting(mode, quiet), made)
     # A later sentence that asks nothing ends the quiet; one that asks opens the window as hands stops.
-    assert run([DeskQuiet(None)], desk)[0].phase == Resting(mode)
+    assert run([DeskQuiet(())], desk)[0].phase == Resting(mode)
     assert isinstance(run([STOPPED_SPEAKING], desk)[0].phase, InWindow) == (mode != "conversation")

@@ -19,6 +19,7 @@ from test_synthesis import speech
 
 from hands.clock import SYSTEM
 from hands.core.effects import SessionGone
+from hands.core.playback import Own
 from hands.core.session import SessionId
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
@@ -39,7 +40,7 @@ AUDIO = OutputAudioRawFrame(audio=b"\x00\x00" * 160, sample_rate=16_000, num_cha
 
 def synthesized(frames: int) -> list[Frame]:
     """One synthesis of hands' TTS as it reaches the speaker: `frames` frames of 100 ms of sound, led on and made."""
-    synthesis = Synthesis("alba", "Hands here.", begun(SYSTEM))
+    synthesis = Synthesis("alba", "Hands here.", begun(SYSTEM), line=Own("Hands here."))
     return [
         SpeakingIn(synthesis),
         *(TTSAudioRawFrame(b"\x01\x00" * 1600, 16_000, 1) for _ in range(frames)),
@@ -405,7 +406,7 @@ def _speaker(speakers: Speakers, recorded: list[Entry]) -> GatedAudioTransport:
 
 
 def _synthesis(voice: str) -> Synthesis:
-    return Synthesis(voice, "Hands here.", begun(SYSTEM))
+    return Synthesis(voice, "Hands here.", begun(SYSTEM), line=Own("Hands here."))
 
 
 def _synthesized(synthesis: Synthesis, frames: int, length: int) -> list[Frame]:

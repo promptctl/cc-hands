@@ -27,6 +27,7 @@ from typing import cast
 import numpy as np
 from speech import audio
 
+from hands.core.playback import Own
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import RATE, SLOT, Playhead, Reference, ReferenceFrames, Sound, Synthesis, buffer
@@ -51,7 +52,7 @@ def reference_frames(onsets: tuple[float, ...], stopped: float, start: float, se
     """What the speaker played over `seconds` of a recording from `start`, one reference for each 10 ms: each of hands'
     sentences, a synthesis of its own, from its onset in `onsets` to the next one's, and nothing once the play stopped at
     `stopped`."""
-    said = tuple(Synthesis("charles", text, begun(VirtualClock())) for text in READ)
+    said = tuple(Synthesis("charles", text, begun(VirtualClock()), line=Own(text)) for text in READ)
 
     def at(moment: float) -> Reference | None:
         playing = tuple(
@@ -134,8 +135,8 @@ def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, .
     playheads of hands' sentence over each 10 ms of it."""
     described = json.loads(fixture.with_suffix(".json").read_text())
     said = tuple(
-        Synthesis(voice, text, begun(VirtualClock()))
-        for text, voice in zip(described["hands"], described["voices"], strict=True)
+        Synthesis(voice, text, begun(VirtualClock()), line=Own(text))
+        for text, voice in zip(cast(list[str], described["hands"]), described["voices"], strict=True)
     )
     samples, _ = audio(fixture.with_suffix(".flac"))
     playheads = tuple(

@@ -22,6 +22,7 @@ import pytest
 from fakedtln import pass_through
 from test_microphone import Device, unfailing, unreported
 
+from hands.core.playback import Own
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import Playhead
@@ -136,7 +137,7 @@ def _readings(start: int) -> list[Reading]:
     readings: list[Reading] = []
     for first in FIRSTS:
         tick = -(-start // PERIOD) * PERIOD + first
-        readings.append(Reading(tick, Synthesis("charles", "Hands here.", begun(VirtualClock()))))
+        readings.append(Reading(tick, Synthesis("charles", "Hands here.", begun(VirtualClock()), line=Own("Hands here."))))
         start = tick + CHUNK * len(CHUNKS) + SILENCE
     return readings
 

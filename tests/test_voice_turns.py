@@ -47,7 +47,7 @@ from hands.clock import SYSTEM, Clock
 from hands.core.attention import Attention
 from hands.core.effects import Asking, Narrate, SessionGone
 from hands.core.pending import Finished, News
-from hands.core.playback import Asked, hands_says
+from hands.core.playback import Own, hands_says
 from hands.core.session import (
     Held,
     Membership,
@@ -87,7 +87,7 @@ from hands.voice.whisper import Whisper
 
 CLOSING = "that is all"
 # What hands asked, which the follow-up window answers.
-ASKED = Asked("Should I push?")
+ASKED = ("Should I push?",)
 
 
 class Recorded(FrameProcessor):
@@ -281,7 +281,7 @@ class Rig:
         syntheses = (
             ()
             if voices is None
-            else tuple(Playhead(Synthesis(voice, "Hands here.", begun(SYSTEM)), 0.0) for voice in voices)
+            else tuple(Playhead(Synthesis(voice, "Hands here.", begun(SYSTEM), line=Own("Hands here.")), 0.0) for voice in voices)
         )
         reference = (
             None
