@@ -28,6 +28,13 @@ class Identity:
     user: Account | None
 
 
+@dataclass(frozen=True)
+class Refused:
+    """The operation was never admitted. The last confirmed login still applies."""
+
+    detail: str
+
+
 def workspace(brain: Path) -> None:
     """Apply the person's approval of the empty voice workspace, leaving project choices alone."""
     folder = str(process.workdir(brain).resolve())
@@ -129,12 +136,12 @@ def restore(setup: account.Setup, stop: Cancellation) -> Identity:
     return status(setup)
 
 
-def check_connection(setup: account.Setup, user: Account, stop: Cancellation | None = None) -> Identity:
+def check_connection(setup: account.Setup, user: Account, stop: Cancellation | None = None) -> Identity | Refused:
     # [LAW:no-ambient-temporal-coupling] The installed CLI can also change this login.
     with wide.unit("account.test", setup.record, wide.begun(setup.clock)), setup.access.hold() as owner:
         if owner:
             wide.annotate(result="busy")
-            return Identity("Account busy", "Try again after the current operation.", user=user)
+            return Refused("Hands is busy. Test the connection after the current operation.")
         current = status(setup)
         if current.user != user:
             wide.annotate(result="changed")

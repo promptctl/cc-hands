@@ -326,6 +326,11 @@ async def download(
             raise Incorrect
         _ = temporary.replace(asset.path)
         staging.partial = None
+    except aiohttp.ClientResponseError as error:
+        if error.status in (408, 429) or 500 <= error.status < 600:
+            raise Interrupted(asset.component) from error
+        staging.discard()
+        raise
     except (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError) as error:
         # [LAW:no-ambient-temporal-coupling] A broken connection leaves the same usable prefix as Pause.
         raise Interrupted(asset.component) from error

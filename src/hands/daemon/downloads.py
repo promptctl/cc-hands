@@ -235,7 +235,7 @@ class Library:
         self.optional.close()
 
     def failed(self) -> None:
-        self.issue = speech.NeedsCheck("Check speech files", "Voice couldn’t load local speech. Check and repair here.")
+        self.issue = self.issue or speech.NeedsCheck("Check speech files", "Voice couldn’t load local speech. Check and repair here.")
 
     @property
     def ready(self) -> bool:

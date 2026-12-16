@@ -104,6 +104,7 @@ def test_a_limit_keeps_the_identity_and_same_plan_switch_available(tmp_path: Pat
     assert not login.requests
     login.result = Result.LIMIT
     limited = identity.check_connection(setup, first.user)
+    assert isinstance(limited, identity.Identity)
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, Mac(tmp_path).guide(), work)
         window.resident.accounts.current = limited
@@ -241,6 +242,7 @@ def test_switch_account_while_speech_is_paused_then_resume_after_reopening(tmp_p
     assert first.user
     login.result = Result.LIMIT
     limited = identity.check_connection(mac.app.signed, first.user)
+    assert isinstance(limited, identity.Identity)
     files = GatedDownload(tmp_path)
 
     with ThreadPoolExecutor(max_workers=2) as work:
@@ -1010,9 +1012,11 @@ def test_refused_switch_preserves_the_confirmed_account_and_live_voice(tmp_path:
     voice.stuck = True
     mac.report()
     account = window.visit(Pane.ACCOUNT)
+    confirmed = window.resident.accounts.current
     next(button for button in account.buttons if button.label == "Switch account").run()
     work.run()
     refused = window.visit(Action.POLL)
+    assert window.resident.accounts.current is confirmed
     assert "still stopping" in refused.detail
     assert refused.title == account.title
     assert window.resident.accounts.ready

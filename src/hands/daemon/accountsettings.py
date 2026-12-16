@@ -21,13 +21,6 @@ class Editing:
     error: str = ""
 
 
-@dataclass(frozen=True)
-class Refused:
-    """The change was never admitted. The last confirmed login still applies."""
-
-    reason: str
-
-
 @dataclass
 class Testing:
     stop: Cancellation = field(default_factory=Cancellation)
@@ -58,9 +51,10 @@ class Accounts:
         self.auth: Callable[[Probes], Children] = auth or (
             lambda scope: cli.spawned_children(app.signed.clock, lambda _: None, probes=scope)
         )
-        self.work = Operation[identity.Identity | Refused](worker)
+        self.work = Operation[identity.Identity | identity.Refused](worker)
         self.phase: Testing | Change | Editing | None = None
         self.current: identity.Identity | None = None
+        self.notice = ""
         self.installed = False
         self.configured = False
         self.has_key: bool | None = None
@@ -98,6 +92,7 @@ class Accounts:
         return "Check sign-in" if self.installed else "Connect your Claude account"
 
     def expired(self) -> None:
+        self.notice = ""
         self.current = identity.Identity("Check sign-in", "Sign in again or switch accounts.", user=None)
 
     def collect(self) -> None:
@@ -105,15 +100,15 @@ class Accounts:
         if result is None:
             return
         phase, self.phase = self.phase, None
+        self.notice = ""
         match result:
             case identity.Identity():
                 self.current = result
             case Failure(message) if isinstance(phase, Change):
                 # After an interrupted write and a failed re-read the stored identity is unknown.
                 self.current = identity.Identity("Check sign-in", message, user=None)
-            case Refused(message) | Failure(message):
-                saved = self.current or identity.Identity("Check sign-in", "", user=None)
-                self.current = replace(saved, detail=message)
+            case identity.Refused(message) | Failure(message):
+                self.notice = message
         self.refresh()
         if isinstance(phase, Browser) and phase.reopen:
             self.browser(phase.method)
@@ -145,15 +140,15 @@ class Accounts:
             raise RuntimeError("Finish the current account change first.")
         setup = self.setup
 
-        def apply() -> identity.Identity | Refused:
+        def apply() -> identity.Identity | identity.Refused:
             with wide.unit("account.change", setup.record, wide.begun(setup.clock)):
                 if not self.app.voice.pause():
                     wide.annotate(result="stopping")
-                    return Refused("Voice is still stopping. Try changing accounts again.")
+                    return identity.Refused("Voice is still stopping. Try changing accounts again.")
                 with setup.access.hold() as owner:
                     if owner:
                         wide.annotate(result="busy")
-                        return Refused("Hands is busy. Finish the other account change and try again.")
+                        return identity.Refused("Hands is busy. Finish the other account change and try again.")
                     try:
                         result = action()
                     except Exception as error:
@@ -226,7 +221,9 @@ class Accounts:
         who = self.current
         user = who.user if who else None
         text = ["Hands uses its own account. Your Claude Code login in the terminal stays the same."]
-        if who and who.detail:
+        if self.notice:
+            text.insert(0, self.notice)
+        elif who and who.detail:
             text.insert(0, who.detail)
         if not self.installed:
             text.append("Signing in downloads Claude Code for Hands from Anthropic.")

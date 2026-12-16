@@ -20,7 +20,7 @@ from hands.daemon.speech import download
 pytestmark = pytest.mark.outside
 
 
-@pytest.mark.parametrize("reply", ["range", "full", "wrong offset", "wrong body", "refused"])
+@pytest.mark.parametrize("reply", ["range", "full", "wrong offset", "wrong body", "refused", "unavailable"])
 def test_resume_negotiates_with_the_server_before_publishing(tmp_path: Path, reply: str) -> None:
     mac = Mac(tmp_path)
     body = mac.data["English"]
@@ -29,8 +29,8 @@ def test_resume_negotiates_with_the_server_before_publishing(tmp_path: Path, rep
     class Origin(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             requested.append(self.headers.get("Range"))
-            if reply == "refused":
-                self.send_error(416)
+            if reply in ("refused", "unavailable"):
+                self.send_error(416 if reply == "refused" else 503)
                 return
             offset = 2 if reply == "wrong offset" else 3
             self.send_response(200 if reply == "full" else 206)
@@ -55,6 +55,13 @@ def test_resume_negotiates_with_the_server_before_publishing(tmp_path: Path, rep
             if reply in ("full", "range"):
                 asyncio.run(receive)
                 assert asset.path.read_bytes() == body
+            elif reply == "unavailable":
+                with pytest.raises(speech.Interrupted):
+                    asyncio.run(receive)
+                assert staging.partial
+                assert staging.partial.read_bytes() == body[:3]
+                assert asset.path.read_bytes() == b"old"
+                staging.discard()
             else:
                 with pytest.raises((speech.Incorrect, *speech.pinned.DOWNLOAD_FAILURES)):
                     asyncio.run(receive)

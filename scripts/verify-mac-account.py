@@ -119,6 +119,7 @@ def run_check(
             assert "user@mock-anthropic.invalid" in consent.title
             assert "Mock Organization" in consent.title
             answer = identity.check_connection(guide, consent.user)
+            assert isinstance(answer, identity.Identity)
             assert "Claude answered" in answer.detail, (answer.title, answer.detail)
             assert process.held(home.brain).read_text().strip() == "previous"
             print("The model answered through the packaged proxy. The previous conversation was retained.")
