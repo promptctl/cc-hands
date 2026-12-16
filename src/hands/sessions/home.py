@@ -163,9 +163,11 @@ class Home:
         return self.overlays / session
 
 
-# [LAW:one-source-of-truth] the one variable of hands' own that is read: the start's preflight leaves it, and only it,
-# among the `HANDS_*` variables it refuses.
+# [LAW:one-source-of-truth] the variables of hands' own that are read, and the only `HANDS_*` variables the start's
+# preflight leaves: the home, and in the packaged app the managed zone the phone's Wi-Fi address is named under, which its
+# launcher supplies from the installed resources.
 HOME_VARIABLE = "HANDS_HOME"
+PHONE_ZONE_VARIABLE = "HANDS_PHONE_ZONE"
 # Where the home is without it, in the user's own home directory.
 DEFAULT_HOME = ".hands"
 
