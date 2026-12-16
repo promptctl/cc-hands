@@ -25,6 +25,25 @@ def run(*args: str | Path) -> bytes:
     return subprocess.check_output(args)
 
 
+def runtime_permissions(app: Path, *, distribution: bool) -> dict[Path, dict[str, bool]]:
+    """[LAW:one-source-of-truth] Only the launcher and the speech subprocess host Python.
+    LLVM uses mprotect for generated code. The MAP_JIT entitlement alone leaves macOS
+    killing Numba at import. Only the launcher also captures microphone input.
+    """
+    audio = {"com.apple.security.device.audio-input": True}
+    if not distribution:
+        return {app: audio}
+    speech = {"com.apple.security.cs.allow-unsigned-executable-memory": True}
+    return {app: audio | speech, app / "Contents/Resources/runtime/bin/python3.12": speech}
+
+
+def check_permissions(app: Path, *, distribution: bool) -> None:
+    for host, expected in runtime_permissions(app, distribution=distribution).items():
+        signed = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", host)
+        if plistlib.loads(signed) != expected:
+            raise ValueError(f"Unexpected microphone or speech runtime entitlements on {host.name}.")
+
+
 @dataclass(frozen=True)
 class Developer:
     team: str
@@ -69,10 +88,16 @@ class Developer:
                 path,
             )
 
+        hosts = runtime_permissions(app, distribution=True)
         for image in binaries(app):
-            if image != app / "Contents/MacOS/Hands":
+            if image != app / "Contents/MacOS/Hands" and image not in hosts:
                 sign_code(image)
-        sign_code(app, "--entitlements", Path(__file__).resolve().parents[1] / "mac-app/Hands.entitlements")
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory) / "entitlements.plist"
+            # The application seals the signed interpreter and every extension.
+            for host in sorted(hosts, key=lambda path: path == app):
+                _ = policy.write_bytes(plistlib.dumps(hosts[host]))
+                sign_code(host, "--entitlements", policy)
         _ = run("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", self.requirement, app)
 
     def verify(self, package: Path, expected: str) -> None:
@@ -210,9 +235,7 @@ def build(source: Path, stage: Path, developer: Developer | None) -> Path:
         signing = ["--sign", developer.identity("Installer"), "--timestamp"]
     else:
         requirement = rehearsal_requirement(app)
-    entitlements = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", app)
-    if plistlib.loads(entitlements) != {"com.apple.security.device.audio-input": True}:
-        raise ValueError("Expected the Hands app to have only the audio input entitlement.")
+    check_permissions(app, distribution=developer is not None)
     # [LAW:one-source-of-truth] Installer also accounts for the actual payload and staging overhead.
     size_kb = int(run("/usr/bin/du", "-sk", app).split()[0])
     scripts = stage / "scripts"
@@ -296,9 +319,7 @@ def inspect_package(
     app = component / "Payload/Hands.app"
     rule = ["-R", developer.requirement] if developer else []
     _ = run("/usr/bin/codesign", "--verify", "--deep", "--strict", *rule, app)
-    entitlements = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", app)
-    if plistlib.loads(entitlements) != {"com.apple.security.device.audio-input": True}:
-        raise ValueError("The downloaded app lacks its audio input entitlement or requests unexpected access.")
+    check_permissions(app, distribution=developer is not None)
 
     def verify(image: Path) -> None:
         if developer:
