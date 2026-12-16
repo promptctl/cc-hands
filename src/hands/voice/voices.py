@@ -10,6 +10,7 @@ to have failed. A file edited by hand changes only the first, until the next sta
 import asyncio
 from asyncio import to_thread, wait
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from typing import Any, Protocol, cast, override
 
 from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError, RepositoryNotFoundError
@@ -44,7 +45,7 @@ from hands.voice.library import Found, Library, address
 from hands.voice.player import LineFrame, LineText, SkippedLine, line_frame
 from hands.voice.spoken import SpokenForm
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
-from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken
+from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken, voice_files
 
 # The language the TTS service speaks, which picks the set of embeddings a voice's name resolves to.
 LANGUAGE = Language.EN
@@ -185,6 +186,12 @@ class Voices:
         # a file edited by hand is taken up at the next start, and until then hands speaks as it did.
         self._speaking = speaking
 
+    @asynccontextmanager
+    async def _selection(self) -> AsyncGenerator[None]:
+        async with self._changing:
+            with voice_files(self._home):
+                yield
+
     def speaking_in(self) -> Chosen:
         return self._speaking
 
@@ -233,7 +240,7 @@ class Voices:
 
         try:
             lines = await self.said_by(voices, named=named) if preview is None else preview
-            async with self._changing:
+            async with self._selection():
                 still_listening()
                 # [LAW:no-ambient-temporal-coupling] A stalled connection must not hold the
                 # chooser after a cut. Stop all outstanding transfers when one fails or the user speaks.
@@ -261,7 +268,7 @@ class Voices:
         """An explicit choice lasts even when the caller interrupts its spoken confirmation."""
         cut = self._player.next_barge_in()
         try:
-            async with self._changing:
+            async with self._selection():
                 await self._fetch(voice)
                 try:
                     await to_thread(keep, self._home, voice)

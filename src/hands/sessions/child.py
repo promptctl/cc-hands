@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -600,14 +600,14 @@ class Children(Protocol):
     @property
     def clock(self) -> Clock: ...
 
-    async def run(
+    def run(
         self,
         *argv: str,
         limit: float,
         cwd: Path | None = None,
         env: Mapping[str, str] | Traced | None = None,
         given: bytes | None = None,
-    ) -> Outcome:
+    ) -> Coroutine[object, object, Outcome]:
         """Run `argv` to its end, within `limit`, from a coroutine, in `cwd` and `env`, the caller's own where None, with
         `given` on its stdin, or none: raises ValueError for a command no OS can be handed or a limit that is no time,
         and what ended the wait early, once it is killed."""

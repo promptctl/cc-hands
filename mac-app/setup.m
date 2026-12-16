@@ -218,6 +218,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 - (void)quit:(id)sender {
     if (self.quitting) return;
     self.quitting = YES;
+    NSString *previousLabel = self.hand.button.title;
+    NSString *previousDetail = self.state.title;
     self.hand.button.title = @"Stopping…";
     self.state.title = @"Stopping Hands…";
     self.window.ignoresMouseEvents = YES;
@@ -230,6 +232,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
             } else {
                 self.restartPane = 0;
                 self.quitting = NO;
+                self.hand.button.title = previousLabel;
+                self.state.title = previousDetail;
                 self.window.ignoresMouseEvents = NO;
                 if (self.terminating) {
                     self.terminating = NO;
@@ -562,8 +566,16 @@ void HandsFront(int pid) {
 void HandsScreen(void *context, const char *json) {
     HandsSetupWindow *controller = (__bridge HandsSetupWindow *)context;
     NSData *data = [NSData dataWithBytes:json length:strlen(json)];
-    NSDictionary *view = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-    dispatch_async(dispatch_get_main_queue(), ^{ [controller render:view]; });
+    NSError *error = nil;
+    id view = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([view isKindOfClass:NSDictionary.class]) {
+            [controller render:view];
+        } else {
+            [controller render:@{@"pane": @(controller.pane), @"title": @"Couldn’t update Settings",
+                @"detail": error.localizedDescription ?: @"Reopen Settings to try again.", @"image": @"", @"buttons": @[]}];
+        }
+    });
 }
 
 void HandsRestart(void *context, int pane) {

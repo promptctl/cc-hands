@@ -7,10 +7,8 @@ from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol
 
-from hands.daemon import cli
 from hands.daemon.starting import Remedy, invocation
 from hands.sessions import child, heartbeat
 from hands.sessions.home import Home
@@ -130,15 +128,6 @@ def launcher(children: child.SpawnedChildren, home: Home, environment: Mapping[s
         loop.close()
 
 
-def owner(path: Path) -> int | None:
-    """Inspect the service lock only from the controller, never from the process holding it."""
-    try:
-        with path.open("rb") as lock:
-            return cli.holder(lock.fileno())
-    except FileNotFoundError:
-        return None
-
-
 @dataclass(frozen=True)
 class Observed:
     child: Voice
@@ -231,8 +220,11 @@ class Service:
 
     def quit(self) -> bool:
         with self._lock:
+            # [LAW:no-ambient-temporal-coupling] AppKit resumes callbacks after a refused quit.
+            if not self._stop():
+                return False
             self._quitting = True
-            return self._stop()
+            return True
 
     def _stop(self) -> bool:
         if self._child is not None:

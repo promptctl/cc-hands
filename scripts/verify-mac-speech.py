@@ -9,7 +9,6 @@ from pathlib import Path
 
 
 def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
-    from hands.brain.pinned import Write
     from hands.clock import SYSTEM
     from hands.daemon import desktop, speech
     from hands.sessions.child import SpawnedChildren
@@ -28,11 +27,10 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
         (hub / "token").symlink_to(sentinel)
     seen: set[str] = set()
 
-    def progress(title: str, detail: str) -> bool:
+    def progress(title: str, detail: str) -> None:
         if title not in seen:
             print(title, detail, flush=True)
             seen.add(title)
-        return True
 
     guide = speech.setup(
         home,
@@ -46,19 +44,19 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
         # A fixture supplies bytes only. The app still installs into an empty home and checks every digest.
         files = {asset.pin.url: source / asset.path.relative_to(home.root) for asset in guide.assets}
 
-        async def fixture(url: str, write: Write) -> None:
+        async def fixture(url: str, write: speech.Sink) -> None:
             with files[url].open("rb") as stream:
+                _ = stream.seek(write.received)
                 while block := stream.read(1024 * 1024):
                     _ = write(block)
 
         read: speech.Fetch = fixture
         guide = replace(guide, fetch=read)
-    page = guide.page()
+    page = guide.install()
     if cold:
         print(page.title, page.detail, flush=True)
-        assert page.action == "Download speech"
-        assert page.advance
-        page = page.advance()
+        assert isinstance(page, speech.DownloadOffer)
+        page = guide.install(page.required)
     print(page.title, page.detail, flush=True)
     assert page.title == "Local speech is ready"
     if not cold:

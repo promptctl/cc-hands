@@ -89,16 +89,11 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
     config = configdir.read(home.brain, pin, machine)
     fritter = _fritter(home)
     shim = _shim(home)
-    brain = configdir.runnable(config)
+    brain, account = configdir.for_voice(config, prepared=True)
     voice = _voice(home)
     stray = _stray(environment)
     unread_policy = configdir.unread_policy(config)
     # [LAW:dataflow-not-control-flow] every file and the environment are weighed every time: one refused hides none after it.
-    account = (
-        *(() if isinstance(brain, Runnable) else brain),
-        *configdir.around_proxy(config),
-        *configdir.first_screens(config),
-    )
     refusals = (
         # First: `hands install-fritter`, the fix of the two after it, cannot run until hands is rebuilt.
         *_unpackaged(),
@@ -119,7 +114,7 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
                 stray,
                 unread_policy,
                 environment,
-                Refused(refusals, brain if isinstance(brain, Runnable) else None, account=bool(account)),
+                Refused(refusals, brain, account=bool(account)),
             )
 
 

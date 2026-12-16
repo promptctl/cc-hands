@@ -10,8 +10,9 @@ import socket
 import struct
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
@@ -1050,6 +1051,51 @@ def during_setup(clock: Clock, home: Home | DeskAudio, record: Callable[[wide.Wi
         yield None
     finally:
         os.close(acquired)
+
+
+class SetupAccess:
+    """[LAW:single-enforcer] A POSIX lock belongs to the process. Only the last user can close it."""
+
+    def __init__(self, clock: Clock, home: Home, record: Callable[[wide.WideEvent], None]) -> None:
+        self.clock = clock
+        self.home = home
+        self.record = record
+        self._mutex = threading.Lock()
+        self._lease = ExitStack()
+        self._users = 0
+
+    @contextmanager
+    def hold(self) -> Generator[Running | None]:
+        owner = None
+        with self._mutex:
+            if not self._users:
+                owner = self._lease.enter_context(during_setup(self.clock, self.home, self.record))
+                if owner:
+                    self._lease.close()
+            if not owner:
+                self._users += 1
+        try:
+            yield owner
+        finally:
+            if not owner:
+                with self._mutex:
+                    self._users -= 1
+                    if not self._users:
+                        self._lease.close()
+
+    def holder(self) -> int | None:
+        with self._mutex:
+            if self._users:
+                return os.getpid()
+            return lock_owner(self.home.lock)
+
+
+def lock_owner(path: Path) -> int | None:
+    try:
+        with path.open("rb") as lock:
+            return holder(lock.fileno())
+    except FileNotFoundError:
+        return None
 
 
 def _acquire(

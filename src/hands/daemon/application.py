@@ -86,6 +86,7 @@ class Application:
     stop_checks: Callable[[], None]
     phone: Callable[[service.Observed, str | None], Checking]
     menu: Menu | None = field(default=None, init=False)
+    side: talkkey.Side = talkkey.Side.RIGHT
 
     def show(self, menu: Menu | None) -> None:
         # [LAW:one-source-of-truth] None clears voice status. AppKit owns the hand.
@@ -133,13 +134,16 @@ class Application:
         )
 
     def start(self) -> Page:
+        return self.display(self.launch())
+
+    def launch(self) -> service.State:
         with wide.unit("app.start", self.signed.record, wide.begun(self.signed.clock)):
             outcome = self.voice.start()
             if isinstance(outcome, Remedy):
                 wide.fail(outcome.name)
             else:
                 wide.annotate(result=type(outcome).__name__)
-            return self.display(outcome)
+            return outcome
 
     def status(self) -> Page:
         return self.display(self.voice.read())
@@ -188,7 +192,7 @@ class Application:
             )
         writer = verdict.status.writer
         mode = writer.mode if isinstance(writer, heartbeat.Run) else "off"
-        side = talkkey.side(self.signed.home.root)
+        side = self.side
         match mode:
             case "off":
                 label, tip = "Push-to-talk", f"Hold {side} Shift on its own. {_ANSWER}"
@@ -261,9 +265,10 @@ class Application:
 
     def quit(self) -> bool:
         with wide.unit("app.quit", self.signed.record, wide.begun(self.signed.clock)):
-            self.checks.cancel(closing=True)
-            self.stop_checks()
             ended = self.voice.quit()
+            if ended:
+                self.checks.cancel(closing=True)
+                self.stop_checks()
             wide.annotate(stopped=ended)
             if not ended:
                 wide.fail("service did not exit")

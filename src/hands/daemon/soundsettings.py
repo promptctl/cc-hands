@@ -3,9 +3,9 @@
 import asyncio
 import ssl
 import threading
-from collections.abc import Callable, Coroutine
-from concurrent.futures import Executor, Future
-from contextlib import AbstractContextManager, closing
+from collections.abc import Awaitable, Callable, Coroutine
+from concurrent.futures import Executor
+from contextlib import AbstractContextManager, closing, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from typing import Protocol, cast
@@ -18,6 +18,7 @@ from hands.clock import Clock
 from hands.core.bearer import bearer
 from hands.daemon import cli, config
 from hands.daemon.downloads import Inventory
+from hands.daemon.operations import Cancellation, Failure, Operation
 from hands.daemon.panels import Button, Panel
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
@@ -112,12 +113,15 @@ async def live_choice(home: Home, token: str, voice: Voice, port: int) -> None:
             raise OSError("Hands couldn’t switch voices. Check Downloads and try again.")
 
 
-def choose(home: Home, clock: Clock, running: bool, voice: Voice) -> str:
+def choose(home: Home, clock: Clock, running: bool, voice: Voice, stop: Cancellation | None = None) -> str:
     if running:
-        task: Coroutine[object, object, None] = live_choice(home, phone_token(clock, home), voice, home.phone_port)
-        asyncio.run(task)
+        def request() -> Awaitable[None]:
+            return live_choice(home, phone_token(clock, home), voice, home.phone_port)
+
+        (stop or Cancellation()).run(request)
     else:
-        voicechoice.keep(home, voice)
+        with voicechoice.voice_files(home):
+            voicechoice.keep(home, voice)
     return f"Hands will speak in {spoken(voice)}."
 
 
@@ -126,7 +130,7 @@ class AudioIO:
     scan: Callable[[], System]
     open: Callable[[str, bool, Callable[[], bool]], Sound]
     render: Callable[[Voice | None], Audio]
-    select: Callable[[bool, Voice], str]
+    select: Callable[[bool, Voice, Cancellation], str]
 
 
 def installed(home: Home, clock: Clock) -> AudioIO:
@@ -181,42 +185,62 @@ class Controls:
         self.home = home
         self.clock = clock
         self.io = io
-        self.worker = worker
         self.devices: System | None = None
-        self.scan: Future[System] | None = None
-        self.job: Future[str] | None = None
+        self.scan = Operation[System](worker)
+        self.rescan = False
+        self.preview = Operation[str](worker)
+        self.selection = Operation[str](worker)
         self.check: Check | None = None
+        self.shutdown = Cancellation()
         self.message = ""
         self.picker = ""
+        self.preference: voicechoice.Chosen | None = None
+        self.refresh()
+
+    def refresh(self) -> None:
+        try:
+            self.preference = voicechoice.chosen(self.home)
+        except (Rejected, OSError):
+            self.preference = None
 
     @property
     def choosing(self) -> bool:
-        return self.job is not None and self.check is None
+        return self.selection.busy
 
     def inspect(self) -> None:
-        if self.scan is None and not self.check:
-            self.scan = self.worker.submit(self.io.scan)
+        if self.scan.busy:
+            self.rescan = True
+        elif not self.check:
+            self.scan.begin(self.io.scan)
 
     def stop(self) -> None:
         if self.check:
             self.check.stopped.set()
 
+    def close(self) -> None:
+        self.stop()
+        self.shutdown.stop()
+
     def collect(self) -> None:
-        if self.scan and self.scan.done():
-            scan, self.scan = self.scan, None
-            try:
-                self.devices = scan.result()
-            except Exception as error:
+        devices = self.scan.take()
+        if devices:
+            if self.rescan:
+                self.rescan = False
+                self.inspect()
+            elif isinstance(devices, Failure):
                 self.devices = None
-                self.message = f"Couldn’t list audio devices. {error}"
-        if self.job and self.job.done():
-            job, self.job = self.job, None
+                self.message = f"Couldn’t list audio devices. {devices.message}"
+            else:
+                self.devices = devices
+        preview = self.preview.take()
+        if preview is not None:
             self.check = None
-            try:
-                self.message = job.result()
-            except Exception as error:
-                self.message = f"Couldn’t finish. {error}"
+            self.message = f"Couldn’t finish. {preview.message}" if isinstance(preview, Failure) else preview
             self.inspect()
+        selection = self.selection.take()
+        if selection is not None:
+            self.message = f"Couldn’t finish. {selection.message}" if isinstance(selection, Failure) else selection
+            self.refresh()
 
     def pick(self, picker: str) -> None:
         self.picker = picker
@@ -225,23 +249,26 @@ class Controls:
     def change(self, output: bool, name: str | None) -> None:
         config.choose_device(self.home, output=output, name=name)
         self.pick("")
-        self.scan = self.worker.submit(self.io.scan)
+        self.inspect()
 
     def listen(self, name: str, output: bool, voice: Voice | None = None) -> None:
         check = Check(self.io, self.clock)
-        self.check = check
+        def play() -> str:
+            with voicechoice.voice_files(self.home) if voice else nullcontext():
+                return check.run(name, output, voice)
 
-        self.job = self.worker.submit(check.run, name, output, voice)
+        self.preview.begin(play)
+        self.check = check
 
     def use(self, running: bool, voice: Voice) -> None:
         self.pick("")
-        self.job = self.worker.submit(self.io.select, running, voice)
+        self.selection.begin(partial(self.io.select, running, voice, self.shutdown))
 
     def panel(self, access: Panel, mic: bool, files: Inventory, running: bool, downloads: Button) -> Panel:
         hardware = self.devices
         if self.check:
             return Panel(self.check.title, self.check.detail, (Button("Stop", self.stop),))
-        if self.job:
+        if self.choosing:
             return Panel("Changing voice", "The next reply will use your choice.")
         back = Button("Audio", partial(self.pick, ""))
         if hardware and self.picker in ("Output", "Microphone"):
@@ -252,10 +279,8 @@ class Controls:
             ))
             return Panel(self.picker, f"Using {endpoint.description}. Changing a device restarts voice.", (back, *choices))
         available = (DEFAULT, *(name for name, _, kept in files.extras if kept))
-        try:
-            chosen = voicechoice.chosen(self.home)
-        except (Rejected, OSError):
-            chosen = None
+        chosen = self.preference
+        if chosen is None:
             voice = "Choose a voice to replace the unreadable preference."
         else:
             voice = spoken(chosen)

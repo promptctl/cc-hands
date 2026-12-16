@@ -185,6 +185,9 @@ PERMANENT: Mapping[str, Permanent] = {
     "test_lsappinfo_contract_mac.py": Permanent("it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs", {"hands.clock.SYSTEM"}),
     "test_pages.py": Permanent(REAL_CHROME, {"hands.clock.SYSTEM"}),
     "test_phonewakepage.py": Permanent(REAL_CHROME, {"asyncio.sleep", "hands.clock.SYSTEM"}),
+    "test_mac_transfers.py": Permanent(
+        "the real aiohttp transport arms its socket deadline on the event loop clock while serving loopback ranges", set()
+    ),
     "test_pinned_brain.py": Permanent(REAL_CLAUDE_CODE, set()),
     "test_wifi_listener.py": Permanent("OpenSSL checks the local listener certificate against the machine date supplied by RealWall", set()),
     "test_proxy_connect.py": Permanent("its clients verify the certificate the proxy's authority signs against the machine's own time, so the authority is made on it", {"hands.clock.SYSTEM"}),

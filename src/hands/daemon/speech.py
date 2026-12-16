@@ -1,23 +1,25 @@
-"""First-use speech preparation, serialized with the app's daemon and account checks."""
+"""Prepare pinned local speech files while the menu app is running."""
 
-import asyncio
 import errno
 import hashlib
 import shutil
 import tempfile
 import zipfile
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from functools import partial
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import urlsplit
 
+import aiohttp
+
 from hands.brain import pinned
-from hands.brain.pinned import download as web_download
+from hands.brain.pinned import download as web_request
 from hands.clock import Clock
 from hands.daemon import cli
-from hands.daemon.guidance import Page
+from hands.daemon.operations import Cancellation, Stopped
 from hands.daemon.starting import CannotStart, Remedy
 from hands.sessions import wide
 from hands.sessions.child import Children, Ran
@@ -30,8 +32,8 @@ from hands.voice.pinnedfile import bounded
 from hands.voice.speechfiles import SENTENCES, Asset, embeddings, inventory, local_sentences
 from hands.voice.voicechoice import DEFAULT, Chosen, LibraryVoice, Voice, spoken
 
-type Fetch = Callable[[str, pinned.Write], Awaitable[None]]
-type Progress = Callable[[str, str], bool]
+type Fetch = Callable[[str, Sink], Awaitable[None]]
+type Progress = Callable[[str, str], None]
 
 
 class Component(IntEnum):
@@ -57,28 +59,34 @@ NAMES = {
 }
 
 
-def probe(children: Children, python: Path, environment: Mapping[str, str], home: Home) -> str | None:
-    """The child uses its working directory as its app home. Release its MLX memory on exit."""
-    checked = children.run_blocking(
-        str(python),
-        "-IB",
-        "-m",
-        "hands.daemon.speechcheck",
-        cwd=home.root,
-        env={**environment, "HF_HUB_OFFLINE": "1"},
-        limit=240,
-    )
-    match checked:
-        case Ran(ending=Exited(0)):
-            return None
-        case Ran(ending=Exited(code)) if code in Component:
-            return NAMES[Component(code)]
-        case _:
-            return "The local speech check"
+def probe(children: Children, python: Path, environment: Mapping[str, str], home: Home) -> Awaitable[str | None]:
+    async def run() -> str | None:
+        """The child uses its working directory as its app home. Release its MLX memory on exit."""
+        checked = await children.run(
+            str(python),
+            "-IB",
+            "-m",
+            "hands.daemon.speechcheck",
+            cwd=home.root,
+            env={**environment, "HF_HUB_OFFLINE": "1"},
+            limit=240,
+        )
+        match checked:
+            case Ran(ending=Exited(0)):
+                return None
+            case Ran(ending=Exited(code)) if code in Component:
+                return NAMES[Component(code)]
+            case _:
+                return "The local speech check"
+
+    return run()
 
 
-class Paused(Exception):
-    """The owner stopped the download between files or during a transfer."""
+class Interrupted(Exception):
+    """The host stopped delivering bytes. The next request can use the prefix."""
+
+    def result(self) -> "Disconnected":
+        return Disconnected(f"{self} download interrupted", "Check your connection, then resume the download.")
 
 
 class Incorrect(Exception):
@@ -112,12 +120,22 @@ def unpack(home: Home, archive: Path) -> None:
                     replace_whole(path, content.decode(), 0o600)
 
 
-def complete(asset: Asset) -> bool:
+def chunks(source: BinaryIO, stop: Cancellation | None) -> Iterator[bytes]:
+    while chunk := source.read(1 << 20):
+        if stop:
+            stop.check()
+        yield chunk
+
+
+def complete(asset: Asset, stop: Cancellation | None = None) -> bool:
     try:
         if asset.path.stat().st_size != asset.size:
             return False
         with asset.path.open("rb") as source:
-            return asset.pin.matches(hashlib.file_digest(source, "sha256").hexdigest())
+            digest = hashlib.sha256()
+            for chunk in chunks(source, stop):
+                digest.update(chunk)
+            return asset.pin.matches(digest.hexdigest())
     except FileNotFoundError:
         return False
 
@@ -176,7 +194,7 @@ def isolate(home: Home, assets: tuple[Asset, ...]) -> int:
     return moved
 
 
-def restore_snapshot(home: Home, asset: Asset) -> bool:
+def restore_snapshot(home: Home, asset: Asset, stop: Cancellation | None) -> bool:
     """An earlier release may need a snapshot moved aside by a newer inventory."""
     hub = home.root / "cache/huggingface/hub"
     if not asset.path.is_relative_to(hub):
@@ -189,21 +207,22 @@ def restore_snapshot(home: Home, asset: Asset) -> bool:
             private(home, prior)
         except OSError:
             continue
-        if complete(replace(asset, path=prior)):
+        if complete(replace(asset, path=prior), stop):
             asset.path.parent.mkdir(parents=True, exist_ok=True)
             _ = prior.replace(asset.path)
             return True
     return False
 
 
-def missing_files(home: Home, assets: tuple[Asset, ...], checking: Callable[[Asset], None]) -> list[Asset]:
+def missing_files(home: Home, assets: tuple[Asset, ...], checking: Callable[[Asset], None],
+                  stop: Cancellation | None = None) -> list[Asset]:
     """Held under the same home lock by the setup worker and the voice process."""
     missing: list[Asset] = []
     for asset in assets:
         checking(asset)
         private(home, asset.path)
         staged(asset).unlink(missing_ok=True)
-        if not complete(asset) and not restore_snapshot(home, asset):
+        if not complete(asset, stop) and not restore_snapshot(home, asset, stop):
             missing.append(asset)
     wide.annotate(set_aside=isolate(home, assets))
     return missing
@@ -221,46 +240,135 @@ def for_voice(home: Home, clock: Clock, record: Callable[[wide.WideEvent], None]
         assets = inventory(home)
         try:
             if missing := missing_files(home, assets, lambda _: None):
-                raise CannotStart(f"{missing[0].component} needs repair. Reopen Hands to finish speech setup.", remedy=Remedy.SPEECH)
+                raise CannotStart(f"{missing[0].component} needs repair. Open Downloads in Settings to repair it.", remedy=Remedy.SPEECH)
             tokenizer(home, assets)
             local_sentences(home)
         except (OSError, LookupError, ValueError) as error:
             wide.annotate(reason=type(error).__name__)
-            raise CannotStart("Can’t load local speech. Reopen Hands to repair the speech files.", remedy=Remedy.SPEECH) from error
+            raise CannotStart("Can’t load local speech. Open Downloads in Settings to repair speech.", remedy=Remedy.SPEECH) from error
 
 
 def staged(asset: Asset) -> Path:
     return asset.path.with_name(f".{asset.path.name}.download")
 
 
-async def download(fetch: Fetch, asset: Asset, advance: Callable[[int], None]) -> None:
-    """Stage at most one file beside its destination. Neither a crash nor a short read publishes a partial file."""
-    temporary = staged(asset)
-    digest = hashlib.sha256()
-    received = 0
+class Sink:
+    """One pinned asset. The transport may resume a prefix or send the whole representation."""
+
+    def __init__(self, stream: BinaryIO, size: int, advance: Callable[[int], None], stop: Cancellation) -> None:
+        self.stream = stream
+        self.size = size
+        self.advance = advance
+        self.digest = hashlib.sha256()
+        for chunk in chunks(stream, stop):
+            self.digest.update(chunk)
+        self.received = stream.tell()
+        self.advance(self.received)
+
+    def response(self, status: int, content_range: str | None) -> None:
+        # [LAW:effects-at-boundaries] A full response to Range replaces the prefix. Never append it.
+        if status == 206 and content_range == f"bytes {self.received}-{self.size - 1}/{self.size}":
+            return
+        if status != 200:
+            raise Incorrect
+        if self.received:
+            _ = self.stream.seek(0)
+            _ = self.stream.truncate()
+            self.received = 0
+            self.digest = hashlib.sha256()
+            self.advance(0)
+
+    def __call__(self, chunk: bytes) -> None:
+        self.received += len(chunk)
+        if self.received > self.size:
+            raise Incorrect
+        _ = self.stream.write(chunk)
+        self.digest.update(chunk)
+        self.advance(self.received)
+
+
+class Staging:
+    """[LAW:decomposition] Retain at most one unpublished prefix outside the model loader's cache."""
+
+    def __init__(self) -> None:
+        self.partial: Path | None = None
+
+    @staticmethod
+    def path(home: Home, asset: Asset) -> Path:
+        return home.root / f".speech-{asset.pin.digest}.part"
+
+    def saved(self, home: Home, missing: list[Asset]) -> int:
+        if self.partial and any(self.path(home, file) == self.partial for file in missing):
+            return self.partial.stat().st_size
+        return 0
+
+    def discard(self) -> None:
+        if self.partial:
+            self.partial.unlink(missing_ok=True)
+            self.partial = None
+
+
+async def download(
+    staging: Staging, home: Home, request: Fetch, asset: Asset, advance: Callable[[int], None],
+    stop: Cancellation,
+) -> None:
+    temporary = staging.path(home, asset)
+    if staging.partial != temporary:
+        staging.discard()
+        temporary.unlink(missing_ok=True)
+        staging.partial = temporary
     try:
-        with temporary.open("xb") as stream:
-
-            def write(chunk: bytes) -> None:
-                nonlocal received
-                received += len(chunk)
-                if received > asset.size:
-                    raise Incorrect
-                _ = stream.write(chunk)
-                digest.update(chunk)
-                advance(received)
-
-            await fetch(asset.pin.url, write)
-        if received != asset.size or not asset.pin.matches(digest.hexdigest()):
+        with temporary.open("r+b" if temporary.exists() else "x+b") as stream:
+            sink = Sink(stream, asset.size, advance, stop)
+            if sink.received < asset.size:
+                await request(asset.pin.url, sink)
+        if sink.received != asset.size or not asset.pin.matches(sink.digest.hexdigest()):
             raise Incorrect
         _ = temporary.replace(asset.path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        staging.partial = None
+    except (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError) as error:
+        # [LAW:no-ambient-temporal-coupling] A broken connection leaves the same usable prefix as Pause.
+        raise Interrupted(asset.component) from error
+    except Stopped:
+        raise
+    except Exception:
+        staging.discard()
+        raise
+
+
+@dataclass(frozen=True)
+class Result:
+    title: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class Suspended(Result):
+    """The writer has closed and yielded its prefix."""
+
+
+@dataclass(frozen=True)
+class Disconnected(Suspended):
+    """An interrupted transfer is retryable on the same terms as a paused one."""
+
+
+@dataclass(frozen=True)
+class Ready(Result):
+    """The complete local installation passed the speech probe."""
 
 
 @dataclass(frozen=True, kw_only=True)
-class DownloadOffer(Page):
-    required: int
+class NeedsCheck(Result):
+    """Installation or a live start identified a required problem."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class DownloadOffer(NeedsCheck):
+    missing: tuple[Asset, ...]
+
+    @property
+    def required(self) -> int:
+        return sum(file.size for file in self.missing)
 
 
 @dataclass(frozen=True)
@@ -271,23 +379,30 @@ class Setup:
     assets: tuple[Asset, ...]
     fetch: Fetch
     free: Callable[[], int]
-    prove: Callable[[], str | None]
+    prove: Callable[[], Awaitable[str | None]]
     progress: Progress
+    access: cli.SetupAccess
+    stop: Cancellation = field(default_factory=Cancellation)
+    staging: Staging = field(default_factory=Staging)
 
     def show(self, title: str, detail: str) -> None:
-        if not self.progress(title, detail):
-            raise Paused
+        self.progress(title, detail)
+        self.stop.check()
 
-    def page(self, consent: int = 0) -> Page:
+    def install(self, consent: int = 0) -> Result:
         with wide.unit("setup.speech", self.record, wide.begun(self.clock)):
             try:
-                with cli.during_setup(self.clock, self.home, self.record) as owner:
+                with self.access.hold() as owner:
                     if owner:
-                        return self.retry("Hands is busy", "Wait for the other setup or voice session to finish.")
+                        wide.annotate(result="busy")
+                        return Result("Hands is busy", "Wait for the other setup or voice session to finish.")
                     return self.prepare(consent)
-            except Paused:
+            except Interrupted as error:
+                wide.fail("interrupted")
+                return error.result()
+            except Stopped:
                 wide.annotate(paused=True)
-                return Page("Speech setup paused", "Hands kept the completed downloads.", "Resume", self.page)
+                return Suspended("Speech setup paused", "Hands kept the completed downloads.")
             except OSError as error:
                 wide.annotate(errno=error.errno)
                 if error.errno == errno.ENOSPC:
@@ -299,20 +414,20 @@ class Setup:
                     )
                 return self.retry("Can’t save speech data", "Check that Hands can read and write its data folder.")
 
-    def retry(self, title: str, detail: str) -> Page:
+    def retry(self, title: str, detail: str) -> Result:
         wide.fail(title)
-        return Page(title, f"{detail}\n\nHands will reuse verified files.", "Try again", self.page)
+        return NeedsCheck(title, f"{detail}\n\nHands will reuse verified files.")
 
-    def prepare(self, consent: int) -> Page:
+    def prepare(self, consent: int) -> Result:
         missing = missing_files(
-            self.home, self.assets, lambda asset: self.show("Checking local speech files", asset.component)
+            self.home, self.assets, lambda asset: self.show("Checking local speech files", asset.component), self.stop,
         )
         required = sum(asset.size for asset in missing)
         wide.annotate(missing=len(missing), download_bytes=required, kept=len(self.assets) - len(missing))
         if required:
             # Leave room for the tokenizer and filesystem metadata beyond the pinned bytes.
             space = self.free()
-            needed = required + 10_000_000
+            needed = required - self.staging.saved(self.home, missing) + 10_000_000
             if space < needed:
                 return self.retry(
                     "Make room for speech",
@@ -325,8 +440,7 @@ class Setup:
                     "Hands uses these files to hear English, speak, reduce echo and detect “Hey Hands”. "
                     "Other voices are optional.\n\nHands downloads each file once and keeps it here. "
                     "Transcription runs on this Mac. Claude needs an internet connection to answer.",
-                    "Download speech",
-                    lambda: self.page(required), required=required,
+                    missing=tuple(missing),
                 )
         remaining = required
         for index, asset in enumerate(missing, 1):
@@ -350,31 +464,41 @@ class Setup:
             "Trying local speech",
             "Listening to a sample recording and making a spoken reply. Your microphone stays off.",
         )
-        failure = self.prove()
+        failure = self.stop.run(self.prove)
         if failure:
             wide.annotate(component=failure)
             return self.retry(
                 f"{failure} couldn’t start",
-                "Reopen Hands to try the local check again. If it still fails, reinstall the app to repair its runtime.",
+                "Try the local check again here. If it still fails, reinstall the app to repair its runtime.",
             )
         wide.annotate(ready=True)
-        return Page(
+        return Ready(
             "Local speech is ready",
             "Hands understood a sample recording and made a spoken reply. Your microphone hasn’t been used.",
-            "Check again", self.page,
         )
 
     def transfer(self, asset: Asset, remaining: int, position: str) -> None:
         def progress(received: int) -> None:
             self.show(asset.component, f"File {position} · {amount(remaining - received)} left in total")
 
-        progress(0)
-        work: Coroutine[object, object, None] = download(self.fetch, asset, progress)
-        asyncio.run(work)
+        self.receive(asset, progress)
+
+    def receive(self, asset: Asset, progress: Callable[[int], None], *, deadline: float | None = None) -> None:
+        async def receive() -> None:
+            try:
+                async with self.clock.timeout(deadline):
+                    await download(self.staging, self.home, self.fetch, asset, progress, self.stop)
+            except TimeoutError as error:
+                raise Interrupted(asset.component) from error
+
+        def request() -> Awaitable[None]:
+            return receive()
+
+        self.stop.run(request)
 
 
-def fetch(url: str, write: pinned.Write) -> Awaitable[None]:
-    return web_download(pinned.STALL_SECONDS, url, write)
+def web_download(url: str, sink: Sink) -> Awaitable[None]:
+    return web_request(pinned.STALL_SECONDS, url, sink, offset=sink.received, response_start=sink.response)
 
 
 def setup(
@@ -390,8 +514,9 @@ def setup(
         children.clock,
         record,
         inventory(home),
-        fetch,
+        web_download,
         lambda: shutil.disk_usage(home.root).free,
         partial(probe, children, python, environment, home),
         progress,
+        cli.SetupAccess(children.clock, home, record),
     )

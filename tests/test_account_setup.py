@@ -61,9 +61,13 @@ class Mac:
         _ = write(self.bytes)
         return self.clock.sleep(0)
 
-    def prove(self, claude: Path, held: Account, model: str) -> Result:
+    def prove(self, claude: Path, held: Account, model: str) -> Awaitable[Result]:
         self.requests.append((claude, held, model))
-        return self.result
+
+        async def answer() -> Result:
+            return self.result
+
+        return answer()
 
     def guide(self) -> account.Setup:
         parties = replace(
@@ -102,8 +106,9 @@ def test_only_an_explicit_connection_test_asks_the_model(tmp_path: Path, result:
     setup = mac.guide()
     _ = identity.prepare(setup)
     account = identity.status(setup)
-    assert account.user and not mac.requests
-    answer = identity.test_connection(setup, account.user)
+    assert account.user
+    assert not mac.requests
+    answer = identity.check_connection(setup, account.user)
     assert answer.detail != account.detail
     assert identity.status(setup).user == account.user
     assert len(mac.requests) == 1
@@ -217,3 +222,19 @@ async def test_unanswered_check_is_bounded_and_uses_an_empty_tool_list(tmp_path:
     await sleeps.sleeping(CHECK_SECONDS)
     clock.advance(CHECK_SECONDS)
     assert await pending is Result.UNCONFIRMED
+
+
+def test_account_preparation_matches_startup_on_an_incomplete_saved_configuration(tmp_path: Path) -> None:
+    from hands.brain import configdir
+
+    mac = Mac(tmp_path)
+    mac.signed_in()
+    setup = mac.guide()
+    settings = setup.home.brain / configdir.SETTINGS
+    _ = settings.write_text("{}")
+    with pytest.raises(configdir.Unstartable, match=r"settings\.json"):
+        _ = identity.prepare(setup)
+    status = identity.status(setup)
+    assert status.user is None
+    assert "settings.json" in status.detail
+    assert not mac.children.asked

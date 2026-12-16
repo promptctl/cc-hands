@@ -167,6 +167,11 @@ def _env(said: Payload) -> Env | Unread:
     return Env(_key(env), tuple(name for name in ROUTING if name in env.fields))
 
 
+def key_id(key: str) -> str:
+    """[LAW:one-source-of-truth] Claude identifies approved keys by the trimmed suffix."""
+    return key.strip()[-20:]
+
+
 def _key(env: Payload) -> str | Unread | None:
     try:
         key = env.optional_text("ANTHROPIC_API_KEY")
@@ -174,7 +179,7 @@ def _key(env: Payload) -> str | Unread | None:
         return Unread(str(error))
     # As Claude Code reads it (docs/claude-code-behavior.md): a blank key is no key, and it is answered by its last 20
     # characters once it is trimmed.
-    return key.strip()[-20:] if key else None
+    return key_id(key) if key else None
 
 
 @dataclass(frozen=True)
@@ -255,6 +260,17 @@ def runnable(config: ConfigDir) -> Runnable | tuple[str, ...]:
             return Runnable(claude, mode)
         case _:
             return refused
+
+
+def for_voice(config: ConfigDir, *, prepared: bool) -> tuple[Runnable | None, tuple[str, ...]]:
+    """[LAW:single-enforcer] Preparation can still answer the first screens. A saved login must already have done so."""
+    brain = runnable(config)
+    reasons = (
+        *(() if isinstance(brain, Runnable) else brain),
+        *around_proxy(config),
+        *(first_screens(config) if prepared else ()),
+    )
+    return (brain if isinstance(brain, Runnable) else None), reasons
 
 
 def around_proxy(config: ConfigDir) -> tuple[str, ...]:

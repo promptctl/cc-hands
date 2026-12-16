@@ -1,8 +1,8 @@
 """Private Claude installation and account check for Hands.app."""
 
-import asyncio
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from hands.brain import configdir, pinned
@@ -14,7 +14,7 @@ from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.voice.backends import Account
 
-type Prove = Callable[[Path, Account, str], Result]
+type Prove = Callable[[Path, Account, str], Awaitable[Result]]
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,10 @@ class Setup:
     release: pinned.Pin
     source: pinned.Source
     prove: Prove
+
+    @cached_property
+    def access(self) -> cli.SetupAccess:
+        return cli.SetupAccess(self.clock, self.home, self.record)
 
     @property
     def children(self) -> Children:
@@ -58,11 +62,10 @@ def setup(
     clock: Clock,
     record: Callable[[wide.WideEvent], None],
 ) -> Setup:
-    def prove(path: Path, account: Account, model: str) -> Result:
+    def prove(path: Path, account: Account, model: str) -> Awaitable[Result]:
         terminals = parties.pseudoterminals_on(clock, lambda _: None)
-        question: Coroutine[object, object, Result] = check(
+        return check(
             clock, home, environment, terminals, parties.listen, path, account, model
         )
-        return asyncio.run(question)
 
     return Setup(home, environment, parties, clock, record, pinned.PIN, pinned.RELEASE, prove)

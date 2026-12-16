@@ -1,8 +1,9 @@
 """Use the real controller with a disposable Mac, fake devices and no application process."""
 
+import asyncio
 import threading
-from collections.abc import Awaitable
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import override
 
@@ -12,9 +13,10 @@ from test_speech_setup import Mac
 
 from hands.brain.pinned import Write
 from hands.daemon.application import Action
-from hands.daemon.guidance import Page
+from hands.daemon.operations import Operation
 from hands.daemon.panels import FIRST_BUTTON, Pane
 from hands.daemon.settings import Settings
+from hands.daemon.speech import Sink
 
 
 def test_returning_to_settings_after_an_incomplete_setup_keeps_the_chosen_pane(tmp_path: Path) -> None:
@@ -24,39 +26,64 @@ def test_returning_to_settings_after_an_incomplete_setup_keeps_the_chosen_pane(t
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, Mac(tmp_path).guide(), work)
         home = window.visit(Action.OPEN)
-        assert not window.facts.keyboard and window.facts.microphone
-        assert not mac.started and not mac.mac.requests and not mac.desk.permissions
+        assert not window.resident.access.keyboard
+        assert window.resident.access.microphone
+        assert not mac.started
+        assert not mac.mac.requests
+        assert not mac.desk.permissions
         key = next(i for i, item in enumerate(home.buttons) if item.label == "Talk key")
         _ = window.visit(FIRST_BUTTON + key)
         mac.desk.keyboard = True
         _ = window.visit(Action.SHOW)
-        assert window.pane == Pane.KEY and window.facts.keyboard
-        assert not mac.started and not mac.mac.requests and not mac.desk.permissions
+        assert window.pane == Pane.KEY
+        assert window.resident.access.keyboard
+        assert not mac.started
+        assert not mac.mac.requests
+        assert not mac.desk.permissions
+
+
+class Manual(Executor):
+    """Release one accepted operation at a time, in the order specified by a test."""
+
+    def __init__(self) -> None:
+        self.queue: list[Callable[[], None]] = []
+
+    @override
+    def submit[T, **P](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
+        result = Future[T]()
+
+        def run() -> None:
+            if result.set_running_or_notify_cancel():
+                try:
+                    result.set_result(fn(*args, **kwargs))
+                except Exception as error:
+                    result.set_exception(error)
+
+        self.queue.append(run)
+        return result
+
+    def run(self, index: int = 0) -> None:
+        self.queue.pop(index)()
+
+
+def finish[T](work: Operation[T]) -> None:
+    assert work.pending
+    _ = work.pending.result()
 
 
 def test_a_late_transfer_cannot_replace_the_selected_pane(tmp_path: Path) -> None:
     mac = MacApp(tmp_path)
-    entered, release = threading.Event(), threading.Event()
-
-    def download() -> Page:
-        entered.set()
-        _ = release.wait()
-        return Page("Installed", "Ready for speech", "")
-
-    with ThreadPoolExecutor(max_workers=1) as work:
-        window = Settings(mac.app, Mac(tmp_path).guide(), work)
-        window.work(Pane.DOWNLOADS, download)
-        try:
-            _ = entered.wait()
-            account = window.visit(Pane.ACCOUNT)
-            assert window.visit(Action.SHOW).title == account.title
-        finally:
-            release.set()
-        _ = window.jobs[Pane.DOWNLOADS].result()
-        assert window.visit(Action.POLL).title == account.title
-        assert window.pane == Pane.ACCOUNT
-        assert "Installed" in window.visit(Pane.DOWNLOADS).detail
-        assert not mac.mac.requests
+    work = Manual()
+    window = Settings(mac.app, Mac(tmp_path).guide(), work)
+    window.visit(Pane.DOWNLOADS).buttons[0].run()
+    account = window.visit(Pane.ACCOUNT)
+    window.dismiss()
+    work.run()
+    assert window.visit(Action.POLL).title == account.title
+    assert window.visit(Action.SHOW).title == account.title
+    assert window.pane == Pane.ACCOUNT
+    assert "Local speech is ready" in window.visit(Pane.DOWNLOADS).detail
+    assert not mac.mac.requests
 
 
 def test_a_limit_keeps_the_identity_and_same_plan_switch_available(tmp_path: Path) -> None:
@@ -72,31 +99,37 @@ def test_a_limit_keeps_the_identity_and_same_plan_switch_available(tmp_path: Pat
     setup = mac.app.signed
     auth = FakeChildren(login.clock, {str(login.path): exited(0)})
     first = identity.change(setup, auth, "claudeai")
-    assert first.user and "brain@example.com" in first.title
+    assert first.user
+    assert "brain@example.com" in first.title
     assert not login.requests
     login.result = Result.LIMIT
-    limited = identity.test_connection(setup, first.user)
+    limited = identity.check_connection(setup, first.user)
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, Mac(tmp_path).guide(), work)
-        window.account = limited
+        window.resident.accounts.current = limited
         account = window.visit(Pane.ACCOUNT)
-        assert "usage limit" in account.detail.lower() and "brain@example.com" in account.title
+        assert "usage limit" in account.detail.lower()
+        assert "brain@example.com" in account.title
         assert {"Switch account", "Sign out"} <= {item.label for item in account.buttons}
         _ = window.visit(Action.SHOW)
         assert len(login.requests) == 1
     changed = auth_status(True).replace("brain@example.com", "different@example.com")
     login.children.programs[str(login.path)] = exited(0, changed.encode())
     mismatch = identity.change(setup, auth, "console")
-    assert mismatch.user is None and "different login method" in mismatch.detail
-    skipped = identity.test_connection(setup, first.user)
-    assert "No test prompt" in skipped.detail and len(login.requests) == 1
+    assert mismatch.user is None
+    assert "different login method" in mismatch.detail
+    skipped = identity.check_connection(setup, first.user)
+    assert "No test prompt" in skipped.detail
+    assert len(login.requests) == 1
     second = identity.change(setup, auth, "claudeai")
-    assert second.user and second.user.email == "different@example.com"
+    assert second.user
+    assert second.user.email == "different@example.com"
     assert identity.status(login.guide()).user == second.user
     assert all(call.env and call.env["CLAUDE_CONFIG_DIR"] == str(login.home.brain) for call in auth.asked)
     auth.programs[str(login.path)] = exited(1)
     cancelled = identity.change(setup, auth, "claudeai")
-    assert cancelled.user == second.user and "didn’t finish" in cancelled.detail
+    assert cancelled.user == second.user
+    assert "didn’t finish" in cancelled.detail
     auth.programs[str(login.path)] = exited(0)
     login.signed_out()
     assert identity.change(setup, auth, None).user is None
@@ -125,23 +158,27 @@ def test_paste_replace_and_remove_a_key_leave_the_browser_login_selected(tmp_pat
         form = window.panel()
         assert form.key_field
         form.buttons[0].run()
-        assert not window.panel().key_field and not apikey.selected(brain)
+        assert not window.panel().key_field
+        assert not apikey.selected(brain)
         status = auth_status(True, "api_key").replace("/login managed key", apikey.SOURCE)
         login.children.programs[str(login.path)] = exited(0, status.encode())
         for key in ("example-first-key-0000000001", "example-replacement-0000000002"):
-            window.edit_key()
+            window.resident.accounts.edit_key()
             _ = window.visit(Action.SAVE_KEY, key)
-            _ = window.jobs[Pane.ACCOUNT].result()
+            finish(window.resident.accounts.work)
             saved = window.visit(Action.POLL)
-            assert saved.title == "API key" and key.encode() not in saved.render(Pane.ACCOUNT)
+            assert saved.title == "API key"
+            assert key.encode() not in saved.render(Pane.ACCOUNT)
             state = Payload.parse((brain / configdir.SETTINGS).read_bytes())
             assert state.mapping("env")[apikey.SOURCE] == key
             assert not configdir.unanswered(configdir.read(brain, setup.release, setup.parties.machine))
             assert process.selected_billing(brain) == "claudeai"
         login.children.programs[str(login.path)] = exited(0, auth_status(True).encode())
         restored = identity.use_key(setup, None)
-        assert restored.user and restored.user.method == "claude.ai"
-        assert not apikey.selected(brain) and not login.requests
+        assert restored.user
+        assert restored.user.method == "claude.ai"
+        assert not apikey.selected(brain)
+        assert not login.requests
 
 
 def test_bad_key_paste_leaves_voice_and_the_form_open(tmp_path: Path) -> None:
@@ -154,22 +191,38 @@ def test_bad_key_paste_leaves_voice_and_the_form_open(tmp_path: Path) -> None:
         next(button for button in account.buttons if button.label == "API key…").run()
         _ = window.visit(Action.SAVE_KEY, "one-key another-key")
         form = window.visit(Action.POLL)
-        assert form.key_field and "without spaces" in form.detail
-        assert Pane.ACCOUNT not in window.jobs
-        assert mac.app.voice.active and mac.started[0].stops == 0
+        assert form.key_field
+        assert "without spaces" in form.detail
+        assert not window.resident.accounts.work.busy
+        assert mac.app.voice.active
+        assert mac.started[0].stops == 0
 
 
 class GatedDownload(Mac):
     def __init__(self, root: Path) -> None:
         super().__init__(root)
         self.entered = threading.Event()
-        self.release = threading.Event()
+        self.closed = threading.Event()
+        self.offsets: list[int] = []
 
     @override
     def fetch(self, url: str, write: Write) -> Awaitable[None]:
-        if url == "Speaker":
+        async def blocked(sink: Sink) -> None:
+            self.offsets.append(sink.received)
+            if sink.received:
+                sink(self.data[url][sink.received:])
+                return
+            self.downloads.append(url)
+            sink(self.data[url][:3])
             self.entered.set()
-            _ = self.release.wait()
+            try:
+                await asyncio.Future[None]()
+            finally:
+                self.closed.set()
+
+        if url == "Speaker":
+            assert isinstance(write, Sink)
+            return blocked(write)
         return super().fetch(url, write)
 
 
@@ -187,15 +240,16 @@ def test_switch_account_while_speech_is_paused_then_resume_after_reopening(tmp_p
     first = identity.change(mac.app.signed, auth, "claudeai")
     assert first.user
     login.result = Result.LIMIT
-    limited = identity.test_connection(mac.app.signed, first.user)
+    limited = identity.check_connection(mac.app.signed, first.user)
     files = GatedDownload(tmp_path)
 
     with ThreadPoolExecutor(max_workers=2) as work:
         window = Settings(mac.app, files.guide(), work, lambda _: auth)
-        window.account = limited
+        window.resident.accounts.current = limited
         start = window.visit(Pane.DOWNLOADS)
-        assert window.files.remaining == 16 and not files.downloads
-        assert all(not kept for _, _, kept in window.files.extras)
+        assert window.resident.library.files.remaining == 16
+        assert not files.downloads
+        assert all(not kept for _, _, kept in window.resident.library.files.extras)
         start.buttons[0].run()
         try:
             assert files.entered.wait()
@@ -203,24 +257,26 @@ def test_switch_account_while_speech_is_paused_then_resume_after_reopening(tmp_p
             account = window.visit(Pane.ACCOUNT)
             assert "usage limit" in account.detail.lower()
             assert window.visit(Action.SHOW).title == account.title
-            assert window.files.remaining == 8
+            assert window.resident.library.files.remaining == 8
             changed = auth_status(True).replace("brain@example.com", "other@example.com")
             login.children.programs[str(login.path)] = exited(0, changed.encode())
             next(action for action in account.buttons if action.label == "Switch account").run()
-            _ = window.jobs[Pane.ACCOUNT].result()
+            finish(window.resident.accounts.work)
+            finish(window.resident.library.required.work)
+            assert files.closed.is_set()
             assert "other@example.com" in window.visit(Action.POLL).title
             paused = window.visit(Pane.DOWNLOADS)
             assert paused.buttons[0].label == "Resume"
             paused.buttons[0].run()
-            files.release.set()
-            _ = window.jobs[Pane.DOWNLOADS].result()
+            finish(window.resident.library.required.work)
             assert "Local speech is ready" in window.visit(Action.POLL).detail
-            assert window.files.remaining == 0 and files.downloads == ["English", "Speaker"]
+            assert files.offsets == [0, 3]
+            assert window.resident.library.files.remaining == 0
+            assert files.downloads == ["English", "Speaker"]
             next(action for action in window.visit(Pane.HOME).buttons if action.label == "Start voice").run()
             assert len(mac.started) == 1
         finally:
-            files.release.set()
-            _ = window.shutdown()
+            _ = window.resident.shutdown()
 
 
 def test_quitting_hands_while_paused_keeps_completed_files(tmp_path: Path) -> None:
@@ -235,11 +291,11 @@ def test_quitting_hands_while_paused_keeps_completed_files(tmp_path: Path) -> No
             assert files.entered.wait()
             window.panel().buttons[0].run()
         finally:
-            files.release.set()
-            _ = window.shutdown()
-        assert window.jobs[Pane.DOWNLOADS].result().title == "Download cancelled"
+            _ = window.resident.shutdown()
+        finish(window.resident.library.required.work)
+        assert files.closed.is_set()
         reopened = Settings(mac.app, files.guide(), work)
-        assert reopened.files.remaining == reopened.files.installed == 8
+        assert reopened.resident.library.files.remaining == reopened.resident.library.files.installed == 8
 
 
 def test_repair_asks_before_replacing_just_the_bad_file(tmp_path: Path) -> None:
@@ -252,12 +308,13 @@ def test_repair_asks_before_replacing_just_the_bad_file(tmp_path: Path) -> None:
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, files.guide(), work)
         window.visit(Pane.DOWNLOADS).buttons[0].run()
-        _ = window.jobs[Pane.DOWNLOADS].result()
+        finish(window.resident.library.required.work)
         offer = window.visit(Action.POLL)
-        assert not files.downloads and "English" in offer.detail
+        assert not files.downloads
+        assert "English" in offer.detail
         assert "Repair" in offer.buttons[0].label
         offer.buttons[0].run()
-        _ = window.jobs[Pane.DOWNLOADS].result()
+        finish(window.resident.library.required.work)
         assert "Local speech is ready" in window.visit(Action.POLL).detail
         assert files.downloads == ["English"]
 
@@ -270,22 +327,23 @@ def test_removing_an_extra_does_not_stop_voice_or_remove_the_selection(tmp_path:
     _ = mac.app.voice.start()
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, files.guide(), work)
-        voice, asset, _ = window.files.extras[0]
+        voice, asset, _ = window.resident.library.files.extras[0]
         asset.path.parent.mkdir(parents=True, exist_ok=True)
         _ = asset.path.write_bytes(bytes(asset.size))
         voicechoice.keep(files.home, voice)
-        window.refresh()
-        window.show_extras()
+        window.resident.refresh()
+        window.resident.library.toggle()
         window.visit(Pane.DOWNLOADS).buttons[1].run()
-        _ = window.jobs[Pane.DOWNLOADS].result()
+        finish(window.resident.library.optional.work)
         assert "current voice" in window.visit(Action.POLL).detail
-        assert window.files.extras[0][2]
+        assert window.resident.library.files.extras[0][2]
         voicechoice.keep(files.home, voicechoice.DEFAULT)
         window.panel().buttons[1].run()
-        _ = window.jobs[Pane.DOWNLOADS].result()
-        window.collect()
-        assert not window.files.extras[0][2]
-        assert mac.app.voice.active and mac.started[0].stops == 0
+        finish(window.resident.library.optional.work)
+        _ = window.visit(Action.POLL)
+        assert not window.resident.library.files.extras[0][2]
+        assert mac.app.voice.active
+        assert mac.started[0].stops == 0
 
 
 @pytest.mark.parametrize("account_first", [True, False])
@@ -293,37 +351,28 @@ def test_removing_an_extra_does_not_stop_voice_or_remove_the_selection(tmp_path:
 def test_pending_start_uses_the_final_identity_in_either_order(
     tmp_path: Path, account_first: bool, sign_out: bool
 ) -> None:
-    from concurrent.futures import Future
-
     from hands.daemon import identity
-    from hands.daemon.downloads import Transfer
 
     mac = MacApp(tmp_path)
     mac.mac.signed_in()
-    setup = mac.app.signed
-    _ = identity.prepare(setup)
+    _ = identity.prepare(mac.app.signed)
     files = Mac(tmp_path)
     for asset in files.assets:
         asset.path.parent.mkdir(parents=True, exist_ok=True)
         _ = asset.path.write_bytes(files.data[asset.component])
-    with ThreadPoolExecutor(max_workers=1) as work:
-        window = Settings(mac.app, files.guide(), work)
-        window.account = identity.status(setup)
-        assert window.account.user
-        if sign_out:
-            mac.mac.signed_out()
-        window.transfer = Transfer()
-        auth, transfer = Future[Page](), Future[Page]()
-        window.jobs.update({Pane.ACCOUNT: auth, Pane.DOWNLOADS: transfer})
-        window.start()
-        results = [(auth, identity.status(setup)), (transfer, Page("Ready", "", ""))]
-        if not account_first:
-            results.reverse()
-        for job, result in results:
-            assert not mac.started
-            job.set_result(result)
-            window.collect()
-        assert len(mac.started) == (0 if sign_out else 1)
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    if sign_out:
+        mac.mac.signed_out()
+    _ = window.visit(Action.OPEN)
+    window.visit(Pane.DOWNLOADS).buttons[0].run()
+    assert not mac.started
+    work.run(0 if account_first else 1)
+    _ = window.visit(Action.POLL)
+    assert not mac.started
+    work.run()
+    _ = window.visit(Action.POLL)
+    assert len(mac.started) == (0 if sign_out else 1)
 
 
 def test_input_monitoring_recovers_in_place_without_mic_or_recording(tmp_path: Path) -> None:
@@ -339,18 +388,21 @@ def test_input_monitoring_recovers_in_place_without_mic_or_recording(tmp_path: P
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, Mac(tmp_path).guide(), work)
         key = window.visit(Pane.KEY)
-        assert "No access" in key.title and "Hold" not in key.detail
+        assert "No access" in key.title
+        assert "Hold" not in key.detail
         key.buttons[0].run()
-        assert desk.permissions == ["key"] and not desk.attempts
+        assert desk.permissions == ["key"]
+        assert not desk.attempts
         window.panel().buttons[0].run()
-        _ = window.jobs[Pane.KEY].result()
+        finish(window.resident.access.key.work)
         failed = window.visit(Action.POLL)
         assert "Privacy & Security → Input Monitoring" in failed.detail
         assert "Applications" in failed.detail
         assert "Privacy_ListenEvent" in desk.children.asked[-1].argv[1]
         _ = window.visit(Action.SHOW)
         next(item for item in window.panel().buttons if item.label == "Restart Hands").run()
-        assert window.restart and window.shutdown()
+        assert window.restart
+        assert window.resident.shutdown()
         desk.children.programs["/usr/bin/open"] = exited(0)
         desktop.reopen(desk.children, Path("/Applications/Hands.app/Contents/MacOS/Hands"), window.pane)
         assert desk.children.asked[-1].argv == (
@@ -360,7 +412,8 @@ def test_input_monitoring_recovers_in_place_without_mic_or_recording(tmp_path: P
         reopened = Settings(mac.launch(), Mac(tmp_path).guide(), work)
         reopened.select(Pane.KEY)
         assert "Hold right Shift" in reopened.visit(Action.OPEN).detail
-        assert desk.permissions == ["key"] and not desk.attempts
+        assert desk.permissions == ["key"]
+        assert not desk.attempts
         desk.keyboard = False
         assert "No access" in reopened.visit(Action.SHOW).title
         assert "Hold" not in reopened.panel().detail
@@ -383,15 +436,17 @@ def test_delayed_microphone_grant_while_talk_key_is_off(tmp_path: Path) -> None:
         window = Settings(mac.app, Mac(tmp_path).guide(), work, audio=io)
         initial = window.visit(Pane.AUDIO)
         next(button for button in initial.buttons if button.label == "Open System Settings").run()
-        _ = window.jobs[Pane.AUDIO].result()
+        finish(window.resident.access.input.work)
         assert not desk.permissions
         next(button for button in window.visit(Action.POLL).buttons if button.label == "Request Microphone").run()
-        assert desk.permissions == ["mic"] and not desk.attempts
+        assert desk.permissions == ["mic"]
+        assert not desk.attempts
         desk.microphone = Authorization.DENIED
         assert "No access" in window.visit(Action.SHOW).detail
         desk.microphone = Authorization.AUTHORIZED
         assert "Allowed" in window.visit(Action.SHOW).detail
-        assert desk.permissions == ["mic"] and not desk.attempts
+        assert desk.permissions == ["mic"]
+        assert not desk.attempts
 
 
 def test_rebinding_keys_replaces_the_running_tap_and_persists(tmp_path: Path) -> None:
@@ -406,11 +461,12 @@ def test_rebinding_keys_replaces_the_running_tap_and_persists(tmp_path: Path) ->
         _ = asset.path.write_bytes(files.data[asset.component])
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, files.guide(), work)
-        window.account = identity.status(mac.app.signed)
-        window.start()
+        window.resident.accounts.current = identity.status(mac.app.signed)
+        window.resident.start()
         mac.holder = None
         window.visit(Pane.KEY).buttons[0].run()
-        assert len(mac.started) == 2 and mac.started[0].stops == 1
+        assert len(mac.started) == 2
+        assert mac.started[0].stops == 1
         assert "Hold left Shift" in window.panel().detail
         assert "left Command" in Settings(mac.launch(), files.guide(), work).visit(Pane.KEY).detail
 
@@ -446,16 +502,17 @@ async def project_reply(tmp_path: Path, *, help_first: bool) -> None:
         first = window.visit(Action.OPEN)
         home = first if help_first else choose(first, "Home")
         _ = choose(choose(home, "Downloads"), "Download ")
-        _ = window.jobs[Pane.DOWNLOADS].result()
+        finish(window.resident.library.required.work)
         assert "Local speech is ready" in window.visit(Action.POLL).detail
         _ = choose(window.visit(Pane.ACCOUNT), "Sign in to Claude")
-        _ = window.jobs[Pane.ACCOUNT].result()
+        finish(window.resident.accounts.work)
         retry = window.visit(Action.POLL)
-        assert "didn’t finish" in retry.detail and not mac.started
+        assert "didn’t finish" in retry.detail
+        assert not mac.started
         login.signed_in()
         auth.programs[str(login.path)] = exited(0)
         _ = choose(retry, "Sign in to Claude")
-        _ = window.jobs[Pane.ACCOUNT].result()
+        finish(window.resident.accounts.work)
         assert "brain@example.com" in window.visit(Action.POLL).title
         _ = choose(window.visit(Pane.KEY), "Request Input Monitoring")
         _ = choose(window.visit(Pane.HOME), "Start voice")
@@ -464,8 +521,10 @@ async def project_reply(tmp_path: Path, *, help_first: bool) -> None:
         window.dismiss()
         mac.report(listening=True)
         _ = window.visit(Action.POLL)
-        assert mac.app.menu and "🎙" in mac.app.menu.title
-        assert not login.requests and mac.desk.permissions == ["key"]
+        assert mac.app.menu
+        assert "🎙" in mac.app.menu.title
+        assert not login.requests
+        assert mac.desk.permissions == ["key"]
 
         desk = Conversation(tmp_path)
         assert "No sessions" in str((await call(desk, "session_overview", include_quiet=True))["says"])
@@ -484,15 +543,18 @@ async def project_reply(tmp_path: Path, *, help_first: bool) -> None:
         sent = await apply(desk, receipt)
         assert sent.message == "Sent the draft to Shop."
         assert desk.terminal.recipients == [SHOP]
-        assert desk.shop.fritter and CORRECTED in desk.terminal.read[desk.shop.fritter]
+        assert desk.shop.fritter
+        assert CORRECTED in desk.terminal.read[desk.shop.fritter]
         desk.replies[SHOP] = "Use make unit. No tests were run."
         result = await call(desk, "follow_session", which="listed", name="Shop")
         assert result["text"] == desk.replies[SHOP]
         line = str(result["text"])
         desk.player.handed(spoken(line))
         desk.player.played(ended(line))
-        assert mac.app.voice.active and not mac.started[0].stops
-        assert window.shutdown() and mac.started[0].stops == 1
+        assert mac.app.voice.active
+        assert not mac.started[0].stops
+        assert window.resident.shutdown()
+        assert mac.started[0].stops == 1
 
 
 @pytest.mark.parametrize("stage", ["voice", "ready"])
@@ -518,9 +580,11 @@ def test_739_reuses_login_speech_and_preferences_without_repeating_old_checks(tm
         window = Settings(app, files.guide(), work)
         _ = window.visit(Action.OPEN)
         assert window.pane == Pane.HOME
-        _ = window.jobs[Pane.ACCOUNT].result()
+        finish(window.resident.accounts.work)
         _ = window.visit(Action.POLL)
-        assert window.account and window.account.user and "brain@example.com" in window.account.title
+        assert window.resident.accounts.current
+        assert window.resident.accounts.current.user
+        assert "brain@example.com" in window.resident.accounts.current.title
         assert app.voice.active == (stage == "ready")
         if stage == "voice":
             _ = window.visit(Pane.KEY)
@@ -530,8 +594,10 @@ def test_739_reuses_login_speech_and_preferences_without_repeating_old_checks(tm
         mac.report()
         assert "left Shift" in window.visit(Action.POLL).detail
         assert voicechoice.chosen(app.signed.home) == selected
-        assert not mac.mac.requests and not mac.desk.permissions and not files.downloads
-        assert window.shutdown()
+        assert not mac.mac.requests
+        assert not mac.desk.permissions
+        assert not files.downloads
+        assert window.resident.shutdown()
 
 
 def test_cancel_while_preparing_never_opens_browser_and_allows_retry(tmp_path: Path) -> None:
@@ -561,13 +627,15 @@ def test_cancel_while_preparing_never_opens_browser_and_allows_retry(tmp_path: P
             progress.buttons[0].run()
         finally:
             release.set()
-        _ = window.jobs[Pane.ACCOUNT].result()
+        finish(window.resident.accounts.work)
         retry = window.visit(Action.POLL)
-        assert "cancelled" in retry.detail and not auth.asked
+        assert "cancelled" in retry.detail
+        assert not auth.asked
         account.signed_in()
         retry.buttons[0].run()
-        _ = window.jobs[Pane.ACCOUNT].result()
-        assert "brain@example.com" in window.visit(Action.POLL).title and len(auth.asked) == 1
+        finish(window.resident.accounts.work)
+        assert "brain@example.com" in window.visit(Action.POLL).title
+        assert len(auth.asked) == 1
 
 
 def test_bad_private_account_file_does_not_prevent_opening_settings(tmp_path: Path) -> None:
@@ -586,7 +654,7 @@ def test_bad_private_account_file_does_not_prevent_opening_settings(tmp_path: Pa
         assert str(settings) in problem.detail
         _ = settings.write_text("{}")
         problem.buttons[0].run()
-        _ = window.jobs[Pane.ACCOUNT].result()
+        finish(window.resident.accounts.work)
         assert window.visit(Action.POLL).title == "Claude Code needed"
 
 
@@ -600,13 +668,324 @@ def test_restore_a_missing_preferred_voice_during_a_conversation(tmp_path: Path)
     files = Mac(tmp_path)
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, files.guide(), work)
-        voice, asset, _ = window.files.extras[0]
+        voice, asset, _ = window.resident.library.files.extras[0]
         voicechoice.keep(files.home, voice)
-        window.sound.pick("Voice")
+        window.resident.sound.refresh()
+        window.resident.sound.pick("Voice")
         link = Button("Downloads", lambda: None)
         access = Panel("Allowed", "")
-        missing = window.sound.panel(access, True, window.files, True, link)
-        assert "unavailable" in missing.detail and voicechoice.spoken(voicechoice.DEFAULT) in missing.detail
-        restored = replace(window.files, extras=((voice, asset, True),))
-        choices = window.sound.panel(access, True, restored, True, link)
+        missing = window.resident.sound.panel(access, True, window.resident.library.files, True, link)
+        assert "unavailable" in missing.detail
+        assert voicechoice.spoken(voicechoice.DEFAULT) in missing.detail
+        restored = replace(window.resident.library.files, extras=((voice, asset, True),))
+        choices = window.resident.sound.panel(access, True, restored, True, link)
         assert f"Use {voicechoice.spoken(voice)}" in [item.label for item in choices.buttons]
+
+
+def configured(mac: MacApp, files: Mac) -> None:
+    from hands.daemon import identity
+
+    mac.mac.signed_in()
+    _ = identity.prepare(mac.app.signed)
+    for asset in files.assets:
+        asset.path.parent.mkdir(parents=True, exist_ok=True)
+        _ = asset.path.write_bytes(files.data[asset.component])
+
+
+def test_optional_install_and_reopen_keep_known_damage_until_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    from dataclasses import replace
+
+    from hands.voice import speechfiles, voicechoice
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    configured(mac, files)
+    _ = files.assets[0].path.write_bytes(b"bad file")
+    pack = speechfiles.EMBEDDINGS
+    name = next(name for name, _, _ in pack.files if Path(name).stem == "alba")
+    data = b"sound"
+    monkeypatch.setattr(speechfiles, "EMBEDDINGS", replace(pack, files=((name, len(data), hashlib.sha256(data).hexdigest()),)))
+    voice = speechfiles.embeddings(files.home)[voicechoice.Voice("alba")]
+    files.data[voice.pin.url] = data
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    _ = window.visit(Action.OPEN)
+    window.visit(Pane.DOWNLOADS).buttons[0].run()
+    work.run()
+    work.run()
+    repair = window.visit(Action.POLL)
+    assert "Repair" in repair.buttons[0].label
+    repair.buttons[1].run()
+    window.panel().buttons[1].run()
+    window.dismiss()
+    work.run()
+    _ = window.visit(Action.POLL)
+    assert voice.path.read_bytes() == data
+    assert "Voice installed" in window.visit(Action.SHOW).detail
+    window.panel().buttons[0].run()
+    assert "Repair" in window.panel().buttons[0].label
+    home = window.visit(Pane.HOME)
+    assert "Repair speech files" in [button.note for button in home.buttons]
+    assert "Start voice" not in [button.label for button in home.buttons]
+    assert mac.app.menu
+    assert "needs" in mac.app.menu.detail
+    assert not mac.started
+    window.visit(Pane.DOWNLOADS).buttons[0].run()
+    work.run()  # Home's project list
+    work.run()
+    assert "Local speech is ready" in window.visit(Action.POLL).detail
+    assert files.downloads == [voice.pin.url, "English"]
+    assert window.visit(Pane.HOME).buttons[0].label == "Start voice"
+    assert mac.app.menu
+    assert "start voice" in mac.app.menu.detail
+
+
+def test_refused_quit_preserves_live_work_then_quit_cancels_stalled_optional_read(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from hands.daemon import speech
+
+    mac = MacApp(tmp_path)
+    mac.finish()
+    mac.report()
+    mac.started[0].stuck = True
+    files = Mac(tmp_path)
+    entered, closed = threading.Event(), threading.Event()
+
+    async def stalled(sink: Sink) -> None:
+        sink(b"part")
+        entered.set()
+        try:
+            await asyncio.Future[None]()
+        finally:
+            closed.set()
+
+    def fetch(_url: str, sink: Sink) -> Awaitable[None]:
+        return stalled(sink)
+
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, replace(files.guide(), fetch=fetch), work)
+        downloads = window.visit(Pane.DOWNLOADS)
+        next(button for button in downloads.buttons if button.label.startswith("Additional")).run()
+        window.panel().buttons[1].run()
+        try:
+            assert entered.wait()
+            window.dismiss()
+            assert not window.resident.shutdown()
+            assert not closed.is_set()
+            assert not mac.checks_closed.is_set()
+            assert mac.app.voice.active
+            assert "Pause" in [item.label for item in window.visit(Action.SHOW).buttons]
+            mac.report()
+            _ = window.visit(Action.PHONE)
+            assert not mac.cancelled
+        finally:
+            mac.started[0].stuck = False
+            assert window.resident.shutdown()
+        finish(window.resident.library.optional.work)
+        assert closed.is_set()
+        assert mac.cancelled
+        assert mac.checks_closed.is_set()
+    assert not any(speech.complete(asset) for _, asset, _ in window.resident.library.files.extras)
+    assert not list(files.home.root.glob(".speech-*.part"))
+
+
+def test_cancel_before_admission_never_opens_the_transport(tmp_path: Path) -> None:
+    work = Manual()
+    files = Mac(tmp_path)
+    window = Settings(MacApp(tmp_path).app, files.guide(), work)
+    window.visit(Pane.DOWNLOADS).buttons[0].run()
+    window.panel().buttons[1].run()
+    work.run()
+    assert "Download cancelled" in window.visit(Action.POLL).detail
+    assert not files.downloads
+
+
+def test_failed_talk_key_save_restarts_the_usable_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hands.voice import talkkey
+
+    def refuse(_root: Path, _selection: talkkey.Side) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(talkkey, "select", refuse)
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    configured(mac, files)
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    _ = window.visit(Action.OPEN)
+    work.run()
+    _ = window.visit(Action.POLL)
+    mac.holder = None
+    window.visit(Pane.KEY).buttons[0].run()
+    assert "disk full" in window.panel().detail
+    assert "Hold right Shift" in window.panel().detail
+    assert mac.app.voice.active
+    assert len(mac.started) == 2
+
+
+def test_failed_scan_is_not_a_claim_that_no_projects_are_open(tmp_path: Path) -> None:
+    from hands.daemon.diagnostics import ProjectList
+
+    def refuse() -> ProjectList:
+        raise OSError("offline")
+
+    work = Manual()
+    window = Settings(MacApp(tmp_path).app, Mac(tmp_path).guide(), work)
+    window.resident.projects.scan.begin(refuse)
+    _ = window.visit(Action.HELP)
+    work.run()
+    result = window.visit(Action.POLL)
+    assert "Couldn’t check" in result.detail
+    assert "No sessions open?" not in result.detail
+    work.run()
+    assert "No sessions open?" in window.visit(Action.POLL).detail
+
+
+@pytest.mark.parametrize("dismiss", [False, True], ids=["quit", "dismiss"])
+def test_withdrawing_the_connection_prompt_preserves_the_login(tmp_path: Path, dismiss: bool) -> None:
+    from dataclasses import replace
+
+    from hands.brain.check import Result
+    from hands.voice.backends import Account
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    configured(mac, files)
+    mac.desk.keyboard = False
+    entered, closed = threading.Event(), threading.Event()
+
+    def prove(_path: Path, _user: Account, _model: str) -> Awaitable[Result]:
+        async def pending() -> Result:
+            entered.set()
+            try:
+                return await asyncio.Future[Result]()
+            finally:
+                closed.set()
+
+        return pending()
+
+    mac.app.signed = replace(mac.app.signed, prove=prove)
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, files.guide(), work)
+        _ = window.visit(Action.OPEN)
+        finish(window.resident.accounts.work)
+        _ = window.visit(Action.POLL)
+        account = window.visit(Pane.ACCOUNT)
+        next(button for button in account.buttons if button.label == "Test connection").run()
+        try:
+            assert entered.wait()
+            if dismiss:
+                window.dismiss()
+                finish(window.resident.accounts.work)
+                _ = window.visit(Action.POLL)
+                assert closed.is_set()
+                assert window.resident.accounts.ready
+        finally:
+            assert window.resident.shutdown()
+    assert closed.is_set()
+
+
+def test_voice_start_refusal_is_repaired_in_place_without_an_extra_login(tmp_path: Path) -> None:
+    from hands.daemon.starting import Remedy
+    from hands.sessions.waitstatus import Exited
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    configured(mac, files)
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    _ = window.visit(Action.OPEN)
+    work.run()
+    _ = window.visit(Action.POLL)
+    calls = len(mac.mac.children.asked)
+    mac.started[0].result = Exited(Remedy.SPEECH)
+    mac.holder = None
+    refused = window.visit(Action.POLL)
+    assert "Repair speech files" in [action.note for action in refused.buttons]
+    assert "Start voice" not in [action.label for action in refused.buttons]
+    window.visit(Pane.DOWNLOADS).buttons[0].run()
+    work.run()
+    _ = window.visit(Action.POLL)
+    home = window.visit(Pane.HOME)
+    assert home.buttons[0].label == "Start voice"
+    assert "couldn’t start" not in home.title
+    assert len(mac.mac.children.asked) == calls
+
+
+def test_quit_can_precede_a_queued_account_change(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    window.visit(Pane.ACCOUNT).buttons[0].run()
+    assert window.resident.shutdown()
+    work.run()
+    assert not mac.mac.downloads
+    assert not mac.mac.children.asked
+
+
+def test_connection_loss_offers_resume_using_only_the_missing_bytes(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    offsets: list[tuple[str, int]] = []
+
+    async def fetch(url: str, sink: Sink) -> None:
+        offsets.append((url, sink.received))
+        if len(offsets) == 1:
+            sink(files.data[url][:3])
+            raise TimeoutError
+        sink(files.data[url][sink.received:])
+
+    work = Manual()
+    read: Callable[[str, Sink], Awaitable[None]] = fetch
+    window = Settings(mac.app, replace(files.guide(), fetch=read), work)
+    window.visit(Pane.DOWNLOADS).buttons[0].run()
+    work.run()
+    interrupted = window.visit(Action.POLL)
+    assert "interrupted" in interrupted.detail
+    assert interrupted.buttons[0].label == "Resume"
+    interrupted.buttons[0].run()
+    work.run()
+    assert "Local speech is ready" in window.visit(Action.POLL).detail
+    assert offsets == [("English", 0), ("English", 3), ("Speaker", 0)]
+
+
+def test_pausing_during_local_verification_reaps_the_probe_before_resume(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    entered, closed = threading.Event(), threading.Event()
+
+    async def verify() -> str | None:
+        if closed.is_set():
+            return await files.prove()
+        entered.set()
+        try:
+            return await asyncio.Future[str | None]()
+        finally:
+            closed.set()
+
+    with ThreadPoolExecutor(max_workers=1) as work:
+        check: Callable[[], Awaitable[str | None]] = verify
+        window = Settings(mac.app, replace(files.guide(), prove=check), work)
+        window.visit(Pane.DOWNLOADS).buttons[0].run()
+        try:
+            assert entered.wait()
+            window.panel().buttons[0].run()
+            finish(window.resident.library.required.work)
+            assert closed.is_set()
+            paused = window.visit(Action.POLL)
+            assert paused.buttons[0].label == "Resume"
+            paused.buttons[0].run()
+            finish(window.resident.library.required.work)
+            assert "Local speech is ready" in window.visit(Action.POLL).detail
+            assert files.downloads == ["English", "Speaker"]
+        finally:
+            _ = window.resident.shutdown()

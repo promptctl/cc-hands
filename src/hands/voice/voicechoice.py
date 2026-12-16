@@ -2,8 +2,11 @@
 in the home for the next start. Free of the speech pipeline, torch's, so what reads a kept voice need not load it."""
 
 import ast
+import fcntl
 import importlib.util
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NewType
@@ -121,3 +124,17 @@ def chosen(home: Home) -> Chosen:
 def keep(home: Home, voice: Chosen) -> None:
     # [LAW:no-ambient-temporal-coupling] replaced whole, so a reader never sees half a name.
     replace_whole(home.voice, f"{voice}\n", 0o644)
+
+
+@contextmanager
+def voice_files(home: Home, *, removing: bool = False) -> Generator[None]:
+    """[LAW:no-ambient-temporal-coupling] Don't remove a voice between fetching it and saving the choice."""
+    if not home.application:
+        yield
+        return
+    with (home.root / "voice-files.lock").open("ab") as lock:
+        try:
+            fcntl.flock(lock, (fcntl.LOCK_EX if removing else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise Rejected("A voice is in use. Try again when the current change or preview finishes.") from error
+        yield
