@@ -45,7 +45,7 @@ from hands.voice.longpoll import STOPPING, page_left, version_of, waited
 from hands.voice.pagescript import script_route
 from hands.voice.pairing import Grant
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
-from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, own_certificate, server_context
+from hands.voice.phoneaddress import PHONE_HOST, Tailnet, Untailed, own_certificate, server_context
 from hands.voice.phonewake import wake_routes
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.summaries import SummaryStore
@@ -326,7 +326,7 @@ async def serve_phone(
             # Every request the site takes is work for no unit open here: the server's tasks copy the context it is
             # started in, and `phone.served` ends as the page comes up.
             with continuing(None):
-                await _site(runner, served.context)
+                await _site(runner, served.context, home.phone_port)
             # The port the page was bound on, which a phone's address names.
             [(_host, port)] = bound(runner)
             annotate(port=port)
@@ -398,11 +398,11 @@ class _Served:
                 connection.context = self.context
 
 
-async def _site(runner: web.AppRunner, context: ssl.SSLContext) -> None:
+async def _site(runner: web.AppRunner, context: ssl.SSLContext, phone_port: int) -> None:
     try:
-        await web.TCPSite(runner, PHONE_HOST, PHONE_PORT, ssl_context=context).start()
+        await web.TCPSite(runner, PHONE_HOST, phone_port, ssl_context=context).start()
     except OSError as error:
-        message = f"cannot serve the phone's page on port {PHONE_PORT}: {error}"
+        message = f"cannot serve the phone's page on port {phone_port}: {error}"
         if error.errno == errno.EADDRINUSE:
             raise PortBusy(message) from error
         raise RuntimeError(message) from error

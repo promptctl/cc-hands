@@ -319,7 +319,7 @@ def setup(
     return Setup(
         home,
         checkpoint,
-        talkkey.directory(),
+        home.root,
         children,
         record,
         Permissions.installed(),

@@ -9,7 +9,6 @@ from hands.clock import Clock
 from hands.daemon import exits, restart
 from hands.sessions import heartbeat
 from hands.sessions.enrollment import (
-    HUB_PORT,
     Joined,
     enroll,
     hub_address,
@@ -31,7 +30,7 @@ def enroll_host(clock: Clock, home: Home, name: str, hub: str | None, own: HostN
     """Enroll the host `name`, and print the code it joins with: reached at `hub`, or at this machine's `hostname`."""
     try:
         host = host_name(name)
-        address = hub_address(hub if hub is not None else f"{hostname}:{HUB_PORT}")
+        address = hub_address(hub if hub is not None else f"{hostname}:{home.hub_port}")
         # [LAW:no-ambient-temporal-coupling] the certificate is read before the token is placed, so a hub whose identity
         # cannot be read enrolls no host that no code was printed for.
         certificate = hub_identity(clock, home).certificate

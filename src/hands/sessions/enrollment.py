@@ -27,14 +27,13 @@ from hands.clock import Clock
 from hands.sessions.authority import signed
 from hands.sessions.connect import host_port
 from hands.sessions.files import place_new, replace_whole
-from hands.sessions.home import Home
+from hands.sessions.home import HUB_PORT as HUB_PORT, Home
 from hands.sessions.hostreport import HostName, host_name
 from hands.sessions.payload import Payload, Rejected
 
 # Where the hub listens for its hosts: every interface, of every address family, so every address a join code can name,
 # an IPv6 one among them, is one it is heard at; on the port beside the display route's 47615 and the phone's 47616.
 HUB_HOST = None
-HUB_PORT = 47617
 # Where a host connects to its hub, under its own name.
 HOSTS_ROUTE = "/hands/hosts/{name}"
 # The header a host names each connection by, so the hub's event of it and the host's own carry one id.

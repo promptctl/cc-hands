@@ -153,6 +153,17 @@ class MacApp:
         assert self.app.signed.checkpoint.read_bytes() == b"ready"
 
 
+def test_idle_menu_actions_preserve_the_users_place_before_voice_starts(tmp_path: Path) -> None:
+    fixture = MacApp(tmp_path)
+    app = fixture.app
+    page = app.visit(None, Action.OPEN)
+    for action in (Action.POLL, Action.SHOW, Action.CHECK):
+        assert app.visit(page, action) is page
+    assert not fixture.started
+    assert not fixture.mac.requests
+    assert app.quit()
+
+
 def test_a_single_hand_follows_only_the_claimed_child_and_no_project_is_normal(tmp_path: Path) -> None:
     fixture = MacApp(tmp_path)
     app = fixture.app

@@ -44,7 +44,7 @@ async def test_the_listener_offers_lan_while_tailscale_is_pending(
 
     _ = pages.add_routes(wifi.routes(service, token, recorded.append, disconnect))
     monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
-    monkeypatch.setattr(phonepage, "PHONE_PORT", 0)
+    monkeypatch.setattr(Home, "phone_port", 0)
 
     def tailnet() -> Awaitable[Untailed]:
         return blocked

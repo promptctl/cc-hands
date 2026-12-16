@@ -142,6 +142,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 @property (strong) NSNumber *afterStatus;
 @property BOOL closing;
 @property BOOL quitting;
+@property BOOL terminating;
 @property BOOL stopped;
 @property (strong) NSStatusItem *hand;
 @property (strong) NSMenuItem *state;
@@ -158,6 +159,8 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 
 - (void)front {
     self.closing = NO;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    if (self.window.miniaturized) [self.window deminiaturize:nil];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
@@ -173,6 +176,10 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     [self.hand.menu cancelTracking];
     if (self.hand) [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
     self.hand = nil;
+    if (self.terminating) {
+        [NSApp replyToApplicationShouldTerminate:YES];
+        return;
+    }
     [NSApp stop:nil];
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
         location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
@@ -182,14 +189,16 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 - (void)settle {
     if (self.busy) return;
     // All Python callbacks must return before the embedded interpreter exits.
-    if (self.quitting ? self.stopped : (self.closing && !self.hand)) [self finish];
+    if (self.quitting && self.stopped) [self finish];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
+    // [LAW:decomposition] Settings owns the Dock presence. The resident app owns the service.
     atomic_store(&checking, false);
     self.closing = YES;
+    self.afterStatus = nil;
     self.code.image = nil;
-    [self settle];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
 
 - (void)quit:(id)sender {
@@ -210,6 +219,10 @@ typedef bool (*HandsCheck)(void *, HandsAction);
                 [self settle];
             } else {
                 self.quitting = NO;
+                if (self.terminating) {
+                    self.terminating = NO;
+                    [NSApp replyToApplicationShouldTerminate:NO];
+                }
                 [self front];
                 self.title.stringValue = @"Hands is still stopping";
                 self.detail.stringValue = @"Choose Quit Hands again to finish closing voice.";
@@ -219,14 +232,15 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    self.terminating = YES;
     [self quit:nil];
-    return NSTerminateCancel;
+    return NSTerminateLater;
 }
 
 - (void)showVoice:(id)sender {
     if (self.quitting) return;
     [self front];
-    if (self.hand) [self perform:HandsShow];
+    [self perform:HandsShow];
 }
 
 - (void)checkSetup:(id)sender {
@@ -248,7 +262,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
 }
 
 - (void)poll:(NSTimer *)timer {
-    if (self.hand) [self perform:HandsPoll];
+    [self perform:HandsPoll];
 }
 
 - (void)refresh:(id)sender {
@@ -308,45 +322,47 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     if (self.quitting) return;
     if (!allowed && (self.afterStatus.intValue == HandsTerminal || self.afterStatus.intValue == HandsConnectPhone))
         self.afterStatus = nil;
-    if (!text) {
-        self.afterStatus = nil;
-        if (self.hand) {
-            [self.hand.menu cancelTracking];
-            [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
-            self.hand = nil;
-            self.window.title = @"Set up Hands";
-            self.welcome.stringValue = @"Check Hands";
-            self.overview.stringValue = @"Your project sessions stay open while you check setup.";
-            self.hint.stringValue = @"Close and reopen Hands to resume setup.";
-            [self front];
-        }
-        return;
-    }
-    if (!self.hand) {
-        self.hand = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-        NSMenu *menu = [[NSMenu alloc] init];
-        self.state = [menu addItemWithTitle:detail action:nil keyEquivalent:@""];
-        self.state.enabled = NO;
-        [menu addItem:NSMenuItem.separatorItem];
-        [menu addItemWithTitle:@"Show Hands" action:@selector(showVoice:) keyEquivalent:@""].target = self;
-        [menu addItemWithTitle:@"Check setup" action:@selector(checkSetup:) keyEquivalent:@""].target = self;
-        self.terminal = [menu addItemWithTitle:@"Project Terminal…" action:@selector(project:) keyEquivalent:@""];
-        self.terminal.target = self;
-        self.phone = [menu addItemWithTitle:@"Connect phone" action:@selector(connectPhone:) keyEquivalent:@""];
-        self.phone.target = self;
-        [menu addItem:NSMenuItem.separatorItem];
-        [menu addItemWithTitle:@"Quit Hands" action:@selector(quit:) keyEquivalent:@"q"].target = self;
-        self.hand.menu = menu;
-        self.window.title = @"Hands";
-        self.welcome.stringValue = @"Hands";
-        self.overview.stringValue = @"Talk to your Claude Code sessions from any app.";
-        self.hint.stringValue = @"Close this window to keep Hands in the menu bar.";
-    }
-    self.state.title = detail;
-    self.hand.button.title = text;
-    self.hand.button.toolTip = detail;
+    self.state.title = detail ?: @"Voice needs setup";
+    self.hand.button.title = text ?: @"✋";
+    self.hand.button.toolTip = self.state.title;
     self.terminal.hidden = !allowed;
     self.phone.hidden = !allowed;
+}
+
+- (void)installMenus {
+    NSMenu *bar = [NSMenu new];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"Hands"];
+    [bar addItemWithTitle:@"Hands" action:nil keyEquivalent:@""].submenu = app;
+    [app addItemWithTitle:@"Hide Hands" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItem:NSMenuItem.separatorItem];
+    // [LAW:single-enforcer] Every window dismissal goes through windowWillClose:.
+    [app addItemWithTitle:@"Quit Settings" action:@selector(performClose:) keyEquivalent:@"q"].target = self.window;
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+    [bar addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
+    [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"].target = self.window;
+    [file addItemWithTitle:@"Quit Settings" action:@selector(performClose:) keyEquivalent:@""].target = self.window;
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [bar addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    NSApp.mainMenu = bar;
+
+    self.hand = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSMenu *menu = [NSMenu new];
+    self.state = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Settings…" action:@selector(showVoice:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Check setup" action:@selector(checkSetup:) keyEquivalent:@""].target = self;
+    self.terminal = [menu addItemWithTitle:@"Project Terminal…" action:@selector(project:) keyEquivalent:@""];
+    self.terminal.target = self;
+    self.phone = [menu addItemWithTitle:@"Connect phone" action:@selector(connectPhone:) keyEquivalent:@""];
+    self.phone.target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Quit Hands" action:@selector(quit:) keyEquivalent:@""].target = self;
+    self.hand.menu = menu;
+    [self showMenu:nil detail:nil terminal:NO];
 }
 
 - (NSTextField *)text:(NSString *)value size:(CGFloat)size bold:(BOOL)bold {
@@ -365,7 +381,9 @@ typedef bool (*HandsCheck)(void *, HandsAction);
         backing:NSBackingStoreBuffered defer:NO];
     self.window = window;
     window.releasedWhenClosed = NO;
-    window.title = @"Set up Hands";
+    window.title = @"Hands Settings";
+    window.movableByWindowBackground = YES;
+    [self installMenus];
     window.delegate = self;
     NSTextField *welcome = [self text:@"Work with Claude Code by voice" size:23 bold:YES];
     NSTextField *overview = [self text:@"Hands connects to Claude Code in your terminal. Setup will check Claude Code, connect a separate login for Hands, download speech models and walk you through microphone and talk key access."
@@ -382,7 +400,7 @@ typedef bool (*HandsCheck)(void *, HandsAction);
     self.progress.displayedWhenStopped = NO;
     self.progress.style = NSProgressIndicatorStyleBar;
     [self.progress.widthAnchor constraintEqualToConstant:454].active = YES;
-    NSTextField *resume = [self text:@"You can close setup at any time. Open Hands in Applications to pick up where you left off." size:12 bold:NO];
+    NSTextField *resume = [self text:@"Close Settings to keep Hands in the menu bar." size:12 bold:NO];
     resume.textColor = NSColor.secondaryLabelColor;
     NSButton *close = [NSButton buttonWithTitle:@"Close" target:window action:@selector(performClose:)];
     close.keyEquivalent = @"\033";
@@ -462,12 +480,12 @@ void HandsPage(void *context, const char *title, const char *detail, const char 
 }
 
 // The setup worker waits for the window to consume each update. A queued backlog of
-// downloads must never overwrite the final page or keep downloading after Close.
+// downloads must never overwrite the final page. Closing Settings only cancels the local audio test.
 bool HandsProgress(const char *title, const char *detail) {
     __block bool open = false;
     dispatch_sync(dispatch_get_main_queue(), ^{
         HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
-        if (controller && HandsChecking()) {
+        if (controller && !controller.quitting) {
             controller.title.stringValue = [NSString stringWithUTF8String:title];
             controller.detail.stringValue = [NSString stringWithUTF8String:detail];
             open = true;

@@ -156,10 +156,10 @@ def child(home: Home | None) -> int:
         patch("pyaudio.PyAudio", Audio),
         patch.object(keys, "tapped", partial(keys.tapped, tap=tap)),
         patch.object(run, "HUB_HOST", "127.0.0.1"),
-        patch.object(run, "HUB_PORT", 0),
+        patch.object(Home, "hub_port", 0),
         patch.object(run, "UPSTREAM", address),
         patch.object(phonepage, "PHONE_HOST", "127.0.0.1"),
-        patch.object(phonepage, "PHONE_PORT", int((root / "port").read_text())),
+        patch.object(Home, "phone_port", int((root / "port").read_text())),
     ):
         return entry(home)
 
@@ -228,7 +228,7 @@ def turn(app: Path, root: Path, home: Home) -> None:
             if guide.poll() is None:
                 guide.terminate()
     assert service.owner(home.lock) is None
-    with talkkey.ownership(root / "Library/Application Support/Hands Client") as key:
+    with talkkey.ownership(home.root) as key:
         assert key
     for name in ("tap", "input", "output"):
         assert (root / f"{name}-closed").read_text() == "yes", name
@@ -330,7 +330,7 @@ def installed() -> None:
         patch.object(readiness, "app_plugin", return_value=(readiness.Ready("Terminal connected", ""), None)),
         patch.object(audiosetup.Permissions, "installed", return_value=grants),
         patch.object(phoneaddress, "PHONE_HOST", "127.0.0.1"),
-        patch.object(phoneaddress, "PHONE_PORT", int((root / "port").read_text())),
+        patch.object(Home, "phone_port", int((root / "port").read_text())),
         patch.object(cli, "entry", child),
     ):
         _ = runpy.run_module("hands.daemon.installed_guide", run_name="__main__")

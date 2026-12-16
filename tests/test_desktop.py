@@ -75,6 +75,8 @@ def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) 
     assert echo_cache(default_home(inherited)) == dtln.CACHE
     assert all(str(development) not in value for value in child.values())
     assert default_home(inherited).root == development
+    dev = default_home(inherited)
+    assert len({app.phone_port, app.hub_port, dev.phone_port, dev.hub_port}) == 4
 
 
 @pytest.mark.parametrize("first", ["app", "checkout"])

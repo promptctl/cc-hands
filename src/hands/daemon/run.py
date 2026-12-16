@@ -91,7 +91,7 @@ from hands.sessions.channel import InProcess
 from hands.sessions.child import Children
 from hands.sessions.connect import host_port
 from hands.sessions.delta import Deltas
-from hands.sessions.enrollment import HUB_HOST, HUB_PORT, enrolled, hub_identity, own_host
+from hands.sessions.enrollment import HUB_HOST, enrolled, hub_identity, own_host
 from hands.sessions.front import read_front
 from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
@@ -476,7 +476,7 @@ async def run(
             identity = hub_identity(clock, home)
         except Rejected as error:
             raise CannotStart(str(error)) from error
-        hosts = await serve_hosts(listener, identity, HUB_HOST, HUB_PORT)
+        hosts = await serve_hosts(listener, identity, HUB_HOST, home.hub_port)
         held.push_async_callback(hosts.cleanup)
         # [LAW:no-ambient-temporal-coupling] each host is told how the hub ended before the runner waits on its handlers.
         held.push_async_exit(partial(hosts_told, listener, stop))

@@ -5,7 +5,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 
-typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Quitting };
+typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Dismiss, Quitting };
 
 @interface MenuCheck : HandsSetupWindow
 @property Scenario scenario;
@@ -35,7 +35,12 @@ static bool check(void *context, HandsAction action) {
     switch (action) {
         case HandsPoll: {
             dispatch_sync(dispatch_get_main_queue(), ^{
-                if (guide.scenario == Phone) {
+                if (guide.scenario == Dismiss) {
+                    [guide windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:guide]];
+                    assert(guide.closing && !guide.quitting && !guide.stopped);
+                    [guide front];
+                    assert(!guide.closing);
+                } else if (guide.scenario == Phone) {
                     [guide perform:HandsConnectPhone];
                 } else if (guide.scenario == Setup) {
                     [guide perform:HandsCheckSetup];

@@ -1,4 +1,4 @@
-"""The installed app's single hand, from the last setup check to Quit Hands."""
+"""The voice service status and actions presented by the resident Mac app."""
 
 import threading
 from collections.abc import Callable
@@ -90,13 +90,15 @@ class Application:
     menu: Menu | None = field(default=None, init=False)
 
     def show(self, menu: Menu | None) -> None:
-        # [LAW:no-ambient-temporal-coupling] Remove the hand as soon as the service
-        # stops. A sign-in or Terminal check can take much longer than the stop.
+        # [LAW:one-source-of-truth] None clears voice status. AppKit owns the hand.
         if self.menu != menu:
             self.menu = menu
             self.publish(menu)
 
     def visit(self, current: Page | None, action: Action) -> Page:
+        # A service that hasn't been asked to start has no failure to report.
+        if current and action in (Action.SHOW, Action.POLL, Action.CHECK) and not self.voice.active:
+            return current
         if action in (Action.CHECK, Action.PHONE, Action.SHOW, Action.TERMINAL, Action.NEXT, Action.OTHER):
             self.checks.cancel()
         if action in (Action.NEXT, Action.OTHER):
@@ -364,7 +366,7 @@ class Application:
             return Page(
                 "Starting voice",
                 "Hands is checking the speech files, your Claude connection and the talk key. "
-                "You can close this window. The hand will appear when voice is ready.",
+                "You can close Settings and follow progress in the menu bar.",
                 "Check again",
                 self.status,
             )
@@ -481,11 +483,12 @@ class Application:
             case Remedy.BUSY:
                 detail = "Another Hands process is using this folder. Quit it normally and try again."
             case Remedy.AUDIO:
-                detail = "Another Hands installation is using audio. Quit it normally or finish its voice check."
+                detail = "Finish the local microphone test and try again."
             case Remedy.KEY:
-                detail = "Another Hands or Hands Client has right Shift. Disconnect the client or quit the other installation."
+                detail = "Finish the talk key test and try again."
             case Remedy.PORT:
-                detail = "A network port needed by Hands is busy. Quit the other Hands installation or free ports 47616 and 47617."
+                home = self.signed.home
+                detail = f"Check whether another app is using port {home.phone_port} or {home.hub_port}."
             case Remedy.START:
                 detail = "Voice stopped unexpectedly. Check your sound devices and settings. Your project sessions stay open."
         if reason == Remedy.START:

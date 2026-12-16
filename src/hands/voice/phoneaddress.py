@@ -26,12 +26,11 @@ from hands.sessions import child, waitstatus
 from hands.sessions.authority import signed
 from hands.sessions.child import Children
 from hands.sessions.files import place_new
-from hands.sessions.home import Home
+from hands.sessions.home import PHONE_PORT as PHONE_PORT, Home
 from hands.sessions.payload import Rejected
 
 # All of this machine's IPv4 addresses, the LAN's and the tailnet's alike.
 PHONE_HOST = "0.0.0.0"
-PHONE_PORT = 47616
 # How long `tailscale` may take to say this machine's name and renew its certificate, which it does online when due.
 TAILSCALE_TIMEOUT_SECONDS = 30.0
 # Finder starts with only the bundled runtime and system tools. Scope this lookup to Tailscale.
