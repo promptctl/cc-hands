@@ -317,7 +317,7 @@ Need 8. Where the microphone is.
   Words that ask nothing, news of a session or an acknowledgement, open none, and the desk does not
   listen after them. In wake word mode, saying the wake word in the window opens its own turn. The
   desk's event counts each window by what closed it, and each stop that opened none by why; each
-  stop is also its own event, with what was asked (`core/playback.py` `asks`, `voice/desk.py`
+  stop is also its own event, with what was asked (`voice/handsvoice.py` `asks`, `voice/desk.py`
   `answerable`, `promptctl-voice-oalb.v1x`). Conversation mode has none, since speech already opens
   every turn there, and choosing it closes an open window; nor does the phone, whose page listens
   for its own wake word; nor a desk with no microphone.

@@ -1366,6 +1366,36 @@ async def test_what_hands_asked_is_read_off_all_it_said_at_the_desk_since_it_las
         assert await anext(edges) == HandsStoppedSpeaking(2 + 0.125 + 0.020, "desk", ())
 
 
+async def test_hands_stops_as_the_speaker_its_last_sample_waited_on_is_taken_away(devices: Rig) -> None:
+    speaker, clock, device = devices.speaker, devices.clock, Device()
+    await speaker.let_go(speaker.detach())
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+    async with speaker.spoken() as edges:
+        await speaker.push_frame(BotStartedSpeakingFrame())
+        assert isinstance(await anext(edges), HandsStartedSpeaking)
+        await speaker.write_transport_frame(SpeakingIn(_synthesis("alba", Own("Ready to merge?"))))
+        await devices.tts(LOUD, at=1)
+        await speaker.push_frame(BotStoppedSpeakingFrame())
+        # The sender is done and the last sample has not played when the speaker goes: it never will, so hands stops
+        # there, its words not having reached the desk.
+        clock.advance_to(1.05)
+        await speaker.let_go(speaker.detach())
+        assert await anext(edges) == HandsStoppedSpeaking(1.05, "undelivered", ("Ready to merge?",))
+        # The next words are judged on their own.
+        stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+        speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+        await speaker.push_frame(BotStartedSpeakingFrame())
+        assert isinstance(await anext(edges), HandsStartedSpeaking)
+        await speaker.write_transport_frame(SpeakingIn(_synthesis("alba", Own("Done."))))
+        await devices.tts(LOUD, at=2)
+        await speaker.push_frame(BotStoppedSpeakingFrame())
+        assert device.take(latency=0.125)[0] == LOUD
+        await clock.scheduled(2 + 0.125 + 0.020)
+        clock.advance_to(2 + 0.125 + 0.020)
+        assert await anext(edges) == HandsStoppedSpeaking(2 + 0.125 + 0.020, "desk", ())
+
+
 def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_included() -> None:
     """The reference keeps the device's time through a silence, so a reading's opening meets its echo where the last
     reading's did: written ahead instead, it moved against its echo by where the first write fell."""

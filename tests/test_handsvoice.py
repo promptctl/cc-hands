@@ -28,13 +28,18 @@ NEWS = hands_says("Session docs has exited.")
         # The brain's reply is read whole: a question that what follows looks ahead from still asks.
         ((Own("Should I push?"), Own("Once you say so I will open the PR.")), ("Should I push?",)),
         ((Own("Done."), Own("It's made.")), ()),
+        ((Own("Why did it fail?"), Own("The cache was stale.")), ()),
         # A list keeps the paragraph break ahead of it, so the sentence above it asks.
         ((Own("Which one do you want?"), Own("\n\n- docs\n- billing\n")), ("Which one do you want?",)),
-        # Everything heard since hands began speaking is read together, whoever's each line is: a question stays asked
-        # through news said after it, a choice through the list read back after it, and a decision through the brain's
-        # words after it.
+        # Each thing said is read on its own, and what one asks stays asked through what is said after it: a question
+        # through the news hands passes on, a choice through the list read back, a decision through the brain's words.
+        # A question put to nobody in particular too, which read on into the news would be the reply answering itself.
         ((Own("Should I push?"), NEWS), ("Should I push?",)),
+        ((Own("Ready to merge?"), NEWS), ("Ready to merge?",)),
+        ((Own("Is the build green?"), hands_says("Billing finished.")), ("Is the build green?",)),
         ((Own("Which one do you want?"), OVERVIEW), ("Which one do you want?",)),
+        ((Own("Which session should take it?"), OVERVIEW), ("Which session should take it?",)),
+        ((hands_says("Docs asks: may it run make check?"), NEWS), ("Docs asks: may it run make check?",)),
         ((PERMISSION, Own("Waiting on you.")), (PERMISSION.text,)),
     ],
 )

@@ -28,7 +28,7 @@ from typing import Literal
 from hands.voice import voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.floorcontrol import Move
-from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, Spoken
 from hands.voice.listening import Asker, ListeningMode, Listens
 from hands.voice.pushtotalk import Arming, Idle, Instant, KeyEvent, Pressed, PushToTalk, Talking, TapInterrupted, Typing
 from hands.voice.pushtotalk import (
@@ -96,14 +96,14 @@ class FollowUpWindowOver:
     until: Instant
 
 
-# What the desk hears and is told beside push-to-talk and the modes: the user's speech and the wake word, the deadlines a turn
-# the voice opened set itself, hands' own voice, and the follow-up window's end.
-VoiceEvent = Woken | Told | HandsVoice | FollowUpWindowOver
-Event = KeyEvent | VoiceEvent | Chosen | ModelsLoaded | InputChanged
 # Hands' words at the desk played out, its sender with more to say or done: what `answerable` decides the window by.
 PlayedOut = DeskQuiet | HandsStoppedSpeaking
 # What the desk hears beside hands' words playing out.
 Heard = Woken | Told | HandsStartedSpeaking | FollowUpWindowOver
+# What the desk hears and is told beside push-to-talk and the modes: the user's speech and the wake word, the deadlines a turn
+# the voice opened set itself, hands' own voice, and the follow-up window's end.
+VoiceEvent = Heard | PlayedOut
+Event = KeyEvent | VoiceEvent | Chosen | ModelsLoaded | InputChanged
 
 
 @dataclass(frozen=True)
@@ -547,8 +547,10 @@ def answerable(desk: Desk, to: Spoken, asked: tuple[str, ...]) -> Opens | Unopen
     window at `desk`, or why none opens.
 
     [LAW:single-enforcer] the one decision of it, for each time hands stops speaking and for the quiet before it, so the
-    desk hears the room in the quiet exactly where the window would open after it. The first reason that holds is the one
-    recorded: a desk that can hear nothing says so before where hands spoke, and where it spoke before what it asked."""
+    desk hears the room in the quiet where the window would open were hands to say no more. The sender may have more: words
+    after a question can answer it ("Why did it fail? The cache was stale."), and the stop, which judges them all, then
+    opens none, and what the quiet heard goes with it. The first reason that holds is the one recorded: a desk that can hear
+    nothing says so before where hands spoke, and where it spoke before what it asked."""
     if not desk.attached:
         return "deaf desk"
     if isinstance(desk.models, Loading):
@@ -574,7 +576,11 @@ def _window_opens_in(mode: ListeningMode) -> bool:
     speech alone opens every turn.
 
     [LAW:single-enforcer] the one rule of it, for a window opening and for one kept across a change of mode."""
-    return mode != "conversation"
+    match mode:
+        case "off" | "wake word":
+            return True
+        case "conversation":
+            return False
 
 
 def _played_out(desk: Desk, played: PlayedOut) -> tuple[Desk, tuple[Act, ...]]:
