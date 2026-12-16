@@ -49,8 +49,8 @@ case ${1:-} in
         python3.12 scripts/macpkg.py release dist/Hands.app "${identity[@]}" --wheel "${wheel[0]}" \
             --sources dist/Hands-sources.tar --notary-profile "$PROFILE"
         mv dist/candidate/Hands.pkg dist/Hands-sources.tar "$inputs/"
+        (cd "$inputs" && shasum -a 256 Hands.pkg Hands-sources.tar *.whl constraints.txt) > "$work/inputs.sha256"
         mv "$inputs" "$out"
-        (cd "$out" && shasum -a 256 Hands.pkg Hands-sources.tar *.whl constraints.txt) > "$work/inputs.sha256"
         ;;
     check|draft)
         (cd "$out" && shasum -a 256 --check "$work/inputs.sha256")
@@ -62,8 +62,13 @@ if [[ "$1" == draft ]]; then
     # No rebuild on retry. The completed checks bound the report and every asset to this exact package.
     (cd "$out" && shasum -a 256 --check "$work/SHA256SUMS")
     python3.12 scripts/release_notes.py "$TAG" "$revision" "$out" > "$work/introduction.txt"
+    # [LAW:one-source-of-truth] Transfer exactly the files checked above, even after a retry.
+    assets=("$work/SHA256SUMS")
+    while read -r _ file; do
+        assets+=("$out/$file")
+    done < "$work/SHA256SUMS"
     gh release create "$TAG" --draft --verify-tag --title "Hands $version" --notes-file "$work/introduction.txt" \
-        "$out"/{Hands.pkg,Hands.json,Hands-sources.tar,*.whl,constraints.txt} "$work/SHA256SUMS"
+        "${assets[@]}"
     retrieved=$(mktemp -d "$work/retrieved.XXXXXXXX")
     gh release download "$TAG" --dir "$retrieved"
     cmp "$work/SHA256SUMS" "$retrieved/SHA256SUMS"

@@ -72,11 +72,13 @@ Resolve missing terms or unexplained inputs before promotion.
 
 ## Verify a browser download independently
 
-Use a verification Mac with the tagged checkout, Apple tools,
-Python 3.12 and GitHub CLI. In the successful `release` run on master, save
-the run ID (`RUN`), tested tag (`TAG`), full **tested commit** (`REVISION`),
-and installer and source hashes (`CANDIDATE_SHA256`, `SOURCES_SHA256`).
-The dispatch itself can be newer than the tested commit. Use the signing identity above. Keep this evidence outside the download folder.
+On the verification Mac, use the tagged checkout, Apple tools, Python 3.12
+and GitHub CLI. Copy the signing Mac’s saved checksum record independently
+of GitHub and set the Bash variable `expected` to its absolute path.
+Bring the signing record’s run ID (RUN), tag (TAG), full application
+commit (REVISION), issuer (PUBLISHER) and team ID (TEAM) into this shell.
+The Actions run supplies the wheels. The signing Mac records the installer
+and source hashes. Keep that record outside the browser download folder.
 
 Open the unpublished draft with authorized release access. Record its ID
 and URL. Use a browser to download all eight attached files to an empty
@@ -90,7 +92,9 @@ export GH_REPO=promptctl/cc-hands
 test "$(gh run view "$RUN" --json workflowName,headBranch,conclusion \
   --jq '[.workflowName,.headBranch,.conclusion] | join(" ")')" = "release master success"
 work=$(mktemp -d)
-test -s "$expected"  # independent signing record
+test -s "$expected"
+CANDIDATE_SHA256="$(awk '$2 == "Hands.pkg" {print $1}' "$expected")"
+SOURCES_SHA256="$(awk '$2 == "Hands-sources.tar" {print $1}' "$expected")"
 draft=$(gh release view "$TAG" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')
 test -n "$draft"
 echo "Draft $draft"
