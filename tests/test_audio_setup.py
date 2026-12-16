@@ -500,3 +500,95 @@ async def late_driver(tmp_path: Path, interruption: str, stalled: str) -> None:
     assert await off_loop(ended.wait, "cleaned up")
     assert desk.sent == ([b""] if stalled == "output" else [])
     desk.released()
+
+
+def test_preferences_keep_independent_devices_and_a_voice_without_playback(tmp_path: Path) -> None:
+    from hands.daemon import config, soundsettings
+    from hands.voice import voicechoice
+    from hands.voice.devicechoice import Auto, Named
+
+    desk = Desk(tmp_path, "mute")
+    home = desk.home
+    _ = home.config.write_text("# keep my settings\n[audio]\noutput_device = 'Speakers'\n")
+    config.choose_device(home, output=False, name="External mic")
+    assert config.load(home).config.devices == Choices(Named("External mic"), Named("Speakers"))
+    config.choose_device(home, output=True, name=None)
+    assert config.load(home).config.devices == Choices(Named("External mic"), Auto())
+    assert "# keep my settings" in home.config.read_text()
+    assert soundsettings.endpoint(Named("Speakers"), "Earbuds", ("Earbuds",)).name == "Earbuds"
+    voice = voicechoice.Voice("alba")
+    _ = soundsettings.choose(home, desk.clock, False, voice)
+    assert voicechoice.chosen(desktop.application_home(tmp_path)) == voice
+    _ = soundsettings.choose(home, desk.clock, False, voicechoice.DEFAULT)
+    assert voicechoice.chosen(home) == voicechoice.DEFAULT
+    assert not desk.ports and not desk.permissions
+
+
+def test_meter_runs_on_request_with_muted_output_and_no_keyboard_then_releases_input(tmp_path: Path) -> None:
+    from hands.daemon import soundsettings
+
+    desk = Desk(tmp_path, "mute")
+    desk.keyboard = False
+    desk.watching = True
+
+    def open_input(name: str, output: bool, active: Callable[[], bool]) -> Devices:
+        assert not output
+        return soundsettings.device(desk.clock, name, output, active, lambda: desk)
+
+    io = replace(soundsettings.installed(desk.home, desk.clock), open=open_input)
+    meter = soundsettings.Check(io, desk.clock)
+
+    def samples() -> None:
+        assert desk.capture
+        _ = desk.capture(b"\x00\x40" * 320, 320, None, 0)
+        assert "▮" in meter.detail
+        meter.stopped.set()
+
+    assert not desk.capture
+    original = desk.open
+
+    def opened(**settings: object) -> Stream:
+        stream = original(**settings)
+        samples()
+        return stream
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(desk, "open", opened)
+        _ = meter.run(desk.route.microphone.name, False, None)
+    assert desk.terminated and not desk.sent and not desk.permissions
+    assert desk.ports[0].closed
+
+
+def test_a_preview_cancelled_during_synthesis_cannot_play_after_return(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from hands.client.controller import Audio
+    from hands.daemon import soundsettings
+    from hands.voice import voicechoice
+
+    desk = Desk(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    outputs: list[str] = []
+
+    def render(voice: voicechoice.Voice | None) -> Audio:
+        assert voice == "alba"
+        entered.set()
+        _ = release.wait()
+        return Audio(bytes(320), 16000)
+
+    def open_device(name: str, _output: bool, _active: Callable[[], bool]) -> Devices:
+        outputs.append(name)
+        raise AssertionError(name)
+
+    io = replace(soundsettings.installed(desk.home, desk.clock), open=open_device, render=render)
+    with ThreadPoolExecutor(max_workers=1) as work:
+        controls = soundsettings.Controls(desk.home, desk.clock, io, work)
+        controls.listen("Speaker", True, voicechoice.Voice("alba"))
+        try:
+            _ = entered.wait()
+            controls.stop()
+            controls.pick("Voice")
+        finally:
+            release.set()
+        assert controls.job and controls.job.result() == ""
+    assert not outputs and voicechoice.chosen(desk.home) == voicechoice.DEFAULT

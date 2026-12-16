@@ -348,20 +348,26 @@ def test_input_monitoring_recovers_in_place_without_mic_or_recording(tmp_path: P
 
 
 def test_delayed_microphone_grant_while_talk_key_is_off(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from hands.daemon import soundsettings
     from hands.daemon.audiosetup import Authorization
+    from hands.daemon.soundsettings import Endpoint, System
 
     mac = MacApp(tmp_path)
     desk = mac.desk
     desk.keyboard = False
     desk.microphone = Authorization.UNDETERMINED
+    devices = System(Endpoint("Mic", "Mic", ("Mic",)), Endpoint(None, "No output", ()), False)
+    io = replace(soundsettings.installed(desk.home, desk.clock), scan=lambda: devices)
     with ThreadPoolExecutor(max_workers=1) as work:
-        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        window = Settings(mac.app, Mac(tmp_path).guide(), work, audio=io)
         window.visit(Pane.AUDIO).buttons[0].run()
         assert desk.permissions == ["mic"] and not desk.attempts
         desk.microphone = Authorization.DENIED
-        assert "No access" in window.visit(Action.SHOW).title
+        assert "No access" in window.visit(Action.SHOW).detail
         desk.microphone = Authorization.AUTHORIZED
-        assert "Allowed" in window.visit(Action.SHOW).title
+        assert "Allowed" in window.visit(Action.SHOW).detail
         assert desk.permissions == ["mic"] and not desk.attempts
 
 

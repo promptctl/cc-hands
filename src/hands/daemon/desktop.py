@@ -230,6 +230,9 @@ def guide(settings: "Settings") -> int:
     def refresh(context: int, command: int, value: bytes | None) -> bool:
         nonlocal previous
         try:
+            if command == Action.DISMISS:
+                settings.sound.stop()
+                return True
             if command == Action.QUIT:
                 return settings.shutdown()
             view = settings.visit(command, value.decode() if value else "").render(settings.pane)

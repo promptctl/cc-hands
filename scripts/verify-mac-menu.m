@@ -73,6 +73,9 @@ static bool check(void *context, HandsAction action, const char *input) {
             assert(guide.scenario == Unchanged);
             guide.clicks += 1;
             break;
+        case HandsDismiss:
+            assert(guide.scenario == Dismiss);
+            break;
         case HandsQuit:
             guide.quits += 1;
             dispatch_semaphore_signal(guide.quitEntered);

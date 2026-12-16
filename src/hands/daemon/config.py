@@ -411,6 +411,16 @@ def _with_line(home: Home, held: bytes | None, key: str, line: str) -> bytes:
     return tomlkit.dumps(document).encode()
 
 
+def choose_device(home: Home, *, output: bool, name: str | None) -> None:
+    """[LAW:one-source-of-truth] Device edits go through the same config the running desk watches."""
+    held = _readable(home, _held(home))
+    document, audio = _file(home, held, partial(_opened, name="audio"))
+    audio["output_device" if output else "input_device"] = name or "auto"
+    edited = tomlkit.dumps(document).encode()
+    _ = _settings(home, edited, None)
+    _keep(home, held, edited)
+
+
 def _device(table: Mapping[str, object], key: str) -> Choice:
     """auto, the system's default as it moves; off, no device; or any other name, the device the system calls that, matched
     as written. Whether it is there is the transport's to find each time it opens."""

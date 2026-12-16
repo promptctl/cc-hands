@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from hands.brain import apikey, process
-from hands.daemon import audiosetup, cli, identity, speech
+from hands.daemon import audiosetup, cli, identity, soundsettings, speech
 from hands.daemon.downloads import State, Transfer, extra, inventory
 from hands.sessions.child import Children, Probes
 from hands.daemon.application import Action, Application, Menu
@@ -51,11 +51,14 @@ class Settings:
     def __init__(
         self, app: Application, downloads: speech.Setup, worker: Executor,
         auth: Callable[[Probes], Children] | None = None,
+        audio: soundsettings.AudioIO | None = None,
     ) -> None:
         self.auth: Callable[[Probes], Children] = auth or (
             lambda scope: cli.spawned_children(app.signed.clock, lambda _: None, probes=scope)
         )
         self.app = app
+        self.sound = soundsettings.Controls(app.signed.home, app.signed.clock,
+                                            audio or soundsettings.installed(app.signed.home, app.signed.clock), worker)
         self.downloads = downloads
         self.worker = worker
         self.pane = Pane.HOME
@@ -80,6 +83,11 @@ class Settings:
         self.has_key = apikey.selected(self.app.signed.home.brain)
 
     def select(self, pane: Pane) -> None:
+        if self.pane == Pane.AUDIO:
+            self.sound.stop()
+            self.sound.pick("")
+        if pane == Pane.AUDIO:
+            self.sound.inspect()
         self.key_form = False
         self.pane = pane
 
@@ -92,6 +100,7 @@ class Settings:
             self.jobs[pane] = self.worker.submit(operation)
 
     def collect(self) -> None:
+        self.sound.collect()
         for pane, job in tuple(self.jobs.items()):
             if job.done():
                 del self.jobs[pane]
@@ -176,6 +185,7 @@ class Settings:
         return Panel(page.title, page.detail, tuple(choices), page.image if isinstance(page, Code) else None)
 
     def shutdown(self) -> bool:
+        self.sound.stop()
         if self.transfer:
             self.transfer.set(State.CANCELLED)
         self.cancel_login()
@@ -369,7 +379,10 @@ class Settings:
             return self.account_panel()
         if pane == Pane.DOWNLOADS:
             return self.download_panel()
-        if pane in (Pane.AUDIO, Pane.KEY):
+        if pane == Pane.AUDIO:
+            return self.sound.panel(self.permission(pane), self.facts.microphone, self.files, self.app.voice.active,
+                                    self.link(Pane.DOWNLOADS, "Install speech and additional voices"))
+        if pane == Pane.KEY:
             return self.permission(pane)
         if pane in self.jobs:
             return Panel(NAMES[pane], "Working… You can keep using Settings.")
@@ -396,6 +409,8 @@ class Settings:
                 self.start_when_ready = True
                 self.work(Pane.ACCOUNT, partial(identity.status, self.app.signed))
         elif command == Action.SHOW:
+            if self.pane == Pane.AUDIO:
+                self.sound.inspect()
             self.refresh()
         elif command == Action.CHECK:
             self.refresh()

@@ -126,7 +126,7 @@ void HandsAskMic(void) {
 
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
-    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup, HandsConnectPhone, HandsSaveKey
+    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup, HandsConnectPhone, HandsSaveKey, HandsDismiss
 };
 typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
@@ -198,6 +198,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     // [LAW:decomposition] Settings owns the Dock presence. The resident app owns the service.
     atomic_store(&checking, false);
     self.closing = YES;
+    if (self.check) self.check((__bridge void *)self, HandsDismiss, NULL);
     self.keyField.stringValue = @"";
     self.afterStatus = nil;
     self.code.image = nil;

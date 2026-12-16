@@ -37,6 +37,7 @@ class Inventory:
     remaining: int
     installed: int
     details: str
+    can_speak: bool
     extras: tuple[tuple[Voice, Asset, bool], ...]
 
 
@@ -60,7 +61,7 @@ def inventory(setup: speech.Setup) -> Inventory:
     phone = sum(file.size for file in phone_runtime(setup.home) if not present(file))
     if phone:
         lines.append(f"\nPhone wake word · {speech.amount(phone)} on first use on your phone.")
-    return Inventory(remaining, installed, "\n".join(lines), extras)
+    return Inventory(remaining, installed, "\n".join(lines), "Spoken replies" not in missing, extras)
 
 
 class State(Enum):

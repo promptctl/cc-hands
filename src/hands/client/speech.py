@@ -36,19 +36,26 @@ class Pocket(Protocol):
     def generate_audio(self, state: object, text: str, /) -> "Tensor": ...
 
 
-def renderer() -> Render:
+def synthesizer(voice: str) -> Callable[[str], Audio]:
     import torch
-    from hands.voice.voicechoice import DEFAULT
     from pocket_tts.models.tts_model import TTSModel
 
     model = cast(Pocket, TTSModel.load_model())
-    state = model.get_state_for_audio_prompt(DEFAULT)
-    line = SerialThread("Hands Client local speech")
+    state = model.get_state_for_audio_prompt(voice)
 
     def synthesize(text: str) -> Audio:
         samples = model.generate_audio(state, text).detach().cpu()
         pcm = samples.clamp(-1.0, 1.0).mul(32767).to(torch.int16).contiguous()
         return Audio(pcm.numpy().tobytes(), model.sample_rate)
+
+    return synthesize
+
+
+def renderer() -> Render:
+    from hands.voice.voicechoice import DEFAULT
+
+    synthesize = synthesizer(DEFAULT)
+    line = SerialThread("Hands Client local speech")
 
     async def render(text: str) -> Audio:
         return await line.settles(lambda: synthesize(text))
