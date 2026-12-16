@@ -1,10 +1,8 @@
 """The installed Mac's persistent preferences. Only the AppKit callback consumes completed work."""
 
-import json
 from collections.abc import Callable
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass
-from enum import IntEnum
 from functools import partial
 
 from hands.brain import apikey, process
@@ -14,59 +12,22 @@ from hands.sessions.child import Children, Probes
 from hands.daemon.application import Action, Application, Menu
 from hands.daemon.connectphone import Code
 from hands.daemon.guidance import Page
+from hands.daemon.panels import FIRST_BUTTON, NAMES, Button, Pane, Panel
+from hands.voice import talkkey
 from hands.voice.voicechoice import spoken
-
-
-class Pane(IntEnum):
-    HOME = 20
-    ACCOUNT = 21
-    DOWNLOADS = 22
-    AUDIO = 23
-    KEY = 24
-    PROJECTS = 25
-    PHONE = 26
-
-
-NAMES = {
-    Pane.HOME: "Home", Pane.ACCOUNT: "Account", Pane.DOWNLOADS: "Downloads",
-    Pane.AUDIO: "Audio", Pane.KEY: "Talk key", Pane.PROJECTS: "Claude Code", Pane.PHONE: "Phone",
-}
-ICONS = ("house", "person.crop.circle", "arrow.down.circle", "speaker.wave.2", "keyboard", "terminal", "iphone")
-FIRST_BUTTON = 100
-
-
-@dataclass(frozen=True)
-class Button:
-    label: str
-    run: Callable[[], None]
-    note: str = ""
-
-
-@dataclass(frozen=True)
-class Panel:
-    title: str
-    detail: str
-    buttons: tuple[Button, ...] = ()
-    image: bytes | None = None
-    key_field: bool = False
-
-    def render(self, pane: Pane) -> bytes:
-        return json.dumps({
-            "tabs": [{"id": int(key), "name": name, "icon": icon}
-                     for (key, name), icon in zip(NAMES.items(), ICONS, strict=True)],
-            "keyField": self.key_field, "pane": int(pane), "title": self.title, "detail": self.detail,
-            "buttons": [{"label": button.label, "note": button.note} for button in self.buttons],
-            "image": self.image.decode("ascii") if self.image else "",
-        }, ensure_ascii=False).encode()
 
 
 @dataclass(frozen=True)
 class Facts:
     claude: bool
     remaining: int
-    microphone: bool
+    mic: audiosetup.Authorization
     keyboard: bool
     commands: bool
+
+    @property
+    def microphone(self) -> bool:
+        return self.mic == audiosetup.Authorization.AUTHORIZED
 
     @property
     def can_start(self) -> bool:
@@ -80,7 +41,7 @@ def facts(app: Application, remaining: int) -> Facts:
     return Facts(
         signed.release.claude(home.brain).is_file(),
         remaining,
-        access.microphone() == audiosetup.Authorization.AUTHORIZED,
+        access.microphone(),
         access.keyboard(),
         (home.commands / "hands").is_file(),
     )
@@ -102,6 +63,9 @@ class Settings:
         self.facts = facts(app, self.files.remaining)
         self.transfer: Transfer | None = None
         self.extras = False
+        self.requested: set[Pane] = set()
+        self.restart = False
+        self.side = talkkey.side(app.signed.home.root)
         self.start_when_ready = False
         self.voice: Page | None = None
         self.pages: dict[Pane, Page] = {}
@@ -189,6 +153,9 @@ class Settings:
         )
         if f.can_start and not self.app.voice.active and self.account and self.account.user:
             actions = (Button("Start voice", self.start), *actions)
+        if self.app.voice.active and (not f.microphone or not f.keyboard):
+            missing = "Audio" if not f.microphone else "Talk key"
+            return Panel("Access needed", f"Open {missing} to restore access.", actions)
         if self.voice:
             return Panel(self.voice.title, self.voice.detail, actions)
         return Panel("Hands", "Choose what to set up. You can close Settings at any time.", actions)
@@ -334,6 +301,66 @@ class Settings:
             buttons.insert(0, Button("Check and repair", partial(self.download, 0)))
         return Panel("Speech for this Mac", note + total + "\n\n" + self.files.details, tuple(buttons))
 
+    def request(self, pane: Pane) -> None:
+        self.requested.add(pane)
+        access = self.app.audio.access
+        if pane == Pane.AUDIO:
+            access.request_microphone()
+        else:
+            access.request_keyboard()
+        self.refresh()
+
+    def open_privacy(self, pane: Pane) -> None:
+        self.requested.add(pane)
+        section = audiosetup.Pane.MICROPHONE if pane == Pane.AUDIO else audiosetup.Pane.KEY
+        self.work(pane, partial(self.app.audio.settings, section))
+
+    def relaunch(self) -> None:
+        self.restart = True
+
+    def choose_side(self, next_side: talkkey.Side) -> None:
+        running = self.app.voice.active
+        if running and not self.app.voice.pause():
+            self.pages[Pane.KEY] = Page("Voice is still stopping", "Try again in a moment.", "")
+            return
+        talkkey.select(self.app.signed.home.root, next_side)
+        self.side = next_side
+        if running:
+            self.start()
+
+    def permission(self, pane: Pane) -> Panel:
+        mic = pane == Pane.AUDIO
+        name = "Microphone" if mic else "Input Monitoring"
+        granted = self.facts.microphone if mic else self.facts.keyboard
+        detail = "Hands uses your microphone to hear spoken requests." if mic else (
+            f"Input Monitoring lets Hands recognize {self.side} Shift while you’re in another app. "
+            "Hands checks for other keys to distinguish holding the key from typing."
+        )
+        actions: list[Button] = []
+        if granted:
+            self.requested.discard(pane)
+            _ = self.pages.pop(pane, None)
+            if not mic:
+                detail += (f"\n\nHold {self.side} Shift to talk and release to send. Triple-tap {self.side} Shift "
+                           f"for conversation or {self.side} Command for the wake word.")
+        else:
+            detail += (f"\n\nSystem Settings → Privacy & Security → {name}. Enable Hands. "
+                       "If it’s missing, click + and choose Hands in Applications." if not mic else
+                       f"\n\nSystem Settings → Privacy & Security → {name}. Enable Hands.")
+            if pane not in self.requested and (not mic or self.facts.mic == audiosetup.Authorization.UNDETERMINED):
+                actions.append(Button(f"Request {name}", partial(self.request, pane)))
+            actions.append(Button("Open System Settings", partial(self.open_privacy, pane)))
+            if pane in self.requested or (mic and self.facts.mic == audiosetup.Authorization.DENIED):
+                detail += "\n\nIf Hands is already enabled, restart Hands so macOS can apply the change."
+                actions.append(Button("Restart Hands", self.relaunch, "Stops voice and returns here"))
+            if pane in self.pages:
+                detail += f"\n\n{self.pages[pane].title}"
+        if not mic:
+            other = talkkey.Side.LEFT if self.side == talkkey.Side.RIGHT else talkkey.Side.RIGHT
+            actions.append(Button(f"Use {other} keys", partial(self.choose_side, other),
+                                  "Restarts voice and clears drafts" if self.app.voice.active else "Shift and Command"))
+        return Panel(f"{name} · " + ("Allowed" if granted else "No access"), detail, tuple(actions))
+
     def panel(self) -> Panel:
         pane = self.pane
         if pane == Pane.HOME:
@@ -342,6 +369,8 @@ class Settings:
             return self.account_panel()
         if pane == Pane.DOWNLOADS:
             return self.download_panel()
+        if pane in (Pane.AUDIO, Pane.KEY):
+            return self.permission(pane)
         if pane in self.jobs:
             return Panel(NAMES[pane], "Working… You can keep using Settings.")
         if pane in self.pages:
@@ -354,9 +383,7 @@ class Settings:
             return Panel("Phone", "Use your phone to talk while Hands is running.", (
                 Button("Connect phone", self.connect),
             ))
-        mic = pane == Pane.AUDIO
-        access = audiosetup.Pane.MICROPHONE if mic else audiosetup.Pane.KEY
-        return self.page(pane, self.app.audio.permission(access, False))
+        raise ValueError(f"Unknown pane {pane}")
 
     def connect(self) -> None:
         self.pane = Pane.PHONE
@@ -379,6 +406,9 @@ class Settings:
             self.connect()
         elif command == Action.POLL:
             self.collect()
+            if Pane.AUDIO in self.requested and self.facts.mic == audiosetup.Authorization.UNDETERMINED:
+                if self.app.audio.access.microphone() != self.facts.mic:
+                    self.refresh()
             if self.app.voice.active and self.login is None:
                 if Pane.PHONE in self.pages:
                     self.pages[Pane.PHONE] = self.app.visit(self.pages[Pane.PHONE], Action.POLL)
@@ -388,6 +418,7 @@ class Settings:
                 return Panel("API key", "Paste your Anthropic API key to save it.", self.buttons, key_field=True)
             self.key(value)
         elif command in Pane:
+            self.refresh()
             self.select(Pane(command))
         elif FIRST_BUTTON <= command < FIRST_BUTTON + len(self.buttons):
             self.buttons[command - FIRST_BUTTON].run()

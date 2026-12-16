@@ -13,7 +13,8 @@ from test_speech_setup import Mac
 from hands.brain.pinned import Write
 from hands.daemon.application import Action
 from hands.daemon.guidance import Page
-from hands.daemon.settings import FIRST_BUTTON, Pane, Settings
+from hands.daemon.panels import FIRST_BUTTON, Pane
+from hands.daemon.settings import Settings
 
 
 def test_returning_to_settings_after_an_incomplete_setup_keeps_the_chosen_pane(tmp_path: Path) -> None:
@@ -304,3 +305,82 @@ def test_pending_start_uses_the_final_identity_in_either_order(
             job.set_result(result)
             window.collect()
         assert len(mac.started) == (0 if sign_out else 1)
+
+
+def test_input_monitoring_recovers_in_place_without_mic_or_recording(tmp_path: Path) -> None:
+    from fakechildren import exited
+
+    from hands.daemon import desktop
+
+    mac = MacApp(tmp_path)
+    desk = mac.desk
+    desk.keyboard = False
+    desk.fault = "refuse"
+    desk.children.programs["/usr/bin/open"] = exited(1)
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        key = window.visit(Pane.KEY)
+        assert "No access" in key.title and "Hold" not in key.detail
+        key.buttons[0].run()
+        assert desk.permissions == ["key"] and not desk.attempts
+        window.panel().buttons[0].run()
+        _ = window.jobs[Pane.KEY].result()
+        failed = window.visit(Action.POLL)
+        assert "Privacy & Security → Input Monitoring" in failed.detail
+        assert "Applications" in failed.detail
+        assert "Privacy_ListenEvent" in desk.children.asked[-1].argv[1]
+        _ = window.visit(Action.SHOW)
+        next(item for item in window.panel().buttons if item.label == "Restart Hands").run()
+        assert window.restart and window.shutdown()
+        desk.children.programs["/usr/bin/open"] = exited(0)
+        desktop.reopen(desk.children, mac.app.signed.app, window.pane)
+        assert desk.children.asked[-1].argv == (
+            "/usr/bin/open", "-n", "/Applications/Hands.app", "--args", "--settings", str(int(Pane.KEY))
+        )
+        desk.keyboard = True
+        reopened = Settings(mac.launch(), Mac(tmp_path).guide(), work)
+        reopened.select(Pane.KEY)
+        assert "Hold right Shift" in reopened.visit(Action.OPEN).detail
+        assert desk.permissions == ["key"] and not desk.attempts
+        desk.keyboard = False
+        assert "No access" in reopened.visit(Action.SHOW).title
+        assert "Hold" not in reopened.panel().detail
+
+
+def test_delayed_microphone_grant_while_talk_key_is_off(tmp_path: Path) -> None:
+    from hands.daemon.audiosetup import Authorization
+
+    mac = MacApp(tmp_path)
+    desk = mac.desk
+    desk.keyboard = False
+    desk.microphone = Authorization.UNDETERMINED
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        window.visit(Pane.AUDIO).buttons[0].run()
+        assert desk.permissions == ["mic"] and not desk.attempts
+        desk.microphone = Authorization.DENIED
+        assert "No access" in window.visit(Action.SHOW).title
+        desk.microphone = Authorization.AUTHORIZED
+        assert "Allowed" in window.visit(Action.SHOW).title
+        assert desk.permissions == ["mic"] and not desk.attempts
+
+
+def test_rebinding_keys_replaces_the_running_tap_and_persists(tmp_path: Path) -> None:
+    from hands.daemon import identity
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    mac.mac.signed_in()
+    _ = identity.prepare(mac.app.signed)
+    for asset in files.assets:
+        asset.path.parent.mkdir(parents=True, exist_ok=True)
+        _ = asset.path.write_bytes(files.data[asset.component])
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, files.guide(), work)
+        window.account = identity.status(mac.app.signed)
+        window.start()
+        mac.holder = None
+        window.visit(Pane.KEY).buttons[0].run()
+        assert len(mac.started) == 2 and mac.started[0].stops == 1
+        assert "Hold left Shift" in window.panel().detail
+        assert "left Command" in Settings(mac.launch(), files.guide(), work).visit(Pane.KEY).detail

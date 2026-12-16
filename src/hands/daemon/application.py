@@ -14,6 +14,7 @@ from hands.daemon.guidance import STOP_VOICE, Page
 from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
 from hands.sessions.files import replace_whole
+from hands.voice import talkkey
 
 
 class Action(IntEnum):
@@ -392,13 +393,14 @@ class Application:
             )
         writer = verdict.status.writer
         mode = writer.mode if isinstance(writer, heartbeat.Run) else "off"
+        side = talkkey.side(self.signed.home.root)
         match mode:
             case "off":
-                label, tip = "Push-to-talk", "Hold right Shift on its own."
+                label, tip = "Push-to-talk", f"Hold {side} Shift on its own."
             case "wake word":
-                label, tip = "Wake word", "Say your wake word before each request. Triple-tap right Command to turn it off."
+                label, tip = "Wake word", f"Say your wake word before each request. Triple-tap {side} Command to turn it off."
             case "conversation":
-                label, tip = "Conversation", "Speak without a wake word. Triple-tap right Shift to turn conversation off."
+                label, tip = "Conversation", f"Speak without a wake word. Triple-tap {side} Shift to turn conversation off."
         phone = writer.at_phone if isinstance(writer, heartbeat.Run) else None
         title = shown.title if mode == "off" else f"{shown.title} {label}"
         if phone is not None:
@@ -428,7 +430,7 @@ class Application:
         return Page(
             "Hands is listening" if listening else "Hands is ready",
             f"{label} · {tip} You can also follow up for five seconds after each reply.\n\n"
-            "To talk by key, hold right Shift. When 🎙 appears, ask “Which sessions are open?” "
+            f"To talk by key, hold {side} Shift. When 🎙 appears, ask “Which sessions are open?” "
             "Release the key to hear the answer.\n\n"
             "Choose Quit Hands from the hand in the menu bar to stop listening.",
             "Check again",

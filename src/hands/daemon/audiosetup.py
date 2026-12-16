@@ -30,8 +30,8 @@ class Authorization(IntEnum):
 
 
 class Pane(StrEnum):
-    MICROPHONE = "com.apple.preference.security?Privacy_Microphone"
-    KEY = "com.apple.preference.security?Privacy_ListenEvent"
+    MICROPHONE = "com.apple.settings.PrivacySecurity.extension?Privacy_Microphone"
+    KEY = "com.apple.settings.PrivacySecurity.extension?Privacy_ListenEvent"
     SOUND = "com.apple.Sound-Settings.extension"
 
 

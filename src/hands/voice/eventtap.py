@@ -15,6 +15,7 @@ import Quartz
 from loguru import logger
 
 from hands.clock import Clock
+from hands.voice.talkkey import Side
 from hands.voice.pushtotalk import (
     CommandPressed,
     CommandReleased,
@@ -28,10 +29,13 @@ from hands.voice.pushtotalk import (
 
 # kVK_RightShift. Its presses and releases arrive as flag changes, not key downs, as every modifier's do.
 RIGHT_SHIFT = 60
+LEFT_SHIFT = 56
+LEFT_SHIFT_DOWN = 0x2
 # NX_DEVICERSHIFTKEYMASK: set in an event's flags while Right Shift itself is down, whatever Left Shift is doing.
 RIGHT_SHIFT_DOWN = 0x4
 # kVK_RightCommand, which a triple tap of sets the desk listening for the wake word (`hands.voice.taps`).
 RIGHT_COMMAND = 54
+LEFT_COMMAND = 55
 # NX_DEVICERCMDKEYMASK: set in an event's flags while Right Command itself is down.
 RIGHT_COMMAND_DOWN = 0x10
 # NX_DEVICELCMDKEYMASK: Left Command's own bit, down beside Right Command in a chord.
@@ -41,7 +45,7 @@ FLAGS_CHANGED: int = Quartz.kCGEventFlagsChanged
 # Set in Right Shift's flags when it goes down inside a chord (Cmd+Shift+4 begun with Cmd): Left Shift's own bit
 # (NX_DEVICELSHIFTKEYMASK), Control, Option, Command, and fn. Right Shift alone is never any of them.
 OTHER_MODIFIERS: int = (
-    0x2
+    LEFT_SHIFT_DOWN
     | Quartz.kCGEventFlagMaskControl
     | Quartz.kCGEventFlagMaskAlternate
     | Quartz.kCGEventFlagMaskCommand
@@ -75,18 +79,23 @@ def ask() -> None:
     Quartz.CGRequestListenEventAccess()
 
 
-def event_of(kind: int, keycode: int, flags: int, at: Instant) -> KeyEvent:
-    """What one tapped event is: Right Shift or Right Command going down alone or coming up, or anything else."""
+def event_of(kind: int, keycode: int, flags: int, at: Instant, side: Side = Side.RIGHT) -> KeyEvent:
+    """[LAW:single-enforcer] Convert physical modifiers to gestures here. Both sides share one hold policy."""
     if kind in SWITCHED_OFF:
         return TapInterrupted()
-    if kind == FLAGS_CHANGED and keycode == RIGHT_SHIFT:
-        if not flags & RIGHT_SHIFT_DOWN:
+    if kind != FLAGS_CHANGED:
+        return OtherInput()
+    left = side == Side.LEFT
+    if keycode == (LEFT_SHIFT if left else RIGHT_SHIFT):
+        if not flags & (LEFT_SHIFT_DOWN if left else RIGHT_SHIFT_DOWN):
             return Released(at)
-        return OtherInput(shift_chord=True) if flags & OTHER_MODIFIERS else Pressed(at)
-    if kind == FLAGS_CHANGED and keycode == RIGHT_COMMAND:
-        if not flags & RIGHT_COMMAND_DOWN:
+        chord = (OTHER_MODIFIERS & ~LEFT_SHIFT_DOWN) | RIGHT_SHIFT_DOWN if left else OTHER_MODIFIERS
+        return OtherInput(shift_chord=True) if flags & chord else Pressed(at)
+    if keycode == (LEFT_COMMAND if left else RIGHT_COMMAND):
+        if not flags & (LEFT_COMMAND_DOWN if left else RIGHT_COMMAND_DOWN):
             return CommandReleased(at)
-        return OtherInput() if flags & COMMAND_CHORD else CommandPressed(at)
+        chord = (COMMAND_CHORD & ~LEFT_COMMAND_DOWN) | RIGHT_COMMAND_DOWN if left else COMMAND_CHORD
+        return OtherInput() if flags & chord else CommandPressed(at)
     return OtherInput()
 
 
@@ -100,13 +109,14 @@ def resume_after_interruption(
     if interrupted is not None:
         interrupted()
         return False
-    logger.warning("Keyboard monitoring was interrupted. Hold Right Shift again to retry.")
+    logger.warning("Keyboard monitoring was interrupted. Hold the talk key again to retry.")
     heard(event_of(kind, 0, 0, clock.now()))
     return True
 
 
 def tap(
-    clock: Clock, heard: Callable[[KeyEvent], None], *, interrupted: Callable[[], None] | None = None
+    clock: Clock, heard: Callable[[KeyEvent], None], *, interrupted: Callable[[], None] | None = None,
+    side: Side = Side.RIGHT,
 ) -> Callable[[], None]:
     """Watch every key on a thread of its own, calling `heard` there with each; returns what stops the watch."""
 
@@ -117,7 +127,7 @@ def tap(
             Quartz.CGEventTapEnable(port, True)
         elif kind == FLAGS_CHANGED:
             keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
-            heard(event_of(kind, keycode, Quartz.CGEventGetFlags(event), clock.now()))
+            heard(event_of(kind, keycode, Quartz.CGEventGetFlags(event), clock.now(), side))
         else:
             heard(OtherInput())
         return event

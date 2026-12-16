@@ -148,6 +148,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 @property BOOL quitting;
 @property BOOL terminating;
 @property BOOL stopped;
+@property int restartPane;
 @property (strong) NSStatusItem *hand;
 @property (strong) NSMenuItem *state;
 @property (strong) NSMenuItem *terminal;
@@ -219,6 +220,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
                 self.stopped = YES;
                 [self settle];
             } else {
+                self.restartPane = 0;
                 self.quitting = NO;
                 self.window.ignoresMouseEvents = NO;
                 if (self.terminating) {
@@ -272,6 +274,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 }
 
 - (void)selected:(NSButton *)sender {
+    if (sender.tag == self.pane && sender.tag >= 20) sender.state = NSControlStateValueOn;
     [self perform:(HandsAction)sender.tag];
 }
 
@@ -523,7 +526,16 @@ void HandsScreen(void *context, const char *json) {
     dispatch_async(dispatch_get_main_queue(), ^{ [controller render:view]; });
 }
 
-void HandsGuide(HandsCheck check) {
+void HandsRestart(void *context, int pane) {
+    HandsSetupWindow *controller = (__bridge HandsSetupWindow *)context;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (controller.quitting) return;
+        controller.restartPane = pane;
+        [controller quit:nil];
+    });
+}
+
+int HandsGuide(HandsCheck check) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     HandsSetupWindow *controller = [[HandsSetupWindow alloc] init];
@@ -532,4 +544,5 @@ void HandsGuide(HandsCheck check) {
     [NSApp run];
     NSApp.delegate = nil;
     controller.window.delegate = nil;
+    return controller.stopped && !controller.terminating ? controller.restartPane : 0;
 }

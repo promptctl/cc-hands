@@ -259,7 +259,7 @@ def test_decline_each_permission_retry_from_settings_and_record_only_after_both(
     settings = click(denied, "Open Settings")
     assert desk.children.asked[-1].argv == (
         OPEN,
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone",
     )
     desk.microphone = Authorization.AUTHORIZED
     key = click(settings, "Check again")
@@ -270,7 +270,7 @@ def test_decline_each_permission_retry_from_settings_and_record_only_after_both(
     _ = click(denied, "Open Settings")
     assert desk.children.asked[-1].argv == (
         OPEN,
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ListenEvent",
     )
     desk.keyboard = True
     reopened = click(desk.setup().resume(), "Continue")

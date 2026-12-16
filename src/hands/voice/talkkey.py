@@ -6,9 +6,27 @@ import os
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from hands.clock import Clock
+from hands.sessions.files import replace_whole
+
+
+class Side(StrEnum):
+    RIGHT = "right"
+    LEFT = "left"
+
+
+def side(root: Path) -> Side:
+    try:
+        return Side((root / "keyboard-side").read_text().strip())
+    except FileNotFoundError:
+        return Side.RIGHT
+
+
+def select(root: Path, selection: Side) -> None:
+    replace_whole(root / "keyboard-side", selection.value, 0o600)
 
 
 def directory() -> Path:

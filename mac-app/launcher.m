@@ -28,7 +28,7 @@ static int failed(BOOL gui, NSString *detail) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        BOOL gui = argc == 1;
+        BOOL gui = argc == 1 || (argc == 3 && !strcmp(argv[1], "--settings"));
         if (argc == 3 && !strcmp(argv[1], "--check-install")) alarm(45);
         NSBundle *bundle = [NSBundle mainBundle];
         // The hand and its voice service each hold their own descriptor until exit.

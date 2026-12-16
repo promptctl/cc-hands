@@ -969,13 +969,14 @@ async def converse(
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
         from hands.voice.atdesk import serve_desk
+        from hands.voice import eventtap, talkkey
         from hands.voice.keys import desk_tapped, tapped
 
         assert desk is not None
         await serve_desk(
             floor_control=voice.floor_control,
             modes=modes,
-            tapped=tapped if home.application else desk_tapped,
+            tapped=partial(tapped, tap=partial(eventtap.tap, side=talkkey.side(home.root))) if home.application else desk_tapped,
             ready=pipeline.hearing.set,
             microphone=desk.input(),
             speaker=desk.output,

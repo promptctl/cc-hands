@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from hands.brain import pinned
 from hands.clock import Clock
@@ -212,15 +212,17 @@ def publish(menu: "Menu | None") -> None:
         show_menu(None, None, False)
 
 
-def guide(settings: "Settings") -> None:
+def guide(settings: "Settings") -> int:
     """[LAW:effects-at-boundaries] Only the serialized callback renders a pane. Quit has its own worker."""
     from hands.daemon.application import Action
-    from hands.daemon.settings import Panel
+    from hands.daemon.panels import Panel
 
     native = ctypes.CDLL(None)
     callback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p)
     native.HandsGuide.argtypes = [callback]
-    native.HandsGuide.restype = None
+    native.HandsGuide.restype = ctypes.c_int
+    native.HandsRestart.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    native.HandsRestart.restype = None
     native.HandsScreen.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     native.HandsScreen.restype = None
     previous: bytes | None = None
@@ -231,6 +233,10 @@ def guide(settings: "Settings") -> None:
             if command == Action.QUIT:
                 return settings.shutdown()
             view = settings.visit(command, value.decode() if value else "").render(settings.pane)
+            if settings.restart:
+                settings.restart = False
+                native.HandsRestart(context, int(settings.pane))
+                return True
         except Exception as error:
             if command == Action.QUIT:
                 return False
@@ -241,10 +247,10 @@ def guide(settings: "Settings") -> None:
             previous = view
         return True
 
-    native.HandsGuide(callback(refresh))
+    return cast(int, native.HandsGuide(callback(refresh)))
 
 
-def present(settings: "Settings") -> None:
+def present(settings: "Settings") -> int:
     """[LAW:single-enforcer] Finder reopens the same window. Direct launches also share one menu owner."""
     from hands.daemon import cli
 
@@ -260,9 +266,9 @@ def present(settings: "Settings") -> None:
                     front.argtypes = [ctypes.c_int]
                     front.restype = None
                     front(pid)
-                    return
+                    return 0
         try:
-            guide(settings)
+            return guide(settings)
         finally:
             if controller.voice.active and not controller.quit():
                 raise OSError("Hands could not confirm that its voice service stopped.")
@@ -293,9 +299,22 @@ def check_install(runtime: Path, build: str) -> None:
         print(f"Hands {catalog.release} ({build})")
 
 
+def reopen(children: Children, executable: Path, pane: int) -> None:
+    """[LAW:no-ambient-temporal-coupling] Launch a fresh process after releasing the menu lock."""
+    from hands.sessions.child import Ran
+    from hands.sessions.waitstatus import Exited
+
+    result = children.run_blocking(
+        "/usr/bin/open", "-n", str(executable.parents[2]), "--args", "--settings", str(pane), limit=10,
+    )
+    if not isinstance(result, Ran) or result.ending != Exited(0):
+        raise OSError("Couldn’t restart Hands. Open Hands in Applications.")
+
+
 def main() -> int:
     installing = len(sys.argv) == 3 and sys.argv[1] == "--finish-install"
-    gui = len(sys.argv) == 1 or installing
+    returning = len(sys.argv) == 3 and sys.argv[1] == "--settings"
+    gui = len(sys.argv) == 1 or installing or returning
     if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
         check_install(Path(sys.prefix), sys.argv[2])
         return 0
@@ -333,6 +352,7 @@ def main() -> int:
                 )
                 from hands.daemon.application import Application, Checking, Checks
                 from hands.daemon.cli import parties_on, spawned_children
+                from hands.daemon.panels import Pane
                 from hands.daemon.settings import Settings
                 from hands.sessions import heartbeat
                 from hands.sessions.child import Probes
@@ -445,10 +465,15 @@ def main() -> int:
                         phone,
                         lambda: readiness.app_plugin(private, shell, parties.machine, connection.catalog)[0],
                     )
+                    settings = Settings(controller, local, tasks)
+                    if returning:
+                        settings.select(Pane(int(sys.argv[2])))
                     try:
-                        present(Settings(controller, local, tasks))
+                        restart_at = present(settings)
                     finally:
                         stopping.set()
+                if restart_at:
+                    reopen(spawned_children(clock, record), app, restart_at)
                 return 0
             # Probe only the binding here. The diagnostic must never request or change access.
             from hands.daemon.audiosetup import Permissions
