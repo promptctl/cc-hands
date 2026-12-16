@@ -7,6 +7,7 @@ Either can report first. A quiet desk can retain the beginning of an answer whil
 from dataclasses import dataclass
 from typing import Literal
 
+from hands.core.playback import Asked
 from hands.voice.pushtotalk import Instant
 
 
@@ -29,15 +30,20 @@ class HandsStartedSpeaking:
 
 @dataclass(frozen=True)
 class HandsStoppedSpeaking:
-    """Hands stopped speaking, at `at`, having spoken `to` the desk or the phone."""
+    """Hands stopped speaking, at `at`, having spoken `to` the desk or the phone, its last words at the desk having
+    `asked` the user what they did, if anything."""
 
     at: Instant
     to: Spoken
+    asked: Asked | None
 
 
 @dataclass(frozen=True)
 class DeskQuiet:
-    """Desk speech has played out. The sender may still have another sentence."""
+    """Desk speech has played out, its last words having `asked` the user what they did, if anything. The sender may still
+    have another sentence."""
+
+    asked: Asked | None
 
 
 HandsVoice = HandsStartedSpeaking | DeskQuiet | HandsStoppedSpeaking

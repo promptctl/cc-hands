@@ -20,16 +20,17 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameCallback, FrameDirection, FrameProcessor
-from pipecat.services.pocket_tts.tts import PocketTTSSettings
+from pipecat.services.pocket_tts.tts import PocketTTSService, PocketTTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.text.base_text_aggregator import AggregationType
 
 from hands.brain.mcp import CallSpans
 from hands.clock import SYSTEM
-from hands.core.place import ClientCall, ClientPlayback, ReplyTo
+from hands.core.place import ClientCall, ClientPlayback, ReadbackReceipt, ReplyTo, SelectionReceipt
 from hands.core.playback import (
     BOOKMARKS,
+    Asked,
     Bookmark,
     Labelled,
     LastOne,
@@ -41,6 +42,7 @@ from hands.core.playback import (
     Played,
     Replay,
     as_told,
+    asks,
     barge_in,
     finished,
     handed,
@@ -55,11 +57,13 @@ from hands.core.playback import (
 from hands.core.trace import Span
 from hands.sessions.audit import BargeIn, Entry
 from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import playback_tools
 from hands.voice.clips import ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText
 from hands.voice.player import LineFrame, LineText, Player, RoutedText, SkippedLine, line_frame, said
 from hands.voice.spoken import SpokenForm
+from hands.voice.synthesis import SpeakingIn
 from hands.voice.tool import audited
 from hands.voice.voices import ClientVoice, SaidInTTS
 
@@ -591,6 +595,67 @@ async def test_hands_tts_hands_each_line_on_still_whose_it_is_and_says_which_it_
     assert handed.will_be_spoken
     assert isinstance(skipped, SkippedLine)
     assert skipped.line == hands_says("  ")
+
+
+@pytest.mark.parametrize(
+    ("said", "asked"),
+    [
+        # A readback that makes a decision available asks by its receipt, though none of its words is put to the listener.
+        (
+            Labelled("Docs asks: may it run make check? Say yes or no.", "the request", ReadbackReceipt()),
+            Asked("Docs asks: may it run make check? Say yes or no."),
+        ),
+        # A list read back asks only where its words do.
+        (Labelled("Docs, billing, and the release are open.", "the sessions", SelectionReceipt()), None),
+        (
+            Labelled("Which request do you mean? The first, docs; the second, billing.", "the requests", SelectionReceipt()),
+            Asked("Which request do you mean?"),
+        ),
+        # Hands' own lines ask by their words: the brain's permission asks, news of a session does not.
+        (hands_says("May I use git push origin master? Say yes to allow it."), Asked("May I use git push origin master?")),
+        (hands_says("Session docs has exited."), None),
+        # The brain's reply is read whole, as said so far: a question that what follows looks ahead from still asks.
+        ((Own("Should I push?"),), Asked("Should I push?")),
+        ((Own("Should I push?"), Own("Once you say so I will open the PR.")), Asked("Should I push?")),
+        ((Own("Done, it is made."),), None),
+    ],
+)
+def test_what_hands_words_put_to_the_user(said: Labelled | tuple[Own, ...], asked: Asked | None) -> None:
+    assert asks(said) == asked
+
+
+class Sampled(SaidInTTS):
+    """hands' TTS with its own `run_tts`, and Pocket's model under it making each sentence a single sample."""
+
+    def __init__(self) -> None:
+        self._client = None
+        self._clock = VirtualClock()
+        TTSService.__init__(
+            self,
+            settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN),
+            text_filters=[SpokenForm()],
+        )
+
+
+async def test_hands_tts_stamps_each_sentence_with_what_hands_words_have_asked_once_it_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def sample(_service: PocketTTSService, _text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        yield TTSAudioRawFrame(b"\x01\x00", 16000, 1, context_id=context_id)
+
+    monkeypatch.setattr(PocketTTSService, "run_tts", sample)
+    tts, heard = Sampled(), Heard()
+    async with running([tts, heard]):
+        await tts.queue_frame(line_frame(hands_says("Session docs has exited.")))
+        await tts.queue_frame(ReplyStarted(reply_to="desk"))
+        await tts.queue_frame(ReplyText("Should I push? Once you say so I will open the PR.", clip=None))
+        await tts.queue_frame(LLMFullResponseEndFrame())
+        spoken = await heard.until(3, SpeakingIn)
+    assert [(frame.synthesis.text, frame.synthesis.asked) for frame in spoken if isinstance(frame, SpeakingIn)] == [
+        ("Session docs has exited.", None),
+        ("Should I push?", Asked("Should I push?")),
+        ("Once you say so I will open the PR.", Asked("Should I push?")),
+    ]
 
 
 async def test_hands_tts_refuses_a_line_that_says_not_whose_it_is() -> None:

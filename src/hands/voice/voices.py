@@ -33,7 +33,7 @@ from pocket_tts.utils.utils import download_if_necessary, get_predefined_voice
 
 from hands.clock import Clock
 from hands.core.place import ClientCall, ClientPlayback, PlaybackReceipt, ReplyTo
-from hands.core.playback import InterruptedReadings, Labelled, Own, hands_says
+from hands.core.playback import Asked, InterruptedReadings, Labelled, Own, asks, hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
@@ -297,6 +297,10 @@ class SaidInTTS(PocketTTSService):
     # the model's text is.
     _making: LineFrame | None = None
     _sentence_receipt: PlaybackReceipt | None = None
+    # What hands' words have asked once the sentence being made is said, for the same one call.
+    _sentence_asked: Asked | None = None
+    # The model's sentences of the reply being said, so far: whether the reply asks is read off the whole of it.
+    _said: tuple[Own, ...] = ()
     _reply_to: ReplyTo | None = None
     _turn_id: str | None = None
     _clip: Clip | None = None
@@ -306,12 +310,14 @@ class SaidInTTS(PocketTTSService):
         match frame:
             case ReplyStarted(reply_to=reply_to, turn_id=turn_id):
                 self._reply_to, self._turn_id, self._clip = reply_to, turn_id, frame.clip
+                self._said = ()
                 await super().process_frame(frame, direction)
             case LLMFullResponseEndFrame() | InterruptionFrame():
                 try:
                     await super().process_frame(frame, direction)
                 finally:
                     self._reply_to, self._turn_id, self._clip = None, None, None
+                    self._said = ()
             case LineFrame(reply_to=reply_to, turn_id=turn_id):
                 previous = self._reply_to, self._turn_id, self._clip
                 self._reply_to, self._turn_id, self._clip = reply_to, turn_id, frame.clip
@@ -345,6 +351,11 @@ class SaidInTTS(PocketTTSService):
         if receipt is None:
             receipt = PlaybackReceipt()
         line = making.line if making is not None else Own(src_frame.text)
+        match line:
+            case Labelled():
+                said: Labelled | tuple[Own, ...] = line
+            case Own():
+                self._said = said = (*self._said, line)
         sentence = LineText(
             src_frame.text,
             src_frame.aggregated_by,
@@ -353,11 +364,11 @@ class SaidInTTS(PocketTTSService):
             reply_to=self._reply_to,
             receipt=receipt,
         )
-        self._sentence_receipt = receipt
+        self._sentence_receipt, self._sentence_asked = receipt, asks(said)
         try:
             await super()._push_tts_frames(sentence, *args, **kwargs)
         finally:
-            self._sentence_receipt = None
+            self._sentence_receipt, self._sentence_asked = None, None
         if not sentence.will_be_spoken:
             await super().push_frame(SkippedLine(line, self._reply_to))
 
@@ -391,6 +402,7 @@ class SaidInTTS(PocketTTSService):
             self._reply_to,
             self._turn_id,
             self._clip,
+            self._sentence_asked,
         )
         yield SpeakingIn(synthesis, receipt)
         made, failure = 0.0, None

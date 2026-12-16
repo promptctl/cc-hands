@@ -15,6 +15,7 @@ from conftest import patiently
 from speech import silence, spoken
 
 from hands.clock import SYSTEM, Clock
+from hands.core.playback import Asked
 from hands.fanout import Fanout
 from hands.sessions.audit import Entry, Played
 from hands.sessions.channel import Incoming
@@ -279,9 +280,9 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     await settled()
     assert taken == []
 
-    # Hands stops speaking at the desk: off, the window's cue plays, the room is heard, and the follow-up said in it is a turn
+    # Hands asks something at the desk: off, the window's cue plays, the room is heard, and the answer said in it is a turn
     # Smart Turn sends, after which the desk is deaf again.
-    speaker.speech.publish(HandsStoppedSpeaking(SYSTEM.now(), "desk"))
+    speaker.speech.publish(HandsStoppedSpeaking(SYSTEM.now(), "desk", Asked("Should I push?")))
     await until(lambda: speaker.cues[-1] == FOLLOW_UP_WINDOW)
     microphone.say(silence(0.5) + conversation + silence(4.0))
     await until(lambda: "deafen" in taken)

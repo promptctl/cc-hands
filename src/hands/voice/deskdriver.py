@@ -679,6 +679,15 @@ async def drive(
                         restart_word = True
                     if isinstance(each, HandsStoppedSpeaking):
                         count(hands_stopped_speaking=1)
+                        # [LAW:nothing-unseen] each time hands stops speaking is its own event: where it spoke, what its
+                        # last words asked, which the window is opened for, and the window opened or why none was.
+                        [window] = [
+                            "opened" if isinstance(act, FollowUpWindowOpened) else act.why
+                            for act in acts
+                            if isinstance(act, FollowUpWindowOpened | NoFollowUpWindow)
+                        ]
+                        with unit("desk.hands_stopped", emit, wide.begun(clock)):
+                            annotate(to=each.to, asked=None if each.asked is None else each.asked.text, window=window)
                     for act in acts:
                         match act:
                             case Judging(turn=judged):

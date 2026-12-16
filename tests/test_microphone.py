@@ -42,7 +42,7 @@ from test_playback import ended, own, spoken_line
 
 from hands.clock import SYSTEM
 from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
-from hands.core.playback import Bookmark, Own
+from hands.core.playback import Asked, Bookmark, Own
 from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.threads import settles_off_loop
@@ -521,7 +521,7 @@ async def test_a_chunk_whose_write_an_interruption_cancels_is_still_played(devic
             devices.stream.allowed.set()
         await devices.written()
         assert devices.stream.written == [LOUD]
-        assert await anext(edges) == HandsStoppedSpeaking(0.0, "desk")
+        assert await anext(edges) == HandsStoppedSpeaking(0.0, "desk", None)
 
 
 class LostStream:
@@ -1271,8 +1271,8 @@ def unreported(taken: Taken) -> None:
     pass
 
 
-def _synthesis(voice: str) -> Synthesis:
-    return Synthesis(voice, "Hands here.", begun(SYSTEM))
+def _synthesis(voice: str, asked: Asked | None = None) -> Synthesis:
+    return Synthesis(voice, "Hands here.", begun(SYSTEM), asked=asked)
 
 
 @pytest.mark.parametrize("writer_first", [True, False])
@@ -1298,8 +1298,11 @@ def test_padded_audio_ends_at_the_last_audible_sample_in_either_order(writer_fir
     assert played == [0.125 + 0.010]
 
 
+@pytest.mark.parametrize("asked", [Asked("Should I push?"), None])
 @pytest.mark.parametrize("sender_first", [True, False])
-async def test_only_the_last_spoken_sample_starts_the_window_in_either_order(devices: Rig, sender_first: bool) -> None:
+async def test_only_the_last_spoken_sample_starts_the_window_in_either_order_with_what_it_asked(
+    devices: Rig, sender_first: bool, asked: Asked | None
+) -> None:
     speaker, clock, device = devices.speaker, devices.clock, Device()
     await speaker.let_go(speaker.detach())
     stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
@@ -1307,7 +1310,7 @@ async def test_only_the_last_spoken_sample_starts_the_window_in_either_order(dev
     async with speaker.spoken() as edges:
         await speaker.push_frame(BotStartedSpeakingFrame())
         assert isinstance(await anext(edges), HandsStartedSpeaking)
-        await speaker.write_transport_frame(SpeakingIn(_synthesis("alba")))
+        await speaker.write_transport_frame(SpeakingIn(_synthesis("alba", asked)))
         await devices.tts(LOUD, at=1)
         await devices.tts(LOUD[:320], at=1)
         stream.write(LOUD, None)  # a cue follows speech in the same device buffer
@@ -1321,10 +1324,10 @@ async def test_only_the_last_spoken_sample_starts_the_window_in_either_order(dev
         await clock.scheduled(last_word)
         clock.advance_to(last_word)
         if not sender_first:
-            assert isinstance(await anext(edges), DeskQuiet)
+            assert await anext(edges) == DeskQuiet(asked)
             clock.advance(0.2)
             await speaker.push_frame(BotStoppedSpeakingFrame())
-        assert await anext(edges) == HandsStoppedSpeaking(last_word, "desk")
+        assert await anext(edges) == HandsStoppedSpeaking(last_word, "desk", asked)
 
 
 def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_included() -> None:

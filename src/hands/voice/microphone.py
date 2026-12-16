@@ -594,7 +594,7 @@ class Speaker(RoutedSpeaker):
         loop = asyncio.get_running_loop()
         audible = frame.audio.count(0) != len(frame.audio)
         enabled = not isinstance(opened.device, Off)
-        tail = self.desk_chunk() if audible and synthesis is not None and enabled else None
+        tail = self.desk_chunk(synthesis.asked) if audible and synthesis is not None and enabled else None
 
         def write() -> None:
             # [LAW:no-ambient-temporal-coupling] a barge-in can cancel the await while this

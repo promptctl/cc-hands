@@ -5,6 +5,7 @@ from typing import Literal
 
 import pytest
 
+from hands.core.playback import Asked
 from hands.voice.clips import Trigger
 from hands.voice.cues import mode_cue
 from hands.voice.desk import (
@@ -38,7 +39,7 @@ from hands.voice.desk import (
     model_reset,
     step,
 )
-from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.listening import ListeningMode
 from hands.voice.pushtotalk import (
     CommandPressed,
@@ -66,6 +67,8 @@ from hands.voice.voiceturn import (
 )
 
 T1, T2 = TurnId(1), TurnId(2)
+# What hands' last words put to the user, which a window opens for.
+ASKED = Asked("Should I push?")
 # The desk once the models it hears with are loaded, as every test but the load's starts.
 LOADED = Desk(Loaded(Resting("off")))
 
@@ -346,7 +349,7 @@ def test_the_voice_opens_nothing_while_push_to_talk_is_down(mode: ListeningMode)
         ("wake word", [Woken(1.0, over_hands=False, built_in=False), SpeechStarted(2)], "wake word", "wake word"),
         ("conversation", [SpeechStarted(1.0)], "conversation mode", "conversation mode"),
         # The turn is the follow-up window's, and the room was heard for the wake word.
-        ("wake word", [HandsStoppedSpeaking(1.0, "desk"), SpeechStarted(2.0)], "follow-up window", "wake word"),
+        ("wake word", [HandsStoppedSpeaking(1.0, "desk", ASKED), SpeechStarted(2.0)], "follow-up window", "wake word"),
     ],
 )
 def test_a_mode_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing_for_what_it_heard_for(
@@ -448,7 +451,7 @@ def test_each_turn_the_voice_opens_is_named_apart_from_the_last_though_it_opens_
 LISTEN, DEAFEN, ARM, DISARM, START, STOP = (
     Made(move, "follow-up window") for move in ("listen", "deafen", "arm", "disarm", "start", "stop")
 )
-STOPPED_SPEAKING = HandsStoppedSpeaking(1.0, "desk")
+STOPPED_SPEAKING = HandsStoppedSpeaking(1.0, "desk", ASKED)
 UNTIL = 1.0 + FOLLOW_UP_WINDOW_SECONDS
 OPENED = FollowUpWindowOpened(FollowUpWindowOver(UNTIL))
 # The listening modes in which speech alone opens no turn between turns.
@@ -462,7 +465,7 @@ def closed(by: Closer) -> FollowUpWindowClosed:
 
 
 @pytest.mark.parametrize(("mode", "listen"), [("off", [LISTEN]), ("wake word", [])])
-def test_hands_stopping_speaking_at_the_desk_opens_the_window_cued_its_end_asked_for_the_gate_told_it_listens_where_it_did_not(
+def test_hands_asking_something_at_the_desk_opens_the_window_cued_its_end_asked_for_the_gate_told_it_listens_where_it_did_not(
     mode: Unasked, listen: list[Act]
 ) -> None:
     desk, made = run([STOPPED_SPEAKING], at(mode))
@@ -474,22 +477,28 @@ def test_hands_stopping_speaking_at_the_desk_opens_the_window_cued_its_end_asked
 @pytest.mark.parametrize(
     ("desk", "stopped", "why"),
     [
+        # Speech opens every turn in conversation mode, a window's or not.
+        (at("conversation"), STOPPED_SPEAKING, "conversation"),
         (run([SpeechStarted(0.5)], at("conversation"))[0], STOPPED_SPEAKING, "conversation"),
+        # Hands' last words put nothing to the user: news of a session, an acknowledgement.
+        (at("off"), HandsStoppedSpeaking(1.0, "desk", None), "not asked"),
+        (at("wake word"), HandsStoppedSpeaking(1.0, "desk", None), "not asked"),
         (
             at("off"),
-            HandsStoppedSpeaking(1.0, "undelivered"),
+            HandsStoppedSpeaking(1.0, "undelivered", ASKED),
             "undelivered",
         ),
         (
             at("off"),
-            HandsStoppedSpeaking(1.0, "phone"),
+            HandsStoppedSpeaking(1.0, "phone", ASKED),
             "phone",
         ),  # Hands spoke at the phone, where its own page listens.
         (
             at("off"),
-            HandsStoppedSpeaking(1.0, "deaf desk"),
+            HandsStoppedSpeaking(1.0, "deaf desk", ASKED),
             "deaf desk",
         ),  # No microphone at the desk could hear a follow-up.
+        (run([InputChanged(False)], at("off"))[0], STOPPED_SPEAKING, "deaf desk"),  # Nor a stream detached from it.
         (
             run([Pressed(0.5), LongPressed(0.5)], at("off"))[0],
             STOPPED_SPEAKING,
@@ -552,7 +561,7 @@ def test_hands_speaking_again_closes_the_window_and_the_next_stop_opens_another(
     desk, made = run([STOPPED_SPEAKING, HandsStartedSpeaking()], at(mode))
     assert made == [*listen, OPENED, *deafen, closed("hands")]
     assert desk.phase == Resting(mode)
-    assert run([HandsStoppedSpeaking(3.0, "desk")], desk)[0].phase == InWindow(
+    assert run([HandsStoppedSpeaking(3.0, "desk", ASKED)], desk)[0].phase == InWindow(
         FollowUpWindow(mode, 3.0 + FOLLOW_UP_WINDOW_SECONDS)
     )
 
@@ -619,15 +628,34 @@ def test_a_turn_the_window_opened_and_push_to_talk_took_over_leaves_the_gate_dea
     assert desk.phase == Resting("off")
 
 
-@pytest.mark.parametrize("mode", ["off", "wake word", "conversation"])
-def test_a_mode_change_preserves_the_original_follow_up_deadline(mode: ListeningMode) -> None:
-    desk, acts = run([STOPPED_SPEAKING, Chosen("conversation", "tool"), *taps(2.0)], at(mode))
-    assert desk.phase == InWindow(FollowUpWindow("off", UNTIL))
-    assert [act.cue for act in acts if isinstance(act, FollowUpWindowOpened)] == [mode != "conversation"]
+@pytest.mark.parametrize(("was", "now"), [("off", "wake word"), ("wake word", "off")])
+def test_a_change_between_off_and_the_wake_word_keeps_the_window_and_its_deadline(
+    was: Unasked, now: Unasked
+) -> None:
+    desk, _ = run([STOPPED_SPEAKING, Chosen(now, "tool")], at(was))
+    assert desk.phase == InWindow(FollowUpWindow(now, UNTIL))
     assert run([SpeechStarted(3.0)], desk)[1] == [ARM, START, closed("answered")]
     ended, made = run([FollowUpWindowOver(UNTIL), SpeechStarted(7.0)], desk)
-    assert made == [DEAFEN, closed("time")]
-    assert ended.phase == Resting("off")
+    assert closed("time") in made
+    assert ended.phase == Resting(now)
+
+
+@pytest.mark.parametrize(("mode", "listen"), [("off", [LISTEN]), ("wake word", [])])
+def test_choosing_conversation_mode_closes_the_window_and_speech_starting_in_it_and_leaving_it_opens_none(
+    mode: Unasked, listen: list[Act]
+) -> None:
+    changed = ModeChanged(mode, "conversation", "tool")
+    desk, made = run([STOPPED_SPEAKING, Chosen("conversation", "tool")], at(mode))
+    assert made == [*listen, OPENED, changed, closed("mode")]
+    assert desk.phase == Resting("conversation")
+    assert run([SpeechStarting(), Chosen("conversation", "tool")], run([STOPPED_SPEAKING], at(mode))[0])[1] == [
+        ARM,
+        DISARM,
+        changed,
+        closed("mode"),
+    ]
+    left, _ = run(taps(2.0), desk)
+    assert (left.mode, left.window) == ("off", None)
 
 
 def test_an_unanswered_wake_is_dropped_on_exit() -> None:
@@ -663,10 +691,37 @@ def test_the_models_are_reset_where_what_the_desk_listens_for_changed(
     assert model_reset(was, now) == how
 
 
-def test_an_exit_gesture_spanning_the_end_of_playback_keeps_the_original_deadline() -> None:
+def test_an_exit_gesture_spanning_the_end_of_playback_leaves_conversation_mode_with_no_window() -> None:
     first, *rest = taps(0.98)
     desk, acts = run([first, STOPPED_SPEAKING, *rest], at("conversation"))
-    assert desk.phase == InWindow(FollowUpWindow("off", UNTIL))
-    assert moves(acts) == [Made("arm", "push-to-talk"), Made("disarm", "push-to-talk")]
-    assert run([SpeechStarted(2)], desk)[1] == [ARM, START, closed("answered")]
-    assert run([FollowUpWindowOver(UNTIL), SpeechStarted(7)], desk)[0].phase == Resting("off")
+    assert desk.phase == Resting("off")
+    assert NoFollowUpWindow("conversation") in acts
+
+
+def test_a_press_spanning_the_end_of_playback_off_is_disarmed_into_the_window_it_may_be_the_exit_gesture_of() -> None:
+    desk, made = run([Pressed(0.98), STOPPED_SPEAKING], at("off"))
+    assert made == [Made("arm", "push-to-talk"), LISTEN, Made("disarm", "push-to-talk"), OPENED]
+    assert isinstance(desk.phase, InWindow)
+
+
+@pytest.mark.parametrize(
+    ("mode", "asked", "quiet", "made"),
+    [
+        # Off, the room is heard in the quiet only after words that ask, as the window they open hears it.
+        ("off", ASKED, True, [LISTEN]),
+        ("off", None, False, []),
+        # Under the wake word the room is heard throughout; the quiet keeps what is said for the window.
+        ("wake word", ASKED, True, []),
+        ("wake word", None, False, []),
+        # Conversation mode has no window to keep it for.
+        ("conversation", ASKED, False, []),
+    ],
+)
+def test_the_quiet_after_hands_words_is_kept_for_an_answer_only_where_the_window_would_open_after_them(
+    mode: ListeningMode, asked: Asked | None, quiet: bool, made: list[Act]
+) -> None:
+    desk, acts = run([DeskQuiet(asked)], at(mode))
+    assert (desk.phase, acts) == (Resting(mode, quiet), made)
+    # A later sentence that asks nothing ends the quiet; one that asks opens the window as hands stops.
+    assert run([DeskQuiet(None)], desk)[0].phase == Resting(mode)
+    assert isinstance(run([STOPPED_SPEAKING], desk)[0].phase, InWindow) == (mode != "conversation")
