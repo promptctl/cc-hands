@@ -23,7 +23,7 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 - (void)settle {
     [super settle];
     if (!self.busy && self.scenario != Quitting) {
-        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
+        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Disconnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
         CFRunLoopStop(CFRunLoopGetMain());
     }
 }
@@ -52,7 +52,7 @@ static bool check(void *context, HandsAction action) {
                 }
                 if (guide.scenario == Quitting) [guide quit:nil];
             });
-            if (guide.scenario != Unchanged) HandsPage(context, "New choice", "", "Confirm", NULL, NULL);
+            if (guide.scenario != Unchanged) HandsScreen(context, "{\"title\":\"New choice\",\"image\":\"\"}");
             if (guide.scenario == Quitting) dispatch_semaphore_wait(guide.quitEntered, DISPATCH_TIME_FOREVER);
             break;
         }
@@ -65,7 +65,7 @@ static bool check(void *context, HandsAction action) {
             guide.clicks += 1;
             break;
         case HandsTerminal:
-            assert(guide.scenario == StillConnected);
+            assert(guide.scenario == StillConnected || guide.scenario == Disconnected);
             guide.clicks += 1;
             break;
         case HandsNext:
