@@ -9,8 +9,8 @@ from typing import Protocol
 
 @dataclass(frozen=True)
 class ScriptError:
-    """Why a script answered no text: the error it ran into, in AppleScript's own words, or a result that is not text,
-    as `missing value` is."""
+    """Why a script answered no text: the error it ran into, in AppleScript's own words, or a result with no text form,
+    as `missing value` and a list have none."""
 
     message: str
 
@@ -18,5 +18,6 @@ class ScriptError:
 class AppleScript(Protocol):
     # An Awaitable, not an `async def`: pyrefly's strict mode reads an awaited async method's type as partially unknown.
     def text(self, source: str) -> Awaitable[str | ScriptError]:
-        """What the script `source` answers, as text, or why it answered none."""
+        """What the script `source` answers, as text, a number's or a boolean's as AppleScript writes it, or why it
+        answered none."""
         ...

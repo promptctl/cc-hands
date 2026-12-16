@@ -60,3 +60,20 @@ ITERM2_IN_FRONT = InFront(
     ),
     Launched(1436, "com.googlecode.iterm2", "iTerm2"),
 )
+
+TERMINAL = "ASN:0x0-0x2757755:"
+# lsappinfo on macOS 27.3, recorded 2026-12-15, with Terminal running behind the app in front, so as not to take the
+# keyboard from the Mac's user: its fields as recorded, and `front` answering its serial in the form its LSASN gives.
+TERMINAL_IN_FRONT = InFront(
+    ByArguments(
+        {
+            ("front",): exited(0, f"{TERMINAL}\n".encode()),
+            (*ASKED, "-long", TERMINAL): exited(
+                0,
+                b'"CFBundleIdentifier"="com.apple.Terminal"\n"LSASN"=ASN:0x0-0x2757755:\n"LSDisplayName"="Terminal"\n"pid"=77194\n',
+            ),
+            **NO_APP_ON_27_3,
+        }
+    ),
+    Launched(77194, "com.apple.Terminal", "Terminal"),
+)

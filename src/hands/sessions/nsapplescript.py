@@ -24,7 +24,8 @@ class NSAppleScripts:
         self._emit = emit
 
     def text(self, source: str) -> Awaitable[str | ScriptError]:
-        # Begun here, inside the unit of work that asks: the thread the script runs on has no unit open.
+        # Begun here, on the loop, as a part of whatever unit of work is open where it is asked: the thread the script
+        # runs on has none open.
         began = wide.begun(self._clock)
         return self._thread.settles(lambda: self._run(source, began))
 
@@ -49,7 +50,8 @@ class NSAppleScripts:
         result, error = script.executeAndReturnError_(None)
         if result is None:
             return ScriptError(str(error.get("NSAppleScriptErrorMessage", error)) if error else "it gave no result")
-        # [LAW:no-silent-failure] a result that is no text, as `missing value` is, is not read as text.
+        # [LAW:no-silent-failure] a result with no text form, as `missing value` and a list have none, is not read as
+        # text: stringValue gives none for it, where it gives a number's or a boolean's text.
         if (text := result.stringValue()) is None:
             return ScriptError(f"its result is no text: {result.description()}")
         return text

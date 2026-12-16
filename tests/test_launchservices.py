@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fakeapplescript import MISSING_VALUE, FakeAppleScript
 from fakechildren import NOT_THERE, ByArguments, FakeChildren, Hung, Program, exited
-from fakelsappinfo import ASKED, CHATGPT_IN_FRONT, ITERM2_IN_FRONT, LSAPPINFO, NO_APP_ON_27_3
+from fakelsappinfo import ASKED, CHATGPT_IN_FRONT, ITERM2_IN_FRONT, LSAPPINFO, NO_APP_ON_27_3, TERMINAL_IN_FRONT
 from lsappinfocontract import UNKNOWN
 
 from hands.core.front import FrontUnread
@@ -78,11 +78,12 @@ def test_an_app_gone_since_it_was_named_in_front_is_left_unread(gone: str) -> No
     assert launched(SERIAL, gone) == FrontUnread(f"lsappinfo did not say which app {SERIAL} is: {gone!r}")
 
 
-# The script iTerm2 is asked which terminal its front tab shows.
+# The script each app that can be asked is asked which terminal its front tab shows.
 ITERM2_TAB = (
     'with timeout of 2 seconds\ntell application id "com.googlecode.iterm2" to tty of current session of current window\n'
     "end timeout"
 )
+TERMINAL_TAB = 'with timeout of 2 seconds\ntell application id "com.apple.Terminal" to tty of selected tab of front window\nend timeout'
 
 
 def screen(lsappinfo: Program, scripts: Mapping[str, str | ScriptError] | None = None) -> LaunchServices:
@@ -97,9 +98,10 @@ async def test_an_app_that_cannot_be_asked_which_tab_is_in_front_is_the_app_lsap
 
 async def test_an_app_that_can_be_asked_shows_the_terminal_its_front_tab_names(tmp_path: Path) -> None:
     # /dev/null stands for the terminal: a device on whatever Mac the test runs on.
-    assert await screen(ITERM2_IN_FRONT.lsappinfo, {ITERM2_TAB: "/dev/null"}).front() == FrontTab(
-        "iTerm2", os.stat("/dev/null").st_rdev
-    )
+    asked = [(ITERM2_IN_FRONT, ITERM2_TAB), (TERMINAL_IN_FRONT, TERMINAL_TAB)]
+    assert [await screen(recording.lsappinfo, {tab: "/dev/null"}).front() for recording, tab in asked] == [
+        FrontTab(recording.app.name, os.stat("/dev/null").st_rdev) for recording, _ in asked
+    ]
     # A terminal closed since the app named it shows nothing.
     assert await screen(ITERM2_IN_FRONT.lsappinfo, {ITERM2_TAB: str(tmp_path / "ttys003")}).front() == FrontTab(
         "iTerm2", None
