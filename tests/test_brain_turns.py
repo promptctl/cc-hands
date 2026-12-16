@@ -58,7 +58,6 @@ from hands.brain.process import (
     BrainAnswered,
     BrainEnding,
     BrainGone,
-    BrainReader,
     BrainStopped,
     FritterEnded,
     FritterUnstarted,
@@ -390,7 +389,7 @@ async def _unread(_reader: Reader) -> None:
 # brain with one (`_built`'s `reader`), so the brain under test is the one hands runs.
 
 
-class _UnreadReader(BrainReader):
+class _UnreadReader(Reader):
     """Its every read of Claude Code through now fails, as a transcript gone from under it does."""
 
     @override
@@ -398,7 +397,7 @@ class _UnreadReader(BrainReader):
         raise OSError("the transcript went")
 
 
-class _UnholdingReader(BrainReader):
+class _UnholdingReader(Reader):
     """Its model never holds a permission request it is asked to."""
 
     @override
@@ -408,7 +407,7 @@ class _UnholdingReader(BrainReader):
         raise RuntimeError("the model is gone")
 
 
-class _UnhearingReader(BrainReader):
+class _UnhearingReader(Reader):
     """Its model hears no hook it is given."""
 
     @override
@@ -416,11 +415,11 @@ class _UnhearingReader(BrainReader):
         raise RuntimeError("the model broke")
 
 
-def _heard_late(clock: VirtualClock) -> type[BrainReader]:
+def _heard_late(clock: VirtualClock) -> type[Reader]:
     """A reader under which every hook is heard a second past the bound hands has to answer it in, counted from the hook's
     arrival: how long the hook took, as `_ordered` reads it, whatever point of its hearing the clock moved at."""
 
-    class Late(BrainReader):
+    class Late(Reader):
         @override
         async def hooked(self, hook: Hook) -> StopHeld | None:
             arrived = clock.at
@@ -431,10 +430,10 @@ def _heard_late(clock: VirtualClock) -> type[BrainReader]:
     return Late
 
 
-def _watched(held: list[Session | None]) -> type[BrainReader]:
+def _watched(held: list[Session | None]) -> type[Reader]:
     """A reader that keeps, in `held`, the brain's session as its model holds it as each of its reads through now begins."""
 
-    class Watched(BrainReader):
+    class Watched(Reader):
         @override
         async def read(self) -> None:
             held.append(self._sessions.live_session(SessionId(SESSION)))
@@ -493,7 +492,7 @@ def _built(
     config_dir: Path = CONFIG,
     launched: Span | None = None,
     changes: Changes = _NO_CHANGES,
-    reader: type[BrainReader] = BrainReader,
+    reader: type[Reader] = Reader,
     reading: Callable[[Reader], Awaitable[None]] = _unread,
 ) -> tuple[Brain, "_Keys"]:
     """A brain built as `start` builds it, of fakes: its terminal and typist the test's, fritter 4241 wrapping Claude
@@ -946,7 +945,7 @@ def _permission_hook(prompt: str, path: str = "/tmp/x") -> bytes:
 
 
 async def _in_turn(
-    record: Record, asks: Callable[[Asked], None], config_dir: Path = CONFIG, reader: type[BrainReader] = BrainReader
+    record: Record, asks: Callable[[Asked], None], config_dir: Path = CONFIG, reader: type[Reader] = Reader
 ) -> tuple[Brain, _Turn]:
     """A brain (`_built`, read by `reader`) with a turn in flight that Claude Code took as p1, which the model holds
     running."""
@@ -1211,7 +1210,7 @@ def _owning(
     clock: VirtualClock,
     record: Record = lambda _entry: None,
     launched: Span | None = None,
-    reader: type[BrainReader] = BrainReader,
+    reader: type[Reader] = Reader,
 ) -> Brain:
     """A brain built on `clock` (`_built`, read by `reader`), heard only through what its model hands over: the words each
     prompt hook filed (`_took`), and each telling (`_told`)."""
@@ -2023,7 +2022,7 @@ def _session_hook(event: str, session: str, **fields: object) -> bytes:
     ).encode()
 
 
-async def _moving(config_dir: Path, recorded: list[Entry], reader: type[BrainReader] = BrainReader) -> Brain:
+async def _moving(config_dir: Path, recorded: list[Entry], reader: type[Reader] = Reader) -> Brain:
     """A brain launched in b1 long since, holding its conversation under `config_dir`, with a turn in flight as p1, read
     by `reader`."""
     brain, _ = await _in_turn(recorded.append, unasked, config_dir, reader)
