@@ -126,15 +126,6 @@ def setup(
         )
 
 
-def checked(check: Callable[[], str | Failed], advance: Callable[[], Page] | None = None) -> Page:
-    """[LAW:one-source-of-truth] Open and Retry ask the same live prerequisites. No saved completion bit."""
-    match check():
-        case Failed(why=why):
-            return Page("Hands couldn’t check your audio", why, "Try again")
-        case str() as result:
-            return Page("Your audio devices", result, "Continue" if advance else "Check again", advance)
-
-
 @dataclass(frozen=True)
 class TerminalSetup:
     login: terminal.Login
@@ -233,7 +224,7 @@ def guide(settings: "Settings") -> int:
         nonlocal previous
         try:
             if command == Action.DISMISS:
-                settings.sound.stop()
+                settings.dismiss()
                 return True
             if command == Action.QUIT:
                 return settings.shutdown()
@@ -328,8 +319,7 @@ def main() -> int:
         configured = environment(os.environ, home, Path(sys.prefix))
         os.environ.clear()
         os.environ.update(configured)
-        login = len(sys.argv) == 3 and sys.argv[1] == "--setup-login"
-        if gui or login or sys.argv[1:] == ["--setup-status"]:
+        if gui or sys.argv[1:] == ["--setup-status"]:
             from hands.clock import SYSTEM
             from hands.daemon.cli import audit_log_of, open_portaudio
 
@@ -339,7 +329,7 @@ def main() -> int:
             def check() -> str | Failed:
                 return setup(home, clock, open_portaudio, audit_log_of(clock, home).record)
 
-            if gui or login:
+            if gui:
                 from concurrent.futures import ThreadPoolExecutor
                 from dataclasses import replace
                 from threading import Event
@@ -351,7 +341,6 @@ def main() -> int:
                     connectphone,
                     diagnostics,
                     discovery,
-                    readiness,
                     service,
                     speech,
                 )
@@ -378,9 +367,7 @@ def main() -> int:
 
                 stopping = Event()
                 local = speech.setup(home, private, configured, Path(sys.executable), record, progress)
-                signed = account.setup(home, configured, app, parties, clock, record)
-                if login:
-                    return signed.login(sys.argv[2])
+                signed = account.setup(home, configured, parties, clock, record)
                 ordinary = TerminalSetup(
                     shell,
                     parties.children_on(clock, record),
@@ -388,9 +375,7 @@ def main() -> int:
                     pinned.PIN,
                     pinned.RELEASE,
                 )
-                voice = audiosetup.setup(
-                    home, signed.checkpoint, private, record, progress, local.page
-                )
+                voice = audiosetup.Setup(private, audiosetup.Permissions.installed())
                 connection = discovery.Setup(
                     Catalog.bundled(home, app), shell, private, record, parties.machine
                 )
@@ -398,26 +383,6 @@ def main() -> int:
                 def reconnect() -> Page:
                     # The new login may need the guided PATH step before it can even list plugins.
                     return replace(ordinary, proceed=connection.page).page()
-
-                def projects(owner: service.Observed) -> Checking:
-                    probes = Probes()
-                    cancelled = Event()
-                    checks = spawned_children(clock, lambda _: None, probes=probes)
-
-                    def cancel() -> None:
-                        cancelled.set()
-                        probes.close()
-
-                    result = worker.submit(
-                        diagnostics.projects, owner, replace(connection, children=checks), parties.processes,
-                        parties.inspect_prompt, cancelled.is_set, controller.check_projects, lambda: controller.review(owner),
-                    )
-                    return Checking(result, cancel)
-
-                def project(_owner: service.Observed) -> Checking:
-                    probes = Probes()
-                    checks = spawned_children(clock, lambda _: None, probes=probes)
-                    return Checking(worker.submit(replace(connection, children=checks).page), probes.close)
 
                 async def pairing(owner: service.Observed, revoke: str | None) -> Page:
                     try:
@@ -448,7 +413,6 @@ def main() -> int:
                 with (
                     ThreadPoolExecutor(max_workers=3, thread_name_prefix="Hands Settings") as tasks,
                     service.launcher(spawned_children(clock, record), home, configured) as (launch, supervisor),
-                    ThreadPoolExecutor(max_workers=1, thread_name_prefix="Hands Terminal") as worker,
                 ):
                     managed = service.Service(
                         launch,
@@ -459,15 +423,11 @@ def main() -> int:
                         managed,
                         signed,
                         voice,
-                        lambda: checked(check, ordinary.page),
-                        local.page,
-                        Checks(project),
+                        Checks(),
                         reconnect,
                         publish,
                         guide_probes.close,
-                        projects,
                         phone,
-                        lambda: readiness.app_plugin(private, shell, parties.machine, connection.catalog)[0],
                     )
                     settings = Settings(controller, local, tasks)
                     if returning:

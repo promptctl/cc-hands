@@ -1,7 +1,6 @@
-// The main thread owns AppKit. One worker checks the installation at a time.
+// The main thread owns AppKit. Settings callbacks run in order alongside the resident voice service.
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
-#include <stdatomic.h>
 #include <notify.h>
 #include <poll.h>
 #include <sys/event.h>
@@ -102,14 +101,6 @@ static BOOL acknowledgeSetup(NSString *receipt) {
     return accepted;
 }
 
-// One serialized guide. The CoreAudio thread needs to reject a buffer after Close
-// without entering AppKit, even if the window has been brought forward again.
-static atomic_bool checking;
-
-bool HandsChecking(void) {
-    return atomic_load(&checking);
-}
-
 // Calls from the embedded interpreter always address this process. Authorization
 // can outlive the setup window. The completion handler must not call into Python.
 const char *HandsBundleID(void) {
@@ -126,7 +117,7 @@ void HandsAskMic(void) {
 
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
-    HandsOpen, HandsNext, HandsOther, HandsPoll, HandsShow, HandsTerminal, HandsQuit, HandsCheckSetup, HandsConnectPhone, HandsSaveKey, HandsDismiss
+    HandsOpen, HandsPoll = 3, HandsShow, HandsTerminal, HandsQuit, HandsHelp, HandsConnectPhone, HandsSaveKey, HandsDismiss
 };
 typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
@@ -149,12 +140,21 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 @property BOOL terminating;
 @property BOOL stopped;
 @property int restartPane;
+@property BOOL dismissPending;
 @property (strong) NSStatusItem *hand;
 @property (strong) NSMenuItem *state;
 @property (strong) NSMenuItem *terminal;
 @property (strong) NSMenuItem *phone;
 @property (strong) NSImageView *code;
 @property (strong) NSTimer *timer;
+@end
+
+// Place short panes at the top of the viewport and let long ones scroll down.
+@interface HandsContent : NSStackView
+@end
+
+@implementation HandsContent
+- (BOOL)isFlipped { return YES; }
 @end
 
 @implementation HandsSetupWindow
@@ -196,9 +196,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
 - (void)windowWillClose:(NSNotification *)notification {
     // [LAW:decomposition] Settings owns the Dock presence. The resident app owns the service.
-    atomic_store(&checking, false);
     self.closing = YES;
-    if (self.check) self.check((__bridge void *)self, HandsDismiss, NULL);
+    if (self.check) [self perform:HandsDismiss];
     self.keyField.stringValue = @"";
     self.afterStatus = nil;
     self.code.image = nil;
@@ -208,7 +207,6 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 - (void)quit:(id)sender {
     if (self.quitting) return;
     self.quitting = YES;
-    atomic_store(&checking, false);
     self.hand.button.title = @"Stopping…";
     self.state.title = @"Stopping Hands…";
     self.window.ignoresMouseEvents = YES;
@@ -248,10 +246,10 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     [self perform:HandsShow];
 }
 
-- (void)checkSetup:(id)sender {
+- (void)showHelp:(id)sender {
     if (self.quitting) return;
     [self front];
-    [self perform:HandsCheckSetup];
+    [self perform:HandsHelp];
 }
 
 - (void)connectPhone:(id)sender {
@@ -282,6 +280,10 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 - (void)perform:(HandsAction)action {
     if (self.quitting) return;
     if (self.busy) {
+        if (action == HandsDismiss) {
+            self.dismissPending = YES;
+            return;
+        }
         // A poll cannot swallow a menu choice. A newer pane supersedes an earlier navigation.
         if (action != HandsPoll && (action != HandsShow || !self.afterStatus)) self.afterStatus = @(action);
         return;
@@ -289,7 +291,6 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     self.busy = YES;
     NSString *input = action == HandsSaveKey ? self.keyField.stringValue : nil;
     if (action == HandsSaveKey) self.keyField.stringValue = @"";
-    if (action != HandsPoll && action != HandsShow) atomic_store(&checking, true);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
@@ -301,8 +302,12 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
             self.check((__bridge void *)self, action, input.UTF8String);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            atomic_store(&checking, false);
             self.busy = NO;
+            if (self.dismissPending && !self.quitting) {
+                self.dismissPending = NO;
+                [self perform:HandsDismiss];
+                return;
+            }
             NSNumber *pending = self.afterStatus;
             self.afterStatus = nil;
             if (pending && !self.closing && !self.quitting) [self perform:(HandsAction)pending.intValue];
@@ -347,7 +352,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     self.state = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Settings…" action:@selector(showVoice:) keyEquivalent:@""].target = self;
-    [menu addItemWithTitle:@"Check setup" action:@selector(checkSetup:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"How to use Hands" action:@selector(showHelp:) keyEquivalent:@""].target = self;
     self.terminal = [menu addItemWithTitle:@"Claude Code…" action:@selector(project:) keyEquivalent:@""];
     self.terminal.target = self;
     self.phone = [menu addItemWithTitle:@"Connect phone" action:@selector(connectPhone:) keyEquivalent:@""];
@@ -368,7 +373,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 }
 
 - (NSStackView *)column:(CGFloat)spacing {
-    NSStackView *stack = [NSStackView new];
+    NSStackView *stack = [HandsContent new];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = spacing;
@@ -380,8 +385,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     if (self.quitting) return;
     // [LAW:no-ambient-temporal-coupling] A choice in a replaced panel no longer names the same operation.
     BOOL sameChoices = self.pane == [screen[@"pane"] integerValue] && [self.choices isEqual:screen[@"buttons"]];
-    if ((!sameChoices && self.afterStatus.integerValue >= 100) || self.afterStatus.intValue == HandsNext ||
-        self.afterStatus.intValue == HandsOther) self.afterStatus = nil;
+    if (!sameChoices && self.afterStatus.integerValue >= 100) self.afterStatus = nil;
+    BOOL resetScroll = self.pane != [screen[@"pane"] integerValue] || ![self.title.stringValue isEqual:screen[@"title"]];
     if (!self.sidebar.arrangedSubviews.count) {
         for (NSDictionary *tab in screen[@"tabs"]) {
             NSButton *item = [NSButton buttonWithTitle:tab[@"name"] target:self action:@selector(selected:)];
@@ -428,10 +433,11 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
         button.tag = index++;
         button.controlSize = NSControlSizeLarge;
         if ([choice[@"note"] length]) {
-            [button.widthAnchor constraintEqualToConstant:158].active = YES;
+            CGFloat width = MAX(158, button.fittingSize.width);
+            [button.widthAnchor constraintEqualToConstant:width].active = YES;
             NSTextField *note = [NSTextField wrappingLabelWithString:choice[@"note"]];
             note.textColor = NSColor.secondaryLabelColor;
-            [note.widthAnchor constraintEqualToConstant:284].active = YES;
+            [note.widthAnchor constraintEqualToConstant:442 - width].active = YES;
             NSStackView *row = [NSStackView stackViewWithViews:@[button, note]];
             row.spacing = 12;
             [self.buttons addArrangedSubview:row];
@@ -441,11 +447,11 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     }
     [self.content layoutSubtreeIfNeeded];
     self.content.frame = NSMakeRect(0, 0, 514, self.content.fittingSize.height);
-    if (self.pane != pane) [self.content scrollPoint:NSMakePoint(0, NSHeight(self.content.bounds))];
+    if (resetScroll) [self.content scrollPoint:NSZeroPoint];
     self.pane = pane;
 }
 
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+- (void)buildWindow {
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 716, 490)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
         backing:NSBackingStoreBuffered defer:NO];
@@ -453,7 +459,6 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     window.releasedWhenClosed = NO;
     window.title = @"Hands Settings";
     window.movableByWindowBackground = YES;
-    [self installMenus];
     window.delegate = self;
     NSVisualEffectView *material = [NSVisualEffectView new];
     material.material = NSVisualEffectMaterialSidebar;
@@ -492,9 +497,14 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
         [self.scroll.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor],
         [self.scroll.bottomAnchor constraintEqualToAnchor:window.contentView.bottomAnchor]
     ]];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    [self buildWindow];
+    [self installMenus];
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(showVoice:)
         name:@"com.promptctl.hands.show" object:@(NSProcessInfo.processInfo.processIdentifier).stringValue];
-    [window center];
+    [self.window center];
     [self front];
     [self perform:HandsOpen];
     self.timer = [NSTimer timerWithTimeInterval:0.2 target:self selector:@selector(poll:) userInfo:nil repeats:YES];

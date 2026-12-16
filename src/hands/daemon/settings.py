@@ -64,6 +64,7 @@ class Settings:
         self.projects = diagnostics.ProjectList((), "No connected projects open")
         self.scanning: Future[diagnostics.ProjectList] | None = None
         self.reported: int | None = None
+        self.history_gap = False
         self.show_components = False
         self.pane = Pane.HOME
         self.files = inventory(downloads)
@@ -92,8 +93,11 @@ class Settings:
             self.sound.pick("")
         if pane == Pane.AUDIO:
             self.sound.inspect()
-        if pane == Pane.PROJECTS:
+        if self.pane == Pane.PHONE:
+            self.hide_phone()
+        if pane in (Pane.HOME, Pane.HELP, Pane.PROJECTS):
             self.read_projects()
+        if pane == Pane.PROJECTS:
             if pane not in self.pages:
                 self.work(pane, self.app.connection)
         self.key_form = False
@@ -158,6 +162,49 @@ class Settings:
         if not self.start_when_ready and self.facts.can_start and self.account and self.account.user:
             self.voice = self.app.start()
 
+    def dismiss(self) -> None:
+        self.sound.stop()
+        if self.pane == Pane.HELP:
+            self.pane = Pane.HOME
+        if self.pane == Pane.PHONE:
+            self.hide_phone()
+        self.key_form = False
+
+    def help(self) -> Panel:
+        f = self.facts
+        actions = []
+        if f.remaining:
+            actions.append(self.link(Pane.DOWNLOADS, self.transfer.message if self.transfer else
+                                     f"Review {speech.amount(f.remaining)} of local speech files"))
+        if not self.account or not self.account.user:
+            actions.append(self.link(Pane.ACCOUNT, "Connect Claude for voice"))
+        if not f.microphone:
+            actions.append(self.link(Pane.AUDIO, "Allow the microphone"))
+        if not f.keyboard:
+            actions.append(self.link(Pane.KEY, "Enable talking from other apps"))
+        if not self.projects.example:
+            actions.append(self.link(Pane.PROJECTS, "See how to open a connected project"))
+        text = ["Hands lets you talk to Claude Code and direct work in your projects from any app."]
+        if not self.app.voice.active:
+            text.append("Choose any starting point below. You can keep setting things up during downloads. "
+                        "Open Home to start voice when you’re ready.")
+        text.append(f"Once voice is ready, press ⌘Q to close Settings. Hands stays in the menu bar. "
+                    f"In your usual app, hold {self.side} Shift. When 🎙 appears in the menu bar, ask "
+                    "“Which sessions are open?” Release Shift to hear the answer.")
+        if name := self.projects.example:
+            text.append(f"Try “Ask {name} how to run the tests. Don’t run them.” Listen for the destination "
+                        "and draft. Say “Just the unit tests.” Hear the correction, then say “Discard it” "
+                        f"or “Send it.” After sending, ask “What did {name} say?”")
+        elif self.projects.names:
+            text.append(f"{self.projects.names[0]} is visible. Check Claude Code for when it can receive a draft.")
+        else:
+            text.append("No sessions open? In your usual terminal, open a project folder and run claude "
+                        "after connecting Claude Code. If you kept an existing command, use the command shown "
+                        "in Claude Code settings. Home shows the session when it joins.")
+        return Panel("How to use Hands", "\n\n".join(text), (
+            self.link(Pane.HOME, "Leave help and see what’s ready"), *actions,
+        ))
+
     def home(self) -> Panel:
         f = self.facts
         account = "Check sign-in" if f.claude else "Connect your Claude account"
@@ -185,8 +232,8 @@ class Settings:
 
     def page(self, pane: Pane, page: Page) -> Panel:
         def follow(operation: Callable[[], Page]) -> None:
-            if pane == Pane.PHONE:
-                self.pages[pane] = operation()
+            if isinstance(page, diagnostics.Inspection):
+                self.phone_result(self.app.phone_page(page, self.app.voice.read(), operation))
             else:
                 self.work(pane, operation)
 
@@ -389,7 +436,7 @@ class Settings:
         signed = self.app.signed
         if self.scanning is None:
             self.scanning = self.worker.submit(diagnostics.project_list, signed.home, signed.parties.processes,
-                                                signed.parties.inspect_prompt)
+                                                signed.parties.inspect_prompt, history_gap=self.history_gap)
 
     def toggle_components(self) -> None:
         self.show_components = not self.show_components
@@ -404,6 +451,7 @@ class Settings:
         buttons = [*current.buttons, Button("Refresh projects", self.read_projects),
                    Button("Hide details" if self.show_components else "What’s included?", self.toggle_components)]
         if self.show_components:
+            text.append(self.projects.recent)
             status = "Installed for Hands" if self.facts.commands else "Available with Hands"
             text.append(f"{status} · hands recall shows recent conversations.\n"
                         "Fritter comes with Hands. It lets Hands type a draft you’ve confirmed.\n"
@@ -414,6 +462,8 @@ class Settings:
         pane = self.pane
         if pane == Pane.HOME:
             return self.home()
+        if pane == Pane.HELP:
+            return self.help()
         if pane == Pane.ACCOUNT:
             return self.account_panel()
         if pane == Pane.DOWNLOADS:
@@ -430,30 +480,53 @@ class Settings:
         if pane in self.pages:
             return self.page(pane, self.pages[pane])
         if pane == Pane.PHONE:
+            if not self.app.voice.active:
+                return Panel("Phone", "Start voice on this Mac to connect a phone.",
+                             (self.link(Pane.HOME, "Check voice settings"),))
             return Panel("Phone", "Use your phone to talk while Hands is running.", (
                 Button("Connect phone", self.connect),
             ))
         raise ValueError(f"Unknown pane {pane}")
 
+    def hide_phone(self) -> None:
+        self.app.checks.cancel()
+        _ = self.pages.pop(Pane.PHONE, None)
+
+    def phone_result(self, result: Page) -> None:
+        if isinstance(result, diagnostics.Inspection):
+            self.pages[Pane.PHONE] = result
+        else:
+            self.voice = result
+            self.select(Pane.HOME)
+
     def connect(self) -> None:
-        self.pane = Pane.PHONE
+        self.select(Pane.PHONE)
         if self.app.voice.active:
-            self.pages[self.pane] = self.app.connect_phone()
+            self.phone_result(self.app.connect_phone())
 
     def visit(self, command: int, value: str = "") -> Panel:
         if command == Action.OPEN:
+            root = self.app.signed.home.root
+            # Only the menu owner offers help. CLI probes and reopening the window never consume it.
+            try:
+                (root / "help-offered").touch(exist_ok=False)
+            except FileExistsError:
+                pass
+            else:
+                if self.pane == Pane.HOME and not (root / "setup-speech").exists() and not self.facts.claude:
+                    self.select(Pane.HELP)
             if self.facts.claude:
                 self.start_when_ready = True
                 self.work(Pane.ACCOUNT, partial(identity.status, self.app.signed))
         elif command == Action.SHOW:
-            if self.pane in (Pane.HOME, Pane.PROJECTS):
+            if self.pane in (Pane.HOME, Pane.HELP, Pane.PROJECTS):
                 self.read_projects()
             if self.pane == Pane.AUDIO:
                 self.sound.inspect()
             self.refresh()
-        elif command == Action.CHECK:
+        elif command == Action.HELP:
             self.refresh()
-            self.select(Pane.HOME)
+            self.select(Pane.HELP)
         elif command == Action.TERMINAL:
             self.select(Pane.PROJECTS)
         elif command == Action.PHONE:
@@ -464,13 +537,15 @@ class Settings:
                 if self.app.audio.access.microphone() != self.facts.mic:
                     self.refresh()
             if self.app.voice.active and self.login is None:
-                if Pane.PHONE in self.pages:
-                    self.pages[Pane.PHONE] = self.app.visit(self.pages[Pane.PHONE], Action.POLL)
                 state = self.app.voice.read()
                 self.voice = self.app.display(state)
+                phone = self.pages.get(Pane.PHONE)
+                if isinstance(phone, diagnostics.Inspection):
+                    self.phone_result(self.app.phone_page(phone, state))
                 if self.app.available(state):
                     total = state.verdict.status.live_sessions
-                    if total != self.reported and self.scanning is None:
+                    if (total != self.reported or self.history_gap != state.history_gap) and self.scanning is None:
+                        self.history_gap = state.history_gap
                         self.reported = total
                         self.read_projects()
         elif command == Action.SAVE_KEY and self.pane == Pane.ACCOUNT and self.key_form:

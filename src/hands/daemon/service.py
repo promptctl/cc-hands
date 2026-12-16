@@ -165,7 +165,7 @@ type State = Observed | Starting | Remedy | heartbeat.Unreadable
 
 
 class Service:
-    """AppKit's Quit can run even when the guide is waiting for Terminal. Keep that decision across exec."""
+    """Quit can run while a Settings action is in progress. Keep that decision across exec."""
 
     def __init__(self, launch: Launch, holder: Callable[[], int | None], look: Callable[[], heartbeat.Verdict]) -> None:
         self._launch = launch
@@ -223,26 +223,6 @@ class Service:
             self._history_gap |= any(item.kind == heartbeat.HISTORY_GAP.kind for item in heartbeat.last_said(verdict))
             return Observed(voice, verdict, self._history_gap)
         return Starting()
-
-    def stop_for_setup(self, offered: Observed) -> bool:
-        with self._lock:
-            if self._quitting or self._child is not offered.child:
-                return False
-            latest = self._read(offered.child)
-            if not isinstance(latest, Observed) or not offered.same_run(latest) or latest.expired:
-                return False
-            return self._stop()
-
-    def stop_expired(self, offered: Observed) -> bool:
-        with self._lock:
-            if self._quitting or self._child is not offered.child:
-                return False
-            latest = self._read(offered.child)
-            if not isinstance(latest, Observed) or not latest.expired:
-                return False
-            if not offered.same_run(latest):
-                return False
-            return self._stop()
 
     def pause(self) -> bool:
         """Release this controller's voice child for an explicit settings change."""

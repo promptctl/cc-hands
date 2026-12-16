@@ -5,26 +5,31 @@ import ssl
 import threading
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Executor, Future
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from dataclasses import dataclass
 from functools import partial
-from typing import cast
+from typing import Protocol, cast
 
 import aiohttp
 
 from hands.client.controller import Audio
-from hands.client.media import Devices, Hardware
+from hands.client.media import Devices, Hardware, Playable
 from hands.clock import Clock
 from hands.core.bearer import bearer
 from hands.daemon import cli, config
 from hands.daemon.downloads import Inventory
 from hands.daemon.panels import Button, Panel
-from hands.daemon.loopback import Sound
 from hands.sessions.home import Home
 from hands.voice import coreaudio, devicechoice, portaudio, voicechoice
 from hands.voice.clips import RATE, dbfs
 from hands.voice.phoneaddress import phone_token
 from hands.voice.voicechoice import DEFAULT, Voice, spoken
+
+
+class Sound(Protocol):
+    def play(self, audio: Playable) -> Coroutine[object, object, float]: ...
+    def record(self, capture: Callable[[bytes], None]) -> AbstractContextManager[Callable[[], None]]: ...
+    def close(self) -> None: ...
 
 
 @dataclass(frozen=True)

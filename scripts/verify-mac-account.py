@@ -15,7 +15,7 @@ from hands.brain import configdir, pinned, process
 from hands.brain.check import QUESTION
 from hands.clock import SYSTEM
 from hands.core.session import SessionId
-from hands.daemon import account, cli, desktop
+from hands.daemon import account, cli, desktop, identity
 from hands.sessions.home import Home
 from hands.sessions.payload import Payload
 from hands.sessions.wide import WideEvent
@@ -30,7 +30,6 @@ def rehearse(root: Path, executable: Path, mock: Path) -> None:
     _ = (ordinary / "settings.json").write_text('{"env":{"ORDINARY":"yes"}}')
     home = desktop.application_home(root)
     runtime = Path(sys.prefix)
-    app = runtime.parents[1] / "MacOS/Hands"
     target = pinned.PIN.claude(home.brain)
     target.parent.mkdir(parents=True)
     _ = shutil.copy2(executable, target)
@@ -56,7 +55,7 @@ def rehearse(root: Path, executable: Path, mock: Path) -> None:
         _ = (scenarios / "check.json").write_text(
             json.dumps({"match": {"lastUserContains": [QUESTION]}, "reply": reply})
         )
-        run_check(root, scenarios, settings, events, app, mock, home, name == "expired")
+        run_check(root, scenarios, settings, events, mock, home, name == "expired")
     assert (ordinary / "settings.json").read_text() == '{"env":{"ORDINARY":"yes"}}'
     assert (development / "keep").read_text() == "original history"
     private = ("user@mock-anthropic.invalid", "Mock Organization", "foreign", "127.0.0.1", "https://")
@@ -68,7 +67,6 @@ def run_check(
     scenarios: Path,
     settings: dict[str, str],
     events: list[WideEvent],
-    app: Path,
     mock: Path,
     home: Home,
     expired: bool,
@@ -95,31 +93,17 @@ def run_check(
                 "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
             }
             guide = account.setup(
-                home, controlled, app, cli.parties_on(configdir.this_machine()), SYSTEM, events.append
+                home, controlled, cli.parties_on(configdir.this_machine()), SYSTEM, events.append
             )
+            _ = identity.prepare(guide)
             if expired:
-                consent = guide.page()
-                assert consent.action == "Ask Claude", consent.title
-                assert consent.advance
-                renew = consent.advance()
-                assert renew.action == "Sign in again", (renew.title, renew.detail)
-                assert "expired" in renew.title
-                assert process.held(home.brain).read_text().strip() == "previous"
-                print("The test service refused the account and Hands offered sign-in without replay.")
+                user = identity.status(guide).user
+                assert user
+                result = identity.test_connection(guide, user)
+                assert "rejected" in result.detail, result.detail
+                print("The rejected login offers a fresh sign-in.", flush=True)
                 return
-            new = guide.page()
-            assert new.action == "Open sign-in", new.title
-            assert new.alternative
-            assert new.alternative[0] == "Use API billing"
-            console = new.alternative[1]()
-            assert "API billing" in console.detail
-            assert process.selected_billing(home.brain) == "console"
-            assert console.alternative
-            assert console.alternative[0] == "Use Claude plan"
-            plan = console.alternative[1]()
-            assert "Claude plan" in plan.detail
-            assert process.selected_billing(home.brain) == "claudeai"
-            print("The guide saved and reversed an explicit billing choice before sign-in.", flush=True)
+            assert identity.status(guide).user is None
             # Only the mock's disposable account trusts the mock's own empty working directory.
             _ = subprocess.run(
                 [mock, "login", home.brain, "--trust", process.workdir(home.brain).resolve()],
@@ -129,14 +113,12 @@ def run_check(
             )
             process.hold(home.brain, SessionId("previous"))
             print(f"Claude Code {pinned.PIN.version} offered sign-in, then recognized the test login.", flush=True)
-            consent = guide.page()
-            assert consent.action == "Ask Claude", consent.title
-            assert consent.advance
-            assert "Claude plan" in consent.detail
-            assert "user@mock-anthropic.invalid" in consent.detail
-            assert "Mock Organization" in consent.detail
-            answer = consent.advance()
-            assert answer.title == "Claude answered", (answer.title, answer.detail)
+            consent = identity.status(guide)
+            assert consent.user and "Claude plan" in consent.detail
+            assert "user@mock-anthropic.invalid" in consent.title
+            assert "Mock Organization" in consent.title
+            answer = identity.test_connection(guide, consent.user)
+            assert "Claude answered" in answer.detail, (answer.title, answer.detail)
             assert process.held(home.brain).read_text().strip() == "previous"
             print("The model answered through the packaged proxy. The previous conversation was retained.")
         finally:

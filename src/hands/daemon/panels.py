@@ -14,13 +14,15 @@ class Pane(IntEnum):
     KEY = 24
     PROJECTS = 25
     PHONE = 26
+    HELP = 27
 
 
 NAMES = {
     Pane.HOME: "Home", Pane.ACCOUNT: "Account", Pane.DOWNLOADS: "Downloads",
     Pane.AUDIO: "Audio", Pane.KEY: "Talk key", Pane.PROJECTS: "Claude Code", Pane.PHONE: "Phone",
+    Pane.HELP: "How to use Hands",
 }
-ICONS = ("house", "person.crop.circle", "arrow.down.circle", "speaker.wave.2", "keyboard", "terminal", "iphone")
+ICONS = ("house", "person.crop.circle", "arrow.down.circle", "speaker.wave.2", "keyboard", "terminal", "iphone", "questionmark.circle")
 FIRST_BUTTON = 100
 
 

@@ -19,7 +19,7 @@ from hands.daemon.settings import Settings
 
 def test_returning_to_settings_after_an_incomplete_setup_keeps_the_chosen_pane(tmp_path: Path) -> None:
     mac = MacApp(tmp_path)
-    _ = mac.app.signed.checkpoint.write_bytes(b"voice")
+    _ = (mac.mac.home.root / "setup-speech").write_bytes(b"voice")
     mac.desk.keyboard = False
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, Mac(tmp_path).guide(), work)
@@ -333,7 +333,7 @@ def test_input_monitoring_recovers_in_place_without_mic_or_recording(tmp_path: P
         next(item for item in window.panel().buttons if item.label == "Restart Hands").run()
         assert window.restart and window.shutdown()
         desk.children.programs["/usr/bin/open"] = exited(0)
-        desktop.reopen(desk.children, mac.app.signed.app, window.pane)
+        desktop.reopen(desk.children, Path("/Applications/Hands.app/Contents/MacOS/Hands"), window.pane)
         assert desk.children.asked[-1].argv == (
             "/usr/bin/open", "-n", "/Applications/Hands.app", "--args", "--settings", str(int(Pane.KEY))
         )

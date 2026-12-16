@@ -184,7 +184,7 @@ class FritterSockets:
         self._guard = guard
 
     def inspect(self, fritter: Fritter, session: str) -> PromptStatus:
-        """One read-only snapshot for Check setup. A screen, token or raw refusal never leaves this adapter."""
+        """One read-only snapshot for project readiness. A screen, token or raw refusal never leaves this adapter."""
         try:
             _ = Typist(fritter.socket, fritter.pid, self._answer, session).screen()
         except OldHelper:

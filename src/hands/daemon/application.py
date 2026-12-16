@@ -3,29 +3,26 @@
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TypeGuard
 
-from hands.daemon import account, audiosetup, cli, indicator, readiness, service
+from hands.daemon import account, audiosetup, indicator, service
 from hands.daemon.connectphone import Code
 from hands.daemon.diagnostics import Inspection
-from hands.daemon.guidance import STOP_VOICE, Page
+from hands.daemon.guidance import Page
 from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
-from hands.sessions.files import replace_whole
 from hands.voice import talkkey
 
 
 class Action(IntEnum):
     OPEN = 0
-    NEXT = 1
-    OTHER = 2
     POLL = 3
     SHOW = 4
     TERMINAL = 5
     QUIT = 6
-    CHECK = 7
+    HELP = 7
     PHONE = 8
     SAVE_KEY = 9
     DISMISS = 10
@@ -49,16 +46,15 @@ class Checks:
     Only the serial guide consumes a result. Quit may withdraw it from another thread.
     """
 
-    def __init__(self, start: Callable[[service.Observed], Checking]) -> None:
-        self.start = start
+    def __init__(self) -> None:
         self._lock = threading.Lock()
         self._pending: Checking | None = None
         self._closed = False
 
-    def begin(self, owner: service.Observed, start: Callable[[service.Observed], Checking] | None = None) -> None:
+    def begin(self, owner: service.Observed, start: Callable[[service.Observed], Checking]) -> None:
         with self._lock:
             if not self._closed and self._pending is None:
-                self._pending = (start or self.start)(owner)
+                self._pending = start(owner)
 
     def take(self) -> Page | None:
         with self._lock:
@@ -81,15 +77,11 @@ class Application:
     voice: service.Service
     signed: account.Setup
     audio: audiosetup.Setup
-    first: Callable[[], Page]
-    repair_speech: Callable[[], Page]
     checks: Checks
     connection: Callable[[], Page]
     publish: Callable[[Menu | None], None]
     stop_checks: Callable[[], None]
-    projects: Callable[[service.Observed], Checking]
     phone: Callable[[service.Observed, str | None], Checking]
-    terminal: Callable[[], readiness.Finding]
     menu: Menu | None = field(default=None, init=False)
 
     def show(self, menu: Menu | None) -> None:
@@ -98,65 +90,20 @@ class Application:
             self.menu = menu
             self.publish(menu)
 
-    def visit(self, current: Page | None, action: Action) -> Page:
-        # A service that hasn't been asked to start has no failure to report.
-        if current and action in (Action.SHOW, Action.POLL, Action.CHECK) and not self.voice.active:
-            return current
-        if action in (Action.CHECK, Action.PHONE, Action.SHOW, Action.TERMINAL, Action.NEXT, Action.OTHER):
+    def phone_page(self, current: Inspection, state: service.State, click: Callable[[], Page] | None = None) -> Page:
+        if not self.current(current.owner, state):
             self.checks.cancel()
-        if action in (Action.NEXT, Action.OTHER):
-            if self.menu and not self.voice.active:
-                self.show(None)
-            if isinstance(current, Inspection):
-                state = self.voice.read()
-                if not self.current(current.owner, state):
-                    return self.display(state)
-        match action:
-            case Action.PHONE:
-                return self.connect_phone()
-            case Action.CHECK:
-                return self.check_setup()
-            case Action.OPEN:
-                return self.open()
-            case Action.SHOW | Action.POLL:
-                before = self.menu
-                state = self.voice.read()
-                status = self.display(state)
-                if action == Action.POLL and isinstance(current, Inspection):
-                    if not self.current(current.owner, state):
-                        self.checks.cancel()
-                        return status
-                    result = self.checks.take() or current
-                    if isinstance(result, Code) and self.signed.clock.wall() >= result.expires:
-                        return Inspection(
-                            "The code has expired", "Check whether your phone paired or get a new code.",
-                            "Connect phone", self.connect_phone, ("Back to Hands", self.status), owner=current.owner,
-                        )
-                    return result
-                if self.menu and self.menu.terminal and (finished := self.checks.take()):
-                    return finished
-                if action == Action.POLL and current and before == self.menu:
-                    return current
-                return status
-            case Action.TERMINAL:
-                state = self.voice.read()
-                if not self.available(state):
-                    return self.display(state)
-                self.checks.begin(state)
-                return Page(
-                    "Checking Terminal",
-                    "You can keep using voice while Hands checks the connection.",
-                    "Back to Hands",
-                    self.status,
-                )
-            case Action.OTHER:
-                if current is None or current.alternative is None:
-                    raise ValueError("This choice is no longer available. Check again.")
-                return current.alternative[1]()
-            case Action.NEXT:
-                return current.advance() if current and current.advance else self.open()
-            case Action.QUIT | Action.SAVE_KEY | Action.DISMISS:
-                raise ValueError("Quit belongs to the controller.")
+            return self.display(state)
+        if click is not None:
+            self.checks.cancel()
+            return click()
+        result = self.checks.take() or current
+        if isinstance(result, Code) and self.signed.clock.wall() >= result.expires:
+            return Inspection(
+                "The code has expired", "Check whether your phone paired or get a new code.",
+                "Connect phone", self.connect_phone, ("Back to Hands", self.status), owner=current.owner,
+            )
+        return result
 
     @staticmethod
     def available(state: service.State) -> TypeGuard[service.Observed]:
@@ -182,137 +129,7 @@ class Application:
             "Back to Hands", self.status, owner=state,
         )
 
-    def check_setup(self) -> Page:
-        state = self.voice.read()
-        status = self.display(state)
-        if not self.available(state):
-            return status
-        mic = self.audio.access.microphone() == audiosetup.Authorization.AUTHORIZED
-        key = self.audio.access.keyboard()
-        access = (
-            f"Microphone · {'allowed' if mic else 'needs access'}\n"
-            f"Input Monitoring · {'allowed' if key else 'needs access'}"
-        )
-        if not mic or not key:
-            return self.offer_playback(
-                state, "Check permissions · Hands.app", f"{access}\n\nRestore access and try a local recording.",
-                ("Check projects", self.check_projects),
-            )
-        if state.history_gap:
-            access += f"\n\nHistory incomplete. {audit.RECOVERY}"
-        return Inspection(
-            "Check setup · Hands.app",
-            f"{access}\n\nTry right Shift, local playback or a spoken reply from Claude. "
-            "For a missing session or disputed send, check projects before trying again.",
-            "Check voice", lambda: self.sound(state, access),
-            ("Check projects", self.check_projects), owner=state,
-        )
-
-    def check_projects(self) -> Page:
-        state = self.voice.read()
-        if not self.available(state):
-            return self.display(state)
-        self.checks.begin(state, self.projects)
-        return Inspection(
-            "Checking projects · Hands.app",
-            "Voice is still running. Hands won’t type into your terminals.",
-            "Back to Hands", self.status, owner=state,
-        )
-
-    def sound(self, owner: service.Observed, access: str) -> Page:
-        return self.offer_playback(
-            owner, "Check voice · Hands.app",
-            f"{access}\n\nCheck right Shift and play your words back locally. "
-            "Nothing goes to Claude during local playback. "
-            "Confirm what you heard or reopen Hands to resume voice.\n\n"
-            "To test Claude separately, ask a new question by voice. Your words and session context go to Claude.",
-            ("Try Claude", lambda: self.ask(owner)),
-        )
-
-    def offer_playback(
-        self, owner: service.Observed, title: str, detail: str, alternative: tuple[str, Callable[[], Page]],
-    ) -> Inspection:
-        return Inspection(
-            title, f"{detail}\n\n{STOP_VOICE}", "Stop for local check", lambda: self.playback(owner),
-            alternative, owner=owner,
-        )
-
-    def playback(self, owner: service.Observed) -> Page:
-        if not self.voice.stop_for_setup(owner):
-            return self.status()
-        self.show(None)
-        # This is an optional check. Keep the completed installation ready if the window closes.
-        return self.audio.page()
-
-    def ask(self, owner: service.Observed) -> Page:
-        since = self.signed.clock.now()
-        return Inspection(
-            "Try a spoken reply",
-            "Hold right Shift by itself. When 🎙 appears, say “Which sessions are open?” "
-            "Release the key, listen for the answer, then check the result.",
-            "Check result", lambda: self.answer(owner, since),
-            ("Back", self.check_setup), owner=owner,
-        )
-
-    def answer(self, owner: service.Observed, since: float) -> Page:
-        state = self.voice.read()
-        if not self.available(state) or not self.current(owner, state):
-            return self.display(state)
-        writer = state.verdict.status.writer
-        turn = writer.desk_turn if isinstance(writer, heartbeat.Run) else None
-        finding = readiness.reply(turn if turn and turn.opened > since else None)
-        if isinstance(finding, readiness.Ready):
-            return self.offer_playback(
-                state, "Did you hear Claude’s answer?",
-                "Claude answered a new right Shift question. If it was silent or cut short, try the local playback check.",
-                ("I heard the answer", self.status),
-            )
-        return Inspection(
-            finding.step, f"{finding.said}\n\nHold right Shift to ask a fresh question, then check again.",
-            "Check again", lambda: self.answer(state, since),
-            ("Back", self.check_setup), owner=state,
-        )
-
-    def open(self) -> Page:
-        """Cold launch is the only automatic start. An open window never retries a failed launch."""
-        if self.voice.active:
-            return self.status()
-        if busy := self.signed.active():
-            return replace(busy, advance=self.open)
-        checkpoint = self.signed.checkpoint
-        if checkpoint.is_file() and not checkpoint.is_symlink():
-            state = checkpoint.read_bytes()
-            if state == b"ready":
-                # A checkpoint remembers the hearing check, not the commands in a new login.
-                connection = self.terminal()
-                if not isinstance(connection, readiness.Ready):
-                    return Page(
-                        "Check the Terminal connection", connection.detail,
-                        "Review setup", self.connection, ("Check again", self.open),
-                    )
-                return self.start()
-            if state == b"renew":
-                return self.renewal().page()
-        return self.signed.resume(self.first, self.audio.resume)
-
-    def confirmed(self) -> Page:
-        """Called only by the affirmative hearing button, after the check has released the desk."""
-        return self.save("ready", self.start, self.confirmed)
-
-    def save(self, state: str, then: Callable[[], Page], retry: Callable[[], Page]) -> Page:
-        with cli.during_setup(self.signed.clock, self.signed.home, self.signed.record) as busy:
-            if busy:
-                return Page("Hands is busy", "Finish the other Hands session first.", "Try again", retry)
-            replace_whole(self.signed.checkpoint, state, 0o600)
-        return then()
-
     def start(self) -> Page:
-        if self.voice.active:
-            return self.status()
-        if busy := self.signed.active():
-            return replace(busy, advance=self.open)
-        if self.audio.access.microphone() != audiosetup.Authorization.AUTHORIZED or not self.audio.access.keyboard():
-            return self.audio.begin()
         with wide.unit("app.start", self.signed.record, wide.begun(self.signed.clock)):
             outcome = self.voice.start()
             if isinstance(outcome, Remedy):
@@ -320,30 +137,6 @@ class Application:
             else:
                 wide.annotate(result=type(outcome).__name__)
             return self.display(outcome)
-
-    def renewal(self) -> account.Setup:
-        return replace(self.signed, renewing=True, proceed=self.open)
-
-    def renew(self, offered: service.Observed) -> Page:
-        with wide.unit("app.renew", self.signed.record, wide.begun(self.signed.clock)):
-            stopped = self.voice.stop_expired(offered)
-            wide.annotate(stopped=stopped)
-        if not stopped:
-            return self.status()
-        self.show(None)
-        return self.login()
-
-    def check_account(self) -> Page:
-        return self.save("renew", lambda: self.renewal().page(), self.check_account)
-
-    def login(self) -> Page:
-        return self.save("renew", lambda: self.renewal().page(account.ResumeLogin()), self.login)
-
-    def review(self, offered: service.Observed) -> Page:
-        if not self.voice.stop_for_setup(offered):
-            return self.status()
-        self.show(None)
-        return self.connection()
 
     def status(self) -> Page:
         return self.display(self.voice.read())
@@ -379,10 +172,8 @@ class Application:
             self.show(Menu("⚠︎ Sign in", "Your Claude sign-in expired"))
             return Page(
                 "Your Claude sign-in expired",
-                f"Stop voice to sign in again. {STOP_VOICE} Your last request won’t be repeated.",
-                "Check again",
-                self.status,
-                ("Stop voice to sign in", lambda: self.renew(state)),
+                "Open Account to sign in again or switch accounts. Your last request won’t be repeated.",
+                "",
             )
         if isinstance(verdict, heartbeat.Unresponsive):
             self.show(Menu(shown.title, "Voice stopped responding"))
@@ -433,7 +224,7 @@ class Application:
             f"{label} · {tip} You can also follow up for five seconds after each reply.\n\n"
             f"To talk by key, hold {side} Shift. When 🎙 appears, ask “Which sessions are open?” "
             "Release the key to hear the answer.\n\n"
-            "Choose Quit Hands from the hand in the menu bar to stop listening.",
+            "⌘Q closes Settings. Hands stays in the menu bar. Choose Quit Hands there to stop it.",
             "Check again",
             self.status,
         )
@@ -441,63 +232,29 @@ class Application:
     def failed(self, reason: Remedy) -> Page:
         match reason:
             case Remedy.ACCOUNT:
-                return Page(
-                    "Check your Hands sign-in",
-                    "Hands couldn’t use its Claude account. Your Terminal login is separate.",
-                    "Check sign-in",
-                    self.check_account,
-                )
+                detail = "Open Account to sign in again or choose another account."
             case Remedy.ACCOUNT_UNAVAILABLE:
-                return Page(
-                    "Couldn’t check the Hands account",
-                    "Claude Code didn’t answer the sign-in check. Your saved login is unchanged.",
-                    "Try again",
-                    self.start,
-                    ("Check sign-in", self.check_account),
-                )
+                detail = "Claude Code didn’t answer. Check Account or try starting voice again."
             case Remedy.INSTALLATION:
-                return Page(
-                    "Check the Hands installation",
-                    "Hands couldn’t use its Terminal tools or saved settings. Review setup to check the connection.",
-                    "Review setup",
-                    self.audio.back,
-                )
+                detail = "Check the Hands installation and the Claude Code connection."
             case Remedy.ACCESS:
-                return Page(
-                    "Hands needs access",
-                    "Check Microphone and Input Monitoring for Hands.",
-                    "Check permissions",
-                    self.audio.begin,
-                )
+                detail = "Check the microphone in Audio and Input Monitoring in Talk key."
             case Remedy.SPEECH:
-                return Page(
-                    "Repair local speech",
-                    "A speech file is missing or damaged. Hands will keep working files.",
-                    "Repair speech",
-                    self.repair_speech,
-                )
+                detail = "Open Downloads to repair the speech files. Hands keeps the working copies."
             case Remedy.WAKE:
-                return Page(
-                    "The wake word couldn’t load",
-                    "Voice is stopped. Reinstall Hands.pkg to restore Hey Hands. If you chose a custom wake word, "
-                    "restore its model first.",
-                    "Try again",
-                    self.start,
-                )
+                detail = "Reinstall Hands.pkg to restore Hey Hands. If you chose a custom wake word, restore its model first."
             case Remedy.BUSY:
                 detail = "Another Hands process is using this folder. Quit it normally and try again."
             case Remedy.AUDIO:
-                detail = "Finish the local microphone test and try again."
+                detail = "Check your microphone and speakers in Audio."
             case Remedy.KEY:
-                detail = "Finish the talk key test and try again."
+                detail = "Check Input Monitoring in Talk key."
             case Remedy.PORT:
                 home = self.signed.home
                 detail = f"Check whether another app is using port {home.phone_port} or {home.hub_port}."
             case Remedy.START:
-                detail = "Voice stopped unexpectedly. Check your sound devices and settings. Your project sessions stay open."
-        if reason == Remedy.START:
-            return Page("Voice couldn’t start", detail, "Try again", self.start, ("Check local audio", self.audio.page))
-        return Page("Voice couldn’t start", detail, "Try again", self.start, ("Review setup", self.audio.back))
+                detail = "Voice stopped unexpectedly. Your project sessions stay open. Try starting voice again."
+        return Page("Voice couldn’t start", detail, "")
 
     def quit(self) -> bool:
         with wide.unit("app.quit", self.signed.record, wide.begun(self.signed.clock)):

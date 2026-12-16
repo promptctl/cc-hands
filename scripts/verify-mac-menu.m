@@ -1,5 +1,4 @@
-// Exercise the actual dispatch and action callbacks without creating NSApplication,
-// a status item, a Python interpreter or a window.
+// Exercise dispatch and layout without presenting a window or running Hands.
 #import "../mac-app/setup.m"
 #include <assert.h>
 #include <fcntl.h>
@@ -29,11 +28,39 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 }
 @end
 
+static void checkLayout(void) {
+    [NSApplication sharedApplication];
+    HandsSetupWindow *guide = [HandsSetupWindow new];
+    [guide buildWindow];
+    assert(!guide.window.isVisible && guide.window.movable);
+    [guide.window.contentView layoutSubtreeIfNeeded];
+    NSDictionary *panel = @{@"title": @"Account", @"pane": @21, @"image": @"",
+        @"detail": @"Connect to Claude.", @"buttons": @[@{@"label": @"Switch Console account", @"note": @"Anthropic Console"}]};
+    [guide render:panel];
+    [guide.window.contentView layoutSubtreeIfNeeded];
+    NSRect title = [guide.title convertRect:guide.title.bounds toView:guide.scroll];
+    assert(NSContainsRect(guide.scroll.bounds, title));
+    assert(guide.scroll.flipped && NSMinY(title) < 60);
+    NSMutableDictionary *form = panel.mutableCopy;
+    form[@"title"] = @"Speech files";
+    form[@"detail"] = [@"Streaming and final transcription.\n" stringByPaddingToLength:1800
+        withString:@"An extra voice.\n" startingAtIndex:0];
+    [guide render:form];
+    assert(NSHeight(guide.content.frame) > NSHeight(guide.scroll.bounds));
+    assert(NSMinY(guide.scroll.documentVisibleRect) == 0);
+    form = panel.mutableCopy;
+    form[@"keyField"] = @YES;
+    [guide render:form];
+    assert(guide.keyField && guide.keyField.window == guide.window);
+    [guide render:panel];
+    assert(!guide.keyField && !guide.window.isVisible);
+}
+
 static bool check(void *context, HandsAction action, const char *input) {
     assert(!input);
     MenuCheck *guide = (__bridge MenuCheck *)context;
     // The poll is still inside the worker callback while the user acts.
-    switch (action) {
+    switch ((int)action) {
         case HandsPoll: {
             dispatch_sync(dispatch_get_main_queue(), ^{
                 if (guide.scenario == Dismiss) {
@@ -44,12 +71,12 @@ static bool check(void *context, HandsAction action, const char *input) {
                 } else if (guide.scenario == Phone) {
                     [guide perform:HandsConnectPhone];
                 } else if (guide.scenario == Setup) {
-                    [guide perform:HandsCheckSetup];
+                    [guide perform:HandsHelp];
                 } else if (guide.scenario == StillConnected || guide.scenario == Disconnected) {
                     [guide perform:HandsTerminal];
                     if (guide.scenario == Disconnected) [guide showMenu:nil detail:nil terminal:NO];
                 } else {
-                    [guide perform:HandsNext];
+                    [guide perform:(HandsAction)100];
                 }
                 if (guide.scenario == Quitting) [guide quit:nil];
             });
@@ -61,7 +88,7 @@ static bool check(void *context, HandsAction action, const char *input) {
             assert(guide.scenario == Phone && action == 8);
             guide.clicks += 1;
             break;
-        case HandsCheckSetup:
+        case HandsHelp:
             assert(guide.scenario == Setup && action == 7);
             guide.clicks += 1;
             break;
@@ -69,7 +96,7 @@ static bool check(void *context, HandsAction action, const char *input) {
             assert(guide.scenario == StillConnected || guide.scenario == Disconnected);
             guide.clicks += 1;
             break;
-        case HandsNext:
+        case 100:
             assert(guide.scenario == Unchanged);
             guide.clicks += 1;
             break;
@@ -182,6 +209,7 @@ int main(int argc, const char *argv[]) {
             CFRunLoopRun();
             assert(!guide.busy && (!guide.quitting || guide.stopped));
         }
+        checkLayout();
         puts("Status read preserved valid page and menu clicks, dropped stale ones and let Quit through.");
     }
     return 0;

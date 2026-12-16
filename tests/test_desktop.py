@@ -5,20 +5,79 @@ from pathlib import Path
 import pytest
 from macapp import load_commands
 
-from hands.daemon.desktop import application_home, checked, environment
-from hands.daemon.exits import Failed
+from hands.daemon.desktop import application_home, environment
 from hands.daemon.run import echo_cache
 from hands.daemon.starting import invocation
 from hands.sessions.home import default_home
 from hands.voice import dtln, voicechoice
 
 
-def test_retry_and_reopen_check_what_works_now() -> None:
-    results = iter([Failed(1, "Reconnect your speakers"), "Speakers connected", Failed(1, "No audio device")])
-    first = checked(results.__next__)
-    assert (first.action, first.detail) == ("Try again", "Reconnect your speakers")
-    assert checked(results.__next__).detail == "Speakers connected"
-    assert checked(results.__next__).detail == "No audio device"
+def test_help_is_offered_once_and_every_destination_is_permanent(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_application import MacApp
+    from test_speech_setup import Mac
+
+    from hands.daemon.application import Action
+    from hands.daemon.panels import FIRST_BUTTON, Pane
+    from hands.daemon.settings import Settings
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path).guide()
+    mac.desk.keyboard = False
+    with ThreadPoolExecutor(max_workers=2) as work:
+        window = Settings(mac.app, files, work)
+        intro = window.visit(Action.OPEN)
+        assert window.pane == Pane.HELP
+        assert "⌘Q" in intro.detail and "Which sessions are open?" in intro.detail
+        assert "run claude" in intro.detail
+        window.dismiss()
+        _ = window.visit(Action.SHOW)
+        assert window.pane == Pane.HOME
+        assert not mac.started and not mac.mac.requests and not mac.desk.permissions
+        reopened = Settings(mac.launch(), files, work)
+        _ = reopened.visit(Action.OPEN)
+        assert reopened.pane == Pane.HOME
+        help_panel = reopened.visit(Action.HELP)
+        for label, pane in [("Downloads", Pane.DOWNLOADS), ("Talk key", Pane.KEY), ("Account", Pane.ACCOUNT)]:
+            button = next(i for i, item in enumerate(help_panel.buttons) if item.label == label)
+            shown = reopened.visit(FIRST_BUTTON + button)
+            assert reopened.pane == pane
+            assert reopened.visit(pane).title == shown.title
+            help_panel = reopened.visit(Pane.HELP)
+        _ = reopened.visit(FIRST_BUTTON)
+        assert reopened.pane == Pane.HOME
+        _ = reopened.visit(Pane.KEY)
+        mac.desk.keyboard = True
+        assert "Allowed" in reopened.visit(Action.SHOW).title
+        reopened.dismiss()
+        mac.desk.keyboard = False
+        assert "No access" in reopened.visit(Action.SHOW).title
+        assert not mac.desk.permissions and not mac.mac.requests
+
+
+def test_help_uses_the_live_project_and_only_offers_a_draft_at_a_ready_prompt(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_application import MacApp
+    from test_speech_setup import Mac
+
+    from hands.daemon.diagnostics import ProjectList
+    from hands.daemon.panels import Pane
+    from hands.daemon.settings import Settings
+
+    mac = MacApp(tmp_path)
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        window.select(Pane.HELP)
+        name = "Store, Layout"
+        window.projects = ProjectList((name,), "Busy")
+        assert "Send it" not in window.panel().detail
+        window.projects = ProjectList((name,), "Ready", name)
+        text = window.panel().detail
+        assert "Ask Store, Layout" in text and "Just the unit tests" in text
+        assert "Discard it" in text and "Send it" in text and "What did Store, Layout say?" in text
+        assert not mac.mac.requests and not mac.started
 
 
 def test_fresh_install_keeps_the_same_local_history_across_launches(tmp_path: Path) -> None:
