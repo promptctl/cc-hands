@@ -19,7 +19,8 @@ concurrency:
 
 permissions:
   contents: read
-  # The plan job lists the caches runs have kept (`gh cache list`).
+  # The plan job lists the caches runs have kept (`gh cache list`), and each test job's first step reads when GitHub
+  # started it (`gh api .../actions/jobs/<id>`).
   actions: read
 
 jobs:
@@ -105,12 +106,16 @@ jobs:
       # [LAW:one-source-of-truth] the job's start as GitHub records it, which its limit counts from, GitHub's set-up before
       # this step among it: `make outside-job` ends its tests at the plan's deadline after it (tests/outsideplan.py), and
       # tests/prices.py reads the same start off a run's jobs. [LAW:no-silent-failure] a start gh cannot read stops the
-      # step: the assignment takes gh's exit status, never an empty start.
+      # step: the assignment takes gh's exit status, never an empty start. [LAW:nothing-unseen] the deadline is read
+      # against the runner's clock, so the step says how far the runner's clock is past GitHub's start: GitHub's set-up,
+      # and any offset between the two clocks.
       - name: When the job started
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           started=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/${{ job.check_run_id }}" --jq '.started_at | fromdateiso8601')
+          now=$(date +%s)
+          echo "GitHub started this job at $started; the runner's clock reads $now, $((now - started)) s after it"
           echo "STARTED=$started" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
