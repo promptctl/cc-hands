@@ -4,11 +4,11 @@
 #include <fcntl.h>
 #include <sys/file.h>
 
-typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Dismiss, Quitting };
+typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Dismiss, SaveAndClose, Quitting };
 
 @interface MenuCheck : HandsSetupWindow
 @property Scenario scenario;
-@property (strong) dispatch_semaphore_t quitEntered;
+@property BOOL admitted;
 @property NSInteger clicks;
 @property NSInteger quits;
 @end
@@ -22,7 +22,7 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 - (void)settle {
     [super settle];
     if (!self.busy && self.scenario != Quitting) {
-        assert(self.clicks == (self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Disconnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
+        assert(self.clicks == (self.scenario == SaveAndClose || self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Disconnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
         CFRunLoopStop(CFRunLoopGetMain());
     }
 }
@@ -57,13 +57,19 @@ static void checkLayout(void) {
 }
 
 static bool check(void *context, HandsAction action, const char *input) {
-    assert(!input);
+    assert(!input || action == HandsSaveKey);
     MenuCheck *guide = (__bridge MenuCheck *)context;
     // The poll is still inside the worker callback while the user acts.
     switch ((int)action) {
         case HandsPoll: {
             dispatch_sync(dispatch_get_main_queue(), ^{
-                if (guide.scenario == Dismiss) {
+                if (guide.scenario == SaveAndClose) {
+                    guide.keyField = [NSSecureTextField new];
+                    guide.keyField.stringValue = @"fixture";
+                    [guide perform:HandsSaveKey];
+                    [guide windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:guide]];
+                    assert(guide.keyField.stringValue.length == 0);
+                } else if (guide.scenario == Dismiss) {
                     [guide windowWillClose:[NSNotification notificationWithName:NSWindowWillCloseNotification object:guide]];
                     assert(guide.closing && !guide.quitting && !guide.stopped);
                     [guide front];
@@ -80,8 +86,8 @@ static bool check(void *context, HandsAction action, const char *input) {
                 }
                 if (guide.scenario == Quitting) [guide quit:nil];
             });
-            if (guide.scenario != Unchanged) HandsScreen(context, "{\"title\":\"New choice\",\"image\":\"\"}");
-            if (guide.scenario == Quitting) dispatch_semaphore_wait(guide.quitEntered, DISPATCH_TIME_FOREVER);
+            if (guide.scenario != Unchanged && guide.scenario != SaveAndClose) HandsScreen(context, "{\"title\":\"New choice\",\"image\":\"\"}");
+            if (guide.scenario == Quitting) guide.admitted = YES;
             break;
         }
         case HandsConnectPhone:
@@ -100,12 +106,16 @@ static bool check(void *context, HandsAction action, const char *input) {
             assert(guide.scenario == Unchanged);
             guide.clicks += 1;
             break;
+        case HandsSaveKey:
+            assert(guide.scenario == SaveAndClose && input && strcmp(input, "fixture") == 0);
+            guide.clicks += 1;
+            break;
         case HandsDismiss:
-            assert(guide.scenario == Dismiss);
+            assert(guide.scenario == Dismiss || (guide.scenario == SaveAndClose && guide.clicks == 1));
             break;
         case HandsQuit:
             guide.quits += 1;
-            dispatch_semaphore_signal(guide.quitEntered);
+            assert(guide.admitted);
             break;
         default:
             abort();
@@ -200,11 +210,11 @@ int main(int argc, const char *argv[]) {
         handoff('R');
         handoff('P');
         puts("Early exit and stalled setup released the version lock. Only accepted setup continued.");
+        [NSApplication sharedApplication];
         for (Scenario scenario = Unchanged; scenario <= Quitting; scenario++) {
             MenuCheck *guide = [[MenuCheck alloc] init];
             guide.scenario = scenario;
             guide.check = check;
-            guide.quitEntered = dispatch_semaphore_create(0);
             [guide perform:HandsPoll];
             CFRunLoopRun();
             assert(!guide.busy && (!guide.quitting || guide.stopped));

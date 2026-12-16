@@ -6,6 +6,7 @@ login is the one refusal the preflight leaves out: only a Claude Code can say it
 """
 
 from collections.abc import Mapping
+from pathlib import Path
 
 from hands.brain import apikey
 from hands.core.session import Runnable
@@ -14,7 +15,19 @@ from hands.daemon.config import Claude
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
-from hands.voice.backends import ClaudeCodeBackend
+from hands.voice.backends import Account, ClaudeCodeBackend
+
+
+def check_selection(brain: Path, account: Account) -> None:
+    """The saved selection and the credential actually in use must agree in Settings and at startup."""
+    from hands.brain.process import AUTH_METHODS, NotLoggedIn, selected_billing
+
+    pasted = apikey.selected(brain)
+    if pasted != (account.key_source == apikey.SOURCE):
+        raise NotLoggedIn("Claude Code did not use the selected credential. Check Account in Hands.")
+    choice = "console" if pasted else selected_billing(brain) or "claudeai"
+    if account.method != AUTH_METHODS[choice]:
+        raise NotLoggedIn("The Hands login differs from the billing choice. Choose your account again.")
 
 
 def backend(
@@ -26,19 +39,14 @@ def backend(
     # [LAW:single-enforcer] where a setting meets its login: the brain's login is checked here, once, before the voice
     # loads, rather than once every turn has failed.
     # Imported here, so that only a check loads the brain's process, its MCP server, and Pipecat's tools.
-    from hands.brain.process import AUTH_METHODS, NotLoggedIn, logged_in, selected_billing
+    from hands.brain.process import NotLoggedIn, logged_in
 
     try:
         # Direct: asked in hands' environment as it stands, the one `hands check` runs in too, which holds no proxy of
         # hands': only a brain is given that.
         account = logged_in(children, brain.claude.path, home.brain, Direct(), environment)
         if home.application:
-            pasted = apikey.selected(home.brain)
-            if pasted != (account.key_source == apikey.SOURCE):
-                raise Rejected("Claude Code did not use the selected credential. Check Account in Hands.")
-            choice = "console" if pasted else selected_billing(home.brain) or "claudeai"
-            if account.method != AUTH_METHODS[choice]:
-                raise Rejected("The Hands login differs from the billing choice. Reopen Hands to sign in again.")
+            check_selection(home.brain, account)
     except NotLoggedIn as error:
         raise Rejected(str(error)) from error
     return ClaudeCodeBackend(model=llm.model, config_dir=home.brain, account=account, brain=brain)

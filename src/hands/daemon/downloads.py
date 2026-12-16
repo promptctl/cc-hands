@@ -39,9 +39,17 @@ class Inventory:
     details: str
     can_speak: bool
     extras: tuple[tuple[Voice, Asset, bool], ...]
+    problem: str = ""
 
 
 def inventory(setup: speech.Setup) -> Inventory:
+    try:
+        return inspect(setup)
+    except OSError as error:
+        return Inventory(0, 0, "", False, (), f"Check access to the speech folder. {error}")
+
+
+def inspect(setup: speech.Setup) -> Inventory:
     required: dict[str, int] = {}
     missing: dict[str, int] = {}
     for file in setup.assets:
@@ -91,7 +99,7 @@ class Transfer:
             return self.state != State.CANCELLED
 
     def download(self, setup: speech.Setup, consent: int) -> Page:
-        outcome = replace(setup, progress=self.progress).check(consent)
+        outcome = replace(setup, progress=self.progress).page(consent)
         if self.state == State.CANCELLED:
             return Page("Download cancelled", "Completed files are saved. An unfinished file starts over.", "")
         return outcome

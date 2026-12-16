@@ -10,6 +10,7 @@ from hands.sessions.audit import TurnStart
 from hands.voice.clips import Opener, Trigger
 from hands.voice.listening import ListeningMode
 from hands.voice.listening import PhoneListeningMode as PhoneListeningMode
+from hands.voice.talkkey import Side
 from hands.voice.wakeword import Word
 
 
@@ -48,18 +49,18 @@ def turn_start(opener: Opener) -> TurnStart:
             return "on the clip" if by_hand(trigger) else "on a person"
 
 
-def described(mode: ListeningMode, word: Word) -> str:
+def described(mode: ListeningMode, word: Word, side: Side = Side.RIGHT) -> str:
     """What hands says of a listening mode: its name, and how to talk in it, `word` being the wake word."""
-    held = "Hold right Shift to talk and release it to send."
+    held = f"Hold {side} Shift to talk and release it to send."
     # Conversation mode has no follow-up window: speech opens every turn there (`hands.voice.desk`).
     follow_up = "After I ask you something, you can just answer for five seconds."
     match mode:
         case "off":
-            return f"Push-to-talk. {held} {follow_up} Triple-tap right Command for the wake word or right Shift for conversation."
+            return f"Push-to-talk. {held} {follow_up} Triple-tap {side} Command for the wake word or {side} Shift for conversation."
         case "wake word":
-            return f"Say {word.phrase}, then your question. {follow_up} Triple-tap right Command to return to push-to-talk."
+            return f"Say {word.phrase}, then your question. {follow_up} Triple-tap {side} Command to return to push-to-talk."
         case "conversation":
-            return "Conversation mode. Speak without a wake word. Triple-tap right Shift to return to push-to-talk."
+            return f"Conversation mode. Speak without a wake word. Triple-tap {side} Shift to return to push-to-talk."
 
 
 # The trigger of a turn the phone's page opens by its detector hearing the wake word.

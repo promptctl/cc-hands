@@ -388,7 +388,7 @@ def app_check(
     if isinstance(running, heartbeat.Up) and isinstance(writer := running.status.writer, heartbeat.Run):
         findings.append(Ready("Hands.app", "Voice is running." if running.status.lifecycle == "running" else "Voice is starting."))
         if heartbeat.LOGIN_EXPIRED in writer.degraded:
-            findings.append(Missing("Sign-in expired", "Hands needs to reconnect to Claude.", "Choose Stop voice to sign in"))
+            findings.append(Missing("Sign-in expired", "Hands needs to reconnect to Claude.", "Open Account in Hands Settings"))
         else:
             findings.append(reply(writer.desk_turn))
         if heartbeat.HISTORY_GAP in writer.degraded:

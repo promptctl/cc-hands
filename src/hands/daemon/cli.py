@@ -697,7 +697,7 @@ def reserve_desk(home: Home) -> None:
     root = home.root
     key = talkkey.claim(root, inherited(talkkey.key_file(root)))
     if key is None:
-        raise CannotStart("Right Shift belongs to another Hands or Hands Client.", remedy=Remedy.KEY)
+        raise CannotStart("The talk key for this installation is already in use.", remedy=Remedy.KEY)
     try:
         os.set_inheritable(key, True)
         check_port(PHONE_HOST, home.phone_port)

@@ -190,8 +190,8 @@ class TerminalSetup:
                     return Page(
                         f"Claude Code {result.version} is ready for Terminal",
                         f"{account} Review any request to trust a folder in that terminal.\n\nHands uses its own sign-in, separate from Terminal.",
-                        "Continue" if self.proceed else "Check again",
-                        self.proceed or self.page,
+                        "Check again",
+                        self.page,
                     )
 
 
@@ -206,7 +206,7 @@ def publish(menu: "Menu | None") -> None:
 
 
 def guide(settings: "Settings") -> int:
-    """[LAW:effects-at-boundaries] Only the serialized callback renders a pane. Quit has its own worker."""
+    """[LAW:effects-at-boundaries] The serial AppKit queue owns Settings actions. Only the main thread renders."""
     from hands.daemon.application import Action
     from hands.daemon.panels import Panel
 

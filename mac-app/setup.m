@@ -133,8 +133,11 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 @property (strong) NSArray *choices;
 @property (strong) NSSecureTextField *keyField;
 @property HandsCheck check;
+@property (strong) dispatch_queue_t callbacks;
 @property BOOL busy;
 @property (strong) NSNumber *afterStatus;
+@property (strong) NSNumber *choice;
+@property (copy) NSString *savedInput;
 @property BOOL closing;
 @property BOOL quitting;
 @property BOOL terminating;
@@ -158,6 +161,14 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 @end
 
 @implementation HandsSetupWindow
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        // [LAW:single-enforcer] Quit cancels every admitted operation, including one still starting.
+        _callbacks = dispatch_queue_create("com.promptctl.hands.settings", DISPATCH_QUEUE_SERIAL);
+    }
+    return self;
+}
 
 - (void)front {
     self.closing = NO;
@@ -210,9 +221,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     self.hand.button.title = @"Stopping…";
     self.state.title = @"Stopping Hands…";
     self.window.ignoresMouseEvents = YES;
-    // The supervisor is independent of long guide actions. It can end the child while
-    // a Terminal check is outstanding without running an AppKit event on that worker.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_async(self.callbacks, ^{
         bool stopped = self.check((__bridge void *)self, HandsQuit, NULL);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (stopped) {
@@ -284,14 +293,23 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
             self.dismissPending = YES;
             return;
         }
+        if (action >= 100 || action == HandsSaveKey) {
+            self.choice = @(action);
+            if (action == HandsSaveKey) {
+                self.savedInput = self.keyField.stringValue;
+                self.keyField.stringValue = @"";
+            }
+            return;
+        }
         // A poll cannot swallow a menu choice. A newer pane supersedes an earlier navigation.
         if (action != HandsPoll && (action != HandsShow || !self.afterStatus)) self.afterStatus = @(action);
         return;
     }
     self.busy = YES;
-    NSString *input = action == HandsSaveKey ? self.keyField.stringValue : nil;
+    NSString *input = action == HandsSaveKey ? (self.savedInput ?: self.keyField.stringValue) : nil;
+    self.savedInput = nil;
     if (action == HandsSaveKey) self.keyField.stringValue = @"";
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_async(self.callbacks, ^{
         @autoreleasepool {
             NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
             if (action == HandsOpen && arguments.count == 3 && [arguments[1] isEqual:@"--finish-install"] &&
@@ -303,6 +321,13 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
+            // [LAW:no-ambient-temporal-coupling] An accepted edit precedes dismissal and navigation.
+            if (self.choice && !self.quitting) {
+                NSInteger choice = self.choice.integerValue;
+                self.choice = nil;
+                [self perform:(HandsAction)choice];
+                return;
+            }
             if (self.dismissPending && !self.quitting) {
                 self.dismissPending = NO;
                 [self perform:HandsDismiss];
@@ -385,7 +410,11 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     if (self.quitting) return;
     // [LAW:no-ambient-temporal-coupling] A choice in a replaced panel no longer names the same operation.
     BOOL sameChoices = self.pane == [screen[@"pane"] integerValue] && [self.choices isEqual:screen[@"buttons"]];
-    if (!sameChoices && self.afterStatus.integerValue >= 100) self.afterStatus = nil;
+    if (!sameChoices && self.choice.integerValue >= 100) self.choice = nil;
+    if (self.choice.integerValue == HandsSaveKey && ![screen[@"keyField"] boolValue]) {
+        self.choice = nil;
+        self.savedInput = nil;
+    }
     BOOL resetScroll = self.pane != [screen[@"pane"] integerValue] || ![self.title.stringValue isEqual:screen[@"title"]];
     if (!self.sidebar.arrangedSubviews.count) {
         for (NSDictionary *tab in screen[@"tabs"]) {

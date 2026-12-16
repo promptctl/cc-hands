@@ -20,6 +20,7 @@ from hands.daemon import cli, config
 from hands.daemon.downloads import Inventory
 from hands.daemon.panels import Button, Panel
 from hands.sessions.home import Home
+from hands.sessions.payload import Rejected
 from hands.voice import coreaudio, devicechoice, portaudio, voicechoice
 from hands.voice.clips import RATE, dbfs
 from hands.voice.phoneaddress import phone_token
@@ -188,6 +189,10 @@ class Controls:
         self.message = ""
         self.picker = ""
 
+    @property
+    def choosing(self) -> bool:
+        return self.job is not None and self.check is None
+
     def inspect(self) -> None:
         if self.scan is None and not self.check:
             self.scan = self.worker.submit(self.io.scan)
@@ -202,6 +207,7 @@ class Controls:
             try:
                 self.devices = scan.result()
             except Exception as error:
+                self.devices = None
                 self.message = f"Couldn’t list audio devices. {error}"
         if self.job and self.job.done():
             job, self.job = self.job, None
@@ -219,7 +225,7 @@ class Controls:
     def change(self, output: bool, name: str | None) -> None:
         config.choose_device(self.home, output=output, name=name)
         self.pick("")
-        self.inspect()
+        self.scan = self.worker.submit(self.io.scan)
 
     def listen(self, name: str, output: bool, voice: Voice | None = None) -> None:
         check = Check(self.io, self.clock)
@@ -245,11 +251,16 @@ class Controls:
                 Button(name, partial(self.change, output, name)) for name in endpoint.available
             ))
             return Panel(self.picker, f"Using {endpoint.description}. Changing a device restarts voice.", (back, *choices))
-        chosen = voicechoice.chosen(self.home)
         available = (DEFAULT, *(name for name, _, kept in files.extras if kept))
-        voice = spoken(chosen)
-        if chosen not in available:
-            voice += f" is unavailable. Hands uses {spoken(DEFAULT)}. Check Downloads."
+        try:
+            chosen = voicechoice.chosen(self.home)
+        except (Rejected, OSError):
+            chosen = None
+            voice = "Choose a voice to replace the unreadable preference."
+        else:
+            voice = spoken(chosen)
+            if chosen not in available:
+                voice += f" is unavailable. Hands uses {spoken(DEFAULT)}. Check Downloads."
         speaker = hardware.speaker.name if hardware else None
         if self.picker == "Voice":
             choices = [back, downloads]

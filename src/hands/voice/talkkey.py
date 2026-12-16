@@ -49,7 +49,7 @@ def key_file(root: Path) -> Path:
 
 
 def claim(root: Path, inherited: int | None = None) -> int | None:
-    """[LAW:single-enforcer] Setup, the desk and Hands Client contend on the same file description.
+    """[LAW:single-enforcer] Each installation claims its own key lock. The source desk and Hands Client share theirs.
     A service exec has the original description, so a restart never releases the key between taps."""
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = inherited if inherited is not None else os.open(key_file(root), os.O_RDWR | os.O_CREAT, 0o600)

@@ -31,7 +31,7 @@ file's for as long as that run runs, its restarts included.
 would be a flag is a variant with a real alternative, or it does not exist.
 """
 
-import threading
+import fcntl
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -255,17 +255,15 @@ def _opened(text: str, name: str) -> tuple[tomlkit.TOMLDocument, dict[str, objec
     return document, cast(dict[str, object], _table(document, name))
 
 
-# [LAW:single-enforcer] held by every write of a config.toml, whichever choice makes it, so no two pass `_keep`'s check
-# before either writes. One for the process, as the file it guards is the process's, whichever object writes it.
-_WRITING = threading.Lock()
-
-
 def _keep(home: Home, held: bytes | None, edited: bytes) -> None:
     # [LAW:one-source-of-truth] one writer at a time of every choice hands keeps, a model's or a sample line's: the file
     # changed since the choice was weighed is another's, and is never written over. [LAW:one-source-of-truth] exception:
     # an editor takes no lock of hands', so a save by hand landing between this read and the write below is
     # (promptctl-phone-app-9d9y.r8p).
-    with _WRITING:
+    # [LAW:single-enforcer] Settings and voice run in separate processes. The lock outlives file replacement.
+    home.root.mkdir(parents=True, exist_ok=True)
+    with (home.root / "config.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         if _held(home) != held:
             raise Rejected(
                 f"{home.config} changed after the choice was made, by another choice kept first or a save by hand, so the choice was not written over it"

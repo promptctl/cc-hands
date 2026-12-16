@@ -86,6 +86,10 @@ def test_a_limit_keeps_the_identity_and_same_plan_switch_available(tmp_path: Pat
         assert len(login.requests) == 1
     changed = auth_status(True).replace("brain@example.com", "different@example.com")
     login.children.programs[str(login.path)] = exited(0, changed.encode())
+    mismatch = identity.change(setup, auth, "console")
+    assert mismatch.user is None and "different login method" in mismatch.detail
+    skipped = identity.test_connection(setup, first.user)
+    assert "No test prompt" in skipped.detail and len(login.requests) == 1
     second = identity.change(setup, auth, "claudeai")
     assert second.user and second.user.email == "different@example.com"
     assert identity.status(login.guide()).user == second.user
@@ -138,6 +142,21 @@ def test_paste_replace_and_remove_a_key_leave_the_browser_login_selected(tmp_pat
         restored = identity.use_key(setup, None)
         assert restored.user and restored.user.method == "claude.ai"
         assert not apikey.selected(brain) and not login.requests
+
+
+def test_bad_key_paste_leaves_voice_and_the_form_open(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    mac.mac.signed_in()
+    _ = mac.app.voice.start()
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, Mac(tmp_path).guide(), work)
+        account = window.visit(Pane.ACCOUNT)
+        next(button for button in account.buttons if button.label == "API key…").run()
+        _ = window.visit(Action.SAVE_KEY, "one-key another-key")
+        form = window.visit(Action.POLL)
+        assert form.key_field and "without spaces" in form.detail
+        assert Pane.ACCOUNT not in window.jobs
+        assert mac.app.voice.active and mac.started[0].stops == 0
 
 
 class GatedDownload(Mac):
@@ -362,7 +381,11 @@ def test_delayed_microphone_grant_while_talk_key_is_off(tmp_path: Path) -> None:
     io = replace(soundsettings.installed(desk.home, desk.clock), scan=lambda: devices)
     with ThreadPoolExecutor(max_workers=1) as work:
         window = Settings(mac.app, Mac(tmp_path).guide(), work, audio=io)
-        window.visit(Pane.AUDIO).buttons[0].run()
+        initial = window.visit(Pane.AUDIO)
+        next(button for button in initial.buttons if button.label == "Open System Settings").run()
+        _ = window.jobs[Pane.AUDIO].result()
+        assert not desk.permissions
+        next(button for button in window.visit(Action.POLL).buttons if button.label == "Request Microphone").run()
         assert desk.permissions == ["mic"] and not desk.attempts
         desk.microphone = Authorization.DENIED
         assert "No access" in window.visit(Action.SHOW).detail
@@ -564,7 +587,7 @@ def test_bad_private_account_file_does_not_prevent_opening_settings(tmp_path: Pa
         _ = settings.write_text("{}")
         problem.buttons[0].run()
         _ = window.jobs[Pane.ACCOUNT].result()
-        assert window.visit(Action.POLL).title == "Signed out"
+        assert window.visit(Action.POLL).title == "Claude Code needed"
 
 
 def test_restore_a_missing_preferred_voice_during_a_conversation(tmp_path: Path) -> None:

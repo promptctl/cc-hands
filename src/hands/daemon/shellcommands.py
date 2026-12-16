@@ -16,7 +16,8 @@ from hands.sessions.marketplace import Catalog
 from hands.sessions.payload import Payload
 
 RECEIPT = ".hands-commands"
-FILES = ("bin/hands", "helpers/claude", "helpers/fritter", "helpers/hands-claude")
+PROJECT_COMMAND = "helpers/hands-claude"
+FILES = ("bin/hands", "helpers/claude", "helpers/fritter", PROJECT_COMMAND)
 
 
 def digest(path: Path) -> str:
@@ -71,7 +72,7 @@ class Pair:
 
     @property
     def project(self) -> Path:
-        return self.catalog.home.terminal / "helpers/hands-claude"
+        return self.catalog.home.terminal / PROJECT_COMMAND
 
     @property
     def scoped(self) -> str:
@@ -131,7 +132,7 @@ class Pair:
             launcher = commands / "hands"
             _ = launcher.write_text(self.launch)
             launcher.chmod(0o700)
-            scoped = stage / "helpers/hands-claude"
+            scoped = stage / PROJECT_COMMAND
             _ = scoped.write_text(self.scoped)
             scoped.chmod(0o700)
             _ = (stage / RECEIPT).write_text(json.dumps({file: digest(stage / file) for file in FILES}))

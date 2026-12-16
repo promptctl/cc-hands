@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import NewType
 
 from hands.brain import configdir
 from hands.sessions.claudestate import STATE
@@ -26,7 +27,17 @@ def selected(brain: Path) -> bool:
     return bool((environment(read(brain / configdir.SETTINGS)).optional_text(SOURCE) or "").strip())
 
 
-def save(brain: Path, key: str | None) -> None:
+Key = NewType("Key", str)
+
+
+def parse(text: str) -> Key:
+    key = text.strip()
+    if not key or any(char.isspace() for char in key):
+        raise ValueError("Paste one Anthropic API key without spaces.")
+    return Key(key)
+
+
+def save(brain: Path, key: Key | None) -> None:
     settings = read(brain / configdir.SETTINGS)
     env = dict(environment(settings).fields)
     state = read(brain / STATE)
@@ -39,9 +50,6 @@ def save(brain: Path, key: str | None) -> None:
     if key is None:
         _ = env.pop(SOURCE, None)
     else:
-        key = key.strip()
-        if not key or any(char.isspace() for char in key):
-            raise ValueError("Paste one API key without spaces.")
         env[SOURCE] = key
         approved.append(key[-20:])
     choices = {**answers.fields, "approved": approved, "rejected": rejected}

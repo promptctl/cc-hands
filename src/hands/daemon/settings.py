@@ -8,6 +8,7 @@ from functools import partial
 from hands.brain import apikey, configdir, process
 from hands.daemon import audiosetup, cli, diagnostics, identity, soundsettings, speech
 from hands.daemon.downloads import State, Transfer, extra, inventory
+from hands.sessions import wide
 from hands.sessions.child import Children, Probes
 from hands.daemon.application import Action, Application, Menu
 from hands.daemon.connectphone import Code
@@ -21,7 +22,7 @@ from hands.voice.voicechoice import spoken
 @dataclass(frozen=True)
 class Facts:
     claude: bool
-    remaining: int
+    remaining: int | None
     mic: audiosetup.Authorization
     keyboard: bool
     commands: bool
@@ -35,7 +36,7 @@ class Facts:
         return self.claude and self.remaining == 0 and self.microphone and self.keyboard
 
 
-def facts(app: Application, remaining: int) -> Facts:
+def facts(app: Application, remaining: int | None) -> Facts:
     signed = app.signed
     home = signed.home
     access = app.audio.access
@@ -64,17 +65,23 @@ class Settings:
         self.worker = worker
         self.projects = diagnostics.ProjectList((), "No connected projects open")
         self.scanning: Future[diagnostics.ProjectList] | None = None
+        self.rescan = False
         self.reported: int | None = None
         self.history_gap = False
         self.show_components = False
         self.pane = Pane.HOME
         self.files = inventory(downloads)
-        self.facts = facts(app, self.files.remaining)
+        self.facts = facts(app, None if self.files.problem else self.files.remaining)
         self.transfer: Transfer | None = None
         self.extras = False
         self.requested: set[Pane] = set()
         self.restart = False
-        self.side = talkkey.side(app.signed.home.root)
+        self.key_issue = ""
+        try:
+            self.side = talkkey.side(app.signed.home.root)
+        except (OSError, ValueError):
+            self.side = talkkey.Side.RIGHT
+            self.key_issue = "Can’t read the saved talk key. Choose a side to restore it."
         self.start_when_ready = False
         self.voice: Page | None = None
         self.pages: dict[Pane, Page] = {}
@@ -87,6 +94,7 @@ class Settings:
         self.account: identity.Identity | None = None
         self.account_error = ""
         self.key_form = False
+        self.key_error = ""
         self.has_key = self.key_selected()
 
     def key_selected(self) -> bool | None:
@@ -106,8 +114,7 @@ class Settings:
         if pane in (Pane.HOME, Pane.HELP, Pane.PROJECTS):
             self.read_projects()
         if pane == Pane.PROJECTS:
-            if pane not in self.pages:
-                self.work(pane, self.app.connection)
+            self.work(pane, self.app.connection)
         self.key_form = False
         self.pane = pane
 
@@ -127,6 +134,8 @@ class Settings:
                 self.projects = scan.result()
             except OSError:
                 self.projects = diagnostics.ProjectList((), "Couldn’t check open projects.")
+            if self.rescan:
+                self.read_projects()
         for pane, job in tuple(self.jobs.items()):
             if job.done():
                 del self.jobs[pane]
@@ -153,23 +162,31 @@ class Settings:
                     else:
                         if changing:
                             self.account = None
-                        self.account_error = result.detail
+                        self.account_error = result.detail or result.title
                     if self.account_error or not self.account or not self.account.user:
                         self.start_when_ready = False
         # [LAW:no-ambient-temporal-coupling] Account and speech can finish in either order.
-        if self.start_when_ready and self.transfer is None and Pane.ACCOUNT not in self.jobs:
+        if self.start_when_ready and not self.start_pending():
             self.start()
 
     def refresh(self) -> None:
         self.files = inventory(self.downloads)
-        self.facts = facts(self.app, self.files.remaining)
+        self.facts = facts(self.app, None if self.files.problem else self.files.remaining)
         self.has_key = self.key_selected()
+
+    def start_pending(self) -> bool:
+        return self.transfer is not None or Pane.ACCOUNT in self.jobs or self.sound.choosing
 
     def start(self) -> None:
         self.refresh()
-        self.start_when_ready = self.transfer is not None or Pane.ACCOUNT in self.jobs
-        if not self.start_when_ready and self.facts.can_start and self.has_key is not None and self.account and self.account.user:
+        self.start_when_ready = self.start_pending()
+        if not self.start_when_ready and self.ready():
             self.voice = self.app.start()
+
+    def ready(self) -> bool:
+        return (self.facts.can_start and not isinstance(self.pages.get(Pane.DOWNLOADS), speech.DownloadOffer)
+                and not self.key_issue and self.has_key is not None
+                and self.account is not None and self.account.user is not None)
 
     def dismiss(self) -> None:
         self.sound.stop()
@@ -182,7 +199,9 @@ class Settings:
     def help(self) -> Panel:
         f = self.facts
         actions = []
-        if f.remaining:
+        if self.files.problem:
+            actions.append(self.link(Pane.DOWNLOADS, "Check speech files"))
+        elif f.remaining:
             actions.append(self.link(Pane.DOWNLOADS, self.transfer.message if self.transfer else
                                      f"Review {speech.amount(f.remaining)} of local speech files"))
         if not self.account or not self.account.user:
@@ -223,16 +242,17 @@ class Settings:
             account = "Check Claude settings"
         elif Pane.ACCOUNT in self.jobs:
             account = "Connecting…"
+        speech_status = f"{speech.amount(f.remaining)} needed for speech" if f.remaining else "Speech files installed"
+        if isinstance(self.pages.get(Pane.DOWNLOADS), speech.DownloadOffer):
+            speech_status = "Repair speech files"
         actions = (
             self.link(Pane.ACCOUNT, account),
-            self.link(Pane.DOWNLOADS, self.transfer.message if self.transfer else (
-                f"{speech.amount(f.remaining)} needed for speech" if f.remaining else "Speech files installed"
-            )),
+            self.link(Pane.DOWNLOADS, self.transfer.message if self.transfer else self.files.problem or speech_status),
             self.link(Pane.AUDIO, "Microphone allowed" if f.microphone else "Allow the microphone to speak"),
-            self.link(Pane.KEY, "Input Monitoring allowed" if f.keyboard else "Enable talking from other apps"),
+            self.link(Pane.KEY, self.key_issue or ("Input Monitoring allowed" if f.keyboard else "Enable talking from other apps")),
             self.link(Pane.PROJECTS, self.projects.summary if f.commands or self.projects.names else "Connect a project"),
         )
-        if f.can_start and self.has_key is not None and not self.app.voice.active and self.account and self.account.user:
+        if self.ready() and not self.app.voice.active:
             actions = (Button("Start voice", self.start), *actions)
         if self.app.voice.active and (not f.microphone or not f.keyboard):
             missing = "Audio" if not f.microphone else "Talk key"
@@ -284,11 +304,21 @@ class Settings:
         def change() -> Page:
             if not self.app.voice.pause():
                 raise OSError("Voice is still stopping. Try changing accounts again.")
-            return operation(self.auth(scope))
+            signed = self.app.signed
+            with wide.unit("account.change", signed.record, wide.begun(signed.clock)):
+                try:
+                    current = operation(self.auth(scope))
+                except Exception as error:
+                    wide.fail(type(error).__name__)
+                    raise
+                wide.annotate(signed_in=current.user is not None)
+                return current
 
         self.work(Pane.ACCOUNT, change)
 
     def browser(self, method: process.Method | None) -> None:
+        if Pane.ACCOUNT in self.jobs:
+            return
         self.signing_in = method
         attempt = identity.Login() if method else None
         self.attempt = attempt
@@ -296,8 +326,9 @@ class Settings:
 
     def edit_key(self) -> None:
         self.key_form = True
+        self.key_error = ""
 
-    def key(self, value: str | None) -> None:
+    def key(self, value: apikey.Key | None) -> None:
         self.key_form = False
         self.change_account(lambda _: identity.use_key(self.app.signed, value))
 
@@ -313,7 +344,7 @@ class Settings:
                          "After correcting the file, refresh your account.",
                          (Button("Refresh account", self.refresh_account),))
         if self.key_form:
-            return Panel("API key", "Paste your Anthropic API key. Saving it selects the key for Hands and "
+            return Panel("API key", self.key_error or "Paste your Anthropic API key. Saving it selects the key for Hands and "
                          "trusts the empty voice workspace. Your browser login stays available when you remove the key.",
                          (Button("Cancel", partial(self.select, Pane.ACCOUNT)),), key_field=True)
         if Pane.ACCOUNT in self.jobs:
@@ -355,6 +386,9 @@ class Settings:
                        Button("Remove API key", partial(self.key, None), "Return to browser sign-in")]
         else:
             actions.append(Button("API key…", self.edit_key, "Paste a key from Anthropic"))
+        if not user and (self.has_key or self.facts.claude or self.app.signed.home.brain.exists()):
+            actions.append(Button("Repair Claude Code", partial(self.change_account,
+                                  lambda _: identity.restore(self.app.signed)), "Keep your saved login"))
         if user:
             if not self.has_key:
                 actions.append(Button("Sign out", partial(self.browser, None)))
@@ -373,6 +407,8 @@ class Settings:
         self.extras = not self.extras
 
     def download_panel(self) -> Panel:
+        if self.files.problem:
+            return Panel("Can’t read speech files", self.files.problem, (Button("Check again", self.refresh),))
         transfer = self.transfer
         if transfer:
             paused = transfer.state == State.PAUSED
@@ -414,7 +450,6 @@ class Settings:
         self.refresh()
 
     def open_privacy(self, pane: Pane) -> None:
-        self.requested.add(pane)
         section = audiosetup.Pane.MICROPHONE if pane == Pane.AUDIO else audiosetup.Pane.KEY
         self.work(pane, partial(self.app.audio.settings, section))
 
@@ -424,9 +459,17 @@ class Settings:
     def choose_side(self, next_side: talkkey.Side) -> None:
         running = self.app.voice.active
         if running and not self.app.voice.pause():
-            self.pages[Pane.KEY] = Page("Voice is still stopping", "Try again in a moment.", "")
+            self.key_issue = "Voice is still stopping. Try again in a moment."
             return
-        talkkey.select(self.app.signed.home.root, next_side)
+        if running:
+            self.voice = None
+            self.app.show(None)
+        try:
+            talkkey.select(self.app.signed.home.root, next_side)
+        except OSError as error:
+            self.key_issue = f"Couldn’t save the talk key. {error}"
+            return
+        self.key_issue = ""
         self.side = next_side
         if running:
             self.start()
@@ -453,12 +496,15 @@ class Settings:
             if pane not in self.requested and (not mic or self.facts.mic == audiosetup.Authorization.UNDETERMINED):
                 actions.append(Button(f"Request {name}", partial(self.request, pane)))
             actions.append(Button("Open System Settings", partial(self.open_privacy, pane)))
-            if pane in self.requested or (mic and self.facts.mic == audiosetup.Authorization.DENIED):
+            if pane in self.requested or pane in self.pages or (mic and self.facts.mic == audiosetup.Authorization.DENIED):
                 detail += "\n\nIf Hands is already enabled, restart Hands so macOS can apply the change."
                 actions.append(Button("Restart Hands", self.relaunch, "Stops voice and returns here"))
             if pane in self.pages:
                 detail += f"\n\n{self.pages[pane].title}"
-        if not mic:
+        if not mic and self.key_issue:
+            detail = self.key_issue + "\n\n" + detail
+            actions.extend(Button(f"Use {side} keys", partial(self.choose_side, side)) for side in talkkey.Side)
+        elif not mic:
             other = talkkey.Side.LEFT if self.side == talkkey.Side.RIGHT else talkkey.Side.RIGHT
             actions.append(Button(f"Use {other} keys", partial(self.choose_side, other),
                                   "Restarts voice and clears drafts" if self.app.voice.active else "Shift and Command"))
@@ -466,7 +512,8 @@ class Settings:
 
     def read_projects(self) -> None:
         signed = self.app.signed
-        if self.scanning is None:
+        self.rescan = self.scanning is not None
+        if not self.rescan:
             self.scanning = self.worker.submit(diagnostics.project_list, signed.home, signed.parties.processes,
                                                 signed.parties.inspect_prompt, history_gap=self.history_gap)
 
@@ -485,7 +532,7 @@ class Settings:
         if self.show_components:
             text.append(self.projects.recent)
             status = "Installed for Hands" if self.facts.commands else "Available with Hands"
-            text.append(f"{status} · hands recall shows recent conversations.\n"
+            text.append(f"{status} · The Hands command shows recent conversations with recall.\n"
                         "Fritter comes with Hands. It lets Hands type a draft you’ve confirmed.\n"
                         "The Claude Code plugin tells Hands which projects are open and when they need you.")
         return Panel(current.title, "\n\n".join(text), tuple(buttons))
@@ -539,7 +586,7 @@ class Settings:
     def visit(self, command: int, value: str = "") -> Panel:
         if command == Action.OPEN:
             root = self.app.signed.home.root
-            # Only the menu owner offers help. CLI probes and reopening the window never consume it.
+            # [LAW:single-enforcer] Only the menu owner offers help. CLI probes and reopening the window never consume it.
             try:
                 (root / "help-offered").touch(exist_ok=False)
             except FileExistsError:
@@ -581,16 +628,20 @@ class Settings:
                         self.reported = total
                         self.read_projects()
         elif command == Action.SAVE_KEY and self.pane == Pane.ACCOUNT and self.key_form:
-            if not value.strip():
-                return Panel("API key", "Paste your Anthropic API key to save it.", self.buttons, key_field=True)
-            self.key(value)
+            try:
+                key = apikey.parse(value)
+            except ValueError as error:
+                self.key_error = str(error)
+            else:
+                self.key(key)
         elif command in Pane:
             self.refresh()
             self.select(Pane(command))
         elif FIRST_BUTTON <= command < FIRST_BUTTON + len(self.buttons):
             self.buttons[command - FIRST_BUTTON].run()
         if not self.app.voice.active and not self.voice:
-            self.app.show(Menu("✋ •" if not self.facts.can_start else "✋", "Open Settings to start voice"))
+            self.app.show(Menu("✋", "Open Settings to start voice") if self.ready() else
+                          Menu("✋ •", "Open Settings to see what voice needs"))
         panel = self.panel()
         self.buttons = panel.buttons
         return panel

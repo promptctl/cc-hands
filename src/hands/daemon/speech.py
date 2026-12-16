@@ -273,20 +273,12 @@ class Setup:
     free: Callable[[], int]
     prove: Callable[[], str | None]
     progress: Progress
-    proceed: Callable[[], Page] | None = None
-    sign_in: Callable[[], Page] | None = None
 
     def show(self, title: str, detail: str) -> None:
         if not self.progress(title, detail):
             raise Paused
 
     def page(self, consent: int = 0) -> Page:
-        result = self.check(consent)
-        if self.sign_in:
-            return replace(result, alternative=("Check sign-in", self.sign_in))
-        return result
-
-    def check(self, consent: int) -> Page:
         with wide.unit("setup.speech", self.record, wide.begun(self.clock)):
             try:
                 with cli.during_setup(self.clock, self.home, self.record) as owner:
@@ -369,8 +361,7 @@ class Setup:
         return Page(
             "Local speech is ready",
             "Hands understood a sample recording and made a spoken reply. Your microphone hasn’t been used.",
-            "Continue" if self.proceed else "Check again",
-            self.proceed or self.page,
+            "Check again", self.page,
         )
 
     def transfer(self, asset: Asset, remaining: int, position: str) -> None:
@@ -393,8 +384,6 @@ def setup(
     python: Path,
     record: Callable[[wide.WideEvent], None],
     progress: Progress,
-    sign_in: Callable[[], Page] | None = None,
-    proceed: Callable[[], Page] | None = None,
 ) -> Setup:
     return Setup(
         home,
@@ -405,6 +394,4 @@ def setup(
         lambda: shutil.disk_usage(home.root).free,
         partial(probe, children, python, environment, home),
         progress,
-        sign_in=sign_in,
-        proceed=proceed,
     )

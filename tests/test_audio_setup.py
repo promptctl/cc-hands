@@ -188,3 +188,31 @@ def test_a_preview_cancelled_during_synthesis_cannot_play_after_return(tmp_path:
             release.set()
         assert controls.job and controls.job.result() == ""
     assert not outputs and voicechoice.chosen(desk.home) == voicechoice.DEFAULT
+
+
+async def test_stop_and_deadline_release_a_stalled_preview_without_a_callback() -> None:
+    from hands.client.controller import Audio
+
+    from hands.daemon.soundsettings import Sound
+
+    for cancel in (True, False):
+        clock = Ticking()
+        port = Port(True)
+
+        class Output:
+            def open(self, **_settings: object) -> Stream:
+                if cancel:
+                    _ = asyncio.get_running_loop().call_soon(cancelled.set)
+                return port
+
+            def terminate(self) -> None:
+                assert port.closed
+
+        cancelled = threading.Event()
+        devices: Sound = Devices(clock, hardware=Output(), active=lambda: not cancelled.is_set())
+        async def finish(sound: Sound) -> float:
+            return await sound.play(Audio(bytes(320), 16000))
+
+        assert await finish(devices) == 0
+        assert port.closed and cancelled.is_set() == cancel
+        devices.close()

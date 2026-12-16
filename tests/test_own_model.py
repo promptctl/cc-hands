@@ -160,21 +160,6 @@ def test_of_two_choices_in_flight_the_one_kept_first_is_kept_and_the_other_refus
     assert home.config.read_text() == SPOKEN_FILE.replace("claude-sonnet-5-5", "claude-opus-5-5")
 
 
-class Watched:
-    """The lock every write of config.toml holds, counting each writer that comes to it."""
-
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.come = threading.Semaphore(0)
-
-    def __enter__(self) -> None:
-        self.come.release()
-        self.lock.acquire()
-
-    def __exit__(self, *_exc: object) -> None:
-        self.lock.release()
-
-
 def test_a_model_kept_while_a_sample_line_is_written_waits_for_the_write_and_is_refused_on_the_file_it_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -191,9 +176,17 @@ def test_a_model_kept_while_a_sample_line_is_written_waits_for_the_write_and_is_
         written.wait()
         replace_whole(target, text, mode)
 
-    watched = Watched()
+    come = threading.Semaphore(0)
+    import fcntl
+
+    flock = fcntl.flock
+
+    def observed(fd: int, operation: int) -> None:
+        come.release()
+        flock(fd, operation)
+
     monkeypatch.setattr(config, "replace_whole", held_open)
-    monkeypatch.setattr(config, "_WRITING", watched)
+    monkeypatch.setattr(fcntl, "flock", observed)
     refused: list[str] = []
 
     def keep_model() -> None:
@@ -208,8 +201,8 @@ def test_a_model_kept_while_a_sample_line_is_written_waits_for_the_write_and_is_
         writing.wait()
         model.start()
         # Both writers have come to the lock, the line's holding it, before its write ends.
-        watched.come.acquire()
-        watched.come.acquire()
+        come.acquire()
+        come.acquire()
     finally:
         # Ended however the test does, so a keep that never comes to the lock fails the test and never hangs the run.
         written.set()
