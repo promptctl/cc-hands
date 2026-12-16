@@ -12,7 +12,7 @@ import stat
 import tempfile
 from collections.abc import Coroutine, Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
 
@@ -146,7 +146,8 @@ class Login:
 class Resolution:
     real: Path | None
     wrapper_path: Path | None
-    search: str
+    # PATH helps explain a missing command. Only what it selects matters to a setup click.
+    search: str = field(compare=False)
     config: Path
     directory_setting: str
     profile: Path
@@ -259,7 +260,7 @@ def capture(command: str, *, diagnostics: Path | None = None) -> str:
     error = shlex.quote(str(diagnostics)) if diagnostics else "/dev/null"
     failure = f'if [ "$result" -ne 0 ]; then /bin/cat {error}; fi' if diagnostics else ""
     return f"""result=0
-response=$({{ {command}; }} </dev/null 2>{error}) || result=$?
+response=$({{ {command}; }} </dev/null 2>|{error}) || result=$?
 {BEGIN}
 {failure}
 builtin printf '%s' "$response"

@@ -79,7 +79,7 @@ class Account(FakeChildren):
                 (
                     "command",
                     str(self.command),
-                    str(self.command.parent),
+                    f"{self.command.parent}:{self.login.account}/login-{len(self.asked)}",
                     str(self.config),
                     str(self.login.account),
                     *self.hands,
@@ -154,7 +154,8 @@ def test_reading_claude_does_not_interrupt_plugin_commands_or_invalidate_consent
         assert client.run("plugin", "list", "--json") == b"[]"
 
     offer = account.setup.page()
-    os.utime(command, ns=(0, command.stat().st_mtime_ns))
+    # A login probe reads the command again, so an access time alone can be reset by the click.
+    os.utime(command, (0, 0))
     ready = click(offer, "Connect sessions")
     assert ready.title == "Session discovery is set up"
     assert account.edits == ["add", "install"]
