@@ -1,0 +1,16 @@
+# Foundation ships no types: these are the parts of it hands.sessions.nsapplescript calls, as PyObjC presents them. An
+# out-parameter is passed None and comes back beside the result, as PyObjC returns it.
+from collections.abc import Mapping
+from typing import Self
+
+class NSAppleEventDescriptor:
+    def stringValue(self) -> str | None: ...
+    def description(self) -> str: ...
+
+class NSAppleScript:
+    @classmethod
+    def alloc(cls) -> Self: ...
+    def initWithSource_(self, source: str) -> Self: ...
+    def executeAndReturnError_(
+        self, error: None
+    ) -> tuple[NSAppleEventDescriptor | None, Mapping[str, object] | None]: ...

@@ -1383,10 +1383,11 @@ def loaded(
     terminals = parties.terminals_on(children, environment)
     if sys.platform == "darwin":
         from hands.sessions.launchservices import LaunchServices
+        from hands.sessions.nsapplescript import NSAppleScripts
         from hands.voice import memory, mlxthread
 
         mlxthread.call(memory.limit_cache)
-        screen = LaunchServices(children)
+        screen = LaunchServices(children, NSAppleScripts())
     else:
         screen = None
     start_brain = brain_start(parties)

@@ -1,7 +1,8 @@
 """hands reaches the user's tmux servers through `hands.sessions.tmux`, the fritters that wrapped sessions through
-`hands.sessions.typing`, and the Mac's screen through `hands.sessions.launchservices`, and only the composition root that
-builds the run reaches any of them, handing it on as `Terminals`, `Fritters` or `Screen`: so every other module, and every
-test of one, runs on whatever terminals and screen it is given."""
+`hands.sessions.typing`, the Mac's screen through `hands.sessions.launchservices`, and the app in front's AppleScript
+through `hands.sessions.nsapplescript`, and only the composition root that builds the run reaches any of them, handing it
+on as `Terminals`, `Fritters`, `Screen` or `AppleScript`: so every other module, and every test of one, runs on whatever
+terminals, screen and scripts it is given."""
 
 from pathlib import Path
 
@@ -27,3 +28,7 @@ def test_only_the_root_reaches_fritter_but_the_brain_on_its_own_pane() -> None:
 
 def test_only_the_root_reaches_the_screen() -> None:
     assert set(importers(PACKAGE, "hands.sessions.launchservices")) <= {ROOT}
+
+
+def test_only_the_root_reaches_applescript() -> None:
+    assert set(importers(PACKAGE, "hands.sessions.nsapplescript")) <= {ROOT}

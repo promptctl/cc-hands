@@ -1,22 +1,32 @@
-"""LaunchServices held to the real lsappinfo of the Mac it runs on: the app it reads in front is the app AppKit knows."""
+"""The lsappinfo contract (lsappinfocontract.py) held to the real lsappinfo of the Mac it runs on, with AppKit as the
+second reader of LaunchServices: outside."""
 
 import AppKit
 import pytest
 from conftest import spawned_on
+from lsappinfocontract import LsappinfoContract
 
 from hands.clock import SYSTEM
-from hands.sessions.launchservices import Launched, launched_in_front
+from hands.sessions.child import Children
 
 pytestmark = pytest.mark.outside
 
 
-async def test_the_app_lsappinfo_names_in_front_is_the_one_appkit_knows_by_its_pid() -> None:
-    # AppKit is the oracle the answer is held to: a second reader of LaunchServices, asked about the pid read, so the
-    # front changing between the two reads changes nothing.
-    match await launched_in_front(spawned_on(SYSTEM)):
-        case Launched(pid=pid, bundle=bundle, name=name):
-            app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-            assert app is not None, f"no app runs as pid {pid}"
-            assert (bundle, name) == (app.bundleIdentifier(), app.localizedName())
-        case unread:
-            pytest.fail(f"nothing read in front: {unread}")
+class Mac:
+    """The Mac's lsappinfo, and AppKit's names for its running apps."""
+
+    def __init__(self) -> None:
+        self.children: Children = spawned_on(SYSTEM)
+
+    def known(self, pid: int) -> tuple[str | None, str | None] | None:
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        return None if app is None else (app.bundleIdentifier(), app.localizedName())
+
+
+@pytest.fixture
+def world() -> Mac:
+    return Mac()
+
+
+class TestTheMac(LsappinfoContract):
+    pass
