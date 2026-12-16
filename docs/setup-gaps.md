@@ -66,9 +66,9 @@ installation. The first three are prerequisites for the first conversation.
 
 ### 1. Open one installer
 
-The [release workflow](../.github/workflows/release.yml) prepares a draft
-installer alongside the wheels. It still needs a protected Mac, authorized
-signing and notarization.
+The [release workflow](../.github/workflows/release.yml) prepares the
+tested wheels. The [release Mac](release.md) signs and notarizes the
+installer and uploads it to a draft for live verification.
 The [wheel check](../scripts/verify-wheel.sh) already proves that the wheel
 can run without Go, but starts with uv and PortAudio available. A source
 install also builds a Go executable and a native launcher with Clang.

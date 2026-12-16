@@ -1,6 +1,6 @@
 name: release
 
-# The restricted Mac runner group allows only this workflow at refs/heads/master.
+# Produce tested inputs. The release Mac downloads these by commit and signs locally.
 on:
   workflow_dispatch:
     inputs:
@@ -65,82 +65,12 @@ jobs:
         run: scripts/verify-wheel.sh dist/*.whl dist/constraints.txt "${TAG#v}"
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.os }}
+          name: wheel-${{ matrix.os }}-${{ needs.revision.outputs.sha }}
           path: dist/*.whl
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: constraints
+          name: constraints-${{ needs.revision.outputs.sha }}
           path: dist/constraints.txt
-          if-no-files-found: error
-
-  candidate:
-    needs: [revision, wheel]
-    environment: hands-release
-    runs-on:
-      group: hands-release
-      labels: [self-hosted, macOS, ARM64]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.revision.outputs.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: wheel-macos-15
-          path: inputs
-      - name: Sign, notarize and exercise the installer
-        env:
-          REVISION: ${{ needs.revision.outputs.sha }}
-          TEAM: ${{ vars.APPLE_TEAM }}
-          PUBLISHER: ${{ vars.APPLE_PUBLISHER }}
-          PROFILE: ${{ vars.NOTARY_PROFILE }}
-        run: |
-          scripts/release-mac.sh
-          python3.12 scripts/release_notes.py "$TAG" "$REVISION" dist/candidate > dist/candidate/introduction.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: installer
-          path: dist/candidate/
-          if-no-files-found: error
-          compression-level: 0
-
-  draft:
-    needs: [revision, candidate]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    timeout-minutes: 20
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Retrieve the unpublished assets and check against the build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          REVISION: ${{ needs.revision.outputs.sha }}
-        run: |
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$REVISION"
-          mv dist/introduction.txt introduction.txt
-          (cd dist && sha256sum Hands.pkg Hands.json Hands-sources.tar *.whl constraints.txt) > SHA256SUMS
-          {
-            echo "Tested commit $REVISION"
-            echo '```'
-            cat SHA256SUMS
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          gh release create "$TAG" dist/* SHA256SUMS --draft --verify-tag --title "Hands ${TAG#v}" \
-            --notes "$(cat introduction.txt)" --generate-notes
-          gh release download "$TAG" --dir retrieved
-          cmp SHA256SUMS retrieved/SHA256SUMS
-          (cd retrieved && sha256sum --check ../SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-checksums
-          path: SHA256SUMS
           if-no-files-found: error
