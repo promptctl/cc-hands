@@ -1,8 +1,7 @@
 """One invitation, one browser and one live Mac. Force the order of changes while work is outstanding."""
 
 import asyncio
-from collections.abc import Awaitable, Coroutine
-from pathlib import Path
+from collections.abc import Awaitable
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -10,7 +9,6 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from test_completed_answers import Gate
-from test_wifi import NetworkAtDesk
 
 from hands.core.bearer import bearer
 from hands.sessions.wide import begun
@@ -21,7 +19,7 @@ from hands.voice.floorcontrol import FloorControl
 from hands.voice.pairing import VALID_FOR, Grant, Invitation, Paired, Pairing
 from hands.voice.phone import Asked, CallDeclined, Offer, Phone
 from hands.voice.phonepage import Calls
-from hands.voice.wifi import Unavailable, offer
+from hands.voice.wifi import Wifi
 
 ADDRESS = "https://phone.test:47616"
 
@@ -55,27 +53,6 @@ def test_a_scan_spends_the_code_and_only_its_own_revoke_can_end_access() -> None
     assert grant.active
     assert pairing.revoke(live.reference) is grant
     assert not grant.active
-
-
-async def test_an_address_prepared_across_revocation_cannot_issue_another_code(tmp_path: Path) -> None:
-    desk = NetworkAtDesk(tmp_path)
-    wifi = desk.service
-    first = await offer(wifi, 47616)
-    assert isinstance(first, Invitation)
-    assert await offer(wifi, 47616) == first
-    desk.ips = ["10.0.1.55"]
-    desk.issuer.gate = Gate()
-    pending: Coroutine[object, object, Invitation | Paired] = offer(wifi, 47616)
-    check = asyncio.create_task(pending)
-    await desk.issuer.gate.reached
-    assert wifi.pairing.revoke(first.reference) is None
-    desk.issuer.gate.released.set_result(None)
-    with pytest.raises(Unavailable, match="changed"):
-        _ = await check
-    assert wifi.pairing.current is None
-    next_code = await offer(wifi, 47616)
-    assert isinstance(next_code, Invitation)
-    assert first.address != next_code.address
 
 
 async def test_a_private_response_is_withheld_when_its_reader_was_disconnected() -> None:
@@ -172,20 +149,6 @@ async def test_competing_page_cannot_take_an_offer_and_revoke_retires_it_before_
     assert not desk.desk.gate.at_phone
 
 
-async def test_stopping_the_service_does_not_wait_for_dns(tmp_path: Path) -> None:
-    desk = NetworkAtDesk(tmp_path)
-    desk.issuer.gate = Gate()
-    pending: Coroutine[object, object, Invitation | Paired] = offer(desk.service, 47616)
-    check = asyncio.create_task(pending)
-    await desk.issuer.gate.reached
-    desk.service.stop()
-    with pytest.raises(asyncio.CancelledError):
-        _ = await check
-    assert desk.service.pairing.current is None
-    with pytest.raises(Unavailable, match="changed"):
-        _ = await offer(desk.service, 47616)
-
-
 async def test_disconnect_before_the_last_byte_stops_a_control_from_acting() -> None:
     clock, app, gate = VirtualClock(), web.Application(), Gate()
     pairing = Pairing(clock)
@@ -224,9 +187,9 @@ async def test_disconnect_before_the_last_byte_stops_a_control_from_acting() -> 
     assert actions == []
 
 
-def test_stopping_the_listener_ends_the_tab_and_any_unspent_invitation(tmp_path: Path) -> None:
+def test_stopping_the_listener_ends_the_tab_and_any_unspent_invitation() -> None:
     for connected in (False, True):
-        service = NetworkAtDesk(tmp_path).service
+        service = Wifi(VirtualClock())
         scan = issued(service.pairing)
         grant = service.pairing.redeem(bearer(scan.code)) if connected else None
         service.stop()

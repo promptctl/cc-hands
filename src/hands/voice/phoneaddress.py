@@ -1,9 +1,6 @@
 """Where a phone reaches hands' page, and what it is reached with: this machine's tailnet name and LAN addresses, the
 certificate shown under each, and the phone's token.
 
-The trusted Wi-Fi name belongs to hands.voice.wifi. Existing clients may still use their tailnet name or their
-pinned local certificate.
-
 The phone's token is a secret kept in the home and carried in the fragment of the page's address, which a browser never
 sends with the page's request.
 """
@@ -37,6 +34,8 @@ PHONE_HOST = "0.0.0.0"
 PHONE_PORT = 47616
 # How long `tailscale` may take to say this machine's name and renew its certificate, which it does online when due.
 TAILSCALE_TIMEOUT_SECONDS = 30.0
+# Finder starts with only the bundled runtime and system tools. Scope this lookup to Tailscale.
+APP_TAILSCALE_PATH = "/usr/local/bin:/opt/homebrew/bin"
 # hands' own certificate is made again at a start this close to its end, rather than shown once it has ended.
 RENEW_DAYS = 30
 
@@ -56,11 +55,16 @@ class Untailed:
     """Why hands has no tailnet name to serve the page under, in Tailscale's words or the certificate's."""
 
     reason: str
+    disconnected: bool = False
 
 
 async def tailnet_name(children: Children) -> str | Untailed:
+    return await _tailnet_name(children, None)
+
+
+async def _tailnet_name(children: Children, path: str | None) -> str | Untailed:
     """This machine's name on the tailnet, as Tailscale's own command says it."""
-    status = await _tailscale(children, "status", "--json")
+    status = await _tailscale(children, "status", "--json", path=path)
     match status:
         case Untailed():
             return status
@@ -78,14 +82,15 @@ async def tailnet_name(children: Children) -> str | Untailed:
         case {"BackendState": "Running"}:
             return Untailed("the tailnet has HTTPS certificates turned off, so Tailscale issues none for this machine")
         case {"BackendState": str(state)}:
-            return Untailed(f"Tailscale is not connected to the tailnet: its state is {state}")
+            return Untailed(f"Tailscale is not connected to the tailnet: its state is {state}", disconnected=True)
         case _:
             return Untailed(f"tailscale status said no state of its own: {status[:200].decode(errors='replace')}")
 
 
 async def tailnet(children: Children, home: Home) -> Tailnet | Untailed:
     """This machine's tailnet name and a current certificate for it, from Tailscale's own command."""
-    name = await tailnet_name(children)
+    path = APP_TAILSCALE_PATH if home.application else None
+    name = await _tailnet_name(children, path)
     match name:
         case Untailed():
             return name
@@ -94,7 +99,7 @@ async def tailnet(children: Children, home: Home) -> Tailnet | Untailed:
     cert, key = home.phone / "tailnet.crt", home.phone / "tailnet.key"
     home.phone.mkdir(parents=True, exist_ok=True)
     # Tailscale keeps the certificate and renews it when it is due, so asking again is cheap.
-    issued = await _tailscale(children, "cert", "--cert-file", str(cert), "--key-file", str(key), name)
+    issued = await _tailscale(children, "cert", "--cert-file", str(cert), "--key-file", str(key), name, path=path)
     match issued:
         case Untailed():
             return issued
@@ -122,10 +127,10 @@ def not_after(cert: bytes) -> datetime.datetime:
     return x509.load_pem_x509_certificate(cert).not_valid_after_utc
 
 
-async def _tailscale(children: Children, subcommand: str, *arguments: str) -> bytes | Untailed:
+async def _tailscale(children: Children, subcommand: str, *arguments: str, path: str | None) -> bytes | Untailed:
     """What `tailscale subcommand` said, or why it said nothing."""
     # [LAW:one-source-of-truth] the one place the command is found: every asking runs the same tailscale.
-    command = shutil.which("tailscale")
+    command = shutil.which("tailscale", path=path)
     if command is None:
         return Untailed("the tailscale command is not on the PATH")
     asked = f"tailscale {subcommand}"
@@ -232,11 +237,12 @@ def address_with_token(address: str, token: str) -> str:
     return f"{address}#{token}"
 
 
+def page_addresses(name: str | None, lan: list[str], port: int) -> list[str]:
+    """[LAW:one-source-of-truth] The phone reaches the same listener by tailnet name or local IP."""
+    hosts = [name, *lan] if name else lan
+    return [f"https://{host}:{port}" for host in hosts]
+
+
 def page_urls(name: str | Untailed, lan: list[str], token: str) -> list[str]:
-    """Every address the phone can open the page at, the tailnet's name first, each carrying the token."""
-    match name:
-        case str():
-            hosts = [name, *lan]
-        case Untailed():
-            hosts = lan
-    return [address_with_token(f"https://{host}:{PHONE_PORT}/", token) for host in hosts]
+    addresses = page_addresses(name if isinstance(name, str) else None, lan, PHONE_PORT)
+    return [address_with_token(address + "/", token) for address in addresses]

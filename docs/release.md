@@ -6,19 +6,13 @@ a test machine only.
 
 ## Prepare the release environment
 
-1. Record the phone operator, production zone and [service checks](phone-service.md).
-   Use a new installation to exercise issuance and another to retry while
-   the first order is in flight. Check renewals, recovery after an outage
-   and the oldest supported client before switching a deployment. Record
-   provider limits, expected enrollment and the cost of keeping the service
-   available. Keep the earlier clients' endpoint, DNS and ACME state in place.
-2. Restrict the GitHub runner group `hands-release` to
+1. Restrict the GitHub runner group `hands-release` to
    `promptctl/cc-hands/.github/workflows/release.yml@refs/heads/master`.
    Restrict the `hands-release` environment to master. Use a fresh
    Apple silicon Mac with a signed-in disposable desktop, an APFS volume
    and no development instance running. Keep signing identities off shared
    runners. Discard the runner and its caches after the job.
-3. Install the current Apple build and notarization tools, Python 3.12,
+2. Install the current Apple build and notarization tools, Python 3.12,
    Go 1.26 or later, uv and pkg-config on the runner. Provide the Developer ID
    Application and Installer identities for one team in its keychain, plus
    the saved notarytool profile. Set these environment variables in GitHub.
@@ -27,8 +21,6 @@ a test machine only.
    | --- | --- |
    | `APPLE_TEAM`, `APPLE_PUBLISHER` | Team ID and publisher as shown in both certificates |
    | `NOTARY_PROFILE` | Name of the local profile |
-   | `HANDS_PHONE_ZONE` | Deployed lowercase DNS zone |
-   | `PHONE_OPERATOR`, `PHONE_EVIDENCE` | Responsible operator and reference to the dated service results |
 
    Supply absolute paths on the runner for `SPEECH_CACHE` (the verified
    speech data directory), `PINNED_CLAUDE` (the app's supported Claude Code)
@@ -42,9 +34,7 @@ Use the actual release version throughout. The commit must belong to
 master and have a successful master push run of `test.yml`.
 
 The three wheel jobs install their own output with the locked constraints.
-The [Mac job](../scripts/release-mac.sh) takes that exact Mac wheel and
-checks the operator route with a new key before signing. This consumes
-a real certificate. A missing operator record, failed probe, identity
+The [Mac job](../scripts/release-mac.sh) signs that exact Mac wheel. An identity
 mismatch, rejected submission or failed install check stops the draft.
 An upload interrupted after draft creation can leave an incomplete draft.
 Keep that draft unpublished.
@@ -97,7 +87,7 @@ check_download "$DOWNLOAD"
 python3.12 scripts/macpkg.py verify "$DOWNLOAD/Hands.pkg" \
   --publisher "$APPLE_PUBLISHER" --team "$APPLE_TEAM" --sha256 "$CANDIDATE_SHA256" \
   --version "${TAG#v}" --revision "$REVISION" --number "$(git rev-list --count HEAD)" \
-  --zone "$HANDS_PHONE_ZONE" --wheel "$DOWNLOAD"/*macosx*arm64.whl \
+  --wheel "$DOWNLOAD"/*macosx*arm64.whl \
   --sources "$DOWNLOAD/Hands-sources.tar" --expanded "$work/expanded" --report "$work/Hands.json"
 cmp "$work/Hands.json" "$DOWNLOAD/Hands.json"
 ```
@@ -127,9 +117,7 @@ a real account, physical audio or an ordinary phone connection.
 Keep the preview while checking availability. Stop here unless **ticket 27
 passed** for this exact run, tag, commit, draft ID, installer and source
 digests. Confirm the recorded earlier installer is available for recovery.
-Check the [phone service](phone-service.md) twice, once with a new
-installation and once with a still-valid address. An existing phone can
-keep working during an enrollment outage.
+Record the direct Wi-Fi and available Tailscale results with the candidate.
 
 Read the draft as a visitor. The first link should offer **Hands.pkg** for
 the right macOS version. Check the commit, checksum and source links.
@@ -204,9 +192,6 @@ allow title, notes and status changes while preserving the tag and files.
   saved run, verify compatibility with current data and repeat the visitor
   check. Only then run `gh release edit "$GOOD_TAG" --latest` and restore
   its versioned link. If none works, use the preview route.
-- **Phone service.** Keep the endpoint, DNS records and certificate
-  renewal state for installed builds. Recover the operator service separately
-  and verify new enrollment as well as a still-valid route.
 
 Check the landing page, Releases and the failed release link in the same
 browser and a signed-out session. Verify where each sends a new visitor

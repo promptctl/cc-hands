@@ -314,13 +314,15 @@ async def serve_phone(
     Tailscale gives `asked`, asked for again when `_Served` says.
 
     [LAW:nothing-unseen] Binding the listener and obtaining a tailnet name are separate outcomes.
-    Neither remote certificate service is required for voice to start.
+    Voice and local addresses are available while Tailscale answers.
     """
     runner = phone_runner(pages)
     await runner.setup()
     try:
         with unit("phone.served", record, begun(clock)):
-            served = _Served(own_certificate(clock, home), pages.get(WIFI))
+            served = _Served(own_certificate(clock, home))
+            if wifi := pages.get(WIFI):
+                wifi.served = served.tailnet
             # Every request the site takes is work for no unit open here: the server's tasks copy the context it is
             # started in, and `phone.served` ends as the page comes up.
             with continuing(None):
@@ -353,16 +355,18 @@ class _Served:
     never part.
     """
 
-    def __init__(self, own: tuple[Path, Path], wifi: Wifi | None) -> None:
-        self._wifi = wifi
+    def __init__(self, own: tuple[Path, Path]) -> None:
         self.context = server_context(*own)
         self._tailnet: Tailnet | None = None
         # The wait after the next refusal with nothing served: exponential backoff, up to a day.
         self._backoff = ASK_AGAIN_SECONDS
         self.context.sni_callback = self._chosen  # (typeshed types the callback for SSLSocket alone)
 
+    def tailnet(self) -> Tailnet | None:
+        return self._tailnet
+
     def answered(self, answer: Tailnet | Untailed) -> float:
-        """Serve what Tailscale answered: a chain it issued replaces the one served, and a refusal keeps it. The seconds
+        """Serve what Tailscale answered: a chain it issued replaces the one served, and a failed renewal keeps it. The seconds
         until it is asked again: a day while a chain is served, and while none is, exponential backoff from ASK_AGAIN_SECONDS.
 
         [LAW:nothing-unseen] said on the unit open here: failed in Tailscale's words when it refused, the tailnet name
@@ -371,7 +375,10 @@ class _Served:
         match answer:
             case Tailnet():
                 self._tailnet = answer
-            case Untailed(reason=reason):
+            case Untailed(reason=reason, disconnected=disconnected):
+                # A failed renewal leaves the last certificate usable. A stopped tailnet has no route.
+                if disconnected:
+                    self._tailnet = None
                 fail(reason)
         match self._tailnet:
             case Tailnet(name=name, not_after=ends):
@@ -384,9 +391,6 @@ class _Served:
 
     def _chosen(self, connection: ssl.SSLObject, server_name: str | None, _context: ssl.SSLContext) -> None:
         # [LAW:single-enforcer] the one place a name picks its certificate: the name the phone asked for.
-        if self._wifi is not None and (trusted := self._wifi.context(server_name)) is not None:
-            connection.context = trusted
-            return
         match self._tailnet:
             case Tailnet(name=name, context=context) if server_name == name:
                 connection.context = context

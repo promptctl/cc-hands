@@ -92,12 +92,9 @@ jobs:
         with:
           name: wheel-macos-15
           path: inputs
-      - name: Check service, sign, notarize and exercise the installer
+      - name: Sign, notarize and exercise the installer
         env:
           REVISION: ${{ needs.revision.outputs.sha }}
-          HANDS_PHONE_ZONE: ${{ vars.HANDS_PHONE_ZONE }}
-          PHONE_OPERATOR: ${{ vars.PHONE_OPERATOR }}
-          PHONE_EVIDENCE: ${{ vars.PHONE_EVIDENCE }}
           TEAM: ${{ vars.APPLE_TEAM }}
           PUBLISHER: ${{ vars.APPLE_PUBLISHER }}
           PROFILE: ${{ vars.NOTARY_PROFILE }}

@@ -68,7 +68,7 @@ installation. The first three are prerequisites for the first conversation.
 
 The [release workflow](../.github/workflows/release.yml) prepares a draft
 installer alongside the wheels. It still needs a protected Mac, authorized
-signing and notarization, and a deployed phone address service.
+signing and notarization.
 The [wheel check](../scripts/verify-wheel.sh) already proves that the wheel
 can run without Go, but starts with uv and PortAudio available. A source
 install also builds a Go executable and a native launcher with Clang.
@@ -431,13 +431,13 @@ question in the same project after reopening.
 
 ### 6. Connect a phone on Wi-Fi
 
-Choose **✋ → Connect phone** in a build configured for the
-[phone address service](phone-service.md). The first code can take a
-minute. Keep your Mac awake with the project sessions open. Put both
-devices on the same Wi-Fi. Scan once before the time shown. Tap
-**Connect** on the phone to start audio.
+Choose **✋ → Connect phone**. Keep the Mac awake with your sessions
+open. Use the same Wi-Fi or connect both devices to Tailscale. If your
+Mac has more than one address, **Try another address** shows the next
+QR code. Each code opens the same invitation. Scan once before the time
+shown and tap **Connect** to start audio.
 
-Anyone with the link can talk to your sessions. Choose **Hide code**
+Anyone with the link can talk to your sessions. Choose **Close**
 before sharing your screen. To cancel a code or end a pairing, choose
 **Connect phone → Disconnect and revoke**. The old link stops working
 even if someone scanned it just as you clicked. Choose **Show new code**
@@ -446,32 +446,19 @@ in the same tab. Closing the call tab returns audio to your Mac. Other
 tabs you opened from it, such as Conversation, can still have access.
 **Disconnect and revoke** ends that access. Quitting Hands ends the
 pairing too. If the connection drops before the phone hears that Hands
-quit, close the tab to stop retries. The configured `hands phone` command
+quit, close the tab to stop retries. The installed `hands phone` command
 shares the same code and reports an existing pairing.
 
 If the network changes, disconnect and scan a new code. Guest networks
-can keep devices apart. If the browser shows a certificate warning,
-close the page. The page, wake files, session controls and audio come
-directly from the Mac. The operator receives the Mac’s LAN addresses and
-certificate request.
+can keep devices apart. The phone connects directly to the Mac. The
+local IP uses the existing self-signed certificate. A browser can warn
+or block microphone access. A Tailscale name appears only when the Mac
+can serve its certificate.
 
-In desktop Chrome, a scanned code worked once. The browser recovered from
-microphone denial and a dropped call, kept the wake setting and stopped
-audio on disconnect. Recorded speech reached the Mac for local
-transcription. The tests used a simulated microphone. The trusted
-listener and address service were checked separately. A deployed domain,
-production chain, camera scans and two-way speech on iPhone and Android
-still need verification.
-
-An unconfigured development build keeps the existing
-[tailnet and local addresses](../src/hands/voice/phoneaddress.py). The
-tailnet name needs a reachable tailnet. The self-signed address alone
-cannot establish normal browser trust.
-
-**Ready when** a phone with no Tailscale setup can scan **Connect phone**,
-open the page without a certificate warning, grant mic access and hear a
-reply on the phone. End the call and verify that right Shift works at the
-Mac again. Keep the pairing link out of screenshots and logs.
+**Still to verify on the signed build** · Record what the phone browser
+shows when scanning on ordinary Wi-Fi, whether it allows the microphone
+and whether a reply comes back on the phone. End the call and check
+right Shift on the Mac. Keep the pairing link out of screenshots and logs.
 
 ## What already works
 

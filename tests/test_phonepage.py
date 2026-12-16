@@ -56,6 +56,17 @@ async def test_the_tailnet_is_the_name_tailscale_says_and_the_certificate_it_iss
             raise AssertionError(f"untailed: {untailed}")
 
 
+async def test_finder_can_use_the_installed_tailscale_command_without_shell_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cert, key = own_certificate(SYSTEM, Home(tmp_path / "issued"))
+    monkeypatch.setattr(phoneaddress, "APP_TAILSCALE_PATH", tailscale(tmp_path, issuing(cert, key)).split(os.pathsep)[0])
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    found = await tailnet(spawned_on(SYSTEM), Home(tmp_path, application=True))
+    assert isinstance(found, Tailnet)
+    assert found.name == "hands.example.ts.net"
+
+
 async def test_a_certificate_and_key_out_of_step_are_untailed_rather_than_served(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -81,7 +92,7 @@ async def test_a_tailscale_not_connected_says_its_state_whatever_names_it_still_
         ),
     )
     assert await tailnet_name(spawned_on(SYSTEM)) == Untailed(
-        "Tailscale is not connected to the tailnet: its state is NeedsLogin"
+        "Tailscale is not connected to the tailnet: its state is NeedsLogin", disconnected=True,
     )
 
 

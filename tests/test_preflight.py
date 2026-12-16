@@ -336,16 +336,11 @@ def test_a_start_refused_on_a_hands_setting_in_the_environment_says_it_beside_ev
             raise AssertionError(f"the survey found {found}")
 
 
-def test_an_installed_phone_zone_survives_voice_preflight(tmp_path: Path) -> None:
+def test_finder_starts_without_network_configuration(tmp_path: Path) -> None:
     app = desktop.application_home(tmp_path)
     laid_out(app)
-    _ = (tmp_path / "phone-zone").write_text("connect.hands.test\n")
-    env = desktop.environment({"HOME": str(tmp_path), "HANDS_PHONE_ZONE": "other.test"}, app, tmp_path / "runtime")
-    checked = preflight(app, LAID_OUT, UNMANAGED, env)
-    assert isinstance(checked.verdict, Startable)
-    assert checked.environment["HANDS_PHONE_ZONE"] == "connect.hands.test"
-    source = preflight(Home(app.root), LAID_OUT, UNMANAGED, env)
-    assert source.stray == ("HANDS_PHONE_ZONE",)
+    env = desktop.environment({"HOME": str(tmp_path)}, app, tmp_path / "runtime")
+    assert isinstance(preflight(app, LAID_OUT, UNMANAGED, env).verdict, Startable)
 
 
 def test_hands_home_is_the_one_variable_the_source_install_uses(tmp_path: Path) -> None:
