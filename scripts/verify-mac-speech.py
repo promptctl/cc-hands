@@ -10,7 +10,7 @@ from pathlib import Path
 
 def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
     from hands.clock import SYSTEM
-    from hands.daemon import desktop, speech
+    from hands.daemon import cli, desktop, speech
     from hands.sessions.child import SpawnedChildren
 
     assert Path.home() == root
@@ -33,11 +33,10 @@ def rehearsal(root: Path, source: Path | None, *, cold: bool) -> None:
             seen.add(title)
 
     guide = speech.setup(
-        home,
+        cli.SetupAccess(SYSTEM, home, lambda _: None),
         SpawnedChildren(SYSTEM, lambda _: None),
         environment,
         Path(sys.executable),
-        lambda _: None,
         progress,
     )
     if source:

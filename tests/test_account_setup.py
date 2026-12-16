@@ -84,6 +84,7 @@ class Mac:
             RELEASE,
             pinned.Source(pinned.RELEASE.url, self.fetch, (OSError,)),
             self.prove,
+            cli.SetupAccess(self.clock, self.home, self.events.append),
         )
 
 

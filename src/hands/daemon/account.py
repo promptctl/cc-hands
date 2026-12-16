@@ -2,7 +2,6 @@
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
 
 from hands.brain import configdir, pinned
@@ -27,10 +26,7 @@ class Setup:
     release: pinned.Pin
     source: pinned.Source
     prove: Prove
-
-    @cached_property
-    def access(self) -> cli.SetupAccess:
-        return cli.SetupAccess(self.clock, self.home, self.record)
+    access: cli.SetupAccess
 
     @property
     def children(self) -> Children:
@@ -68,4 +64,5 @@ def setup(
             clock, home, environment, terminals, parties.listen, path, account, model
         )
 
-    return Setup(home, environment, parties, clock, record, pinned.PIN, pinned.RELEASE, prove)
+    return Setup(home, environment, parties, clock, record, pinned.PIN, pinned.RELEASE, prove,
+                 cli.SetupAccess(clock, home, record))

@@ -502,21 +502,21 @@ def web_download(url: str, sink: Sink) -> Awaitable[None]:
 
 
 def setup(
-    home: Home,
+    access: cli.SetupAccess,
     children: Children,
     environment: Mapping[str, str],
     python: Path,
-    record: Callable[[wide.WideEvent], None],
     progress: Progress,
 ) -> Setup:
+    home = access.home
     return Setup(
         home,
-        children.clock,
-        record,
+        access.clock,
+        access.record,
         inventory(home),
         web_download,
         lambda: shutil.disk_usage(home.root).free,
         partial(probe, children, python, environment, home),
         progress,
-        cli.SetupAccess(children.clock, home, record),
+        access,
     )

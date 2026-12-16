@@ -338,6 +338,12 @@ def test_removing_an_extra_does_not_stop_voice_or_remove_the_selection(tmp_path:
         assert "current voice" in window.visit(Action.POLL).detail
         assert window.resident.library.files.extras[0][2]
         voicechoice.keep(files.home, voicechoice.DEFAULT)
+        with voicechoice.voice_files(files.home):
+            window.panel().buttons[1].run()
+            assert window.resident.library.optional.work.pending
+            _ = window.resident.library.optional.work.pending.exception()
+            assert "in use" in window.visit(Action.POLL).detail
+            assert window.resident.library.files.extras[0][2]
         window.panel().buttons[1].run()
         finish(window.resident.library.optional.work)
         _ = window.visit(Action.POLL)
@@ -989,3 +995,27 @@ def test_pausing_during_local_verification_reaps_the_probe_before_resume(tmp_pat
             assert files.downloads == ["English", "Speaker"]
         finally:
             _ = window.resident.shutdown()
+
+
+def test_refused_switch_preserves_the_confirmed_account_and_live_voice(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    configured(mac, files)
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    _ = window.visit(Action.OPEN)
+    work.run()
+    _ = window.visit(Action.POLL)
+    [voice] = mac.started
+    voice.stuck = True
+    mac.report()
+    account = window.visit(Pane.ACCOUNT)
+    next(button for button in account.buttons if button.label == "Switch account").run()
+    work.run()
+    refused = window.visit(Action.POLL)
+    assert "still stopping" in refused.detail
+    assert refused.title == account.title
+    assert window.resident.accounts.ready
+    assert mac.app.voice.active
+    assert mac.started == [voice]
+    assert not mac.mac.requests

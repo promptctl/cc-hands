@@ -21,6 +21,13 @@ class Editing:
     error: str = ""
 
 
+@dataclass(frozen=True)
+class Refused:
+    """The change was never admitted. The last confirmed login still applies."""
+
+    reason: str
+
+
 @dataclass
 class Testing:
     stop: Cancellation = field(default_factory=Cancellation)
@@ -51,7 +58,7 @@ class Accounts:
         self.auth: Callable[[Probes], Children] = auth or (
             lambda scope: cli.spawned_children(app.signed.clock, lambda _: None, probes=scope)
         )
-        self.work = Operation[identity.Identity](worker)
+        self.work = Operation[identity.Identity | Refused](worker)
         self.phase: Testing | Change | Editing | None = None
         self.current: identity.Identity | None = None
         self.installed = False
@@ -98,10 +105,15 @@ class Accounts:
         if result is None:
             return
         phase, self.phase = self.phase, None
-        if isinstance(result, Failure):
-            self.current = identity.Identity("Check sign-in", result.message, user=None)
-        else:
-            self.current = result
+        match result:
+            case identity.Identity():
+                self.current = result
+            case Failure(message) if isinstance(phase, Change):
+                # After an interrupted write and a failed re-read the stored identity is unknown.
+                self.current = identity.Identity("Check sign-in", message, user=None)
+            case Refused(message) | Failure(message):
+                saved = self.current or identity.Identity("Check sign-in", "", user=None)
+                self.current = replace(saved, detail=message)
         self.refresh()
         if isinstance(phase, Browser) and phase.reopen:
             self.browser(phase.method)
@@ -133,13 +145,15 @@ class Accounts:
             raise RuntimeError("Finish the current account change first.")
         setup = self.setup
 
-        def apply() -> identity.Identity:
+        def apply() -> identity.Identity | Refused:
             with wide.unit("account.change", setup.record, wide.begun(setup.clock)):
                 if not self.app.voice.pause():
-                    raise OSError("Voice is still stopping. Try changing accounts again.")
+                    wide.annotate(result="stopping")
+                    return Refused("Voice is still stopping. Try changing accounts again.")
                 with setup.access.hold() as owner:
                     if owner:
-                        raise OSError("Hands is busy. Finish the other account change and try again.")
+                        wide.annotate(result="busy")
+                        return Refused("Hands is busy. Finish the other account change and try again.")
                     try:
                         result = action()
                     except Exception as error:

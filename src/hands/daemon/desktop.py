@@ -365,8 +365,8 @@ def main() -> int:
                 shell = terminal.Login.of(configured, home)
                 private = parties.children_on(clock, lambda _: None)
 
-                local = speech.setup(home, private, configured, Path(sys.executable), record, lambda *_: None)
                 signed = account.setup(home, configured, parties, clock, record)
+                local = speech.setup(signed.access, private, configured, Path(sys.executable), lambda *_: None)
                 ordinary = TerminalSetup(
                     shell,
                     parties.children_on(clock, record),
