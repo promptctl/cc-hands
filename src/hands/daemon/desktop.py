@@ -402,15 +402,10 @@ def main() -> int:
                     def request() -> Awaitable[Page]:
                         return pairing(owner, revoke)
 
-                    future = service.submit(supervisor, request)
-
-                    def cancel() -> None:
-                        _ = future.cancel()
-
-                    return Checking(future, cancel)
+                    return Checking.start(tasks, request)
 
                 with (
-                    service.launcher(spawned_children(clock, record), home, configured) as (launch, supervisor),
+                    service.launcher(spawned_children(clock, record), home, configured) as launch,
                     # Each operation admits a single job. A paused network peer or an input meter
                     # must not exhaust a three-thread pool and strand unrelated controls.
                     ThreadPoolExecutor(thread_name_prefix="Hands Settings") as tasks,

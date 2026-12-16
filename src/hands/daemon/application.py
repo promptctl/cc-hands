@@ -1,8 +1,8 @@
 """The voice service status and actions presented by the resident Mac app."""
 
 import threading
-from collections.abc import Callable
-from concurrent.futures import Future
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TypeGuard
@@ -11,6 +11,7 @@ from hands.daemon import account, audiosetup, indicator, service
 from hands.daemon.connectphone import Code
 from hands.daemon.diagnostics import Inspection
 from hands.daemon.guidance import Page
+from hands.daemon.operations import Cancellation
 from hands.daemon.starting import Remedy
 from hands.sessions import audit, heartbeat, wide
 from hands.voice import talkkey
@@ -42,6 +43,12 @@ class Menu:
 class Checking:
     result: Future[Page]
     stop: Callable[[], None]
+
+    @classmethod
+    def start(cls, worker: Executor, request: Callable[[], Awaitable[Page]]) -> "Checking":
+        # [LAW:no-ambient-temporal-coupling] Quit drains the worker after the HTTP request unwinds.
+        stop = Cancellation()
+        return cls(worker.submit(stop.run, request), stop.stop)
 
 
 class Checks:
