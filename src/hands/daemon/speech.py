@@ -78,7 +78,7 @@ def probe(children: Children, python: Path, environment: Mapping[str, str], home
 
 
 class Paused(Exception):
-    """The person closed the window between files or during a transfer."""
+    """The owner stopped the download between files or during a transfer."""
 
 
 class Incorrect(Exception):
@@ -258,6 +258,11 @@ async def download(fetch: Fetch, asset: Asset, advance: Callable[[int], None]) -
         temporary.unlink(missing_ok=True)
 
 
+@dataclass(frozen=True, kw_only=True)
+class DownloadOffer(Page):
+    required: int
+
+
 @dataclass(frozen=True)
 class Setup:
     home: Home
@@ -322,14 +327,14 @@ class Setup:
                     f"Hands needs {amount(needed)} free. This Mac has {amount(space)} available.",
                 )
             if required > consent:
-                return Page(
+                return DownloadOffer(
                     "Download speech for this Mac",
                     f"{amount(required)} left. First up is {missing[0].component}. "
                     "Hands uses these files to hear English, speak, reduce echo and detect “Hey Hands”. "
                     "Other voices are optional.\n\nHands downloads each file once and keeps it here. "
                     "Transcription runs on this Mac. Claude needs an internet connection to answer.",
                     "Download speech",
-                    lambda: self.page(required),
+                    lambda: self.page(required), required=required,
                 )
         remaining = required
         for index, asset in enumerate(missing, 1):
@@ -369,17 +374,8 @@ class Setup:
         )
 
     def transfer(self, asset: Asset, remaining: int, position: str) -> None:
-        last = -1
-
         def progress(received: int) -> None:
-            nonlocal last
-            # Post at most once per MB. The main thread also tells the worker when the window closes.
-            shown = received // 1_000_000
-            if shown != last:
-                last = shown
-                self.show(
-                    asset.component, f"Downloading file {position} · {amount(remaining - received)} left in total"
-                )
+            self.show(asset.component, f"File {position} · {amount(remaining - received)} left in total")
 
         progress(0)
         work: Coroutine[object, object, None] = download(self.fetch, asset, progress)

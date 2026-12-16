@@ -9,11 +9,12 @@ from functools import partial
 
 from hands.brain import apikey, process
 from hands.daemon import audiosetup, cli, identity, speech
+from hands.daemon.downloads import State, Transfer, extra, inventory
 from hands.sessions.child import Children, Probes
 from hands.daemon.application import Action, Application, Menu
 from hands.daemon.connectphone import Code
 from hands.daemon.guidance import Page
-from hands.voice.speechfiles import Asset
+from hands.voice.voicechoice import spoken
 
 
 class Pane(IntEnum):
@@ -72,20 +73,13 @@ class Facts:
         return self.claude and self.remaining == 0 and self.microphone and self.keyboard
 
 
-def present(asset: Asset) -> bool:
-    try:
-        return asset.path.stat().st_size == asset.size
-    except FileNotFoundError:
-        return False
-
-
-def facts(app: Application, assets: tuple[Asset, ...]) -> Facts:
+def facts(app: Application, remaining: int) -> Facts:
     signed = app.signed
     home = signed.home
     access = app.audio.access
     return Facts(
         signed.release.claude(home.brain).is_file(),
-        sum(file.size for file in assets if not present(file)),
+        remaining,
         access.microphone() == audiosetup.Authorization.AUTHORIZED,
         access.keyboard(),
         (home.commands / "hands").is_file(),
@@ -93,20 +87,31 @@ def facts(app: Application, assets: tuple[Asset, ...]) -> Facts:
 
 
 class Settings:
-    def __init__(self, app: Application, downloads: speech.Setup, worker: Executor) -> None:
+    def __init__(
+        self, app: Application, downloads: speech.Setup, worker: Executor,
+        auth: Callable[[Probes], Children] | None = None,
+    ) -> None:
+        self.auth: Callable[[Probes], Children] = auth or (
+            lambda scope: cli.spawned_children(app.signed.clock, lambda _: None, probes=scope)
+        )
         self.app = app
         self.downloads = downloads
         self.worker = worker
         self.pane = Pane.HOME
-        self.facts = facts(app, downloads.assets)
+        self.files = inventory(downloads)
+        self.facts = facts(app, self.files.remaining)
+        self.transfer: Transfer | None = None
+        self.extras = False
+        self.start_when_ready = False
         self.voice: Page | None = None
         self.pages: dict[Pane, Page] = {}
         self.jobs: dict[Pane, Future[Page]] = {}
         self.buttons: tuple[Button, ...] = ()
         self.login: Probes | None = None
+        self.signing_in: process.Method | None = None
+        self.retry_login = False
         self.account: identity.Identity | None = None
         self.account_error = ""
-        self.resume_voice = False
         self.key_form = False
         self.has_key = apikey.selected(self.app.signed.home.brain)
 
@@ -131,25 +136,39 @@ class Settings:
                 except Exception as error:
                     self.pages[pane] = Page(f"Couldn’t finish in {NAMES[pane]}", str(error), "")
                 self.refresh()
+                if pane == Pane.DOWNLOADS and self.transfer:
+                    self.transfer = None
                 if pane == Pane.ACCOUNT:
                     result = self.pages.pop(pane)
+                    changing = self.login is not None
                     self.login = None
+                    if self.retry_login and self.signing_in:
+                        self.retry_login = False
+                        self.browser(self.signing_in)
+                        continue
+                    self.signing_in = None
                     if isinstance(result, identity.Identity):
                         self.account = result
                         self.account_error = ""
                     else:
+                        if changing:
+                            self.account = None
                         self.account_error = result.detail
-                    if self.resume_voice and self.account and self.account.user and not self.account_error:
-                        self.start()
-                    self.resume_voice = False
+                    if self.account_error or not self.account or not self.account.user:
+                        self.start_when_ready = False
+        # [LAW:no-ambient-temporal-coupling] Account and speech can finish in either order.
+        if self.start_when_ready and self.transfer is None and Pane.ACCOUNT not in self.jobs:
+            self.start()
 
     def refresh(self) -> None:
-        self.facts = facts(self.app, self.downloads.assets)
+        self.files = inventory(self.downloads)
+        self.facts = facts(self.app, self.files.remaining)
         self.has_key = apikey.selected(self.app.signed.home.brain)
 
     def start(self) -> None:
         self.refresh()
-        if self.facts.can_start and Pane.ACCOUNT not in self.jobs:
+        self.start_when_ready = self.transfer is not None or Pane.ACCOUNT in self.jobs
+        if not self.start_when_ready and self.facts.can_start and self.account and self.account.user:
             self.voice = self.app.start()
 
     def home(self) -> Panel:
@@ -161,7 +180,7 @@ class Settings:
             account = "Connecting…"
         actions = (
             self.link(Pane.ACCOUNT, account),
-            self.link(Pane.DOWNLOADS, "In progress" if Pane.DOWNLOADS in self.jobs else (
+            self.link(Pane.DOWNLOADS, self.transfer.message if self.transfer else (
                 f"{speech.amount(f.remaining)} needed for speech" if f.remaining else "Speech files installed"
             )),
             self.link(Pane.AUDIO, "Microphone allowed" if f.microphone else "Allow the microphone to speak"),
@@ -189,17 +208,23 @@ class Settings:
             choices.append(Button(label, partial(follow, run)))
         return Panel(page.title, page.detail, tuple(choices), page.image if isinstance(page, Code) else None)
 
-    def cancel_login(self) -> None:
+    def shutdown(self) -> bool:
+        if self.transfer:
+            self.transfer.set(State.CANCELLED)
+        self.cancel_login()
+        return self.app.quit()
+
+    def cancel_login(self, *, again: bool = False) -> None:
+        self.retry_login = again
         if self.login:
             self.login.close()
 
     def change_account(self, operation: Callable[[Children], identity.Identity]) -> None:
         if Pane.ACCOUNT in self.jobs:
             return
-        self.resume_voice = self.app.voice.active
+        self.start_when_ready |= self.app.voice.active
         scope = Probes()
         self.login = scope
-        signed = self.app.signed
         self.voice = None
         self.app.show(None)
         self.app.checks.cancel()
@@ -208,12 +233,12 @@ class Settings:
         def change() -> Page:
             if not self.app.voice.pause():
                 raise OSError("Voice is still stopping. Try changing accounts again.")
-            children = cli.spawned_children(signed.clock, lambda _: None, probes=scope)
-            return operation(children)
+            return operation(self.auth(scope))
 
         self.work(Pane.ACCOUNT, change)
 
     def browser(self, method: process.Method | None) -> None:
+        self.signing_in = method
         self.change_account(lambda children: identity.change(self.app.signed, children, method))
 
     def edit_key(self) -> None:
@@ -229,8 +254,10 @@ class Settings:
                          "trusts the empty voice workspace. Your browser login stays available when you remove the key.",
                          (Button("Cancel", partial(self.select, Pane.ACCOUNT)),), key_field=True)
         if Pane.ACCOUNT in self.jobs:
-            if self.login:
-                return Panel("Connecting to Claude", "Finish sign-in in your browser. You can continue using Settings.", (
+            if self.login and self.signing_in:
+                destination = "Claude" if self.signing_in == "claudeai" else "Anthropic Console"
+                return Panel(f"Connecting to {destination}", "Finish sign-in in your browser. You can continue using Settings.", (
+                    Button("Open browser again", partial(self.cancel_login, again=True), "Restarts this sign-in"),
                     Button("Cancel", self.cancel_login),
                 ))
             return Panel("Account", "Checking your Hands account…")
@@ -268,20 +295,57 @@ class Settings:
             actions.append(Button("Refresh account", partial(self.work, Pane.ACCOUNT, partial(identity.status, self.app.signed))))
         return Panel(who.title if who else "Account", "\n\n".join(text), tuple(actions))
 
+    def download(self, consent: int) -> None:
+        self.transfer = Transfer()
+        self.work(Pane.DOWNLOADS, partial(self.transfer.download, self.downloads, consent))
+
+    def show_extras(self) -> None:
+        self.extras = not self.extras
+
+    def download_panel(self) -> Panel:
+        transfer = self.transfer
+        if transfer:
+            paused = transfer.state == State.PAUSED
+            return Panel("Paused" if paused else "Installing speech", transfer.message, (
+                Button("Resume" if paused else "Pause", partial(transfer.set, State.RUNNING if paused else State.PAUSED)),
+                Button("Cancel download", partial(transfer.set, State.CANCELLED)),
+            ))
+        if Pane.DOWNLOADS in self.jobs:
+            return Panel("Additional voices", "Updating the selected voice…")
+        summary = self.pages.get(Pane.DOWNLOADS)
+        note = f"{summary.title} · {summary.detail}\n\n" if summary else ""
+        if self.extras:
+            voices = tuple(
+                Button(("Remove " if kept else "Install ") + spoken(name),
+                       partial(self.work, Pane.DOWNLOADS, partial(extra, self.downloads, name, kept)),
+                       speech.amount(file.size)) for name, file, kept in self.files.extras
+            )
+            return Panel("Additional voices", note + "Optional · Select your speaking voice in Audio.",
+                         (Button("Speech downloads", self.show_extras), *voices))
+        remaining = self.files.remaining
+        space = self.downloads.free()
+        total = f"{speech.amount(self.files.installed)} installed · {speech.amount(space)} free"
+        buttons = [Button("Additional voices…", self.show_extras)]
+        if isinstance(summary, speech.DownloadOffer):
+            buttons.insert(0, Button(f"Repair · {speech.amount(summary.required)}", partial(self.download, summary.required)))
+        elif remaining:
+            buttons.insert(0, Button(f"Download {speech.amount(remaining)}", partial(self.download, remaining)))
+        elif not self.app.voice.active:
+            buttons.insert(0, Button("Check and repair", partial(self.download, 0)))
+        return Panel("Speech for this Mac", note + total + "\n\n" + self.files.details, tuple(buttons))
+
     def panel(self) -> Panel:
         pane = self.pane
         if pane == Pane.HOME:
             return self.home()
         if pane == Pane.ACCOUNT:
             return self.account_panel()
+        if pane == Pane.DOWNLOADS:
+            return self.download_panel()
         if pane in self.jobs:
             return Panel(NAMES[pane], "Working… You can keep using Settings.")
         if pane in self.pages:
             return self.page(pane, self.pages[pane])
-        if pane == Pane.DOWNLOADS:
-            return Panel("Speech downloads", f"{speech.amount(self.facts.remaining)} left for local speech.", (
-                Button("Review files", partial(self.work, pane, self.downloads.page)),
-            ))
         if pane == Pane.PROJECTS:
             return Panel("Claude Code", "Connect sessions in your projects.", (
                 Button("Review connection", partial(self.work, pane, self.app.connection)),
@@ -302,7 +366,7 @@ class Settings:
     def visit(self, command: int, value: str = "") -> Panel:
         if command == Action.OPEN:
             if self.facts.claude:
-                self.resume_voice = True
+                self.start_when_ready = True
                 self.work(Pane.ACCOUNT, partial(identity.status, self.app.signed))
         elif command == Action.SHOW:
             self.refresh()

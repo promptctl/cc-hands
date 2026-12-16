@@ -1,12 +1,16 @@
 """Use the real controller with a disposable Mac, fake devices and no application process."""
 
 import threading
+from collections.abc import Awaitable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import override
 
+import pytest
 from test_application import MacApp
 from test_speech_setup import Mac
 
+from hands.brain.pinned import Write
 from hands.daemon.application import Action
 from hands.daemon.guidance import Page
 from hands.daemon.settings import FIRST_BUTTON, Pane, Settings
@@ -50,7 +54,7 @@ def test_a_late_transfer_cannot_replace_the_selected_pane(tmp_path: Path) -> Non
         _ = window.jobs[Pane.DOWNLOADS].result()
         assert window.visit(Action.POLL).title == account.title
         assert window.pane == Pane.ACCOUNT
-        assert window.visit(Pane.DOWNLOADS).title == "Installed"
+        assert "Installed" in window.visit(Pane.DOWNLOADS).detail
         assert not mac.mac.requests
 
 
@@ -133,3 +137,170 @@ def test_paste_replace_and_remove_a_key_leave_the_browser_login_selected(tmp_pat
         restored = identity.use_key(setup, None)
         assert restored.user and restored.user.method == "claude.ai"
         assert not apikey.selected(brain) and not login.requests
+
+
+class GatedDownload(Mac):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    @override
+    def fetch(self, url: str, write: Write) -> Awaitable[None]:
+        if url == "Speaker":
+            self.entered.set()
+            _ = self.release.wait()
+        return super().fetch(url, write)
+
+
+def test_switch_account_while_speech_is_paused_then_resume_after_reopening(tmp_path: Path) -> None:
+    from claudelogin import auth_status
+    from fakechildren import FakeChildren, exited
+
+    from hands.brain.check import Result
+    from hands.daemon import identity
+
+    mac = MacApp(tmp_path)
+    login = mac.mac
+    login.signed_in()
+    auth = FakeChildren(login.clock, {str(login.path): exited(0)})
+    first = identity.change(mac.app.signed, auth, "claudeai")
+    assert first.user
+    login.result = Result.LIMIT
+    limited = identity.test_connection(mac.app.signed, first.user)
+    files = GatedDownload(tmp_path)
+
+    with ThreadPoolExecutor(max_workers=2) as work:
+        window = Settings(mac.app, files.guide(), work, lambda _: auth)
+        window.account = limited
+        start = window.visit(Pane.DOWNLOADS)
+        assert window.files.remaining == 16 and not files.downloads
+        assert all(not kept for _, _, kept in window.files.extras)
+        start.buttons[0].run()
+        try:
+            assert files.entered.wait()
+            window.panel().buttons[0].run()
+            account = window.visit(Pane.ACCOUNT)
+            assert "usage limit" in account.detail.lower()
+            assert window.visit(Action.SHOW).title == account.title
+            assert window.files.remaining == 8
+            changed = auth_status(True).replace("brain@example.com", "other@example.com")
+            login.children.programs[str(login.path)] = exited(0, changed.encode())
+            next(action for action in account.buttons if action.label == "Switch account").run()
+            _ = window.jobs[Pane.ACCOUNT].result()
+            assert "other@example.com" in window.visit(Action.POLL).title
+            paused = window.visit(Pane.DOWNLOADS)
+            assert paused.buttons[0].label == "Resume"
+            paused.buttons[0].run()
+            files.release.set()
+            _ = window.jobs[Pane.DOWNLOADS].result()
+            assert "Local speech is ready" in window.visit(Action.POLL).detail
+            assert window.files.remaining == 0 and files.downloads == ["English", "Speaker"]
+            next(action for action in window.visit(Pane.HOME).buttons if action.label == "Start voice").run()
+            assert len(mac.started) == 1
+        finally:
+            files.release.set()
+            _ = window.shutdown()
+
+
+def test_quitting_hands_while_paused_keeps_completed_files(tmp_path: Path) -> None:
+
+    mac = MacApp(tmp_path)
+    files = GatedDownload(tmp_path)
+
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, files.guide(), work)
+        window.visit(Pane.DOWNLOADS).buttons[0].run()
+        try:
+            assert files.entered.wait()
+            window.panel().buttons[0].run()
+        finally:
+            files.release.set()
+            _ = window.shutdown()
+        assert window.jobs[Pane.DOWNLOADS].result().title == "Download cancelled"
+        reopened = Settings(mac.app, files.guide(), work)
+        assert reopened.files.remaining == reopened.files.installed == 8
+
+
+def test_repair_asks_before_replacing_just_the_bad_file(tmp_path: Path) -> None:
+    files = Mac(tmp_path)
+    mac = MacApp(tmp_path)
+    for asset in files.assets:
+        asset.path.parent.mkdir(parents=True, exist_ok=True)
+        _ = asset.path.write_bytes(files.data[asset.component])
+    _ = files.assets[0].path.write_bytes(b"bad file")
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, files.guide(), work)
+        window.visit(Pane.DOWNLOADS).buttons[0].run()
+        _ = window.jobs[Pane.DOWNLOADS].result()
+        offer = window.visit(Action.POLL)
+        assert not files.downloads and "English" in offer.detail
+        assert "Repair" in offer.buttons[0].label
+        offer.buttons[0].run()
+        _ = window.jobs[Pane.DOWNLOADS].result()
+        assert "Local speech is ready" in window.visit(Action.POLL).detail
+        assert files.downloads == ["English"]
+
+
+def test_removing_an_extra_does_not_stop_voice_or_remove_the_selection(tmp_path: Path) -> None:
+    from hands.voice import voicechoice
+
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    _ = mac.app.voice.start()
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, files.guide(), work)
+        voice, asset, _ = window.files.extras[0]
+        asset.path.parent.mkdir(parents=True, exist_ok=True)
+        _ = asset.path.write_bytes(bytes(asset.size))
+        voicechoice.keep(files.home, voice)
+        window.refresh()
+        window.show_extras()
+        window.visit(Pane.DOWNLOADS).buttons[1].run()
+        _ = window.jobs[Pane.DOWNLOADS].result()
+        assert "current voice" in window.visit(Action.POLL).detail
+        assert window.files.extras[0][2]
+        voicechoice.keep(files.home, voicechoice.DEFAULT)
+        window.panel().buttons[1].run()
+        _ = window.jobs[Pane.DOWNLOADS].result()
+        window.collect()
+        assert not window.files.extras[0][2]
+        assert mac.app.voice.active and mac.started[0].stops == 0
+
+
+@pytest.mark.parametrize("account_first", [True, False])
+@pytest.mark.parametrize("sign_out", [True, False])
+def test_pending_start_uses_the_final_identity_in_either_order(
+    tmp_path: Path, account_first: bool, sign_out: bool
+) -> None:
+    from concurrent.futures import Future
+
+    from hands.daemon import identity
+    from hands.daemon.downloads import Transfer
+
+    mac = MacApp(tmp_path)
+    mac.mac.signed_in()
+    setup = mac.app.signed
+    _ = identity.prepare(setup)
+    files = Mac(tmp_path)
+    for asset in files.assets:
+        asset.path.parent.mkdir(parents=True, exist_ok=True)
+        _ = asset.path.write_bytes(files.data[asset.component])
+    with ThreadPoolExecutor(max_workers=1) as work:
+        window = Settings(mac.app, files.guide(), work)
+        window.account = identity.status(setup)
+        assert window.account.user
+        if sign_out:
+            mac.mac.signed_out()
+        window.transfer = Transfer()
+        auth, transfer = Future[Page](), Future[Page]()
+        window.jobs.update({Pane.ACCOUNT: auth, Pane.DOWNLOADS: transfer})
+        window.start()
+        results = [(auth, identity.status(setup)), (transfer, Page("Ready", "", ""))]
+        if not account_first:
+            results.reverse()
+        for job, result in results:
+            assert not mac.started
+            job.set_result(result)
+            window.collect()
+        assert len(mac.started) == (0 if sign_out else 1)

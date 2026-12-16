@@ -139,6 +139,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 @property (strong) NSStackView *buttons;
 @property (strong) NSScrollView *scroll;
 @property NSInteger pane;
+@property (strong) NSArray *choices;
 @property (strong) NSSecureTextField *keyField;
 @property HandsCheck check;
 @property BOOL busy;
@@ -374,7 +375,8 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 - (void)render:(NSDictionary *)screen {
     if (self.quitting) return;
     // [LAW:no-ambient-temporal-coupling] A choice in a replaced panel no longer names the same operation.
-    if (self.afterStatus.integerValue >= 100 || self.afterStatus.intValue == HandsNext ||
+    BOOL sameChoices = self.pane == [screen[@"pane"] integerValue] && [self.choices isEqual:screen[@"buttons"]];
+    if ((!sameChoices && self.afterStatus.integerValue >= 100) || self.afterStatus.intValue == HandsNext ||
         self.afterStatus.intValue == HandsOther) self.afterStatus = nil;
     if (!self.sidebar.arrangedSubviews.count) {
         for (NSDictionary *tab in screen[@"tabs"]) {
@@ -398,6 +400,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     NSData *png = [[NSData alloc] initWithBase64EncodedString:screen[@"image"] options:0];
     self.code.image = png.length && !self.closing ? [[NSImage alloc] initWithData:png] : nil;
     self.code.hidden = !self.code.image;
+    self.choices = screen[@"buttons"];
     for (NSView *view in self.buttons.arrangedSubviews) [view removeFromSuperview];
     if ([screen[@"keyField"] boolValue]) {
         if (!self.keyField) {
