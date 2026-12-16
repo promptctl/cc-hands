@@ -6,6 +6,7 @@ import hashlib
 import io
 import tempfile
 import zipfile
+from asyncio import to_thread
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,12 @@ async def install(pin: Pin, cache: Path, fetch: Callable[[str, pinned.Write], Aw
     # [LAW:single-enforcer] the bytes are the pin's before anything of them is unzipped.
     if digest.hexdigest() != pin.sha256:
         raise ChecksumMismatch(f"{pin.url} hashes to {digest.hexdigest()}, not the {pin.sha256} it is pinned to")
+    return await to_thread(unpack, pin, cache, archive)
+
+
+def unpack(pin: Pin, cache: Path, archive: io.BytesIO) -> Path:
+    data = pin.data(cache)
+    cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache, prefix=".partial-") as staging:
         unzipped = Path(staging) / "data"
         zipfile.ZipFile(archive).extractall(unzipped / pin.subdir)
