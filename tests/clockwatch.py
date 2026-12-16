@@ -283,7 +283,7 @@ class Watch:
         # What each module's tests' own work was seen to reach as the run went, which `verdict` takes apart from what the code
         # scan reads in its source, by name: only the scan's reads are the same on every run.
         self.seen: defaultdict[str, set[str]] = defaultdict(set)
-        # [LAW:nothing-unseen] what was reached as no test's own work, by where the run was: outside what the watch proves,
+        # [LAW:no-silent-failure] what was reached as no test's own work, by where the run was: outside what the watch proves,
         # and named for it.
         self.unowned: defaultdict[str, set[str]] = defaultdict(set)
         self.verdict = Verdict({}, frozenset(), {}, Unchecked(("the session has not finished",)), {})
@@ -430,7 +430,7 @@ class Watch:
         )
         match self.verdict.stale:
             case Unchecked(why=why):
-                # [LAW:nothing-unseen] a run that could not tell says so, so it never reads as one that checked and found none.
+                # [LAW:no-silent-failure] a run that could not tell says so, so it never reads as one that checked and found none.
                 _section(
                     terminalreporter,
                     "not checked: whether each module TO_MOVE or PERMANENT holds for its run's reaches alone still reaches anything",

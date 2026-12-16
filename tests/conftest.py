@@ -86,15 +86,14 @@ def in_ci[R: pytest.TestReport | pytest.CollectReport](report: R) -> R:
     return report
 
 
-# The layers a run can be held to (tests/offline.py): `unit` runs the tests that do not say they need the outside, and
-# `audit` the ones that do, each under the unit layer's hold.
-LAYERS = ("unit", "audit")
-# The bound a layer's tests run under, in place of pyproject's 120 s, which the outside tests run under. A unit test's: a
-# CI unit job (test.yml) is cancelled 5 minutes after it starts, and its shard's last test can start ~195 s in (setup
-# 67-100 s, the run 86-95 s), so a hung test's bound and the run's watchdog's grace after it (tests/runwatchdog.py) end
-# the run, naming the test, before the job is cancelled; the slowest unit test takes 35.5 s on CI
-# (tests/shard-costs.json). An audit's: a refusal does not wake a test waiting on what it asked for, so a timeout there is
-# the refusal's outcome, not the time of a test that is let run.
+# The layers a run can be held to (tests/offline.py), `unit` running the tests that do not say they need the outside and
+# `audit` the ones that do, each under the unit layer's hold, and the bound each layer's tests run under in place of
+# pyproject's 120 s, which the outside tests run under. A unit test's: a CI unit job (test.yml) is cancelled 5 minutes
+# after it starts, and its shard's last test can start ~195 s in (setup 67-100 s, the run 86-95 s), so that test, hung
+# from its start, is named as its bound and the run's watchdog's grace after it (tests/runwatchdog.py) end the run, before
+# the job is cancelled; the slowest unit test takes 35.5 s on CI (tests/shard-costs.json). An audit's: a refusal does not
+# wake a test waiting on what it asked for, so a timeout there is the refusal's outcome, not the time of a test that is
+# let run.
 LAYER_BOUNDS = {"unit": 80.0, "audit": 10.0}
 REFUSED = "the unit layer holds a test to nothing outside the process (tests/unit.sb): mark it @pytest.mark.outside if it is about a process, a socket, the models or a system service"
 
@@ -110,7 +109,7 @@ CALLED = pytest.StashKey[pytest.TestReport]()
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--layer",
-        choices=LAYERS,
+        choices=tuple(LAYER_BOUNDS),
         help="hold the run to the unit layer (tests/offline.py): `unit` runs the tests not marked outside, `audit` those that are, each expected to be refused",
     )
     parser.addoption(
@@ -723,7 +722,8 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError(
             "pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound"
         )
-    if (layer := config.getoption("layer", None)) in LAYER_BOUNDS:
+    # A bound the run's command line gives stands, as it would over pyproject's: a layer's stands in for pyproject's.
+    if (layer := config.getoption("layer", None)) is not None and config.getoption("timeout") is None:
         config.option.timeout = LAYER_BOUNDS[layer]
     config.pluginmanager.register(timeouts, "timeouts")
     config.pluginmanager.register(drain, "drain")

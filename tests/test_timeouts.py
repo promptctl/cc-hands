@@ -14,6 +14,7 @@ from _pytest.outcomes import Failed
 from _pytest.runner import get_reraise_exceptions
 from landing import InMainTask, Landing, NoLoop, NoMainTask, OffMainTask
 from pytest_timeout import Settings  # (untyped in pytest-timeout)
+from runwatchdog import Watching
 from timeouts import Looked, Timer, Watch
 
 from hands.threads import SerialThread, Serving
@@ -206,26 +207,20 @@ class SteppedTime:
         self.clock.advance(CALL)
 
 
-@dataclass(frozen=True)
-class Watching:
-    """The watchdog armed for `test`'s bound of `seconds`."""
-
-    test: str
-    seconds: float
-
-
 class RecordedWatchdog:
-    """The run's watchdog, which ends nothing: what the run told it is kept in `history`, in order, None for each time
-    it was stood down."""
+    """The run's watchdog, which ends nothing: what the run told it is kept in `history`, in order, None for each bound
+    stopped."""
 
     def __init__(self) -> None:
         self.history: list[Watching | None] = []
 
-    def arm(self, test: str, seconds: float) -> None:
-        self.history.append(Watching(test, seconds))
+    def watch(self, watching: Watching | None) -> None:
+        self.history.append(watching)
 
-    def disarm(self) -> None:
-        self.history.append(None)
+
+def told(real: SteppedTime, test: str) -> list[Watching | None]:
+    """What the watchdog is told as `real`'s countdown starts and stops for `test`: each countdown, and each stop."""
+    return [Watching(test, event.seconds) if isinstance(event, Started) else None for event in real.history]
 
 
 @dataclass(frozen=True)
@@ -273,10 +268,8 @@ def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer
         [Started(OWN), Stopped(OWN - before), Started(SUITE), Stopped(SUITE - SHARED), resumed],
         spent,
     ]
-    # The watchdog watches each bound the timer counts down, and is never stood down as one pauses for another.
-    assert watchdog.history == [
-        Watching(item.nodeid, started.seconds) for started in real.history if isinstance(started, Started)
-    ]
+    # The watchdog watches what the timer counts down, and so none of the shared fixture's pause.
+    assert watchdog.history == told(real, item.nodeid)
 
 
 def test_a_firing_stands_the_watchdog_down_as_its_handler_begins_before_the_suites_bound_arms_it_again(
@@ -301,11 +294,16 @@ def test_a_firing_stands_the_watchdog_down_as_its_handler_begins_before_the_suit
     assert watchdog.history == [Watching(item.nodeid, OWN), None, Watching(item.nodeid, SUITE)]
 
 
-def test_the_watchdog_watches_a_test_from_its_bound_to_its_protocols_end_and_not_through_a_post_mortem(
-    pytester: pytest.Pytester,
+@pytest.mark.parametrize(
+    ("body", "outcome"),
+    [("pass", {"passed": 1}), ("assert False", {"failed": 1})],
+    ids=["passes", "fails, with a post-mortem"],
+)
+def test_the_watchdog_watches_what_the_tests_timer_counts_down_and_nothing_once_its_protocol_ends(
+    pytester: pytest.Pytester, body: str, outcome: dict[str, int]
 ) -> None:
-    watchdog = RecordedWatchdog()
-    _ = pytester.makepyfile(test_told="def test_passes(): pass\n\n\ndef test_fails(): assert False\n")
+    real, watchdog = SteppedTime(VirtualClock()), RecordedWatchdog()
+    _ = pytester.makepyfile(test_told=f"def test_it(): {body}\n")
     ran = pytester.runpytest(
         "-p",
         "timeouts",
@@ -313,17 +311,9 @@ def test_the_watchdog_watches_a_test_from_its_bound_to_its_protocols_end_and_not
         "--timeout-method=signal",
         "-p",
         "no:asyncio",
-        plugins=[Stepping(SteppedTime(VirtualClock()), watchdog)],
+        plugins=[Stepping(real, watchdog)],
     )
-    ran.assert_outcomes(passed=1, failed=1)
-    assert [None if watching is None else watching.test for watching in watchdog.history] == [
-        # Armed with the bound pytest-timeout arms as the protocol starts, and again as each phase resumes it, never
-        # stood down as a phase pauses it, and stood down as the protocol ends.
-        *["test_told.py::test_passes"] * 4,
-        None,
-        # A failed phase's post-mortem stands it down, and the next phase arms it again.
-        *["test_told.py::test_fails"] * 3,
-        None,
-        "test_told.py::test_fails",
-        None,
-    ]
+    ran.assert_outcomes(**outcome)
+    # Never the gaps between its phases, which its bound is paused across, nor a failed phase's post-mortem.
+    assert watchdog.history == told(real, "test_told.py::test_it")
+    assert watchdog.history[-1] is None

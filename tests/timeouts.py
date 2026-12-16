@@ -119,18 +119,13 @@ REAL_TIME = pytest.StashKey[RealTime]()
 
 
 class Watchdog(Protocol):
-    """[LAW:effects-at-boundaries] what ends the run when a test's bound fires and its handler cannot begin, the main
+    """[LAW:effects-at-boundaries] what ends the run when a test's bound comes due and its handler cannot begin, the main
     thread running no Python: the run's watchdog process (tests/runwatchdog.py), and a fake of it in
     tests/test_timeouts.py."""
 
-    def arm(self, test: str, seconds: float) -> None:
-        """`test`'s bound armed for `seconds`, in place of whatever was armed before: once it and the watchdog's grace
-        pass with nothing said since, the run ends, naming `test`."""
-        ...
-
-    def disarm(self) -> None:
-        """Nothing armed: the firing's handler has begun, a failed phase's post-mortem waits on whoever debugs it, or the
-        test's protocol has ended."""
+    def watch(self, watching: runwatchdog.Watching | None) -> None:
+        """`watching` armed, in place of whatever was before it, or none (None): once an armed bound and the watchdog's
+        grace pass with nothing said since, the run ends, naming its test."""
         ...
 
 
@@ -226,7 +221,11 @@ class SignalMethod:
     included. Off the main thread, as under the thread method, pytest-timeout arms its own.
 
     [LAW:no-shared-mutable-globals] SIGALRM and the timer that sends it are the whole process's: whether this method's
-    timer is armed is this one object's, set as it arms one and cleared as it stops it."""
+    timer is armed is this one object's, set as it arms one and cleared as it stops it.
+
+    [LAW:one-source-of-truth] the run's watchdog watches what this timer counts down, told where it starts and where it
+    stops, and so none of what the test's bound does not bound: the gaps between its phases, a failed phase's
+    post-mortem, a shared fixture under no bound."""
 
     def __init__(self) -> None:
         self.armed = False
@@ -238,9 +237,8 @@ class SignalMethod:
             case "signal" if threading.current_thread() is threading.main_thread():
                 real = item.config.stash[REAL_TIME]
                 real.handle(saying_where(item, timer))
-                # The watchdog watches the same bound, told before the countdown starts so the firing never lands while
-                # it is being told.
-                item.config.stash[WATCHDOG].arm(item.nodeid, timer.seconds)
+                # Told before the countdown starts, so the firing never lands while the watchdog is being told.
+                item.config.stash[WATCHDOG].watch(runwatchdog.Watching(item.nodeid, timer.seconds))
                 real.start(timer.seconds)
                 self.armed = True
                 return True
@@ -256,6 +254,7 @@ class SignalMethod:
                 real = item.config.stash[REAL_TIME]
                 real.stop()
                 real.handle(signal.SIG_DFL)
+                item.config.stash[WATCHDOG].watch(None)
                 self.armed = False
                 return True
             case False:
@@ -270,8 +269,9 @@ def saying_where(item: pytest.Item, timer: Timer) -> Handler:
 
     def saying(_signum: int, frame: FrameType | None) -> None:
         __tracebackhide__ = True
-        # The handler has begun, which is what the watchdog's grace waited for: the rest is this plugin's.
-        item.config.stash[WATCHDOG].disarm()
+        # The handler has begun, which is all the watchdog's grace waits for: what the test runs on with is bounded as
+        # `spend` arms its timer again.
+        item.config.stash[WATCHDOG].watch(None)
         try:
             timeout_sigalrm(item, timer.settings)
         except Failed as firing:
@@ -279,8 +279,8 @@ def saying_where(item: pytest.Item, timer: Timer) -> Handler:
                 ending = end(item, firing, frame)
                 try:
                     say_where(item, frame, ending)
-                # [LAW:nothing-unseen] a report that fails is chained onto the firing, never in its place, and the ending
-                # stands.
+                # [LAW:no-silent-failure] a report that fails is chained onto the firing, never in its place, and the
+                # ending stands.
                 except Exception as failed:
                     firing.__cause__ = failed
             finally:
@@ -426,10 +426,8 @@ def pytest_timeout_cancel_timer(item: pytest.Item) -> Generator[None, object, ob
 def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> Generator[None, object, object]:
     """A phase failed. pytest-timeout ends the test's bound here for a post-mortem, but the bound is paused between phases,
     so no timer runs through the post-mortem anyway: the paused bound is kept, and the phases left resume with what it had
-    left, the way they would have had the phase passed (promptctl-testing-px1f.c31). Nor does the watchdog watch it: a
-    post-mortem waits on whoever debugs it, and the next phase arms it again."""
+    left, the way they would have had the phase passed (promptctl-testing-px1f.c31)."""
     paused = node.config.stash[BOUND]
-    node.config.stash[WATCHDOG].disarm()
     try:
         return (yield)
     finally:
@@ -495,7 +493,7 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
         yield
     finally:
         config.hook.pytest_timeout_cancel_timer(item=armed.item)
-        # [LAW:nothing-unseen] the bound the work ran under, how long it took, and what the test had left: a timeout
+        # The bound the work ran under, how long it took, and what the test had left: a timeout
         # reported after it names that remainder, not the test's configured bound. Recorded before the re-arm, which a
         # bound with next to nothing left fires at once.
         armed.item.user_properties.append(
@@ -588,12 +586,7 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     if isinstance(armed, Armed):
         _ = pause(item.config, armed)
     WATCH.test_began(looked())
-    try:
-        return (yield)
-    finally:
-        # [LAW:single-enforcer] the watchdog watches the test's whole protocol, the gaps its bound is paused across among
-        # it, from the bound pytest-timeout armed before it until here.
-        item.config.stash[WATCHDOG].disarm()
+    return (yield)
 
 
 # A phase of a test, as pytest names the three it runs.
@@ -636,7 +629,7 @@ def phase(item: pytest.Item, when: When) -> Generator[None, None, None]:
     del item.stash[FIRED]
     match superseding(latest, raised, get_reraise_exceptions(config)), raised:
         case Failed() as fired, _:
-            # [LAW:nothing-unseen] the outcome its firing stands in for: the cancellation of the main task the firing
+            # [LAW:no-silent-failure] the outcome its firing stands in for: the cancellation of the main task the firing
             # ended, or what the test came to once it caught the firing. A rendering that fails is chained onto the
             # firing, never in its place.
             try:
@@ -749,7 +742,7 @@ def stalled() -> str:
     Task.print_stack stops at the task's own coroutine on 3.12, above the wait (asyncio.format_call_graph walks the chain
     from 3.14)."""
     now = looked()
-    # [LAW:nothing-unseen] what the process holds, as the run samples it: a refused read says so in its place.
+    # [LAW:no-silent-failure] what the process holds, as the run samples it: a refused read says so in its place.
     process = ", ".join(
         f"{name} {value}" for name, value in footprint.size(footprint.measured(footprint.footprint)).items()
     )
@@ -760,7 +753,7 @@ def stalled() -> str:
         for ident, frame in sys._current_frames().items()  # (sys documents it, the one view of every thread's frame)
         if ident != threading.get_ident()
     ]
-    # [LAW:nothing-unseen] every loop's tasks: all_tasks() answers for this thread's running loop alone, and asyncio lists no
+    # Every loop's tasks: all_tasks() answers for this thread's running loop alone, and asyncio lists no
     # loops. A stopped loop's are among them, as a sync wait can be on one, and the loop's repr says which it is. By type(), as
     # isinstance() asks each object its __class__, which a dead weakref.proxy raises on.
     pending = [held for held in gc.get_objects() if issubclass(type(held), asyncio.Task) and not held.done()]
