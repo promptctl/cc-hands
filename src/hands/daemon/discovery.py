@@ -1,6 +1,5 @@
 """Connect Claude Code's ordinary login to this installation without taking over another one's events."""
 
-import os
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -25,7 +24,6 @@ class Offer:
     """[LAW:no-ambient-temporal-coupling] Bind each click to the original selection in the login shell."""
 
     found: terminal.Resolution
-    executable: os.stat_result
     listing: Listing
     action: Action
 
@@ -111,7 +109,7 @@ class Setup:
                         profile = client.found.profile
                         config = client.found.config
                         listing = Listing.read(client, config, self.machine)
-                        registration = Offer(client.found, client.original, listing, listing.action(self.catalog))
+                        registration = Offer(client.found, listing, listing.action(self.catalog))
                         # Shell selection and registration ownership are independent. Removing the
                         # command block can reveal development's hands while our plugin is still active.
                         owned = listing.owned(self.catalog)
@@ -276,7 +274,7 @@ class Setup:
                     if choice != Action.SEPARATE or not pair.current() or not self.catalog.current():
                         raise Restricted("Your Terminal setup changed. Review session setup before connecting.")
                     check_release(client)
-                    result = self.separate(Offer(found, client.original, listing, choice))
+                    result = self.separate(Offer(found, listing, choice))
                     return Page(result.title, result.detail, "Back to Hands", back)
             except (terminal.Conflict, Restricted, OSError, Rejected, UnicodeError, wrapper.Unpackaged) as error:
                 wide.fail(type(error).__name__)

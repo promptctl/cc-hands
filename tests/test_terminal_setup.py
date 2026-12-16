@@ -1,7 +1,8 @@
 """Terminal installation consent and recovery on an account with its own commands and login."""
 
+import os
 import shutil
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import override
 
@@ -40,6 +41,7 @@ class Account(FakeChildren):
         self.download: bytes | None = BUILD
         self.fetches = 0
         self.checked: list[bytes] = []
+        self.on_verify: Callable[[], None] = lambda: None
         self.events: list[WideEvent] = []
 
     @override
@@ -48,6 +50,7 @@ class Account(FakeChildren):
     ) -> Outcome:
         if argv[0] == "/usr/bin/codesign":
             self.checked.append(Path(argv[-1]).read_bytes())
+            self.on_verify()
         if argv[0] == "/usr/bin/script":
             fields = (
                 self.kind,
@@ -161,6 +164,14 @@ def test_no_execution_until_publisher_verification_and_no_private_output_in_fail
     assert "private" not in broken.detail + repr(account.events)
     account.status = exited(0, FRAME + b"wrong program")
     assert "version" in click(broken, "Try again").detail
+
+
+def test_reading_claude_during_verification_does_not_restart_setup(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    command = executable(account.login.command, "native")
+    account.existing(command)
+    account.on_verify = lambda: os.utime(command, ns=(0, command.stat().st_mtime_ns))
+    assert account.guide().page().title == "Claude Code 2.1.299 is ready for Terminal"
 
 
 @pytest.mark.parametrize("signed_in", [True, False])

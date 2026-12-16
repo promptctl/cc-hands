@@ -25,6 +25,8 @@ case "$*" in
     --version) echo '2.1.299 (Claude Code)' ;;
     'auth status --json')
         [ "$DISABLE_AUTOUPDATER" = 1 ] || exit 9
+        # Claude Code can emit display controls even with --json when writing to a terminal.
+        if [ -t 1 ]; then printf '\\033[0m'; fi
         if [ "$TEST_PROVIDER" = controlled ]; then
             echo '{"loggedIn":true, "apiProvider":"third_party","email":"private@example.org"}'
         else

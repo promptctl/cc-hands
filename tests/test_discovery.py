@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from collections.abc import Awaitable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -78,7 +79,7 @@ class Account(FakeChildren):
                 (
                     "command",
                     str(self.command),
-                    str(self.command.parent),
+                    f"{self.command.parent}:{self.login.account}/login-{len(self.asked)}",
                     str(self.config),
                     str(self.login.account),
                     *self.hands,
@@ -143,6 +144,21 @@ def test_interruption_resumes_at_install_and_a_second_setup_is_read_only(tmp_pat
     assert "/reload-plugins" in ready.detail
     assert account.setup.page().title == ready.title
     assert account.edits == ["add", "install", "install"]
+
+
+def test_reading_claude_does_not_interrupt_plugin_commands_or_invalidate_consent(tmp_path: Path) -> None:
+    account = Account(tmp_path)
+    command = account.command
+    with terminal.commands(account.login, account) as client:
+        os.utime(command, ns=(0, command.stat().st_mtime_ns))
+        assert client.run("plugin", "list", "--json") == b"[]"
+
+    offer = account.setup.page()
+    # A login probe reads the command again, so an access time alone can be reset by the click.
+    os.utime(command, (0, 0))
+    ready = click(offer, "Connect sessions")
+    assert ready.title == "Session discovery is set up"
+    assert account.edits == ["add", "install"]
 
 
 def test_recheck_account_and_registration_before_a_click_can_mutate_either(tmp_path: Path) -> None:
