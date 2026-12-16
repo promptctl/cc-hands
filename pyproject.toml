@@ -236,10 +236,12 @@ markers = [
     "quarantined(ticket, until): a flaky test that runs and reports, and cannot fail the run until its date is past",
     "outside: a test that needs a process, a socket, the speech models' weights or a system service, so it is not in the unit layer (tests/offline.py); `pytest --layer=audit` fails one the unit layer's hold stops nothing for",
 ]
-# [LAW:single-enforcer] the one owner of "no test hangs": one that never finishes fails here, named, with the stack it
-# was stuck in. A wait inside a test (conftest's `patiently`) is for failing fast on a stall, and leans on this to end
-# a run that keeps moving for ever, or holds the loop for ever. The slowest test takes 14 s on a quiet machine, and
-# load slows it 3 to 5 times.
+# [LAW:single-enforcer] the one owner of "no test hangs", through tests/timeouts.py: a test that never finishes fails
+# here, named, with the stack it was stuck in, and the run goes on. One whose bound's handler cannot begin, as the
+# main thread runs no Python, ends the run instead, its grace (tests/runwatchdog.py) later, named, with every thread's
+# stack. A wait inside a test (conftest's `patiently`) is for failing fast on a stall, and leans on this to end a run
+# that keeps moving for ever, or holds the loop for ever. This is the outside tests' bound: the slowest takes 14 s on a
+# quiet machine, and load slows it 3 to 5 times. conftest's LAYER_BOUNDS sets the unit layer's and the audit's.
 timeout = 120
 # A signal raised in the stuck test, which also stops a match `re` holds the GIL for: the thread method ends the whole
 # run on one, and tests/test_steps.py's linear-time gate leans on this.

@@ -7,9 +7,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import override
 
-from conftest import new_sessions
 from fakechildren import FakeChildren
 from faketerminals import FakeFritters
+from fixtures.sessionregistry import new_sessions
 from pipecat.frames.frames import Frame, InterruptionFrame
 from pipecat.processors.frame_processor import FrameDirection
 from served import DESK, every_act

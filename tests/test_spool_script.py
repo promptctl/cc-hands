@@ -55,8 +55,9 @@ def unwritable(home: Home) -> tuple[str, str]:
 
 
 def environment(home: Home, given: Mapping[str, str] = {}) -> dict[str, str]:
-    """What Claude Code hands a hook here: the system's PATH alone, so no hands and no Python of hands' is on it."""
-    return {"PATH": SYSTEM_PATH, "HOME": str(home.root.parent), "HANDS_HOME": str(home.root), **given}
+    """What Claude Code hands a hook here, in the test's environment: the system's PATH alone, so no hands and no Python
+    of hands' is on it."""
+    return {**os.environ, "PATH": SYSTEM_PATH, "HOME": str(home.root.parent), "HANDS_HOME": str(home.root), **given}
 
 
 async def started(

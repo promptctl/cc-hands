@@ -13,11 +13,12 @@ from typing import Any
 
 import fakelit
 import pytest
-from conftest import VirtualClock, events, new_sessions, spawned_on
+from conftest import VirtualClock, events, spawned_on
 from fakechildren import Answer as Ended
 from fakechildren import Answers, Asked, FakeChildren, exited
 from fakelit import UNTRACKED, FakeLit, described, inside, issue, read, with_history
 from fixtures.litevents import refused
+from fixtures.sessionregistry import new_sessions
 from litcontract import refusing
 
 from hands.clock import SYSTEM

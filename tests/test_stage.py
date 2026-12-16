@@ -18,6 +18,7 @@ from typing import Any, Literal, Protocol
 import pytest
 from conftest import patiently, running, settled
 from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeServer, FakeTerminals
+from fixtures.sessionregistry import new_sessions
 from hosthub import HUB, Hub
 from pipecat.frames.frames import (
     ErrorFrame,
@@ -3434,7 +3435,7 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
 
     read_keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = keyboards
     changed = asyncio.Event()
-    sessions = Sessions(clock, lambda _: None, typist=type_input, keyboards=read_keyboards, changed=changed.set)
+    sessions = new_sessions(clock=clock, typist=type_input, keyboards=read_keyboards, changed=changed.set)
     member = Membership(FIRST, 4001, Path("/code/1"), tmp_path / "log", fritter if wrapped else None)
     await sessions.apply(Joined(member, "startup"))
     call = ClientCall("phone", "first")

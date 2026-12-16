@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 
 from hands.clock import Clock
 from hands.core.events import Ended, Joined, Launched, Prompted, StatusReported, Stopped

@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import RUN, new_sessions, placed, running, spawned_brain, spawned_on, unread
+from conftest import RUN, placed, running, spawned_brain, spawned_on, unread
 from fixtures.fakemachine import UNMANAGED
+from fixtures.sessionregistry import new_sessions
 from pipecat.frames.frames import (
     ErrorFrame,
     Frame,

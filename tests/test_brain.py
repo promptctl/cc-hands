@@ -30,7 +30,6 @@ from conftest import (
     PATIENCE_SECS,
     events,
     faked,
-    new_sessions,
     onboard,
     patiently,
     pin,
@@ -43,6 +42,7 @@ from conftest import (
 from doorbell import Doorbell, Watch
 from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
+from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from posts import client_without_timeouts
 from tmuxevents import session_gone, tmux_at, tmux_events

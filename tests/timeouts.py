@@ -3,10 +3,13 @@ first asks for it and torn down inside the last, yet it is the work of every tes
 teardown run under the suite's bound and the test's own bound resumes with what it had left; and the test's bound runs
 only inside its phases, never while pytest reports one, and through what is left of them after one fails; and a bound
 that fires says where everything was, ends the test's work wherever it landed (`end`), and is spent: the rest of its test
-runs under the suite's bound (`spend`), and the phase it fired in ends in it (`phase`). A plugin of its own, so a run in
-another process can load it by name with `-p timeouts`; conftest registers it for the suite."""
+runs under the suite's bound (`spend`), and the phase it fired in ends in it (`phase`); and a bound whose handler cannot
+begin, the main thread running no Python, ends the run, naming the test, the run's watchdog's grace later
+(tests/runwatchdog.py, `Watchdog`). A plugin of its own, so a run in another process can load it by name with
+`-p timeouts`; conftest registers it for the suite."""
 
 import asyncio
+import faulthandler
 import gc
 import signal
 import sys
@@ -20,6 +23,7 @@ from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
 from typing import Literal, Protocol, cast
 
 import pytest
+import runwatchdog
 from _pytest.capture import CaptureManager
 from _pytest.outcomes import Failed
 from _pytest.runner import get_reraise_exceptions
@@ -114,6 +118,39 @@ class MachineTime:
 REAL_TIME = pytest.StashKey[RealTime]()
 
 
+class Watchdog(Protocol):
+    """[LAW:effects-at-boundaries] what ends the run when a test's bound fires and its handler cannot begin, the main
+    thread running no Python: the run's watchdog process (tests/runwatchdog.py), and a fake of it in
+    tests/test_timeouts.py."""
+
+    def arm(self, test: str, seconds: float) -> None:
+        """`test`'s bound armed for `seconds`, in place of whatever was armed before: once it and the watchdog's grace
+        pass with nothing said since, the run ends, naming `test`."""
+        ...
+
+    def disarm(self) -> None:
+        """Nothing armed: the firing's handler has begun, a failed phase's post-mortem waits on whoever debugs it, or the
+        test's protocol has ended."""
+        ...
+
+
+# [LAW:one-source-of-truth] the run's watchdog, settled as this plugin configures the run, as REAL_TIME is: the machine's,
+# a process started then, unless a plugin of the run's own set another in a configure that ran before this plugin's, as
+# tests/test_timeouts.py sets a fake.
+WATCHDOG = pytest.StashKey[Watchdog]()
+
+
+def watching(config: pytest.Config, grace: float) -> runwatchdog.Process:
+    """The run's watchdog, with `grace`, started as the run is configured: before the unit layer's hold refuses a
+    process start, which it does from the session's start, and past the capture, so what the watchdog says reaches the
+    terminal. It ends as the run does."""
+    capture = cast(CaptureManager, config.pluginmanager.get_plugin("capturemanager"))
+    with capture.global_and_fixture_disabled():
+        process = runwatchdog.Process.started(grace)
+    config.add_cleanup(process.close)
+    return process
+
+
 @dataclass(frozen=True)
 class Armed:
     """The timer pytest-timeout armed for `item`, which fires at `deadline` on the run's real time: the test's own bound,
@@ -152,8 +189,23 @@ BOUND = pytest.StashKey[Armed | Paused | None]()
 def pytest_configure(config: pytest.Config) -> None:
     config.stash[SUITE] = Timer.suite(get_env_settings(config))
     _ = config.stash.setdefault(REAL_TIME, MachineTime())
+    # Not setdefault: the machine's watchdog is a process, started only where no other was set.
+    if WATCHDOG not in config.stash:
+        config.stash[WATCHDOG] = watching(config, runwatchdog.GRACE)
     config.stash[BOUND] = None
     _ = config.pluginmanager.register(SignalMethod(), "timeouts.signal")
+
+
+@pytest.hookimpl
+def pytest_sessionstart() -> None:
+    """[LAW:no-silent-failure] the watchdog ends a run with SIGABRT, on which pytest's faulthandler writes every thread's
+    stack: a run with faulthandler off would end with none, so it stops before any test. Read as the session starts, as
+    pytest enables faulthandler in a configure that can run after this plugin's."""
+    if not faulthandler.is_enabled():
+        raise pytest.UsageError(
+            "the run's watchdog (tests/runwatchdog.py) ends a run whose test's bound cannot end it with SIGABRT, on which"
+            " pytest's faulthandler writes every thread's stack, and faulthandler is off"
+        )
 
 
 @pytest.hookimpl(wrapper=True)
@@ -186,6 +238,9 @@ class SignalMethod:
             case "signal" if threading.current_thread() is threading.main_thread():
                 real = item.config.stash[REAL_TIME]
                 real.handle(saying_where(item, timer))
+                # The watchdog watches the same bound, told before the countdown starts so the firing never lands while
+                # it is being told.
+                item.config.stash[WATCHDOG].arm(item.nodeid, timer.seconds)
                 real.start(timer.seconds)
                 self.armed = True
                 return True
@@ -215,6 +270,8 @@ def saying_where(item: pytest.Item, timer: Timer) -> Handler:
 
     def saying(_signum: int, frame: FrameType | None) -> None:
         __tracebackhide__ = True
+        # The handler has begun, which is what the watchdog's grace waited for: the rest is this plugin's.
+        item.config.stash[WATCHDOG].disarm()
         try:
             timeout_sigalrm(item, timer.settings)
         except Failed as firing:
@@ -369,8 +426,10 @@ def pytest_timeout_cancel_timer(item: pytest.Item) -> Generator[None, object, ob
 def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> Generator[None, object, object]:
     """A phase failed. pytest-timeout ends the test's bound here for a post-mortem, but the bound is paused between phases,
     so no timer runs through the post-mortem anyway: the paused bound is kept, and the phases left resume with what it had
-    left, the way they would have had the phase passed (promptctl-testing-px1f.c31)."""
+    left, the way they would have had the phase passed (promptctl-testing-px1f.c31). Nor does the watchdog watch it: a
+    post-mortem waits on whoever debugs it, and the next phase arms it again."""
     paused = node.config.stash[BOUND]
+    node.config.stash[WATCHDOG].disarm()
     try:
         return (yield)
     finally:
@@ -529,7 +588,12 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     if isinstance(armed, Armed):
         _ = pause(item.config, armed)
     WATCH.test_began(looked())
-    return (yield)
+    try:
+        return (yield)
+    finally:
+        # [LAW:single-enforcer] the watchdog watches the test's whole protocol, the gaps its bound is paused across among
+        # it, from the bound pytest-timeout armed before it until here.
+        item.config.stash[WATCHDOG].disarm()
 
 
 # A phase of a test, as pytest names the three it runs.

@@ -3,7 +3,7 @@
 import zlib
 from pathlib import Path
 
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 
 from hands.core.events import Joined
 from hands.core.session import Membership, SessionId

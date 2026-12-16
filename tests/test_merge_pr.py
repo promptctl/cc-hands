@@ -4,6 +4,7 @@ it answers each of the script's questions, in turn, with a pull request as GitHu
 script's own jq expression, and records what it was asked to do."""
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,7 +90,9 @@ def merge(
     (gh / "calls").touch()
     for asked, answer in enumerate(answers, 1):
         (gh / f"{asked}.json").write_text(json.dumps(answer))
-    ran = subprocess.run((str(SCRIPT), *args), env={"PATH": f"{gh}:{SYSTEM_PATH}"}, capture_output=True, text=True)
+    ran = subprocess.run(
+        (str(SCRIPT), *args), env={**os.environ, "PATH": f"{gh}:{SYSTEM_PATH}"}, capture_output=True, text=True
+    )
     return Merged(ran.returncode, ran.stderr.splitlines(), (gh / "calls").read_text().splitlines())
 
 

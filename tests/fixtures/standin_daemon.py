@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pins
 from fakemachine import UNMANAGED
+from sessionregistry import new_sessions
 
 from hands.clock import SYSTEM
 from hands.daemon.cli import launch
@@ -26,7 +27,6 @@ from hands.sessions.audit import AuditLog
 from hands.sessions.home import Home
 from hands.sessions.kernel import KERNEL
 from hands.sessions.liveness import sweep
-from hands.sessions.registry import Sessions, unread, untyped
 from hands.voice.listening import ListeningModes
 
 
@@ -41,7 +41,7 @@ def main() -> None:
     settings = load(home)
 
     async def run(stop: Stop) -> Ended:
-        sessions = Sessions(clock=SYSTEM, record=audit.record, typist=untyped, keyboards=unread)
+        sessions = new_sessions(clock=SYSTEM, record=audit.record)
         # As hands' run does before its models load: the sessions already running are listed from the home.
         await sweep(KERNEL, home, sessions, frozenset())
         beating = asyncio.create_task(

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import cast
 
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from test_narrator import Registry, heard
 

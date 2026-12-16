@@ -8,7 +8,7 @@ from typing import override
 
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from conftest import new_sessions
+from fixtures.sessionregistry import new_sessions
 from served import every_act
 
 from hands.core.session import RequestId, SessionId

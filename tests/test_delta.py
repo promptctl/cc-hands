@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Literal, NoReturn, override
 
 import pytest
-from conftest import RealWall, events, new_sessions, patient
+from conftest import RealWall, events, patient
 from fakechildren import Programs, exited
+from fixtures.sessionregistry import new_sessions
 from loguru import logger
 
 from hands.clock import SYSTEM

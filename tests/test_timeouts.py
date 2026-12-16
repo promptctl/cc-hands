@@ -207,13 +207,38 @@ class SteppedTime:
 
 
 @dataclass(frozen=True)
+class Watching:
+    """The watchdog armed for `test`'s bound of `seconds`."""
+
+    test: str
+    seconds: float
+
+
+class RecordedWatchdog:
+    """The run's watchdog, which ends nothing: what the run told it is kept in `history`, in order, None for each time
+    it was stood down."""
+
+    def __init__(self) -> None:
+        self.history: list[Watching | None] = []
+
+    def arm(self, test: str, seconds: float) -> None:
+        self.history.append(Watching(test, seconds))
+
+    def disarm(self) -> None:
+        self.history.append(None)
+
+
+@dataclass(frozen=True)
 class Stepping:
-    """A plugin that sets its run's real time to `real` as the run is configured."""
+    """A plugin that sets its run's real time to `real`, and its watchdog to `watchdog`, as the run is configured: a run
+    in this process starts no watchdog of its own."""
 
     real: SteppedTime
+    watchdog: RecordedWatchdog
 
     def pytest_configure(self, config: pytest.Config) -> None:
         config.stash[timeouts.REAL_TIME] = self.real
+        config.stash[timeouts.WATCHDOG] = self.watchdog
 
 
 @pytest.mark.parametrize(
@@ -232,8 +257,8 @@ def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer
     # A run of its own, so the timers it arms are its own and not this test's: armed by the plugin's own signal method,
     # on a time this test steps.
     clock = VirtualClock()
-    real = SteppedTime(clock)
-    pytester.plugins.append(Stepping(real))
+    real, watchdog = SteppedTime(clock), RecordedWatchdog()
+    pytester.plugins.append(Stepping(real, watchdog))
     module = pytester.makepyfile("def test_bounded(): pass")
     config = pytester.parseconfigure(
         module, "-p", "timeouts", f"--timeout={SUITE}", "--timeout-method=signal", "-p", "no:asyncio"
@@ -247,4 +272,58 @@ def test_a_bound_paused_for_a_shared_fixture_resumes_with_exactly_what_its_timer
     assert [real.history, timeouts.own_spent(item)] == [
         [Started(OWN), Stopped(OWN - before), Started(SUITE), Stopped(SUITE - SHARED), resumed],
         spent,
+    ]
+    # The watchdog watches each bound the timer counts down, and is never stood down as one pauses for another.
+    assert watchdog.history == [
+        Watching(item.nodeid, started.seconds) for started in real.history if isinstance(started, Started)
+    ]
+
+
+def test_a_firing_stands_the_watchdog_down_as_its_handler_begins_before_the_suites_bound_arms_it_again(
+    pytester: pytest.Pytester,
+) -> None:
+    real, watchdog = SteppedTime(VirtualClock()), RecordedWatchdog()
+    pytester.plugins.append(Stepping(real, watchdog))
+    module = pytester.makepyfile("def test_bounded(): pass")
+    config = pytester.parseconfigure(
+        module, "-p", "timeouts", f"--timeout={SUITE}", "--timeout-method=signal", "-p", "no:asyncio"
+    )
+    (item,) = pytester.genitems([pytester.getnode(config, module)])
+    config.hook.pytest_timeout_set_timer(item=item, settings=Settings(OWN, "signal", False, False))
+    # In a phase, as a firing always is, the timer firing: its handler, called as SIGALRM calls it.
+    item.stash[timeouts.FIRED] = None
+    match real.handler:
+        case signal.Handlers() as unset:
+            pytest.fail(f"the bound was armed with SIGALRM's handler {unset!r}")
+        case handler:
+            with pytest.raises(Failed, match=r"Timeout \(>10.0s\)"):
+                handler(signal.SIGALRM, None)
+    assert watchdog.history == [Watching(item.nodeid, OWN), None, Watching(item.nodeid, SUITE)]
+
+
+def test_the_watchdog_watches_a_test_from_its_bound_to_its_protocols_end_and_not_through_a_post_mortem(
+    pytester: pytest.Pytester,
+) -> None:
+    watchdog = RecordedWatchdog()
+    _ = pytester.makepyfile(test_told="def test_passes(): pass\n\n\ndef test_fails(): assert False\n")
+    ran = pytester.runpytest(
+        "-p",
+        "timeouts",
+        f"--timeout={SUITE}",
+        "--timeout-method=signal",
+        "-p",
+        "no:asyncio",
+        plugins=[Stepping(SteppedTime(VirtualClock()), watchdog)],
+    )
+    ran.assert_outcomes(passed=1, failed=1)
+    assert [None if watching is None else watching.test for watching in watchdog.history] == [
+        # Armed with the bound pytest-timeout arms as the protocol starts, and again as each phase resumes it, never
+        # stood down as a phase pauses it, and stood down as the protocol ends.
+        *["test_told.py::test_passes"] * 4,
+        None,
+        # A failed phase's post-mortem stands it down, and the next phase arms it again.
+        *["test_told.py::test_fails"] * 3,
+        None,
+        "test_told.py::test_fails",
+        None,
     ]

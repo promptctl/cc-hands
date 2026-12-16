@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import NoReturn, override
 
 import pytest
-from conftest import new_sessions, taken
+from conftest import taken
 from fakeprocesses import USER, Running, processes
 from faketerminals import FakePane, FakeServer, FakeTerminals
+from fixtures.sessionregistry import new_sessions
 
 from hands.core.events import Ended, Joined, Launched, PermissionRequested, Prompted, StatusReported, Stopped, Taken
 from hands.core.session import Membership, Permission, PromptId, Question, RequestId, SessionId

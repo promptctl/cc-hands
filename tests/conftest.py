@@ -61,8 +61,6 @@ from hands.sessions.child import ChildrenOn, SpawnedChildren
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.home import Home
 from hands.sessions.pseudoterminal import SpawnedPseudoterminals
-from hands.sessions.registry import Sessions, untyped
-from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
@@ -91,9 +89,13 @@ def in_ci[R: pytest.TestReport | pytest.CollectReport](report: R) -> R:
 # The layers a run can be held to (tests/offline.py): `unit` runs the tests that do not say they need the outside, and
 # `audit` the ones that do, each under the unit layer's hold.
 LAYERS = ("unit", "audit")
-# What a test is given in an audit run: a refusal does not wake a test waiting on what it asked for, so a timeout there is
-# the refusal's outcome, not the 120 s of a test that is let run.
-AUDIT_TIMEOUT = 10.0
+# The bound a layer's tests run under, in place of pyproject's 120 s, which the outside tests run under. A unit test's: a
+# CI unit job (test.yml) is cancelled 5 minutes after it starts, and its shard's last test can start ~195 s in (setup
+# 67-100 s, the run 86-95 s), so a hung test's bound and the run's watchdog's grace after it (tests/runwatchdog.py) end
+# the run, naming the test, before the job is cancelled; the slowest unit test takes 35.5 s on CI
+# (tests/shard-costs.json). An audit's: a refusal does not wake a test waiting on what it asked for, so a timeout there is
+# the refusal's outcome, not the time of a test that is let run.
+LAYER_BOUNDS = {"unit": 80.0, "audit": 10.0}
 REFUSED = "the unit layer holds a test to nothing outside the process (tests/unit.sb): mark it @pytest.mark.outside if it is about a process, a socket, the models or a system service"
 
 
@@ -126,8 +128,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def refused[R: pytest.TestReport](report: R, layer: str | None) -> R:
-    """[LAW:nothing-unseen] a test the unit layer's hold refused says what the layer is, beside the OS's own refusal, so
-    its author knows the mark that moves it out and why."""
+    """[LAW:no-silent-failure] a test the unit layer's hold refused says what the layer is, beside the OS's own refusal,
+    so its author knows the mark that moves it out and why."""
     if layer == "unit" and report.failed and "Operation not permitted" in str(report.longrepr):
         report.sections.append(("the unit layer", REFUSED))
     return report
@@ -205,7 +207,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     runs and reports, a failure in setup, call or teardown leaves the run green, and the summary prints what it said as it
     failed (`--xfail-tb`, pyproject.toml's addopts). Each marker is read from pytest's own lookup, nearest first, so a
     marker on a module, a class, or a parametrized test is read as one on a function is, and one nearer does not hide the
-    others. [LAW:nothing-unseen] Any refusal stops the run
+    others. [LAW:no-silent-failure] Any refusal stops the run
     before any test, and the one stop names every refusal, so a day when several quarantines end shows them all at once.
     It is the repository's state and not a test's: a quarantine cannot be left to rot or written for longer than its week.
     Today is the machine's date, in UTC."""
@@ -369,15 +371,9 @@ def taken(errors: list[str]) -> list[str]:
     return lines
 
 
-# [LAW:locality-or-seam] the one place tests build the session registry, so a change to its constructor is one edit here.
-# A test passes, by the constructor's own names, what its behavior rests on: the clock it runs on, the audit it reads,
-# its typist or sinks. The clock has no default: a test on the machine's clock names SYSTEM, where the clock boundary
-# sees it. Left unannotated on purpose: `partial[Sessions]` would stop pyrefly checking those names and types.
 # When a membership file a test writes says it was written: after every process a fake table holds started (at 0.0, unless
 # its Running says otherwise), so each such process is the one its file names.
 FILED_AT = 1000.0
-
-new_sessions = partial(Sessions, record=lambda _: None, typist=untyped, keyboards=reads_no_panes)
 
 
 def spawned_on(clock: Clock) -> SpawnedChildren:
@@ -493,7 +489,7 @@ async def patiently(done: Callable[[], bool], moved: Callable[[], object]) -> No
             stall = TimeoutError(
                 f"nothing moved through {PATIENCE_SECS}s of looking, {loop.time() - since:.1f}s on the clock, at {seen!r}, while waiting on {done!r}"
             )
-            # [LAW:nothing-unseen] a stall seen only on CI can be read only from its failure: where everything was.
+            # [LAW:no-silent-failure] a stall seen only on CI can be read only from its failure: where everything was.
             stall.add_note(timeouts.stalled())
             raise stall
         await asyncio.sleep(LOOK_SECS)
@@ -727,8 +723,8 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError(
             "pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound"
         )
-    if config.getoption("layer", None) == "audit":
-        config.option.timeout = AUDIT_TIMEOUT
+    if (layer := config.getoption("layer", None)) in LAYER_BOUNDS:
+        config.option.timeout = LAYER_BOUNDS[layer]
     config.pluginmanager.register(timeouts, "timeouts")
     config.pluginmanager.register(drain, "drain")
     # The cost file prices the unit layer's tests and no others', so the unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a cost file it never read would be one only CI's jobs find broken.

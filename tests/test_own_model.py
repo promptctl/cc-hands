@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import cast, override
 
 import pytest
-from conftest import Running, laid_out, new_sessions, running
+from conftest import Running, laid_out, running
 from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
+from fixtures.sessionregistry import new_sessions
 from pipecat.frames.frames import Frame, InterruptionFrame, TTSSpeakFrame
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor

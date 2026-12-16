@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import override
 
 import pytest
-from conftest import new_sessions, patient
+from conftest import patient
+from fixtures.sessionregistry import new_sessions
 from loguru import logger
 
 from hands.core import status

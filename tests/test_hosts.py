@@ -19,10 +19,11 @@ from typing import Literal, TypedDict, override
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from conftest import FILED_AT, new_sessions
+from conftest import FILED_AT
 from fakeparties import main_on_fakes
 from fakeprocesses import Running, processes
 from faketerminals import FakeFritters, FakeTerminals
+from fixtures.sessionregistry import new_sessions
 from hosthub import HUB, PERIOD, Heard, Hub
 from spooled import Waiting
 
@@ -88,6 +89,7 @@ from hands.sessions.hostlistener import (
     Unenrolled,
     Unread,
 )
+from hands.sessions.hostnaming import HostNames
 from hands.sessions.hostregistry import Connected, Disconnected, HostRegistry, HostView, Observation
 from hands.sessions.hostreport import (
     AtWork,
@@ -111,8 +113,6 @@ from hands.sessions.hostreport import (
 )
 from hands.sessions.membership import write_membership
 from hands.sessions.names import Unnamed
-from hands.sessions.transcript import TranscriptEnd
-from hands.sessions.hostnaming import HostNames
 from hands.sessions.overview import selected_reader, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
@@ -120,11 +120,17 @@ from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import RETRY_SECONDS, Delivering, Reporter, keep_reporting, listening
 from hands.sessions.tail import Tails
+from hands.sessions.transcript import TranscriptEnd
 from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
 from hands.voice.phonepage import detail_route
-from hands.voice.selection import ConversationSelections, follow_session_tool, session_detail_tool, session_overview_tool
+from hands.voice.selection import (
+    ConversationSelections,
+    follow_session_tool,
+    session_detail_tool,
+    session_overview_tool,
+)
 
 A = HostName("studio")
 B = HostName("laptop")
