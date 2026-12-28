@@ -143,11 +143,12 @@ need verification on a disposable Mac.
 
 #### Verify a release build
 
-Follow the [release guide](release.md) to check a tagged build and a
-separate browser download. A local transfer verified the wheel, CLI,
-entitlement, native inventory and source archives. The local installer
-failed the Developer ID check as expected. Rehearsing an install inside a
-temporary folder leaves macOS authorization and Finder handoff untested.
+Follow the [release guide](release.md) to retrieve a candidate with the
+authenticated GitHub CLI. The signing Mac verified the downloaded 0.2.4
+installer, all 401 native images, the wheel and the companion sources.
+The tester can open the verified copy in Downloads without GitHub access.
+A temporary installation still leaves macOS authorization and Finder
+handoff untested.
 
 The public path still needs a normal download and double-click with
 macOS protections on. Verify that setup opens as the signed-in user,

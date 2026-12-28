@@ -20,157 +20,133 @@ session for one menu smoke check. Set `BUILD_DEVELOPER_DIR` if compiling
 the dependencies with a different toolchain, such as
 `/Library/Developer/CommandLineTools`. Keep Xcode selected for notarization.
 
-## Build once
+## Cut a candidate
 
-Use a version tag on a master commit that passed the push run of
-`test.yml`. The [workflow](../.github/workflows/release.yml) checks
-that revision, installs and runs each wheel, and attaches the locked
-constraints. Run these commands from a clean checkout of that tag.
+An agent with the Mac’s existing GitHub CLI and Git access runs the whole
+release. The person trying Hands needs only **Hands.pkg**. No one has to
+sign in to the GitHub website, select a run, or press a release button.
+
+From a clean checkout of a master commit that passed the push run of
+`test.yml`, choose a new version and run
 
 ```bash
 export TAG=v1.2.3
-gh workflow run release.yml --ref master -f tag="$TAG"
-gh run list --workflow release.yml --limit 3
-# Set RUN to the dispatch ID for this tag.
-gh run watch "$RUN" --exit-status
-export RUN
-scripts/release-mac.sh sign
+scripts/release-mac.sh candidate
 ```
 
-The Mac downloads the outputs labeled with the tagged commit, builds
-Hands.app using that Mac wheel, signs the app and installer, submits
-the installer to Apple and staples the ticket. It checks the signed
-payload, launcher, speech, session discovery, commands, installation
-recovery and a menu-to-voice turn. If a check needs repeating after
-signing, run `scripts/release-mac.sh check` on those same bytes.
+This **pushes a version tag**. The installer stays in a private draft.
+The command [dispatches the wheel workflow](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
+on master and watches the returned run ID. The [workflow](../.github/workflows/release.yml)
+checks that the tag points to a tested master commit and tests each wheel
+with the locked constraints. The Mac downloads those exact inputs, signs,
+notarizes, staples and checks Hands, then creates the draft. It downloads
+the assets again through the authenticated GitHub CLI and prints the
+verified installer path in Downloads. Share that local path with the tester.
 
-The local record is `build/release-$TAG-$RUN/SHA256SUMS`. Keep a copy
-outside the upload and download folders. Save the commit, tag, run URL
-and Apple submission ID alongside it. Inspect the inventory below before
-preparing the unpublished draft.
-
-```bash
-export REVISION="$(git rev-parse HEAD)"
-expected="$PWD/build/release-$TAG-$RUN/SHA256SUMS"
-export CANDIDATE_SHA256="$(awk '$2 == "Hands.pkg" {print $1}' "$expected")"
-export SOURCES_SHA256="$(awk '$2 == "Hands-sources.tar" {print $1}' "$expected")"
-scripts/release-mac.sh draft
-```
-
-The draft command checks the saved digests before upload and again on
-the files fetched through the GitHub CLI. If a transfer stops mid-upload,
-keep the draft unpublished and complete it with the verified originals.
-
-The build number is the full Git commit count. The
-`Hands.json` report lists the signed payload's hashes and minimum macOS.
-The build inventory in `Contents/Resources/Notices/native.tsv` records
-hashes **before** signing. Inspect the package terms, wheel inventory and
-source record alongside `Hands-sources.tar`. It includes the pinned
+Save the printed tag, revision, run ID and draft ID, plus the Apple submission
+ID and the signing record at `build/release-$TAG-$RUN/SHA256SUMS`. The
+installer folder also contains that independent record and `Hands.json`.
+Keep them beyond the lifetime of the checkout. The build number is the
+commit count at the tag. Check the terms and wheel inventory in
+`Contents/Resources/Notices` against **Hands-sources.tar**. It includes
 FFmpeg and static Opus inputs, PortAudio, libsndfile, GCC runtime build
-materials, Python distribution, scripts, dependency locks and notices.
-Resolve missing terms or unexplained inputs before promotion.
+materials, Python distribution, scripts, locks and notices. The native
+inventory contains hashes from before signing. Resolve unexplained inputs
+or missing terms before promotion.
 
-## Verify a browser download independently
+### Resume without rebuilding
 
-On the verification Mac, use the tagged checkout, Apple tools, Python 3.12
-and GitHub CLI. Copy the signing Mac’s saved checksum record independently
-of GitHub and set the Bash variable `expected` to its absolute path.
-Bring the signing record’s run ID (RUN), tag (TAG), full application
-commit (REVISION), issuer (PUBLISHER) and team ID (TEAM) into this shell.
-The Actions run supplies the wheels. The signing Mac records the installer
-and source hashes. Keep that record outside the browser download folder.
+Use the printed `TAG` and `RUN` as exported variables. If the workflow is
+still running, use `gh run watch "$RUN" --exit-status`. After a successful
+run, `scripts/release-mac.sh sign` builds and checks the installer. If signing
+already succeeded, use `scripts/release-mac.sh check` to repeat only its checks.
+Use `scripts/release-mac.sh draft` to upload the checked files once. If a
+transfer stops after draft creation, complete the missing assets with
+`gh release upload "$TAG" <missing-file>` using the verified originals.
+If the draft already exists and retrieval failed, skip creation and run
+the download command below with `EXPECTED="$PWD/build/release-$TAG-$RUN/SHA256SUMS"`.
 
-Open the unpublished draft with authorized release access. Record its ID
-and URL. Use a browser to download all eight attached files to an empty
-directory (`DOWNLOAD`, absolute path). Keep quarantine. Ignore GitHub’s
-two automatic source snapshots. The matching sources for Hands.pkg are in
-**Hands-sources.tar**. Run the following in Bash from the tagged checkout.
+For an existing draft, including a Mac-only preview, use the signing Mac’s
+tag and checksum record. A local tag is sufficient for this download.
+Set `TEAM` and `PUBLISHER` as above. No signing keys or workflow run are
+needed to retrieve a copy.
 
 ```bash
-set -euo pipefail
-export GH_REPO=promptctl/cc-hands
-test "$(gh run view "$RUN" --json workflowName,headBranch,conclusion \
-  --jq '[.workflowName,.headBranch,.conclusion] | join(" ")')" = "release master success"
-work=$(mktemp -d)
-test -s "$expected"
-CANDIDATE_SHA256="$(awk '$2 == "Hands.pkg" {print $1}' "$expected")"
-SOURCES_SHA256="$(awk '$2 == "Hands-sources.tar" {print $1}' "$expected")"
-draft=$(gh release view "$TAG" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')
-test -n "$draft"
-echo "Draft $draft"
-test "$(git rev-parse HEAD)" = "$REVISION"
-test "$(git rev-parse "$TAG^{commit}")" = "$REVISION"
-check_download() {
-  cmp "$expected" "$1/SHA256SUMS"
-  (cd "$1" && shasum -a 256 -c "$expected")
-  grep -Fx "$CANDIDATE_SHA256  Hands.pkg" "$expected"
-  grep -Fx "$SOURCES_SHA256  Hands-sources.tar" "$expected"
-}
-check_download "$DOWNLOAD"
-python3.12 scripts/macpkg.py verify "$DOWNLOAD/Hands.pkg" \
-  --publisher "$PUBLISHER" --team "$TEAM" --sha256 "$CANDIDATE_SHA256" \
-  --version "${TAG#v}" --revision "$REVISION" --number "$(git rev-list --count HEAD)" \
-  --wheel "$DOWNLOAD"/*macosx*arm64.whl \
-  --sources "$DOWNLOAD/Hands-sources.tar" --expanded "$work/expanded" --report "$work/Hands.json"
-cmp "$work/Hands.json" "$DOWNLOAD/Hands.json"
+export TAG=v1.2.3
+export EXPECTED=/absolute/path/to/saved/SHA256SUMS
+scripts/release-mac.sh download
 ```
 
-The verifier checks the package signature, staple, Gatekeeper assessment,
-nested code, speech runtime permissions, microphone entitlement, CLI, wheel and companion
-archive. It expands a separate copy. Leave the browser download intact
-for the clean and upgrade Macs. Record the run, draft ID and URL, tag,
-commit, package and source digests, Mac and browser versions and actual
-first-use results on ticket 27.
+The verifier compares the manifest and every file, checks Developer ID,
+notarization, Gatekeeper, native code, entitlements, CLI, wheel and sources,
+then compares the regenerated build report with **Hands.json**. Keep the
+browser download and quarantine check for the public link below.
 
-For an upgrade, retain an earlier compatible installer signed by the
-same publisher. Record its revision, package digest and data format.
-Before the first public installer, use an earlier verified private build
-from this release process. A wheel or a relabeled copy of the incoming
-app cannot prove upgrade compatibility. Install that baseline, personalize
-it and keep real project sessions open for the update. Check a failed
-handoff, return to the baseline CLI and a successful retry.
+## Try the installer
 
-The installer rehearsal uses a temporary startup volume and substitutes
-the console session. The voice smoke check re-signs a copy to inject
-sample sound. Neither establishes Finder launch, permission ownership,
-a real account, physical audio or an ordinary phone connection.
+1. Leave a Claude Code project open in your usual terminal. To upgrade,
+   finish any draft or call and choose **✋ → Quit Hands**.
+2. Open the downloaded **Hands.pkg**, finish Installer and open Hands in
+   Applications. On upgrade, check that the account, voice and completed
+   speech downloads carried over.
+3. In **Claude Code**, choose **Refresh projects**. Check that the open
+   project appears. Grant iTerm2 access if offered. If the plugin was just
+   enabled in an existing session, run `/reload-plugins` there, send a
+   prompt and refresh.
+4. Start voice from **Home** if needed. Press **⌘Q**. Settings and the Dock
+   icon should disappear while the hand stays in the menu bar. Hold the
+   talk key (right Shift by default), ask “Which sessions are open?” and
+   release. Compare the answer with your terminal.
+
+Record the build and the first unexpected result. Ticket 27 tracks the
+full live checks, including a clean Mac, permissions, delivery, phone and
+upgrade. A temporary install and a voice smoke test with sample sound
+cannot establish Finder launch, real accounts or physical audio.
+
+For an upgrade, keep an earlier compatible installer signed by the same
+publisher. Record its revision, package digest and data format. Before the
+first public installer, use a verified private baseline. Install it,
+personalize it and keep real project sessions open for the update. Check a
+failed handoff, return to the baseline CLI and a successful retry.
 
 ## Promote the verified draft
 
-Keep the preview while checking availability. Stop here unless **ticket 27
-passed** for this exact run, tag, commit, draft ID, installer and source
-digests. Confirm the recorded earlier installer is available for recovery.
-Record the direct Wi-Fi and available Tailscale results with the candidate.
+The agent runs this separate command only after ticket 27 passes for the
+exact package and sources. Check that the prior installer is available
+for recovery. Keep the README preview until the public path works.
 
-Read the draft as a visitor. The first link should offer **Hands.pkg** for
-the right macOS version. Check the commit, checksum and source links.
-Each download must contain `/releases/download/$TAG/` with the actual tag.
-Retain the signing record and the downloaded files beyond Actions retention.
-
-Immediately before publication, use the same shell and the values from
-the accepted record. If resuming on another machine, repeat the independent
-download checks above and compare the draft ID with the one on 27.
+Use the same clean tagged checkout, `TAG`, `TEAM` and `PUBLISHER`. Set
+`RUN` and `DRAFT` to the recorded numeric IDs and `EXPECTED` to the
+independent checksum file for the accepted download. If reconstructing the
+checkout, restore the saved signing record at
+`build/release-$TAG-$RUN/SHA256SUMS`. Check that the draft opens with the
+versioned installer link and that its source and checksum links use the
+same tag. Read the notes with `gh release view "$TAG" --json body --jq .body`.
 
 ```bash
-test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$REVISION"
-test "$(gh release view "$TAG" --json databaseId,isDraft \
-  --jq 'select(.isDraft) | .databaseId')" = "$draft"
-gh release download "$TAG" --dir "$work/current"
-check_download "$work/current"
+scripts/release-mac.sh publish
 ```
 
-Only after every check passes, [publish that draft](https://cli.github.com/manual/gh_release_edit)
-with `gh release edit "$TAG" --draft=false --latest`. Keep its tag and
-assets. A repair needs a new version and fresh verification. A browser
-can serve an older download if bytes are replaced at the same address.
+The script checks the tag and successful runs, compares the saved records,
+and downloads and verifies the full distribution again. It requires the
+Mac wheel, both Linux wheels and constraints. It [publishes the identified
+draft](https://docs.github.com/en/rest/releases/releases#update-a-release)
+as Latest without rebuilding or replacing files. A repair needs a new
+version and fresh verification. Browsers can cache a reused download URL.
 
 ## Start at the public repository
 
 1. Signed out, open [Hands](https://github.com/promptctl/cc-hands), follow
    **Releases**, check **Latest** and follow **Download Hands.pkg**.
    Check the versioned URL and save the public assets in a fresh directory.
-   Run `check_download "$PUBLIC_DOWNLOAD"` and repeat the package and
-   report verification above with the new directory and a fresh expansion.
+   Preserve quarantine. Download the eight assets into an empty directory
+   and ignore GitHub’s generated source snapshots. Compare the public
+   files with the accepted record from the release checkout.
+
+   ```bash
+   scripts/release-mac.sh verify /absolute/path/to/browser/downloads
+   ```
+
 2. Open that browser download on a clean Mac. Open Settings, sign in,
    fetch speech data, grant access and start voice. Press ⌘Q. Check that
    the hand stays, the Dock icon disappears and the terminal keeps focus.
