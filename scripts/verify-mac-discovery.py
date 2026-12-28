@@ -202,7 +202,11 @@ def rehearse(root: Path, executable: Path, mock: Path, network: dict[str, str], 
     disabled_choice = default / "settings.json"
     _ = disabled_choice.write_text('{"enabledPlugins":{"hands@cc-hands":false}}')
     preserved = disabled_choice.read_bytes()
-    assert "disabled" in guide.page().detail
+    # [LAW:behavior-not-structure] This account has a saved choice but no installed plugin to enable.
+    blocked = guide.page()
+    assert blocked.action == "Try again", (blocked.title, blocked.detail)
+    assert str(disabled_choice) in blocked.detail, blocked.detail
+    assert "enabledPlugins" in blocked.detail, blocked.detail
     _ = profile.write_text(current_profile)
     before = settings.read_bytes()
     ask = guide.page()
