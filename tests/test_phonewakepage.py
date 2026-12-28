@@ -11,7 +11,6 @@ from datetime import timedelta
 from functools import partial
 from typing import Any
 
-import numpy as np
 import pytest
 from conftest import events
 from pagefixtures import PLAYWRIGHTS_OWN_SECONDS, SHOWN_SECONDS, Evaluating, Hands, Opened
@@ -19,7 +18,7 @@ from pagerecord import PageRecord, told
 from phonehearing import hearing
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, expect
-from speech import RATE, spoken
+from speech import RATE, silence, spoken
 from test_clipowner import Heeding, Scripted
 from test_pages import IN_PASSING, PHRASE, not_pinned, paired_button
 
@@ -260,8 +259,9 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         said = await sent(page)
         assert [each for each in said if "audio" in each or each.get("kind") == "wake"] == []
         assert {"kind": "mode", "mode": "wake word"} in said
-        # The word, and a question after it.
-        await speak(page, spoken(PHRASE))
+        # [LAW:no-ambient-temporal-coupling] Separate the sentences in the audio. Splicing the
+        # wake onto the previous sentence can drop its score below threshold at some frame offsets.
+        await speak(page, silence(1.0) + spoken(PHRASE))
         await until_sent(page, "wake")
         said = await sent(page)
         wake = wake_at(said)
@@ -418,25 +418,42 @@ async def test_turning_the_wake_word_off_and_on_in_a_call_stops_and_starts_the_d
     assert detector_states(hands) == ["loaded", "loaded"]
 
 
-@pytest.mark.quarantined("promptctl-testing-px1f.vfv", until="2026-12-22")
-async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_what_was_heard_before_the_button_went_down(
+async def test_a_wake_just_after_a_button_turn_sends_only_the_audio_since_release(
     browser: Opened, hands: Hands
 ) -> None:
-    speech_peak = int(np.abs(np.frombuffer(spoken(PHRASE), np.int16)).max())
-    assert speech_peak < 0.9 * 32767, "the tone below is no marker if speech is as loud"
     page = await listening(browser, hands)
-    rate = await page.evaluate("rate")
-    # A tone, in the second the page keeps before a press; then the press and its release; then the word.
-    await page.evaluate("beep(0.5)")
-    await holds_and_opens(page, hands)
-    await speak(page, spoken(PHRASE))
+    # [LAW:no-ambient-temporal-coupling] Stall the page while the marker plays. A second audio clock
+    # can finish playback while the page has yet to hear the tone. Count loud samples at the detector.
+    await page.evaluate("Promise.all([beep(0.5), stall(1000)])")
+    await page.wait_for_function("""
+        () => {
+            const tone = record.said[0];
+            return tone.aloud > 0 && Math.round(tone.fed.loud * rate) === Math.round(tone.aloud * rate);
+        }
+    """)
+    await button_down(page)
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    # Fire as soon as the first block after release has entered the ring. Waiting for speech
+    # recognition could overwrite the entire ring even if the button never cleared it.
+    await page.evaluate("""
+        () => {
+            const post = Worker.prototype.postMessage;
+            Worker.prototype.postMessage = function (message, ...transfer) {
+                if (message.audio && sent.at(-1)?.button === "release") {
+                    Worker.prototype.postMessage = post;
+                    window.firstBlock = message.audio.length;
+                    const data = {kind: "heard", score: 1, capturedAt: message.capturedAt};
+                    queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", {data})));
+                }
+                return post.call(this, message, ...transfer);
+            };
+        }
+    """)
+    await page.mouse.up()
     await until_sent(page, "wake")
-    said = await sent(page)
-    sent_after_release = after(said, {"button": "release"})
-    pre_roll = [each for each in sent_after_release[: wake_at(sent_after_release)] if "audio" in each]
-    assert pre_roll
-    assert max(each["peak"] for each in pre_roll) <= speech_peak * 1.1
-    assert sum(each["audio"] for each in pre_roll) <= PRE_ROLL_SECONDS * rate + 128
+    released = after(await sent(page), {"button": "release"})
+    pre_roll = [each for each in released[: wake_at(released)] if "audio" in each]
+    assert pre_roll == [{"audio": await page.evaluate("firstBlock"), "peak": 0}]
 
 
 async def test_a_word_said_inside_a_button_turn_opens_nothing_and_is_a_hearing_in_hands_record_with_its_score(
