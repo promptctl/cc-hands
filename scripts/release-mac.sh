@@ -2,24 +2,72 @@
 # Build locally with Apple credentials. Keep a signed output for retries of the checks and transfer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${TAG:?}" "${RUN:?}" "${TEAM:?}" "${PUBLISHER:?}"
+case ${1:-} in
+    candidate|sign|check|draft|download|publish|verify) ;;
+    *) echo "Usage: $0 candidate|sign|check|draft|download|publish|verify" >&2; exit 2 ;;
+esac
+: "${TAG:?}" "${TEAM:?}" "${PUBLISHER:?}"
 export UV_CONCURRENT_BUILDS=2 GOMAXPROCS=3 RAYON_NUM_THREADS=3
-export GH_REPO=promptctl/cc-hands
-revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
-[[ "$(git rev-parse HEAD)" == "$revision" ]]
+export GH_REPO=promptctl/cc-hands GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
+if [[ "$1" == download || "$1" == verify ]]; then
+    : "${EXPECTED:?Use the SHA256SUMS saved before upload}"
+    revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+    number=$(git rev-list --count "$revision")
+    if [[ "$1" == verify ]]; then
+        exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED" --verify "${2:?Supply the download directory}"
+    fi
+    exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED"
+fi
+
+revision=$(git rev-parse HEAD)
 git diff --exit-code HEAD --quiet
-[[ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" == "$revision" ]]
 tested=$(gh run list --workflow test.yml --event push --branch master --commit "$revision" \
     --status success --limit 1 --json headSha --jq '.[0].headSha')
 version=$(python3.12 scripts/candidate.py "$TAG" "$revision" "$tested")
-[[ "$(gh run view "$RUN" --json workflowName,headBranch,conclusion \
-    --jq '[.workflowName,.headBranch,.conclusion] | join(" ")')" == "release master success" ]]
+if [[ "$1" == candidate ]]; then
+    : "${PROFILE:?}" "${SPEECH_CACHE:?}" "${PINNED_CLAUDE:?}" "${MOCK_ANTHROPIC:?}"
+    git show-ref --verify --quiet "refs/tags/$TAG" || git tag "$TAG" "$revision"
+fi
+[[ "$(git rev-parse --verify "refs/tags/$TAG^{commit}")" == "$revision" ]] || {
+    echo "$TAG does not point to $revision." >&2
+    exit 1
+}
+if [[ "$1" == candidate ]]; then
+    git push origin "refs/tags/$TAG"
+    # [LAW:no-ambient-temporal-coupling] Watch this dispatch even when another release starts at the same time.
+    RUN=$(gh api --method POST "repos/$GH_REPO/actions/workflows/release.yml/dispatches" \
+        -H "X-GitHub-Api-Version: 2026-03-10" -f ref=master -f "inputs[tag]=$TAG" --jq '.workflow_run_id // empty')
+    : "${RUN:?GitHub did not return the release run ID}"
+    export RUN
+    echo "TAG=$TAG RUN=$RUN REVISION=$revision"
+    gh run watch "$RUN" --exit-status
+    scripts/release-mac.sh sign
+    exec scripts/release-mac.sh draft
+fi
+
+: "${RUN:?}"
+remote=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+[[ "$remote" == "$revision" ]] || {
+    echo "GitHub resolves $TAG to $remote, expected $revision." >&2
+    exit 1
+}
+result=$(gh run view "$RUN" --json workflowName,headBranch,conclusion \
+    --jq '[.workflowName,.headBranch,.conclusion] | join(" ")')
+[[ "$result" == "release master success" ]] || {
+    echo "Expected a successful release run on master. Run $RUN returned '$result'." >&2
+    exit 1
+}
 
 work="$PWD/build/release-$TAG-$RUN"
 out="$work/assets"
 number=$(git rev-list --count HEAD)
 identity=(--team "$TEAM" --publisher "$PUBLISHER" --version "$version" --revision "$revision" --number "$number")
-if [[ ${1:-} != draft ]]; then
+if [[ "$1" == publish ]]; then
+    : "${DRAFT:?Use the validated draft ID}" "${EXPECTED:?Use the accepted SHA256SUMS}"
+    cmp "$EXPECTED" "$work/SHA256SUMS"
+    exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED" --publish "$DRAFT"
+fi
+if [[ "$1" != draft ]]; then
     : "${SPEECH_CACHE:?}" "${PINNED_CLAUDE:?}" "${MOCK_ANTHROPIC:?}"
 fi
 case ${1:-} in
@@ -55,7 +103,6 @@ case ${1:-} in
     check|draft)
         (cd "$out" && shasum -a 256 --check "$work/inputs.sha256")
         ;;
-    *) echo "Usage: $0 sign|check|draft" >&2; exit 2 ;;
 esac
 
 if [[ "$1" == draft ]]; then
@@ -67,13 +114,9 @@ if [[ "$1" == draft ]]; then
     while read -r _ file; do
         assets+=("$out/$file")
     done < "$work/SHA256SUMS"
-    gh release create "$TAG" --draft --verify-tag --title "Hands $version" --notes-file "$work/introduction.txt" \
+    gh release create "$TAG" --draft --verify-tag --target "$revision" --title "Hands $version" --notes-file "$work/introduction.txt" \
         "${assets[@]}"
-    retrieved=$(mktemp -d "$work/retrieved.XXXXXXXX")
-    gh release download "$TAG" --dir "$retrieved"
-    cmp "$work/SHA256SUMS" "$retrieved/SHA256SUMS"
-    (cd "$retrieved" && shasum -a 256 --check "$work/SHA256SUMS")
-    exit 0
+    exec python3.12 scripts/release_draft.py "$revision" "$number" "$work/SHA256SUMS"
 fi
 
 rm -f "$work/SHA256SUMS"
