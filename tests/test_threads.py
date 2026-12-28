@@ -2,12 +2,14 @@
 thread-safe queue: what any thread puts is received on the loop, in the order put."""
 
 import asyncio
+import concurrent.futures
 import threading
-from contextlib import aclosing
+from collections.abc import Callable, Generator
+from contextlib import aclosing, contextmanager
 from typing import override
 
 import pytest
-from breakoff import BrokenOff, broken_off_in_its_wait
+from breakoff import BrokenOff
 from conftest import logged, settled, taken
 
 from hands.sessions.audit import Logged
@@ -68,22 +70,35 @@ def test_work_that_raises_raises_on_the_thread_that_called_for_it_and_the_thread
     assert serial.call(lambda: "after") == "after"
 
 
-def test_a_call_broken_off_before_its_work_begins_never_runs_it_and_the_work_behind_it_does() -> None:
-    serial, let_go, ran = SerialThread("broken off waiting"), threading.Event(), list[str]()
+@contextmanager
+def interrupted_wait() -> Generator[Callable[[], None]]:
+    """Raise in the caller's wait once the worker is held at the chosen piece of work."""
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        held.set()
+        release.wait()
+
+    # [LAW:no-ambient-temporal-coupling] Sending a signal as wait begins can miss the
+    # blocking syscall. Drive the exception here, keeping the real queue and future.
+    def interrupt(_futures: object) -> None:
+        held.wait()
+        raise BrokenOff
 
     try:
-        with broken_off_in_its_wait() as break_off:
-
-            def held() -> None:
-                # At the front of the line until the call behind it is broken off in its wait.
-                break_off()
-                _ = let_go.wait()
-
-            serial.give(held)
-            with pytest.raises(BrokenOff):
-                serial.call(lambda: ran.append("broken off"))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(concurrent.futures, "wait", interrupt)
+            yield hold
     finally:
-        let_go.set()
+        release.set()
+
+
+def test_a_call_broken_off_before_its_work_begins_never_runs_it_and_the_work_behind_it_does() -> None:
+    serial, ran = SerialThread("broken off waiting"), list[str]()
+    with interrupted_wait() as hold:
+        serial.give(hold)
+        with pytest.raises(BrokenOff):
+            serial.call(lambda: ran.append("broken off"))
     serial.call(lambda: ran.append("behind"))
     assert ran == ["behind"]
 
@@ -91,18 +106,15 @@ def test_a_call_broken_off_before_its_work_begins_never_runs_it_and_the_work_beh
 def test_a_call_broken_off_while_its_work_runs_lets_it_finish_and_says_the_failure_nobody_reads(
     errors: list[str],
 ) -> None:
-    serial, let_go = SerialThread("broken off running"), threading.Event()
-
-    with broken_off_in_its_wait() as break_off:
+    serial = SerialThread("broken off running")
+    with interrupted_wait() as hold:
 
         def fails() -> None:
-            break_off()
-            _ = let_go.wait()
+            hold()
             raise ValueError("no weights")
 
         with pytest.raises(BrokenOff):
             serial.call(fails)
-    let_go.set()
     serial.drain()
     assert taken(errors) == ["work on broken off running failed with nothing waiting for its outcome"]
 
