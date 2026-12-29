@@ -28,9 +28,10 @@ from hands import footprint
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
+from hands.threads import SerialThread, off_loop
 from hands.voice import deskdriver, memory, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import Clip, Fate, Sound
+from hands.voice.clips import Clip, Fate, Sound, buffer
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import (
     CHUNK,
@@ -330,6 +331,72 @@ async def test_decoding_that_fails_breaks_the_runs_stream_and_each_clip_from_it_
     ]
     # Nothing is fed to the models once they broke.
     assert len(session.fed) == 3
+
+
+async def test_a_stalled_decode_bounds_pending_audio_and_cannot_report_stale_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entered, release = threading.Event(), threading.Event()
+    lines: list[SerialThread] = []
+
+    class WatchedLine(SerialThread):
+        def __init__(self, name: str) -> None:
+            super().__init__(name)
+            lines.append(self)
+
+    class Held(Scripted):
+        @override
+        def decoded(self, on: OnMLX, samples: Samples) -> Decoded:
+            if len(samples):
+                entered.set()
+                _ = release.wait()
+            return super().decoded(on, samples)
+
+    samples = 2 * STEPPED
+    monkeypatch.setattr(streaming, "BACKLOG_SAMPLES", samples + buffer(streaming.RATE), raising=False)
+    monkeypatch.setattr(streaming, "SerialThread", WatchedLine)
+    session = Held([(), said("stop")], active=[(), (Active(0, 1),)])
+    rig = rigged(session)
+    [line] = lines
+    audio = pcm(sound(seconds(samples)))
+    tiny = Sound(b"\0\0", b"\0\0", None)
+    await rig.opened(CLIP, sound(0))
+    pending = rig.listener.heard(Sound(audio, audio, None))
+    try:
+        _ = await off_loop(entered.wait, "waiting for live recognition to start decoding")
+        # The running feed uses most of the budget. Even one sample costs one packet's worth of queued work.
+        for _ in range(8):
+            assert rig.listener.heard(tiny) == ()
+        assert line.serving().waiting == 1
+        await rig.ended(CLIP, "sent")
+        [failed] = hearings(rig.recorded)
+        assert failed.outcome == "failed"
+        assert failed.error == "RuntimeError: the live speech recognition backlog exceeded its limit"
+    finally:
+        release.set()
+        await line.close()
+
+    await rig.run(CLIP, pending)
+    assert [len(fed) for fed in session.fed] == [0, samples]
+    _, heard = hearings(rig.recorded)
+    assert (heard.outcome, heard.facts["heard"], heard.facts["barge_in"]) == ("ok", "nothing", False)
+
+
+async def test_overflow_does_not_discard_an_earlier_clips_completed_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(streaming, "BACKLOG_SAMPLES", streaming.RATE)
+    rig = rigged(Scripted([(), said("done"), (), ()]))
+    first, second = Clip(1, "conversation mode"), Clip(2, "conversation mode")
+    await rig.opened(first, sound(0))
+    await rig.heard(first, sound(seconds(2 * STEPPED)))
+    closed = rig.listener.ended(first, "sent", Sound(b"", b"", None))
+    # The next opening has decoded, so the first close is complete while its hearing still waits to be read.
+    await rig.opened(second, sound(0.5))
+    oversized = pcm(sound(1.1))
+    assert rig.listener.heard(Sound(oversized, oversized, None)) == ()
+    await rig.run(first, closed)
+
+    whole = hearings(rig.recorded)[-1]
+    assert (whole.outcome, whole.facts.get("words")) == ("ok", said("done"))
 
 
 async def test_a_speakers_words_cut_hands_off_from_when_they_were_first_heard() -> None:

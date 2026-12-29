@@ -16,6 +16,7 @@ batch models measured beside it), so the transcriber (`hands.voice.whisper`) say
 """
 
 import math
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,7 +30,7 @@ from hands.sessions.audit import Record
 from hands.sessions.wide import annotate
 from hands.threads import SerialThread
 from hands.voice import loads, mlxthread
-from hands.voice.clips import RATE, Clip, Fate, Heard, Hearings, Samples, Sound, decoded
+from hands.voice.clips import RATE, Clip, Fate, Heard, Hearings, Samples, Sound, buffer, decoded
 from hands.voice.mlxthread import OnMLX
 from hands.voice.speechfiles import DIARIZER, STREAMING
 
@@ -65,6 +66,10 @@ AHEAD = 1 * SUBSAMPLING
 HANGOVER_CHUNKS = 0
 # The diarizer's decisions, as the session thresholds them: one for each encoder frame, every SUBSAMPLING mel frames.
 FRAME = SUBSAMPLING * MEL_HOP
+# The clip owner stops waiting for a live hearing after a minute. Bound pending work to that much audio, charging each
+# job at least one microphone buffer.
+BACKLOG_SAMPLES = 60 * RATE
+BACKLOG_EXCEEDED = "the live speech recognition backlog exceeded its limit"
 
 
 def steps(samples: int) -> int:
@@ -299,20 +304,9 @@ class Stream:
 
 @dataclass(frozen=True)
 class Broken:
-    """The run's streaming recognition where the models did not load, or decoding failed and left their caches in a state
-    nothing vouches for: nothing hears what it is given from then on, and each clip ends failed with why.
-    [LAW:one-type-per-behavior] it is given clips as a Stream is, so the listener is the same either way."""
+    """The run's streaming recognition when it can no longer hear clips. Each clip ends failed with why."""
 
     error: str
-
-    def opened(self, on: OnMLX, samples: Samples, start: int) -> None:
-        """A clip no model hears."""
-
-    def heard(self, on: OnMLX, samples: Samples) -> None:
-        """Samples no model hears."""
-
-    def silence(self, on: OnMLX, samples: int) -> None:
-        """Silence no model hears."""
 
     def said(self) -> Since:
         """No word, which the clip's end says why of."""
@@ -341,6 +335,9 @@ class StreamingRecognizer:
     def __init__(self, clock: Clock, model: Callable[[int], Callable[[OnMLX], Session]], record: Record) -> None:
         self._clock = clock
         self._record = record
+        # The capture path reserves and the streaming line releases sample charges. None marks a run that fell behind.
+        self._budget = threading.Lock()
+        self._available: int | None = BACKLOG_SAMPLES
         # The models are fetched and load on the line first, so clips spoken meanwhile wait behind them, and nothing else does.
         self._line = SerialThread("Streaming")
         self._line.give(lambda: self._load(model))
@@ -370,23 +367,97 @@ class StreamingRecognizer:
 
     def opened(self, clip: Clip, before: Sound) -> Hearings:
         """`clip` opens: what it kept from before it opened is the start of its words."""
-        samples, start = decoded(before.cancelled), self._fed.samples
-        self._line.give(lambda: self._moved(lambda on, stream: stream.opened(on, samples, start)))
-        return self._fed_with(len(samples))
+        start = self._fed.samples
+        return self._feeding(before.cancelled, lambda on, stream, samples: stream.opened(on, samples, start))
 
     def heard(self, sound: Sound) -> Hearings:
         """More of the clip open, decoded behind everything given before it."""
-        samples = decoded(sound.cancelled)
-        self._line.give(lambda: self._moved(lambda on, stream: stream.heard(on, samples)))
-        return self._fed_with(len(samples))
+        return self._feeding(sound.cancelled, lambda on, stream, samples: stream.heard(on, samples))
 
-    def _moved(self, move: Callable[[OnMLX, Stream | Broken], None]) -> None:
+    def _reserve(self, samples: int) -> int | None:
+        charge = max(buffer(RATE), samples)
+        with self._budget:
+            if self._available is None:
+                return None
+            if charge <= self._available:
+                self._available -= charge
+                return charge
+            self._available = None
+        logger.error(BACKLOG_EXCEEDED)
+        return None
+
+    def _release(self, charge: int) -> None:
+        with self._budget:
+            if self._available is not None:
+                self._available += charge
+
+    def _overflowed(self) -> bool:
+        with self._budget:
+            return self._available is None
+
+    def _working[T](self, charge: int, work: Callable[[], T]) -> T:
+        try:
+            return work()
+        finally:
+            self._release(charge)
+
+    def _feeding(self, audio: bytes, move: Callable[[OnMLX, Stream, Samples], None]) -> Hearings:
+        charge = self._reserve(len(audio) // 2)
+        if charge is None:
+            return ()
+        try:
+            pending = [decoded(audio)]
+        except BaseException:
+            self._release(charge)
+            raise
+        completed = self._fed.given(len(pending[0]))
+
+        def feed() -> None:
+            # The serial lines may still hold the last callable while they wait for another job.
+            try:
+                self._moved(lambda on, stream: move(on, stream, pending.pop()))
+            finally:
+                pending.clear()
+
+        if not completed:
+            self._line.give(lambda: self._working(charge, feed))
+            return ()
+
+        def read() -> Since:
+            feed()
+            return self._stream.said()
+
+        # [LAW:no-ambient-temporal-coupling] read on this feed's line item, before any later feed can add its words.
+        said = self._line.settles(lambda: self._working(charge, read))
+
+        async def hear() -> Heard:
+            since = await said
+            if self._overflowed():
+                since = Since((), None)
+            # [LAW:nothing-unseen] the words each speaker added in this hearing: the clip's whole is on its end's.
+            annotate(added=since.added)
+            return Heard(joined(each.text for each in since.added), since.barge_in_at)
+
+        return (hear,)
+
+    def _moved(self, move: Callable[[OnMLX, Stream], None]) -> None:
         """Move the run's stream on the MLX thread, waited for on the line. [LAW:no-silent-failure] decoding that raises
         leaves the models' caches, and the grid hearings are timed on, in a state nothing vouches for: the stream is broken
         from there, and the clip it broke in and every one after it end failed with why."""
+        if self._overflowed():
+            self._stream = Broken(BACKLOG_EXCEEDED)
+            return
         stream = self._stream
+        if isinstance(stream, Broken):
+            return
+
+        def decode(on: OnMLX) -> None:
+            # A feed already waiting for the MLX thread may also have outlived the backlog.
+            if not self._overflowed():
+                move(on, stream)
+
         try:
-            mlxthread.call(lambda on: move(on, stream))
+            mlxthread.call(decode)
         except Exception as error:
             # Each clip from here fails saying why; where in the pair it broke is said once, here.
             logger.opt(exception=error).error("the streaming session's decoding broke; no clip is heard live from here")
@@ -395,35 +466,25 @@ class StreamingRecognizer:
     def _ended(self, silence: int) -> Ended:
         """The clip open, heard through the silence after it, on the line."""
         self._moved(lambda on, stream: stream.silence(on, silence))
+        if self._overflowed():
+            raise RuntimeError(BACKLOG_EXCEEDED)
         return self._stream.ended()
-
-    def _fed_with(self, samples: int) -> Hearings:
-        """A hearing of the clip open where `samples` more complete a step of the diarizer's, and none where they do not:
-        only a step committed decodes a word."""
-        match self._fed.given(samples):
-            case 0:
-                return ()
-            case _:
-                said = self._line.settles(lambda: self._stream.said())
-
-                async def hear() -> Heard:
-                    since = await said
-                    # [LAW:nothing-unseen] the words each speaker added in this hearing: the clip's whole is on its end's.
-                    annotate(added=since.added)
-                    return Heard(joined(each.text for each in since.added), since.barge_in_at)
-
-                return (hear,)
 
     def ended(self, clip: Clip, fate: Fate, sound: Sound) -> Hearings:
         """The clip open ends, sent or dropped: every word each speaker said in it, the last of them after it closed,
         which cut nothing; told so what hands heard live can be read beside what the transcriber heard of the same clip."""
         silence = self._fed.closing()
-        ended = self._line.settles(lambda: self._ended(silence))
+        charge = self._reserve(silence)
+        ended = (
+            None if charge is None else self._line.settles(lambda: self._working(charge, lambda: self._ended(silence)))
+        )
 
         async def close() -> Heard:
             # [LAW:nothing-unseen] the silence after a clip differs with where on the grid it ended, and costs decode.
             annotate(fate=fate, silence=round(silence / RATE, 3))
             # [LAW:single-enforcer] a clip the broken stream did not hear raises, and the owner fails this hearing with why.
+            if ended is None:
+                raise RuntimeError(BACKLOG_EXCEEDED)
             heard = await ended
             # [LAW:nothing-unseen] the close's words are among the clip's, told apart: what the floor decoded, not the feed.
             annotate(words=heard.words, seconds=heard.seconds, closed=heard.closed.speakers, closing=heard.closed.words)
