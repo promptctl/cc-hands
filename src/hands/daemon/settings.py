@@ -99,7 +99,7 @@ class Settings:
         elif projects.names:
             text.append(f"{projects.names[0]} is visible. Check Claude Code for when it can receive a draft.")
         else:
-            text.append("Open a chat in Codex Desktop, or open a project folder in your usual terminal and run claude "
+            text.append("No sessions open? Open a chat in Codex Desktop, or run claude in your usual terminal "
                         "after connecting Claude Code. If you kept an existing command, use the command shown "
                         "in Claude Code settings. Home shows the session when it joins.")
         return Panel("How to use Hands", "\n\n".join(text), (
