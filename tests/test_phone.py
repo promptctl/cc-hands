@@ -20,7 +20,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
 from av import AudioFrame, AudioResampler
-from conftest import captured_under, consuming, events, patiently
+from conftest import captured_under, consuming, events, patiently, settled
 from cryptography import x509
 from doorbell import Doorbell
 from fakechildren import FakeChildren
@@ -28,6 +28,7 @@ from fakedtln import pass_through
 from loguru import logger
 from phonehearing import hearing
 from pipecat.frames.frames import OutputAudioRawFrame
+from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.local.audio import LocalAudioTransportParams
 from served import no_session_detail
 from test_clipowner import Scripted
@@ -53,6 +54,7 @@ from hands.voice.bearerroute import NO_TOKEN, REFUSED
 from hands.voice.callprotocol import silence_message
 from hands.voice.clientfront import ClientViews
 from hands.voice.clips import Clip, Sound
+from hands.voice.cues import OPENED, SENT
 from hands.voice.echo import EchoCanceller
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
@@ -93,6 +95,7 @@ from hands.voice.phoneaddress import (
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
+from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.summaries import SummaryStore
 from hands.voice.synthesis import Ended, Synthesis
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
@@ -477,7 +480,8 @@ def test_a_press_is_answered_with_the_clip_its_turn_opened_or_with_why_it_opened
 async def test_the_page_hanging_up_puts_hands_back_at_the_desk_and_ends_what_was_playing(call: Call) -> None:
     call.page.send("press")
     await call.until(lambda: call.floor_control.gate.state == "down")
-    playing = call.phone.play(bytes(24000 * 2 * 60))  # a minute that will never be heard
+    playing = call.phone.play(bytes(24000 * 2 * 3))
+    assert not playing.done()
     call.page.channel.close()
     await call.until(lambda: call.floor_control.gate.place == "desk")
     # The clip open at the phone is sent as it stands.
@@ -624,6 +628,94 @@ async def test_a_late_reply_cannot_cross_into_the_replacement_call(next_device: 
         assert json.loads(second_channel[0])["text"] == "B's answer"
     finally:
         await phone.stop()
+
+
+class _WritesPhoneAudio(Protocol):
+    def write_audio_frame(self, frame: OutputAudioRawFrame) -> Awaitable[bool]: ...
+
+
+async def test_cancelled_phone_audio_is_released_before_the_track_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(phone_module, "OUTBOUND_BACKLOG_SECONDS", 0.06)
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    call = await memory_call(phone, clock, "browser", lambda _: None)
+    speaker: _WritesPhoneAudio = RoutedSpeaker(
+        TransportParams(audio_out_enabled=True), floor, phone, lambda _: None, clock
+    )
+    track = call.outbound
+    try:
+        # A stalled peer takes none of the first send and only the first frame of the second.
+        for sample in (1, 2):
+            interrupted = asyncio.ensure_future(
+                speaker.write_audio_frame(OutputAudioRawFrame(sample.to_bytes(2, "little") * 960, 24000, 1))
+            )
+            await settled()
+            assert not interrupted.done()
+            if sample == 2:
+                played = await track.recv()
+                assert bytes(played.planes[0])[:960] == b"\x02\x00" * 480
+            assert interrupted.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await interrupted
+            call.heard.set()
+
+        destination = call.asked.on_call(call.began)
+        assert phone.call_for(destination.call) == destination
+        first = phone.play_for(destination, b"\x03\x00" * 481)
+        second = phone.play_for(destination, b"\x04\x00" * 480)
+        assert not first.done()
+        assert not second.done()
+
+        clock.advance(0.021)
+        frame = await track.recv()
+        assert bytes(frame.planes[0])[:960] == b"\x03\x00" * 480
+        assert not first.done()
+        clock.advance(0.021)
+        tail = await track.recv()
+        assert bytes(tail.planes[0])[:960] == b"\x03\x00" + bytes(958)
+        assert await first
+        assert not second.done()
+        clock.advance(0.021)
+        fresh = await track.recv()
+        assert bytes(fresh.planes[0])[:960] == b"\x04\x00" * 480
+        assert await second
+    finally:
+        await phone.stop()
+
+
+async def test_unawaited_phone_cues_respect_the_playback_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(phone_module, "OUTBOUND_BACKLOG_SECONDS", 0.24)
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    call = await memory_call(phone, clock, "browser", lambda _: None)
+    speaker = RoutedSpeaker(TransportParams(audio_out_enabled=True), floor, phone, lambda _: None, clock)
+    speaker._sample_rate = 24000
+    track = call.outbound
+    destination = call.asked.on_call(call.began)
+    try:
+        assert speaker.cue(OPENED) == "phone"
+        pending = speaker.cue(SENT, destination)
+        assert isinstance(pending, asyncio.Future)
+        for _ in range(4):
+            assert speaker.cue(OPENED) == "undelivered"
+        assert speaker.cue(OPENED, destination) == "undelivered"
+        assert track.readyState == "live"
+        sounded_at = speaker.sounded_at
+        clock.advance(0.01)
+        writes: _WritesPhoneAudio = speaker
+        assert not await writes.write_audio_frame(OutputAudioRawFrame(b"\x01\x00" * 480, 24000, 1))
+        assert speaker.sounded_at == sounded_at
+
+        for _ in range(6):
+            assert (await track.recv()).samples == 480
+            clock.advance(0.021)
+        assert speaker.cue(OPENED) == "phone"
+        assert not await phone.play(bytes(2 * 24000))
+    finally:
+        await phone.stop()
+    assert not await pending
 
 
 async def test_a_client_view_belongs_to_the_human_action_its_call_and_the_reporting_host() -> None:
