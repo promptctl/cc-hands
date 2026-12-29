@@ -1,4 +1,4 @@
-.PHONY: check check-unit check-types check-discovery check-portable check-contracts check-linux-adapters check-pair check-rest audit
+.PHONY: check check-unit check-types check-discovery check-portable check-contracts check-linux-adapters check-pair check-rest check-native-adapters audit
 
 # Each pytest target writes its own report log under `.pytest_cache` for `tests/costs.py`.
 
@@ -43,9 +43,13 @@ check-linux-adapters:
 check-pair:
 	uv run pytest -m outside tests/test_streaming.py --report-log=.pytest_cache/$@-log.jsonl
 
-# The other native outside cases, fritter's Go tests, and wake-training's suite.
+# The other Python native outside cases, then the component suites.
 check-rest:
 	uv run pytest -m outside --ignore=tests/test_streaming.py --report-log=.pytest_cache/$@-log.jsonl
+	$(MAKE) check-native-adapters
+
+# Component behavior and adapter checks on the signing Mac.
+check-native-adapters:
 	cd fritter && go test -race ./...
 	cd wake-training && uv run --locked pytest
 

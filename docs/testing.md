@@ -166,9 +166,10 @@ The scheduled `outside.yml` workflow exercises the installed headless hub and Li
 `make check-pair` and `make check-rest` targets exercise the real speech models, Chrome WebRTC with controlled audio,
 the pinned Claude subprocess, the Apple sandboxed Go suite, and wake-training.
 
-Before signing, the release script reinstalls native helpers from the exact checkout and runs the complete native
-unit layer and both type checks on the signing Mac. The signed package checks exercise the deployed launcher, terminal
-commands, installation recovery and a small menu and voice smoke. [Release procedure](release.md)
+Before signing, the release script reinstalls native helpers from the exact checkout. It runs the complete native unit
+layer, both type checks, Fritter with race detection, and wake-training on the signing Mac. The signed package checks
+exercise the deployed launcher, terminal commands, installation recovery and a small menu and voice smoke.
+[Release procedure](release.md)
 
 ## Placing a new test
 
