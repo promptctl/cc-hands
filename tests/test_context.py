@@ -2,9 +2,11 @@
 
 import asyncio
 import re
-from collections.abc import Mapping
+import weakref
+from collections.abc import Coroutine, Mapping
+from contextlib import suppress
 from dataclasses import replace
-from typing import cast, override
+from typing import Protocol, cast, override
 
 import pytest
 
@@ -59,14 +61,15 @@ def prompt(text: str, marked: bool = False) -> dict[str, object]:
     return {"role": "user", "content": [{**block, "cache_control": MARKED} if marked else block]}
 
 
-def turn(n: int, text: str | None = None) -> list[dict[str, object]]:
+def turn(n: int, text: str | None = None, *, given: Mapping[str, object] | None = None) -> list[dict[str, object]]:
     """One finished turn of the brain's: asked, a read, its result, and the reply."""
     call = f"call{n}"
+    arguments = {"file_path": f"/{n}"} if given is None else given
     return [
         prompt(f"question {n}"),
         {
             "role": "assistant",
-            "content": [{"type": "tool_use", "id": call, "name": "Read", "input": {"file_path": f"/{n}"}}],
+            "content": [{"type": "tool_use", "id": call, "name": "Read", "input": arguments}],
         },
         {
             "role": "user",
@@ -223,6 +226,42 @@ def ended(kind: Kind = MAIN_TURN) -> Exchanged:
         False,
         root(VirtualClock(seed=2)),
     )
+
+
+async def test_a_waiting_summary_releases_the_tool_payload_and_keeps_its_prompt_and_key() -> None:
+    class ToolInput(dict[str, object]):
+        pass
+
+    class SummaryWorker(Protocol):
+        def keep_asking(self) -> Coroutine[object, object, None]: ...
+
+    asked = asyncio.Future[str]()
+
+    async def ask(prompt: str) -> str:
+        asked.set_result(prompt)
+        return "  file /0\nholds its digit. "
+
+    store = Store()
+    keeper = Keeper(VirtualClock(), ask, store, 3, lambda _: None)
+    given = ToolInput(file_path="/0", payload="x" * 200_000)
+    text = "beginning " + "y" * 300_000 + " end"
+    result = Result("call0", "Read", given, text, 0)
+    expected_key, expected_prompt = key(result), question(result)
+    original = weakref.ref(given)
+
+    keeper.hear(sent({"messages": turn(0, text, given=given)}, MAIN_TURN))
+    del result, given, text
+    assert original() is None
+
+    keeper.hear(ended())
+    worker = asyncio.create_task(cast(SummaryWorker, keeper).keep_asking())
+    try:
+        assert await asked == expected_prompt
+        assert store.known(expected_key) == "file /0 holds its digit."
+    finally:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
 
 
 def kept(stage: Stage, keeper: Keeper, asides: NoAsides) -> Kept:
