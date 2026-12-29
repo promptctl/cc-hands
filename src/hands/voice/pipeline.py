@@ -224,6 +224,9 @@ def _assemble[T: Audio](
     worker = PipelineWorker(
         pipeline,
         params=params,
+        # [LAW:carrying-cost] Hands uses its own phone protocol. Pipecat's RTVI observer retains every frame ID,
+        # including idle microphone frames, for the worker's lifetime.
+        enable_rtvi=False,
         # The phone is told each milestone of every turn, as the latency log is, and each line of the transcript, and passes
         # them to the page of the call that is up.
         observers=[

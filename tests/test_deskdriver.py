@@ -2,6 +2,7 @@
 and another triple tap turns it off."""
 
 import asyncio
+import weakref
 from array import array
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -1119,6 +1120,27 @@ class Played(TrimmingSmartTurn):
     @override
     def _predict_endpoint(self, audio_array: npt.NDArray[np.float32]) -> dict[str, object]:
         return self._given.judged(audio_array)
+
+
+async def test_smart_turn_releases_old_speech_and_can_still_judge_after_a_long_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock_smart_turn(monkeypatch)
+    given = Given(complete=False)
+    turn = Played(given)
+    _ = turn.append_audio(SPEECH[:ENTRY].tobytes(), True)
+    oldest = weakref.ref(turn._audio_buffer[0][1])
+    try:
+        for at in range(0, len(SPEECH), ENTRY):
+            _ = turn.append_audio(SPEECH[at : at + ENTRY].tobytes(), True)
+        judged = spoken(turn.append_audio, turn.params.stop_secs - ENTRY / RATE)
+        assert oldest() is None
+        verdict = await turn.judge()
+    finally:
+        await turn.cleanup()
+
+    assert verdict.metrics is not None
+    assert np.array_equal(given.segments[0], judged)
 
 
 async def test_asked_as_pipecat_asks_smart_turn_judges_what_it_judges_when_hands_asks(
