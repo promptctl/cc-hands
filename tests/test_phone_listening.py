@@ -281,7 +281,10 @@ async def test_the_listening_mode_going_off_during_a_wakes_turn_sends_it_and_the
         call.page.send(mode_message("off"))
         call.page.send(SILENCE)
         await call.until(lambda: len(call.page.told) == 2)
-        sent = [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        sent = [
+            {"kind": "opened", "press": 1, "clip": 1},
+            {"kind": "milestone", "milestone": "released", "clip": 1, "place": "phone"},
+        ]
         assert told(call) == sent
         assert (call.floor_control.gate.state, call.floor_control.gate.ended) == ("up", ("sent",))
         transcribing.set()
@@ -304,9 +307,9 @@ async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each
         await call.until(lambda: len(call.page.told) == 4)
         sent = [
             {"kind": "opened", "press": 1, "clip": 1},
-            {"kind": "milestone", "milestone": "released", "clip": 1},
+            {"kind": "milestone", "milestone": "released", "clip": 1, "place": "phone"},
             {"kind": "opened", "press": 2, "clip": 2},
-            {"kind": "milestone", "milestone": "released", "clip": 2},
+            {"kind": "milestone", "milestone": "released", "clip": 2, "place": "phone"},
         ]
         assert told(call) == sent
         assert call.floor_control.gate.ended == ("sent", "sent")
@@ -332,7 +335,7 @@ async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_
         # The hand's move alone sends the wake's turn: no desk frame arrives after it.
         call.floor_control.move("start", "push-to-talk")
         await call.until(lambda: len(call.page.told) == 2)
-        sent = [*opened, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        sent = [*opened, {"kind": "milestone", "milestone": "released", "clip": 1, "place": "desk"}]
         assert told(call) == sent
         assert call.floor_control.gate.place == "desk"
         transcribing.set()

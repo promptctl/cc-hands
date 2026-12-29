@@ -36,6 +36,7 @@ import math
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from typing import Literal, NewType, Protocol, override
 
 import numpy as np
@@ -44,8 +45,8 @@ from aiortc.mediastreams import MediaStreamError
 from av import AudioFrame, AudioResampler
 from loguru import logger
 
-from hands.clock import Clock
-from hands.core.place import ClientCall, ClientPlayback, ReplyTo
+from hands.clock import Clock, Scheduled
+from hands.core.place import ClientCall, ClientPlayback, Place, ReplyTo
 from hands.sessions.audit import Record
 from hands.sessions.overview import SessionRef, session_ref
 from hands.sessions.payload import Payload, Rejected
@@ -56,8 +57,10 @@ from hands.voice.clips import Clip, Sound, Transcriber
 from hands.voice.floorcontrol import FloorControl, Framed, GateEnded, GateOpened, Move, Refusal
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipMilestone, ClipOpened, ClipReleased, Told, TurnUnopened
 from hands.voice.pairing import Grant
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
+from hands.voice.voiceturn import TurnId
 from hands.voice.wakeword import THRESHOLD
 
 # How long the page may send nothing before its call is taken to be over. The page sends a message every 20 ms, audio or
@@ -177,6 +180,14 @@ class Opened:
     clip: int
 
 
+@dataclass(frozen=True)
+class Released:
+    """The clip hands took and where hands hears the user now, even if the phone's button is still held."""
+
+    clip: int
+    place: Place
+
+
 # Why a press or a wake of the page's opened no clip: where hands is, that the phone is not listening, that a turn is open, that
 # the wake could not be read, or that the turn was over before hands heard any of it.
 UnopenedReason = Refusal | Literal["unreadable", "unheard"]
@@ -225,15 +236,15 @@ def answer(press: int, told: ClipOpened | TurnUnopened) -> Opened | Unopened:
             return Unopened(press, "unheard")
 
 
-def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | ClipMilestone | Line) -> str:
+def wire(told: Opened | Unopened | Released | ClipDiscarded | ClipMilestone | Line) -> str:
     """[LAW:single-enforcer] what the page is told, as it reads it: one JSON object, its `kind` saying which."""
     match told:
         case Opened(press=press, clip=clip):
             return json.dumps({"kind": "opened", "press": press, "clip": clip})
         case Unopened(press=press, reason=reason):
             return json.dumps({"kind": "unopened", "press": press, "reason": reason, "why": _why(reason).words})
-        case ClipReleased(clip=clip):
-            return json.dumps({"kind": "milestone", "milestone": "released", "clip": clip.number})
+        case Released(clip=clip, place=place):
+            return json.dumps({"kind": "milestone", "milestone": "released", "clip": clip, "place": place})
         case ClipDiscarded(clip=clip):
             return json.dumps({"kind": "milestone", "milestone": "discarded", "clip": clip.number})
         case ClipMilestone(clip=clip, milestone=milestone):
@@ -651,6 +662,7 @@ class Phone:
         # The moves the page's button has made, as the gate took them, for what follows a move: its tone and its words.
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
         self._capture: Callable[[ClientCall], Callable[[int], None]] | None = None
+        self._press_deadline: Scheduled | None = None
         floor_control.watch(self._gate_event)
 
     def on_physical_press(self, capture: Callable[[ClientCall], Callable[[int], None]]) -> None:
@@ -658,12 +670,31 @@ class Phone:
 
     def _gate_event(self, event: GateOpened | GateEnded) -> None:
         call = self._call
-        if call is None or not call.asked.recognizes:
-            return
         if isinstance(event, GateEnded):
-            call.recognition.ended(event.turn)
-        elif event.by != "phone push-to-talk":
-            call.recognition.clear()
+            if self._press_deadline is not None:
+                self._press_deadline.cancel()
+                self._press_deadline = None
+            if call is not None and call.asked.recognizes:
+                call.recognition.ended(event.turn)
+        elif call is not None:
+            if event.by == "phone push-to-talk":
+                # [LAW:no-ambient-temporal-coupling] Audio can keep the call alive without a release. Bound this
+                # turn from its opening, as the desk does, even if the phone's button stays down.
+                self._press_deadline = self._clock.call_at(
+                    event.at + MAX_SPEECH_SECONDS, partial(self._press_timed_out, event.turn)
+                )
+            elif call.asked.recognizes:
+                call.recognition.clear()
+
+    def _press_timed_out(self, turn: TurnId) -> None:
+        if (call := self._call) is not None:
+            with continuing(call.began.span):
+                self._release_press(call, turn, "timeout")
+
+    def _release_press(self, call: Call, turn: TurnId, how: Literal["stop", "timeout"]) -> None:
+        # A client can return its words after the timeout sends its clip.
+        call.recognition.released(turn)
+        self.took(self._floor_control.end(turn, how, "phone push-to-talk"))
 
     def recognizer(self, hub: Transcriber) -> Transcriber:
         phone = self
@@ -834,9 +865,7 @@ class Phone:
                     self._open(call, self._press(call), "phone push-to-talk")
                 case "stop":
                     # The button ends only the clip it opened: the gate refuses a release over any other trigger's.
-                    turn = self._floor_control.gate.turn
-                    call.recognition.released(turn)
-                    self.took(self._floor_control.end(turn, "stop", "phone push-to-talk"))
+                    self._release_press(call, self._floor_control.gate.turn, "stop")
                 case Wake() | Unreadable():
                     self._wake(call, said)
                 case ModeSet(mode=mode):
@@ -1052,7 +1081,10 @@ class Phone:
                                     call.recognition.discard(turn)
                                 channel.send(wire(answer(press, told)))
                                 call.told += 1
-                    case ClipReleased() | ClipDiscarded() | ClipMilestone():
+                    case ClipReleased(clip=clip):
+                        channel.send(wire(Released(clip.number, self._floor_control.gate.place)))
+                        call.told += 1
+                    case ClipDiscarded() | ClipMilestone():
                         channel.send(wire(told))
                         call.told += 1
                     case line:
