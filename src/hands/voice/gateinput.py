@@ -61,6 +61,8 @@ class GateInput(BaseInputTransport):
             if self._forwarding is not None:
                 await self.cancel_task(self._forwarding)
                 self._forwarding = None
+            # Cancellation can happen before the forwarding task opens its iterator.
+            self._floor_control.close_frames()
 
         return stop()
 

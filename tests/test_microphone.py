@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import threading
+import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import replace
 from types import SimpleNamespace
@@ -18,15 +19,18 @@ from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    CancelFrame,
     EndWorkerFrame,
     Frame,
     InterruptionFrame,
     OutputAudioRawFrame,
+    StartFrame,
     TTSAudioRawFrame,
     UserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
 from pipecat.transports.base_output import BaseOutputTransport
+from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.local.audio import (
     LocalAudioInputTransport,
     LocalAudioOutputTransport,
@@ -69,6 +73,7 @@ from hands.voice.devicechoice import (
 from hands.voice.devices import Transport
 from hands.voice.echo import Cancelled, Echo
 from hands.voice.floorcontrol import FloorControl, Framed, GatedAudio, GateWritten
+from hands.voice.gateinput import GateInput
 from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.microphone import (
     WRITE_AHEAD_SECS,
@@ -483,6 +488,63 @@ async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipelin
     assert errors == ["the microphone stopped: its input could not be forwarded: the frame could not be forwarded"]
     assert pushed == [(GateWritten, FrameDirection.DOWNSTREAM), (EndWorkerFrame, FrameDirection.UPSTREAM)]
     assert devices.forwarding.done()
+
+
+async def test_stopping_pipeline_input_releases_queued_and_later_capture(devices: Rig) -> None:
+    floor = devices.floor_control
+    loop = asyncio.get_running_loop()
+    entered: asyncio.Future[None] = loop.create_future()
+    held: asyncio.Future[None] = loop.create_future()
+
+    async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        if isinstance(frame, GatedAudio):
+            assert direction == FrameDirection.DOWNSTREAM
+            entered.set_result(None)
+            await held
+
+    def captured(sample: int) -> weakref.ReferenceType[GatedAudio]:
+        audio = sample.to_bytes(2, "little") * 320
+        framed = floor.captured("desk", audio, audio, None, 16000, 1)
+        assert framed is not None
+        return weakref.ref(framed.frame)
+
+    devices.microphone.push_frame = push_frame
+    floor.move("start", "push-to-talk")
+    _ = captured(1)
+    await entered
+    before_stop = [captured(sample) for sample in (2, 3)]
+    assert all(frame() is not None for frame in before_stop)
+
+    assert devices.forwarding.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await devices.forwarding
+    assert all(frame() is None for frame in before_stop)
+
+    # The separate device callback and gate can still run before device cleanup.
+    after_stop = captured(4)
+    assert after_stop() is None
+    assert floor.end(floor.gate.turn, "stop", "push-to-talk") == ("stop",)
+
+
+async def test_cancelling_input_before_forwarding_runs_also_releases_capture() -> None:
+    floor = FloorControl(VirtualClock(), lambda _: None)
+    microphone = GateInput(TransportParams(audio_in_enabled=True), floor, "input failed")
+    await BaseObject.setup(microphone, TaskManager(loop=asyncio.get_running_loop()))
+    floor.move("start", "push-to-talk")
+    audio = bytes(640)
+
+    def captured() -> weakref.ReferenceType[GatedAudio]:
+        framed = floor.captured("desk", audio, audio, None, 16000, 1)
+        assert framed is not None
+        return weakref.ref(framed.frame)
+
+    # The forwarding task is scheduled by start but has yet to take its first step when cancel runs.
+    await microphone.start(StartFrame())
+    queued = captured()
+    await microphone.cancel(CancelFrame())
+    assert queued() is None
+    later = captured()
+    assert later() is None
 
 
 async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> None:
