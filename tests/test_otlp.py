@@ -772,11 +772,14 @@ async def test_a_send_stuck_on_the_log_records_holds_up_none_of_the_spans() -> N
     clock = ClosingClock()
     stuck_on = _Stuck("/v1/logs")
     traces: list[Exported] = []
+    first_trace_seen: asyncio.Future[None] = loop.create_future()
     traces_sent: asyncio.Future[None] = loop.create_future()
     log_receipts: list[Exported] = []
 
     def traced_batch(exported: Exported) -> None:
         traces.append(exported)
+        if not first_trace_seen.done():
+            first_trace_seen.set_result(None)
         if len(traces) == 2 and not traces_sent.done():
             traces_sent.set_result(None)
 
@@ -791,8 +794,9 @@ async def test_a_send_stuck_on_the_log_records_holds_up_none_of_the_spans() -> N
     try:
         exporter.send(first)
         await stuck_on.sending
+        await first_trace_seen
         exporter.send(behind)
-        # Both trace receipts arrive while the log request is held and before shutdown even begins.
+        # Each trace receipt arrives while the log request is held and before shutdown begins.
         await traces_sent
         assert [(exported.spans, exported.error) for exported in traces] == [
             ((event.span_id,), None) for event in (first, behind)
