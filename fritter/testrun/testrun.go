@@ -1,7 +1,6 @@
-// Package testrun is the one owner of what every test binary of fritter's module runs
-// under: held offline and away from the machine's Claude Code policy, in an environment of
-// its own. Each package's TestMain is Main, so no package's tests run unheld, and each has
-// a test that reads Hold, so an edit to the hold runs it again.
+// Package testrun runs Fritter's native integration tests offline and away from the
+// machine's Claude Code policy, in an environment of their own. Each native test package
+// calls Main from TestMain and has a test that reads Hold so changing the hold runs it again.
 package testrun
 
 import (
@@ -72,7 +71,7 @@ func Sandboxable(release string, floor int) error {
 
 // Hold is the profile the run is held to, once this macOS is known to apply it faithfully.
 // go test keeps a passing result until a file its tests opened changes, and Main reads
-// the hold before go test records what is opened: each package's tests read it again, so
+// the hold before go test records what is opened: each native test package reads it again, so
 // an edit to the profile or the floor runs them again, never a pass it cached.
 func Hold() ([]byte, error) {
 	root, err := Root()

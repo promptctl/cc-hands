@@ -26,6 +26,13 @@ jobs:
         run: scripts/not-rewound.sh "$GITHUB_SHA"
       - name: Session discovery from supplied process observations
         run: make check-discovery
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: fritter/go.mod
+          cache: false
+      - name: Fritter terminal input policy
+        working-directory: fritter
+        run: go test ./internal/terminalinput
       - uses: ./.github/actions/prepare
       - uses: actions/setup-node@v4
         with:

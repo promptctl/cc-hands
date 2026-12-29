@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"charm.land/cvt"
+	"github.com/bmf/cc-hands/fritter/internal/terminalinput"
 	"golang.org/x/sys/unix"
 )
 
@@ -61,10 +62,10 @@ func (g *guard) resize(cols, rows int) {
 
 type display struct {
 	*guard
-	paste *pasteMode
+	paste *terminalinput.Mode
 }
 
-func (g *guard) output(paste *pasteMode) io.Writer { return display{g, paste} }
+func (g *guard) output(paste *terminalinput.Mode) io.Writer { return display{g, paste} }
 
 func (d display) Write(output []byte) (int, error) {
 	d.view.Lock()
@@ -177,7 +178,7 @@ func (w *Wrapped) guarded(asked request) response {
 	}
 	g.view.Lock()
 	if asked.Kind != "key" {
-		if !g.sized || !w.paste.enabled() {
+		if !g.sized || !w.paste.Enabled() {
 			g.view.Unlock()
 			return refuse("Wait for the Claude Code prompt in Terminal.")
 		}

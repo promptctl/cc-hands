@@ -1,4 +1,5 @@
-package main
+// Package terminalinput reads the child's paste mode and translates requests into terminal bytes.
+package terminalinput
 
 import (
 	"bytes"
@@ -12,11 +13,10 @@ var (
 	pasteOff = []byte("\x1b[?2004l")
 )
 
-// The two bytes a terminal's escape sequences and its keys are told apart by.
-const (
-	esc = 0x1b // begins every escape sequence
-	del = 0x7f // Backspace, as a terminal sends it
-)
+// Escape begins a terminal escape sequence.
+const Escape = 0x1b
+
+const del = 0x7f
 
 // Wrapping injected text in these tells the child the text was pasted, so a newline
 // inside it is a newline in the message rather than the Enter that submits it.
@@ -25,25 +25,21 @@ var (
 	pasteEnd   = []byte("\x1b[201~")
 )
 
-// pasteMode watches the child's output for the mode it announces.
+// Mode watches the child's output for the mode it announces.
 //
 // [LAW:one-source-of-truth] Whether the child accepts bracketed paste is the child's
 // fact. It is read from the stream the child writes, never configured here, so it cannot
 // disagree with what the child actually does.
-type pasteMode struct {
+type Mode struct {
 	mu       sync.Mutex
 	on       bool
 	pending  []byte // the tail of the last write, in case a sequence is split across reads
 	skipping bool   // inside a string sequence, whose contents are text and not commands
 }
 
-func newPasteMode() *pasteMode {
-	return &pasteMode{}
-}
-
 // Write consumes a slice of the child's output. It is an io.Writer so that the same copy
 // that reaches the user's screen reaches here, with no second read of the pty.
-func (p *pasteMode) Write(output []byte) (int, error) {
+func (p *Mode) Write(output []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -89,7 +85,7 @@ func (p *pasteMode) Write(output []byte) (int, error) {
 
 // opensString reports whether s begins one of the sequences whose contents are data.
 func opensString(s []byte) bool {
-	if len(s) < 2 || s[0] != esc {
+	if len(s) < 2 || s[0] != Escape {
 		return false
 	}
 	switch s[1] {
@@ -111,7 +107,7 @@ func endOfString(s []byte) (n int, done bool) {
 		switch {
 		case s[i] == 0x07:
 			return i + 1, true
-		case s[i] == esc:
+		case s[i] == Escape:
 			if i+1 < len(s) && s[i+1] == '\\' {
 				return i + 2, true
 			}
@@ -122,8 +118,8 @@ func endOfString(s []byte) (n int, done bool) {
 	return len(s), false
 }
 
-// enabled reports whether the child currently accepts bracketed paste.
-func (p *pasteMode) enabled() bool {
+// Enabled reports whether the child currently accepts bracketed paste.
+func (p *Mode) Enabled() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.on
@@ -136,7 +132,7 @@ func (p *pasteMode) enabled() bool {
 // Asking twice - once to decide whether multi-line text is safe, once to encode it - lets
 // the child turn bracketing off in between, so a message accepted as one paste goes as
 // several submitted prompts.
-func (p *pasteMode) encode(text string) (pasted []byte, bracketed bool) {
+func (p *Mode) encode(text string) (pasted []byte, bracketed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.on {
