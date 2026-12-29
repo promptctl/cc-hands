@@ -96,7 +96,9 @@ case ${1:-} in
             # [LAW:no-ambient-temporal-coupling] Rebuild native helpers that checkout may have removed or left from another tag.
             uv sync --locked --reinstall-package hands
             # [LAW:effects-at-boundaries] The signing Mac gates its signed output on the full native source checks.
-            CI=true make check-unit check-types check-native-adapters SHARD=1/1
+            time -p env CI=true make check-unit SHARD=1/1
+            python3.12 tests/costs.py .pytest_cache/check-unit-log.jsonl > "$work/native-unit-costs.txt"
+            CI=true make check-types check-native-adapters
             uv build --wheel --out-dir "$inputs"
             wheels=("$inputs"/*.whl)
             [[ ${#wheels[@]} == 3 ]]

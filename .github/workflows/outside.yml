@@ -22,7 +22,18 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
       - name: Exercise process identity, child exit, spool delivery and restart
+        id: adapters
         run: make check-linux-adapters
+      - name: Report Linux adapter test costs
+        if: ${{ always() && steps.adapters.outcome != 'skipped' }}
+        run: |
+          python3 tests/costs.py .pytest_cache/check-linux-adapters-log.jsonl
+          {
+            echo '### Linux adapter tests'
+            echo '```text'
+            python3 tests/costs.py --summary .pytest_cache/check-linux-adapters-log.jsonl
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build and install the native Linux wheel
         run: |
