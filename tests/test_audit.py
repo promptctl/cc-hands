@@ -171,6 +171,7 @@ def test_an_entry_is_its_type_and_fields_nested_values_alike() -> None:
             "cwd": "/code/cc-hands",
             "transcript": "/nowhere/s1.jsonl",
             "fritter": None,
+            "ordinary": None,
         },
         "source": "startup",
     }

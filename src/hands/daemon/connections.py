@@ -113,8 +113,10 @@ class Projects:
                 shell = self.page.shell
             elif self.page:
                 shell = readiness.Unfindable("Check the Claude Code connection above.")
+            terminals = signed.parties.terminals_on(signed.children, signed.environment)
             self.scan.begin(partial(diagnostics.project_list, signed.home, signed.parties.processes,
                                     signed.parties.inspect_prompt, shell=shell,
+                                    keyboards=partial(readiness.keyboards, terminals, signed.parties.processes),
                                     history_gap=bool(self.reported and self.reported[1])))
 
     def collect(self) -> None:
@@ -196,7 +198,7 @@ class Projects:
                 text.append(f"For this app’s history, run\n{shlex.quote(str(command))} recall")
             if self.projects.recent:
                 text.append(self.projects.recent)
-            text.append("Fritter comes with Hands. It lets Hands type a draft you’ve confirmed.\n"
+            text.append("Hands types confirmed drafts through Fritter or the tmux pane running Claude Code.\n"
                         "The Claude Code plugin tells Hands which projects are open and when they need you.")
         projects = self.projects.detail
         if not self.app.voice.active:

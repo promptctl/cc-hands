@@ -21,6 +21,7 @@ from hands.sessions.screen import FrontApp, FrontTab
 from hands.sessions.terminals import (
     Dead,
     Opened,
+    OrdinaryFritter,
     PaneState,
     PromptStatus,
     SessionEnd,
@@ -419,6 +420,8 @@ class FakeFritters:
         writer = effect.writer
         if not isinstance(writer, Fritter):
             raise Untyped("Open a connected terminal.")
+        if self.inspect(writer, effect.session) == "ordinary":
+            raise OrdinaryFritter("Original keyboard protocol")
 
         async def submit() -> None:
             self._write(writer, effect.input, effect.session)

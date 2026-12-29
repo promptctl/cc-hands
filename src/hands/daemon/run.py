@@ -64,7 +64,7 @@ from hands.core.wire import (
     ThroughProxy,
     Unkept,
 )
-from hands.daemon import preflight, speech
+from hands.daemon import preflight, readiness, speech
 from hands.daemon.backend import backend
 from hands.daemon.config import OwnModel, SampleLines, Settings
 from hands.daemon.notify import post_notification
@@ -110,7 +110,7 @@ from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Reporter
 from hands.sessions.screen import Screen
-from hands.sessions.submissions import HookReceipts
+from hands.sessions.submissions import AppReceipts, HookReceipts
 from hands.sessions.summaries import Summaries
 from hands.sessions.tail import Tails
 from hands.sessions.terminals import Fritters, PromptWriter, Terminals, type_into
@@ -436,11 +436,12 @@ async def run(
         # Set by the registry as it changes: the hub's own host reports how its sessions stand then.
         changed = asyncio.Event()
         names = SessionNames(home.spool, clock, lambda sid: sessions.live_session(sid), changed.set)
-        typist: Callable[[Type[Input]], Awaitable[None]] = partial(
-            type_into, terminals, fritters, require_wrapper=home.application
+        typist: Callable[[Type[Input]], Awaitable[None]] = partial(type_into, terminals, fritters)
+        hooks = None if home.application else HookReceipts(clock, home.spool, lambda sid: sessions.live_session(sid), typist)
+        writer: PromptWriter = (
+            AppReceipts(clock, home.spool, lambda sid: sessions.live_session(sid), typist, fritters)
+            if hooks is None else hooks
         )
-        receipts = None if home.application else HookReceipts(clock, home.spool, lambda sid: sessions.live_session(sid), typist)
-        writer: PromptWriter = fritters if receipts is None else receipts
         sessions = Sessions(
             clock=clock,
             record=record,
@@ -461,7 +462,7 @@ async def run(
         if screen is not None:
             hearing = hear(home, Hearing(
                 processes, home, sessions, names, record, reader, lambda: None,
-                submitted=receipts.submitted if receipts is not None else None,
+                submitted=hooks.submitted if hooks is not None else None,
             ))
             # [LAW:no-silent-failure] a daemon that hears no hooks would run deaf to every session.
             hearing.task.add_done_callback(stopping(stop))
@@ -885,8 +886,9 @@ async def converse(
     overlays = Overlays(home)
     playing = Playing()
     utterances = Utterances(clock, record)
+    discover = readiness.discover(processes, home, children, environment) if home.application and desk is not None else None
     background = [
-        *(keeping(processes, home, sessions, reader) if desk is not None else ()),
+        *(keeping(processes, home, sessions, reader, discover) if desk is not None else ()),
         asyncio.create_task(utterances.keep(), name="the utterances"),
         asyncio.create_task(
             relay(

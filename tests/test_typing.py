@@ -13,13 +13,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from faketerminals import FakeFritters, FakeTerminals
+from faketerminals import FakeFritters, FakePane, FakeServer, FakeTerminals, keyed
 
 from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.session import CommandName, Membership, PromptText, SessionId
 from hands.core.tmux import Pane
 from hands.daemon import readiness
-from hands.sessions.terminals import Fritters, Unconfirmed, Untyped, type_into
+from hands.sessions.terminals import OrdinaryFritter, Unconfirmed, Untyped, type_into
 from hands.sessions.typing import FritterSockets, Typist
 from hands.virtualclock import VirtualClock
 
@@ -202,17 +202,17 @@ async def test_the_writer_receives_the_intended_conversation_as_well_as_the_proc
     recipient = Fritter(Path("/live"), 4242)
     fritters = FakeFritters({recipient.socket: recipient.pid})
     typed = Type(SID, recipient, Text(PromptText("hello")))
-    await type_into(FakeTerminals(), fritters, typed, require_wrapper=True)
+    await type_into(FakeTerminals(), fritters, typed)
     assert fritters.recipients == [SID]
 
 
-async def test_an_unwrapped_pane_never_substitutes_for_a_guarded_keyboard() -> None:
+async def test_the_app_can_type_into_the_selected_pane_without_fritter() -> None:
+    first, other = FakePane("%2", 21, "shop"), FakePane("%3", 22, "other")
+    terminals = FakeTerminals({Path("/tmux"): FakeServer([first, other])})
     typed = Type(SID, Pane(Path("/tmux"), "%2", "shop", 1), Text(PromptText("keep this draft")))
-    with pytest.raises(Untyped, match="new terminal"):
-        await type_into(FakeTerminals(), FakeFritters(), typed, require_wrapper=True)
-    installed: Fritters = FritterSockets(guard=VirtualClock())
-    with pytest.raises(Untyped, match="new terminal"):
-        _ = await installed.prepare(typed)
+    await type_into(terminals, FritterSockets(guard=VirtualClock()), typed)
+    assert first.read == keyed(typed.input)
+    assert not other.read
 
 
 @pytest.mark.parametrize("screen", ["────\n❯\u00a0private\n────", "────\n!\u00a0\n────", "❯ Yes"])
@@ -235,7 +235,7 @@ def test_read_only_probe_distinguishes_old_and_connected_helpers_at_the_same_add
     request = {"pid": 4242, "kind": "screen", "session": SID}
 
     def old(client: Typist) -> None:
-        with pytest.raises(Untyped, match="Start claude in a new window"):
+        with pytest.raises(OrdinaryFritter):
             _ = replace(client, session=SID).screen()
 
     def ready(client: Typist) -> None:
@@ -290,9 +290,9 @@ def test_setup_rechecks_one_session_without_sending_input(short_dir: Path) -> No
         address.unlink(missing_ok=True)
         assert asked(address, (json.dumps(answer) + "\n").encode(), inspect) == request
 
-    check({"ok": False, "reason": 'no request kind named "screen"'}, "older")
+    check({"ok": False, "reason": 'no request kind named "screen"'}, "Fritter")
     check({"ok": False, "reason": "Finish the current input in Terminal. private"}, "unfinished keyboard")
     check({"ok": False, "reason": "private reason"}, "Can’t verify")
     rule = "─" * 40
     check({"ok": True, "screen": f"{rule}\n❯\u00a0private\n{rule}\n  ? for shortcuts", "token": "seen"}, "Finish")
-    check({"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "seen"}, "available")
+    check({"ok": True, "screen": f"{rule}\n❯\u00a0\n{rule}\n  ? for shortcuts", "token": "seen"}, "Prompt ready")

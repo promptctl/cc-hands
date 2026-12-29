@@ -20,6 +20,10 @@ class Untyped(Exception):
     """Nothing was typed: fritter or tmux could not be reached, or refused, or could not write. The message says which."""
 
 
+class OrdinaryFritter(Untyped):
+    """The PID matches, but this connection implements only the original Fritter protocol."""
+
+
 class Unconfirmed(Exception):
     """fritter or tmux was handed the input and never said whether it typed it: it may be in the session. The message
     says why no answer came."""
@@ -166,7 +170,7 @@ class Terminals(Protocol):
 type TerminalsOn = Callable[[Children, Mapping[str, str]], Terminals]
 
 
-type PromptStatus = Literal["available", "older", "editing", "lost", "unknown"]
+type PromptStatus = Literal["available", "ordinary", "editing", "lost", "unknown"]
 type InspectPrompt = Callable[[Fritter, str], PromptStatus]
 type SubmitPrompt = Callable[[], Awaitable[None]]
 type PreparePrompt = Callable[[Type[Text]], Awaitable[SubmitPrompt]]
@@ -187,16 +191,12 @@ class Fritters(PromptWriter, Protocol):
         ...
 
 
-async def type_into(
-    terminals: Terminals, fritters: Fritters, typed: Type[Input], *, require_wrapper: bool = False
-) -> None:
+async def type_into(terminals: Terminals, fritters: Fritters, typed: Type[Input]) -> None:
     """Type `typed`'s input into its session by its writer: the fritter that wrapped it, or the tmux pane it runs in."""
     match typed.writer:
         case Fritter() as fritter:
             await fritters.type(fritter, typed.input, session=typed.session)
         case Pane() as pane:
-            if require_wrapper:
-                raise Untyped("Open a new terminal connected by Hands setup and run claude in the project.")
             await terminals.type(pane, typed.input)
 
 

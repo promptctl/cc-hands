@@ -25,7 +25,6 @@ from hands.brain import configdir, pinned
 from hands.brain.handover import Carried, Handing, start_facts
 from hands.brain.hooklistener import Listen, listen_on_loopback
 from hands.clock import Clock
-from hands.core.tmux import Keyboard
 from hands.daemon import exits, indicator, preflight, readiness, update, watchdog
 from hands.daemon.config import OwnModel, Settings, edited, load
 from hands.daemon.handover import (
@@ -61,7 +60,7 @@ from hands.daemon.starting import (
     refuse,
     start,
 )
-from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
+from hands.sessions import audit, backlog, filing, grouping, heartbeat, recall, tmux, wide, wrapper
 from hands.sessions.bound import PortBusy
 from hands.sessions.child import Children, ChildrenOn, Probes, SpawnedChildren
 from hands.sessions.home import Home, default_home
@@ -69,7 +68,7 @@ from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, Processes, parse_pid
 from hands.sessions.pseudoterminal import PseudoterminalsOn, SpawnedPseudoterminals
-from hands.sessions.terminals import InspectPrompt, Terminals, TerminalsOn
+from hands.sessions.terminals import InspectPrompt, TerminalsOn
 from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
 from hands.visible import VISIBLE
@@ -648,9 +647,12 @@ def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.Aud
     # No watchdog: an agent whose loop stops turning is read as not responding, from its heartbeat.
     heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, lambda: None, clock)
     try:
-        terminals = parties.terminals_on(parties.children_on(clock, audit_log.record), os.environ)
+        children = parties.children_on(clock, audit_log.record)
+        terminals = parties.terminals_on(children, os.environ)
         ended = host_here(
-            clock, parties.processes, home, heart, audit_log.record, terminals, FritterSockets(guard=clock if home.application else None), os.environ
+            clock, parties.processes, home, heart, audit_log.record, terminals,
+            FritterSockets(guard=clock if home.application else None), os.environ,
+            readiness.discover(parties.processes, home, children, os.environ) if home.application else None,
         )
     except BaseException as error:
         wide.ended("hands.host", audit_log.record, began, error, pid=os.getpid())
@@ -1448,7 +1450,7 @@ def loaded(
                 reached = readiness.unstartable(str(error))
         survey(
             readiness.check(
-                children, processes, home, path, True if screen is not None else None, reached, running, partial(keyboards, terminals, processes)
+                children, processes, home, path, True if screen is not None else None, reached, running, partial(readiness.keyboards, terminals, processes)
             )
         )
 
@@ -1529,7 +1531,8 @@ def check(
     # [LAW:one-source-of-truth] one look at the heartbeat, for whether hands runs and what its brain said of its login.
     running = heartbeat.look(processes, home.status, now)
     if home.application:
-        findings = readiness.app_check(children, processes, home, machine, running, inspect_prompt)
+        findings = readiness.app_check(children, processes, home, machine, running, inspect_prompt,
+                                       partial(readiness.keyboards, terminals_on(children, os.environ), processes))
     else:
         reached = readiness.configured(children, home, pin, machine, os.environ, running)
         path = os.environ.get("PATH", "")
@@ -1541,7 +1544,7 @@ def check(
             granted,
             reached,
             readiness.daemon(running, now),
-            partial(keyboards, terminals_on(children, os.environ), processes),
+            partial(readiness.keyboards, terminals_on(children, os.environ), processes),
         )
     wide.annotate(findings=tuple(findings))
     print(checklist(findings, verbose))
@@ -1561,11 +1564,6 @@ def check(
 def undone(findings: Sequence[readiness.Finding]) -> str:
     """The steps that decided a check's exit, each with the first line of what hands says of it: a missing one's, its fix."""
     return "; ".join(f"{finding.step}: {finding.said.partition('\n')[0]}" for finding in findings)
-
-
-def keyboards(terminals: Terminals, processes: Processes, pids: Sequence[int]) -> list[Keyboard]:
-    """The tmux pane whose keys reach each of `pids`, read on a loop of its own: the readiness check runs on none."""
-    return asyncio.run(panes.keyboards(terminals, processes, pids, os.environ))
 
 
 def survey(findings: Sequence[readiness.Finding]) -> None:

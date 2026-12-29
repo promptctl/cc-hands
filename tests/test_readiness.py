@@ -418,12 +418,16 @@ def test_a_session_started_outside_fritter_in_front_of_its_tmux_pane_is_typed_in
     )
 
 
-def test_the_app_can_see_an_older_session_without_treating_its_pane_as_a_safe_keyboard(root: Path) -> None:
+def test_the_app_distinguishes_an_activity_only_session_from_a_reachable_tmux_pane(root: Path) -> None:
     home = Home(root / "app", application=True)
     joined(home, "old", 4001, None)
     [result] = readiness.app_sessions(processes(Running(4001)), home, installed(root), FakeFritters().inspect)
     assert isinstance(result, Missing)
-    assert "older terminal" in result.detail
+    assert "Activity only" in result.detail
+    [ready] = readiness.app_sessions(processes(Running(4001)), home, installed(root), FakeFritters().inspect,
+                                     keyboards=lambda pids: [PANE] * len(pids))
+    assert isinstance(ready, Ready)
+    assert PANE.id in ready.detail
     assert "4001" in result.step
     assert "new session" in result.fix
 
@@ -1570,8 +1574,8 @@ def test_an_app_session_can_recover_from_a_lost_or_occupied_prompt_without_typin
     assert "shop · Visible" in project_list(home, table, terminals.inspect).detail
     assert "lost" in inspect().detail
     terminals.listening[socket_path] = 4001
-    terminals.prompts[member.id] = "older"
-    assert "older" in inspect().detail
+    terminals.prompts[member.id] = "ordinary"
+    assert inspect().detail == "Fritter"
     terminals.prompts[member.id] = "editing"
     assert "unfinished keyboard" in inspect().detail
     terminals.prompts[member.id] = "unknown"

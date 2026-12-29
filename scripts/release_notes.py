@@ -33,8 +33,8 @@ Open **Hands.pkg**. Click the hand in the menu bar and choose **Settings…**.
 Use **Account** to sign in or paste an API key. Review the speech files in **Downloads**.
 **Audio** and **Talk key** explain the two macOS permissions. **Home** shows when you can start voice.
 
-In **Claude Code**, connect your projects. Open a new tab in your usual terminal and run
-`claude` in a project, or copy the project command shown there if you kept an existing command.
+Run `claude` as usual. In **Claude Code**, choose **Refresh projects**. Hands sees sessions
+with the Hands plugin and can send keys through Fritter or tmux.
 Review any trust prompt. Press **⌘Q** in Settings. The hand stays in the menu bar.
 Hold right Shift, ask “Which sessions are open?” and release.
 [Send your first prompt]({REPOSITORY}#send-your-first-prompt).

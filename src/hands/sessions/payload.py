@@ -142,8 +142,8 @@ class Payload:
             case _:
                 raise Rejected(f"{what} should be a JSON object, got {type(value).__name__}")
 
-    def session_id(self) -> SessionId:
-        value = self.text("session_id")
+    def session_id(self, key: str = "session_id") -> SessionId:
+        value = self.text(key)
         if not _SESSION_ID.fullmatch(value):
             raise Rejected(f"session_id {value!r} is not a Claude Code session id")
         return SessionId(value)

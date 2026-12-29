@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hands.core.session import identifier
+from hands.core.tmux import NotInTmux
 from hands.daemon import readiness, service
 from hands.daemon.guidance import Page
-from hands.sessions import liveness, recall
+from hands.sessions import recall
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
@@ -51,10 +52,11 @@ class ProjectList:
 
 def project_list(
     home: Home, processes: Processes, inspect: InspectPrompt, *,
-    shell: readiness.Search | None = None, history_gap: bool = False,
+    shell: readiness.Search | None = None, history_gap: bool = False, keyboards: readiness.Keyboards | None = None,
 ) -> ProjectList:
     """Show open projects even before their first hook, with a prompt check only for joined sessions."""
-    members, unreadable = liveness.live(processes, home)
+    members, unreadable, found = readiness.projects(processes, home, shell)
+    panes = readiness.project_keyboards(members, keyboards)
     lines: list[str] = []
     names: list[str] = []
     example = None
@@ -65,17 +67,17 @@ def project_list(
             name = None
         label = identifier(member.cwd, name) or str(member.cwd)
         names.append(label)
-        result = readiness.prompt(member, inspect)
-        status = "Connected · Prompt ready" if isinstance(result, readiness.Ready) else f"Visible · {result.said}"
+        result = readiness.prompt(member, inspect, panes.get(member.pid, NotInTmux()))
+        status = f"Connected · {result.detail}" if isinstance(result, readiness.Ready) else f"Visible · {result.said}"
         if isinstance(result, readiness.Ready) and example is None:
             example = label
         lines.append(f"{label} · {status}")
     if unreadable:
         lines.append("Some session information couldn’t be read.")
 
-    if shell is not None:
+    if found is not None:
         # [LAW:single-enforcer] The installed CLI and Settings use the same process and login matching.
-        match readiness.unrecorded(processes, home, shell, {member.pid for member in members}):
+        match found:
             case readiness.Unfindable(said=reason):
                 lines.append(f"Couldn’t look for other open Claude Code projects. {reason}")
             case readiness.Unrecorded(sessions=open_sessions, unread=unread):

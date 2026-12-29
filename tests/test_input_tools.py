@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 import pytest
+from faketerminals import FakeFritters
 from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -22,7 +23,7 @@ from test_spoolreader import Woken
 from hands.clock import SYSTEM
 from hands.core.effects import Command, Fritter, Input, Key, Submission, Text, Type
 from hands.core.events import Ended, Joined, Launched, Prompted, StatusReported, Stopped
-from hands.core.session import CommandName, Membership, PromptId, PromptText, RequestId, SessionId
+from hands.core.session import CommandName, Membership, Ordinary, PromptId, PromptText, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Stamp, Waiting
 from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.core.turn import AgentId
@@ -33,7 +34,7 @@ from hands.sessions.hostreport import HostName
 from hands.sessions.overview import SessionRef
 from hands.sessions.registry import Sessions
 from hands.sessions.spoolreader import Read, follow
-from hands.sessions.submissions import HookReceipts
+from hands.sessions.submissions import AppReceipts, HookReceipts
 from hands.sessions.terminals import PreparePrompt, PromptWriter, SubmitPrompt, Unconfirmed, Untyped
 from hands.sessions.wide import begun, unit
 from hands.virtualclock import VirtualClock
@@ -727,3 +728,73 @@ async def test_a_backlogged_hook_can_only_confirm_words_spooled_after_the_send(t
     finally:
         _ = reader.cancel()
         _ = await asyncio.gather(reader, return_exceptions=True)
+
+
+@pytest.mark.parametrize("source", ["plugin", "transcript", "timeout", "resume"])
+async def test_a_reviewed_app_draft_needs_new_evidence_from_that_conversation(tmp_path: Path, source: str) -> None:
+    clock = VirtualClock()
+    ordinary = Home(tmp_path / "existing")
+    transcript = tmp_path / "project.jsonl"
+    sid = SessionId("project")
+    socket = tmp_path / "wrapper"
+    member = Membership(sid, 301, Path("/code/shop"), transcript, socket if source == "plugin" else None,
+                        Ordinary(tmp_path / "status", ordinary.spool / "project.jsonl"))
+    fritters = FakeFritters({socket: member.pid})
+    fritters.prompts[sid] = "ordinary"
+    pane = Pane(tmp_path / "mux", "%8", "desk", 0)
+    typed: list[Type[Input]] = []
+    writer: PromptWriter = AppReceipts(clock, tmp_path / "app", lambda key: sessions.live_session(key),
+                                       typing_into(typed.append), fritters)
+    sessions = new_sessions(clock=clock, keyboards=in_pane(pane), prepare_prompt=writer.prepare)
+    await sessions.apply(Joined(member, "startup"))
+    await call(draft_tools(sessions, HostName("desk")), "stage_draft", session=sid, text="try again", resolutions=[])
+
+    def line(session: str, text: str) -> str:
+        return json.dumps({"type": "user", "sessionId": session, "message": {"role": "user", "content": text}},
+                          separators=(",", ":")) + "\n"
+
+    hook = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "try again"}
+    _ = spool(ordinary, hook, pid=member.pid)
+    _ = transcript.write_text(line(sid, "try again"))
+    confirmation: Awaitable[str] = reviewed(sessions, sid)
+    sending = asyncio.ensure_future(confirmation)
+    await clock.sleeping(0.05)
+    _ = spool(ordinary, hook, pid=999)
+    with transcript.open("a") as stream:
+        _ = stream.write(line("elsewhere", "try again") + line(sid, "old words"))
+    clock.advance(0.05)
+    await clock.sleeping(0.1)
+    assert not sending.done()
+    if source == "resume":
+        await sessions.apply(Joined(member, "resume"))
+    if source == "plugin":
+        _ = spool(ordinary, hook, pid=member.pid)
+    elif source != "timeout":
+        with transcript.open("a") as stream:
+            _ = stream.write(line(sid, " try again"))
+    clock.advance(5 if source == "timeout" else 0.05)
+    if source in {"resume", "timeout"}:
+        assert "Check that terminal" in await sending
+    else:
+        assert await sending == "Sent the draft to shop."
+    assert typed == [Submission(sid, Fritter(socket, member.pid) if source == "plugin" else pane,
+                                Text(PromptText("try again")), "approval", "shop")]
+
+
+async def test_a_foreground_change_during_app_draft_preparation_leaves_the_pane_untouched(tmp_path: Path) -> None:
+    pane = Pane(tmp_path / "mux", "%8", "desk", 0)
+    readings: list[Keyboard] = [pane, Behind(pane)]
+
+    async def keyboards(pids: Sequence[int]) -> list[Keyboard]:
+        return [readings.pop(0) for _ in pids]
+
+    typed: list[Type[Input]] = []
+    read: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = keyboards
+    sessions = new_sessions(clock=VirtualClock(), keyboards=read, prepare_prompt=accepting(typed.append))
+    sid = SessionId("desk")
+    await sessions.apply(Joined(Membership(sid, 301, Path("/code/shop"), tmp_path / "desk.jsonl"), "startup"))
+    await call(draft_tools(sessions, HostName("desk")), "stage_draft", session=sid, text="check", resolutions=[])
+    result = await reviewed(sessions, sid)
+    assert "Sent the draft" not in result
+    assert not typed
+    assert sid in sessions.pending_drafts
