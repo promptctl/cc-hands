@@ -406,16 +406,6 @@ PATIENCE_SECS = 2.0
 LOOK_SECS = 0.01
 
 
-class BrokenClock(VirtualClock):
-    """A clock whose sleep fails."""
-
-    @override
-    def sleep(self, seconds: float) -> asyncio.Future[None]:
-        broken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        broken.set_exception(RuntimeError("no timer"))
-        return broken
-
-
 class RealWall(VirtualClock):
     """Deadlines that pass only when a test moves them, on the machine's wall clock: git and gh stamp what they write
     with the real time, and a delta compares its baselines with those stamps."""

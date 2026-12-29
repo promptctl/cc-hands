@@ -20,13 +20,17 @@ check-types:
 check-discovery:
 	PYTHONPATH=src:tests python3 -S -m unittest -v test_process_discovery
 
-# [LAW:locality-or-seam] These tests carry their own fixtures and use no desktop testbed.
+# [LAW:locality-or-seam] The contracts, domain behavior, parsers and concurrency cases here carry their own fixtures.
 check-portable:
 	PYTHONPATH=tests uv run --locked pytest --noconftest -p ci_reports --report-log=.pytest_cache/$@-log.jsonl \
 		tests/test_bearer.py tests/test_channel_contract.py tests/test_children_contract.py \
 		tests/test_listen_contract.py tests/test_pseudoterminals_contract.py tests/test_processes_contract.py \
 		tests/test_terminal_contract.py tests/test_terminals_contract.py \
 		tests/test_phone_wire.py tests/test_session_overview.py tests/test_naming.py tests/test_permissions.py \
+		tests/test_reducer.py tests/test_drafts.py tests/test_pending.py tests/test_reach.py \
+		tests/test_summarytree.py tests/test_context.py tests/test_steps.py tests/test_questions.py \
+		tests/test_wire.py tests/test_screen.py tests/test_backfill.py tests/test_claudestate.py tests/test_membership.py \
+		tests/test_clock.py tests/test_longpoll.py tests/test_tasks.py tests/test_thread_ownership.py \
 		tests/test_macpkg.py tests/test_release_draft.py tests/test_release_notes.py
 
 # The phone consumer uses the same interactions as the portable provider.

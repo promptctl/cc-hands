@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import IO, override
 
 import pytest
-from conftest import BrokenClock, VirtualClock, events
+from conftest import events
 from doorbell import Watch
-from fixtures.clocks import Interrupting
+from fixtures.clocks import BrokenClock, Interrupting
 from imports import imported, package, qualified, written
 
 import hands
@@ -50,6 +50,7 @@ from hands.sessions.child import (
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import WideEvent
 from hands.threads import settles_off_loop
+from hands.virtualclock import VirtualClock
 
 KILL = signal.SIGKILL
 TERM = signal.SIGTERM

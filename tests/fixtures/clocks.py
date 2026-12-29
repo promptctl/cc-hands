@@ -1,10 +1,23 @@
 """Clocks a test and a child process it starts alike run a command on."""
 
+import asyncio
 import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import override
 
 from hands.clock import Clock, Scheduled, Timeout
+from hands.virtualclock import VirtualClock
+
+
+class BrokenClock(VirtualClock):
+    """A clock whose sleep fails."""
+
+    @override
+    def sleep(self, seconds: float) -> asyncio.Future[None]:
+        broken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        broken.set_exception(RuntimeError("no timer"))  # pyrefly: ignore[partially-unknown-type] (typeshed)
+        return broken
 
 
 class Interrupting:
