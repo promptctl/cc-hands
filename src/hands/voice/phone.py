@@ -68,6 +68,9 @@ from hands.voice.wakeword import THRESHOLD
 # 2026-10-03, a browser closed outright leaves aiortc's connection "connected" for good.
 IDLE_TIMEOUT_SECONDS = 3.0
 
+# Two one-second, 24 kHz mono readbacks fit, including their base64, JSON, and retire messages.
+READBACK_BACKLOG_BYTES = 128 * 1024
+
 
 # Why a call ended: a newer call took its place, the page hung up, the connection failed, the page stopped sending
 # (closed outright, or the phone asleep), or hands stopped.
@@ -88,8 +91,12 @@ class ReadbackPlayer(Protocol):
 class Playback(Protocol):
     def await_playback(
         self, destination: ClientCall, turn_id: str | None, began: Begun,
-        request: Callable[[RTCDataChannel, str], None], wait_seconds: float,
+        request: Callable[[RTCDataChannel, str], bool], wait_seconds: float,
     ) -> Awaitable[ClientPlayback]: ...
+
+
+def _retire_message(utterance: str) -> str:
+    return json.dumps({"kind": "retire", "utterance": utterance})
 
 
 @dataclass(frozen=True)
@@ -1125,8 +1132,9 @@ class Phone:
         current = call is not None and call.asked.on_call(call.began) == destination
         if current and call is not None and not call.asked.synthesizes:
             return "hub"
-        def request(channel: RTCDataChannel, utterance: str) -> None:
+        def request(channel: RTCDataChannel, utterance: str) -> bool:
             channel.send(json.dumps({"kind": "speak", "text": text, "utterance": utterance, "turn": turn_id}))
+            return True
 
         playback: Playback = self
         played = playback.await_playback(destination, turn_id, began, request, max(15.0, len(text) / 4.0))
@@ -1142,11 +1150,20 @@ class Phone:
 
     async def play_readback(self, destination: ClientCall, pcm: bytes, rate: int) -> bool:
         # Ordered, bounded SCTP messages carry the exact samples whose device drain is acknowledged.
-        def request(channel: RTCDataChannel, utterance: str) -> None:
+        def request(channel: RTCDataChannel, utterance: str) -> bool:
+            messages = []
             for start in range(0, len(pcm), 8192):
                 samples = base64.b64encode(pcm[start:start + 8192]).decode("ascii")
-                channel.send(json.dumps({"kind": "pcm", "utterance": utterance, "samples": samples}))
-            channel.send(json.dumps({"kind": "play", "utterance": utterance, "bytes": len(pcm), "rate": rate}))
+                messages.append(json.dumps({"kind": "pcm", "utterance": utterance, "samples": samples}))
+            messages.append(json.dumps({"kind": "play", "utterance": utterance, "bytes": len(pcm), "rate": rate}))
+            # [LAW:single-enforcer] A playback timeout leaves these bytes queued in SCTP. Admit the entire ASCII
+            # request and reserve its retire together, before sending the first message.
+            size = sum(map(len, messages)) + len(_retire_message(utterance))
+            if channel.bufferedAmount + size > READBACK_BACKLOG_BYTES:
+                return False
+            for message in messages:
+                channel.send(message)
+            return True
 
         playback: Playback = self
         # [LAW:no-ambient-temporal-coupling] A segment takes at most one second to play.
@@ -1158,7 +1175,7 @@ class Phone:
 
     async def await_playback(
         self, destination: ClientCall, turn_id: str | None, began: Begun,
-        request: Callable[[RTCDataChannel, str], None], wait_seconds: float,
+        request: Callable[[RTCDataChannel, str], bool], wait_seconds: float,
     ) -> ClientPlayback:
         call = self._call
         current = call is not None and call.asked.on_call(call.began) == destination
@@ -1168,21 +1185,27 @@ class Phone:
             if current and call is not None and call.channel is not None and call.channel.readyState == "open":
                 played: asyncio.Future[float | None] = asyncio.get_running_loop().create_future()
                 call.playback[utterance] = played
+                submitted = False
                 try:
-                    request(call.channel, utterance)
-                    # Includes time to queue and play the sentence. A live but muted client cannot hold the brain forever.
-                    async with self._clock.timeout(wait_seconds):
-                        seconds = await played
-                    if seconds is not None:
-                        failure = None if seconds > 0 else "the client played no audio"
+                    submitted = request(call.channel, utterance)
+                    if submitted:
+                        # Includes time to queue and play the sentence.
+                        async with self._clock.timeout(wait_seconds):
+                            seconds = await played
+                        if seconds is not None:
+                            failure = None if seconds > 0 else "the client played no audio"
+                    else:
+                        failure = "the phone's readback channel is still sending previous audio"
                 except TimeoutError:
                     failure = "the client did not acknowledge playback"
                 except Exception as error:
                     failure = f"client playback failed: {error}"
                 finally:
                     call.playback.pop(utterance, None)
-                    if seconds is None and (call.asked.retires or call.asked.drains) and call.channel.readyState == "open":
-                        call.channel.send(json.dumps({"kind": "retire", "utterance": utterance}))
+                    if submitted and seconds is None and (call.asked.retires or call.asked.drains) and (
+                        call.channel.readyState == "open"
+                    ):
+                        call.channel.send(_retire_message(utterance))
         except BaseException as error:
             ended("client.playback", self._record, began, error, client=destination, turn=turn_id)
             raise
