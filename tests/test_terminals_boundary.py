@@ -4,13 +4,8 @@ through `hands.sessions.nsapplescript`, and only the composition root that build
 on as `Terminals`, `Fritters`, `Screen` or `AppleScript`: so every other module, and every test of one, runs on whatever
 terminals, screen and scripts it is given."""
 
-from pathlib import Path
+from effectscan import APPLESCRIPT, FRITTER, SCREEN, TMUX, hands_effects
 
-from test_processes_boundary import importers
-
-import hands
-
-PACKAGE = Path(hands.__file__).parent
 # The root that builds the run, and `hands status`'s check of which pane a session's keys reach.
 ROOT = "hands.daemon.cli"
 # The brain types into its own pane through fritter past Fritters, marked as the exception it is;
@@ -19,16 +14,16 @@ BRAIN = "hands.brain.process"
 
 
 def test_only_the_root_reaches_tmux() -> None:
-    assert set(importers(PACKAGE, "hands.sessions.tmux")) <= {ROOT}
+    assert hands_effects().importers[TMUX] <= {ROOT}
 
 
 def test_only_the_root_reaches_fritter_but_the_brain_on_its_own_pane() -> None:
-    assert set(importers(PACKAGE, "hands.sessions.typing")) <= {ROOT, BRAIN}
+    assert hands_effects().importers[FRITTER] <= {ROOT, BRAIN}
 
 
 def test_only_the_root_reaches_the_screen() -> None:
-    assert set(importers(PACKAGE, "hands.sessions.launchservices")) <= {ROOT}
+    assert hands_effects().importers[SCREEN] <= {ROOT}
 
 
 def test_only_the_root_reaches_applescript() -> None:
-    assert set(importers(PACKAGE, "hands.sessions.nsapplescript")) <= {ROOT}
+    assert hands_effects().importers[APPLESCRIPT] <= {ROOT}

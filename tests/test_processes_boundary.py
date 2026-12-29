@@ -2,97 +2,21 @@
 as `Processes`: so every other module, and every test of one, runs on whatever table it is given. A call that reaches
 another process past it is in an adapter, or marked as the exception it is."""
 
-import ast
 from pathlib import Path
 
-from imports import imported, package, qualified
-
-import hands
-
-KERNEL = "hands.sessions.kernel"
-# The calls that reach another process past Processes: a signal to it, and the uid whose processes are the user's; and
-# anything read of the bindings to the kernel's process libraries, whose every call is a word on some process.
-REACHES = frozenset({"os.kill", "os.killpg", "os.getuid", "os.geteuid"})
-BINDINGS = ("hands.darwin.libc", "hands.darwin.libproc")
-# Where those calls belong: the bindings themselves, the kernel's adapter, for any process, hands.sessions.child, for
-# the children hands starts and waits on, and hands.daemon.indicatorprocess, for the indicator each run shows.
-ADAPTERS = frozenset({"darwin.py", "sessions/kernel.py", "sessions/procfs.py", "sessions/child.py", "daemon/indicatorprocess.py"})
-EXCEPTION = "[LAW:effects-at-boundaries] exception"
-
-
-def importers(root: Path, adapter: str = KERNEL) -> list[str]:
-    """Each module under the package `root` that reaches the module `adapter`, by its qualified name: by an import of
-    it, a relative one among them, or a use of it by the package it was imported under."""
-
-    def reaches(path: Path) -> bool:
-        tree = ast.parse(path.read_text())
-        named = imported(tree, package(root, path))
-        used = (qualified(node, named) for node in ast.walk(tree) if isinstance(node, ast.Attribute))
-        return any(name == adapter or name.startswith(f"{adapter}.") for name in (*named.values(), *used))
-
-    return sorted(f"{package(root, path)}.{path.stem}" for path in root.rglob("*.py") if reaches(path))
-
-
-def unmarked_reaches(root: Path) -> list[str]:
-    """Each call under the package `root`, outside the adapters, that reaches another process past Processes and is not
-    marked as the exception it is, by its path from `root` and its line: marked in the comment just above it, or just
-    above a statement it is part of."""
-
-    def found(path: Path) -> list[str]:
-        source = path.read_text()
-        tree = ast.parse(source)
-        named = imported(tree, package(root, path))
-        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-        reaching = (
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Name | ast.Attribute) and _reaches(qualified(node, named))
-        )
-        return sorted(
-            {
-                f"{path.relative_to(root).as_posix()}:{node.lineno}"
-                for node in reaching
-                if not marked(node, parents, source.splitlines())
-            }
-        )
-
-    return sorted(
-        each for path in root.rglob("*.py") if path.relative_to(root).as_posix() not in ADAPTERS for each in found(path)
-    )
-
-
-def _reaches(name: str) -> bool:
-    return name in REACHES or any(name == binding or name.startswith(f"{binding}.") for binding in BINDINGS)
-
-
-def marked(node: ast.AST, parents: dict[ast.AST, ast.AST], lines: list[str]) -> bool:
-    """Whether `node` is marked as the exception it is, in the comment just above it or just above a statement it is part of."""
-    while True:
-        if isinstance(node, ast.stmt) and EXCEPTION in comment_above(node.lineno, lines):
-            return True
-        if node not in parents:
-            return False
-        node = parents[node]
-
-
-def comment_above(line: int, lines: list[str]) -> str:
-    above = lines[: line - 1]
-    start = len(above)
-    while start and above[start - 1].strip().startswith("#"):
-        start -= 1
-    return "\n".join(above[start:])
+from effectscan import EXCEPTION, INDICATOR, KERNEL, hands_effects, scan
 
 
 def test_only_a_composition_root_reaches_the_kernels_processes() -> None:
-    assert set(importers(Path(hands.__file__).parent)) <= {"hands.daemon.cli"}
+    assert hands_effects().importers[KERNEL] <= {"hands.daemon.cli"}
 
 
 def test_only_the_root_that_builds_the_run_reaches_the_indicators_process() -> None:
-    assert set(importers(Path(hands.__file__).parent, "hands.daemon.indicatorprocess")) <= {"hands.daemon.cli"}
+    assert hands_effects().importers[INDICATOR] <= {"hands.daemon.cli"}
 
 
 def test_every_other_reach_of_another_process_is_in_an_adapter_or_marked_as_an_exception() -> None:
-    assert unmarked_reaches(Path(hands.__file__).parent) == []
+    assert hands_effects().unmarked_process_reaches == []
 
 
 def test_the_reach_check_finds_each_reach_left_unmarked(tmp_path: Path) -> None:
@@ -112,7 +36,7 @@ def test_the_reach_check_finds_each_reach_left_unmarked(tmp_path: Path) -> None:
     (root / "darwin.py").write_text(
         "import ctypes\nlibproc = ctypes.CDLL('libproc')\nlibproc.proc_pidinfo(1, 3, 0, None, 0)\n"
     )
-    assert unmarked_reaches(root) == [
+    assert scan(root).unmarked_process_reaches == [
         "sessions/aliased.py:2",
         "sessions/bare.py:2",
         "sessions/named.py:2",
@@ -131,4 +55,18 @@ def test_the_check_finds_each_way_of_reaching_the_kernel(tmp_path: Path) -> None
         "unrelated.py": "from hands.sessions.processes import Processes\n",
     }.items():
         (root / "sessions" / name).write_text(source)
-    assert importers(root) == ["hands.sessions.module", "hands.sessions.named", "hands.sessions.relative", "hands.sessions.whole"]
+    assert scan(root).importers[KERNEL] == {
+        "hands.sessions.module",
+        "hands.sessions.named",
+        "hands.sessions.relative",
+        "hands.sessions.whole",
+    }
+
+
+def test_the_scan_sees_a_change_to_its_source_fixture(tmp_path: Path) -> None:
+    module = tmp_path / "runner.py"
+    module.write_text("import os\nos.getpid()\n")
+    assert scan(tmp_path).unmarked_process_reaches == []
+
+    module.write_text("import os\nos.getuid()\n")
+    assert scan(tmp_path).unmarked_process_reaches == ["runner.py:2"]
