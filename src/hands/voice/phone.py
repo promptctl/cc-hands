@@ -253,11 +253,16 @@ def wire(told: Opened | Unopened | Released | ClipDiscarded | ClipMilestone | Li
             return json.dumps({"kind": kind(type(line)), **asdict(line)})
 
 
+# Three seconds of 20 ms frames, at the outgoing sample rate.
+OUTBOUND_BACKLOG_SECONDS = 3.0
+
+
 class Outbound(MediaStreamTrack):
     """Hands' speech as the phone hears it: what was given, in order, in real time, and silence between.
 
     Each piece given is a future resolved once it has been sent, so the speaker that gives it waits as long as the
-    audio lasts, as it waits on a device's write; a call that ends resolves every future it still holds.
+    audio lasts, as it waits on a device's write. Cancelling the future releases frames the track has yet to send.
+    A full track or an ended call refuses delivery.
     """
 
     kind = "audio"
@@ -267,26 +272,48 @@ class Outbound(MediaStreamTrack):
         self._clock = clock
         self._sample_rate = sample_rate
         self._samples = round(sample_rate * FRAME_SECS)
-        self._pending: deque[tuple[bytes, asyncio.Future[bool] | None]] = deque()
+        self._frame_bytes = self._samples * 2
+        self._capacity = round(OUTBOUND_BACKLOG_SECONDS / FRAME_SECS)
+        self._pending: dict[asyncio.Future[bool], deque[bytes]] = {}
+        self._queued_frames = 0
         self._sent = 0
         self._start: float | None = None
 
     def give(self, audio: bytes) -> asyncio.Future[bool]:
-        """Queue 16-bit mono audio to be sent; the future resolves when its last frame has gone."""
+        """Resolve true after the last frame is sent, or false if the track refused it or stopped before sending it."""
         done: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        size = self._samples * 2
-        # The last frame is padded with silence: the phone hears a frame's worth at a time.
-        padded = audio + bytes(-len(audio) % size)
-        frames = [padded[i : i + size] for i in range(0, len(padded), size)]
-        match self.readyState:
-            case "ended":
-                done.set_result(False)
-            case _:
-                for index, frame in enumerate(frames):
-                    self._pending.append((frame, done if index == len(frames) - 1 else None))
-                if not frames:
-                    done.set_result(True)
+        size = self._frame_bytes
+        frames = (len(audio) + size - 1) // size
+        if self.readyState != "live" or self._queued_frames + frames > self._capacity:
+            done.set_result(False)
+        elif frames == 0:
+            done.set_result(True)
+        else:
+            # Check capacity before copying. Only the last frame can need silence padding.
+            self._pending[done] = deque(audio[at : at + size].ljust(size, b"\x00") for at in range(0, len(audio), size))
+            self._queued_frames += frames
+            done.add_done_callback(self._retire)
         return done
+
+    def _retire(self, done: asyncio.Future[bool]) -> None:
+        if (frames := self._pending.pop(done, None)) is not None:
+            self._queued_frames -= len(frames)
+
+    def _next(self) -> bytes:
+        while self._pending:
+            done = next(iter(self._pending))
+            # A transport read may wake before the cancellation callback runs.
+            if done.cancelled():
+                self._retire(done)
+                continue
+            frames = self._pending[done]
+            frame = frames.popleft()
+            self._queued_frames -= 1
+            if not frames:
+                del self._pending[done]
+                done.set_result(True)
+            return frame
+        return bytes(self._frame_bytes)
 
     async def recv(self) -> AudioFrame:
         if self.readyState != "live":
@@ -296,9 +323,7 @@ class Outbound(MediaStreamTrack):
         now = self._clock.now()
         start = self._start = now if self._start is None else self._start
         await self._clock.sleep(max(0.0, start + self._sent * FRAME_SECS - now))
-        frame, done = self._pending.popleft() if self._pending else (bytes(self._samples * 2), None)
-        if done is not None and not done.done():
-            done.set_result(True)
+        frame = self._next()
         out = AudioFrame.from_ndarray(np.frombuffer(frame, dtype=np.int16)[None, :], format="s16", layout="mono")
         out.sample_rate = self._sample_rate
         out.pts = self._sent * self._samples
@@ -309,9 +334,9 @@ class Outbound(MediaStreamTrack):
     @override
     def stop(self) -> None:
         super().stop()
-        while self._pending:
-            _, done = self._pending.popleft()
-            if done is not None and not done.done():
+        for done in tuple(self._pending):
+            self._retire(done)
+            if not done.done():
                 done.set_result(False)
 
 

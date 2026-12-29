@@ -381,9 +381,10 @@ class RoutedSpeaker(BaseOutputTransport):
                 pass
         match self._floor_control.gate.place:
             case "phone":
-                if frame.audio.count(0) != len(frame.audio):
+                delivery = self._phone.play(frame.audio)
+                if (not delivery.done() or delivery.result()) and any(frame.audio):
                     self.sounded_at = self._clock.now()
-                sent = await self._phone.play(frame.audio)
+                sent = await delivery
                 if synthesis is not None:
                     duration = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
                     if sent:
@@ -434,15 +435,14 @@ class RoutedSpeaker(BaseOutputTransport):
         """Deliver the cue to its addressed client, or to the current floor for an ordinary cue."""
         if isinstance(reply_to, ClientCall):
             written = self._phone.play_for(reply_to, sound(cue, self.sample_rate, 1))
-            if written.done() and not written.result():
-                return "undelivered"
-            self.sounded_at = self._clock.now()
-            return written
-        if reply_to is None and self._floor_control.gate.place == "phone":
-            self.sounded_at = self._clock.now()
-            _ = self._phone.play(sound(cue, self.sample_rate, 1))
-            return "phone"
-        return self._desk_cue(cue)
+        elif reply_to is None and self._floor_control.gate.place == "phone":
+            written = self._phone.play(sound(cue, self.sample_rate, 1))
+        else:
+            return self._desk_cue(cue)
+        if written.done() and not written.result():
+            return "undelivered"
+        self.sounded_at = self._clock.now()
+        return written if isinstance(reply_to, ClientCall) else "phone"
 
     def _desk_cue(self, _cue: Cue, /) -> Played:
         return "unattached"
