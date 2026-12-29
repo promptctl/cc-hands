@@ -101,7 +101,8 @@ const OWN = {
 const OPEN = ["held", "woken", "sent"];
 // Each milestone names the clip that reached it. The page also checks the allowed transitions for that clip.
 const TOLD = {
-  "released": {after: OPEN, text: () => held ? "Sent: hands went to the desk, and hears you there now." : "Received. Transcribing…", counts: true},
+  // Older hubs omit the place. A release while held on such a hub signaled a desk takeover.
+  "released": {after: OPEN, text: (clip) => held && clip.place !== "phone" ? "Sent: hands went to the desk, and hears you there now." : "Received. Transcribing…", counts: true},
   // The clip was thrown away, so nothing of it was sent: it ends as a release ends it, and no reply is coming.
   "discarded": {after: OPEN, text: nothing, bad: true},
   "transcript": {after: ["released"], text: () => "Heard. Waiting for a reply…", counts: true},
@@ -131,7 +132,7 @@ function show(next) {
 }
 
 // Every time is the page's own, from the button let go to the milestone arriving: the wait as it is felt at the phone.
-function milestone(name, number) {
+function milestone(name, number, place) {
   // [LAW:no-silent-failure] the page and hands disagree about what hands tells: said on its face, not guessed at.
   if (!Object.hasOwn(TOLD, name)) { letGo(); say(`hands said "${name}", which this page does not know.`, true); return; }
   if (clip === null || !TOLD[name].after.includes(clip.milestone)) return;
@@ -139,7 +140,7 @@ function milestone(name, number) {
   if (number !== undefined && number !== clip.number) return;
   const at = performance.now();
   // A clip hands took while its button was down was released then, not when the button comes up.
-  show({...clip, milestone: name, at, released: clip.released ?? at, heard: name === "transcript" ? at : clip.heard});
+  show({...clip, milestone: name, at, place, released: clip.released ?? at, heard: name === "transcript" ? at : clip.heard});
 }
 
 // The clip a press of the page's opened, by the press's number: hands bound the two as the press opened it, so however late
@@ -250,7 +251,7 @@ function told(made, message) {
     return;
   }
   turnTold(made, message);
-  if (message.kind === "milestone") { milestone(message.milestone, message.clip); return; }
+  if (message.kind === "milestone") { milestone(message.milestone, message.clip, message.place); return; }
   if (message.kind === "opened") { opened(message); return; }
   if (message.kind === "unopened") { unopened(message); return; }
   // [LAW:no-silent-failure] the page and hands disagree about what hands tells: said on its face, not guessed at.

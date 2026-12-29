@@ -52,7 +52,7 @@ from hands.voice import phonepage
 from hands.voice.bearerroute import NO_TOKEN, REFUSED
 from hands.voice.callprotocol import silence_message
 from hands.voice.clientfront import ClientViews
-from hands.voice.clips import Clip
+from hands.voice.clips import Clip, Sound
 from hands.voice.echo import EchoCanceller
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
@@ -92,6 +92,7 @@ from hands.voice.phoneaddress import (
 )
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
 from hands.voice.pinnedfile import PinnedCache
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 from hands.voice.summaries import SummaryStore
 from hands.voice.synthesis import Ended, Synthesis
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
@@ -352,7 +353,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
     await call.until(lambda: len(call.page.told) == len(TOLD) + len(LINES))
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "opened", "press": 1, "clip": 3},
-        {"kind": "milestone", "milestone": "released", "clip": 3},
+        {"kind": "milestone", "milestone": "released", "clip": 3, "place": "phone"},
         {"kind": "milestone", "milestone": "discarded", "clip": 3},
         *({"kind": "milestone", "milestone": milestone, "clip": 3} for milestone in MILESTONES),
         {"kind": "heard", "text": "Is the parser fixed?"},
@@ -432,7 +433,7 @@ async def test_a_press_and_release_with_no_audio_between_them_are_answered_unope
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "unopened", "press": 1, "reason": "unheard", "why": UNHEARD},
         {"kind": "opened", "press": 2, "clip": 1},
-        {"kind": "milestone", "milestone": "released", "clip": 1},
+        {"kind": "milestone", "milestone": "released", "clip": 1, "place": "phone"},
         {"kind": "milestone", "milestone": "no words", "clip": 1},
     ]
 
@@ -1971,6 +1972,72 @@ async def test_two_buttons_ahead_of_their_microphone_marks_keep_their_own_offers
         phone.hear(call, "stop")
         phone.hear(call, "start")
         assert opened == [(0, False), (1, True)]
+    finally:
+        await phone.stop()
+
+
+@pytest.mark.parametrize("recognizes", [False, True], ids=["hub recognition", "client recognition"])
+async def test_a_phone_press_times_out_while_audio_keeps_its_call_alive(recognizes: bool) -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    messages: list[str] = []
+    call = await memory_call(phone, clock, "phone", messages.append, recognizes=recognizes)
+    destination = call.asked.on_call(call.began)
+
+    def send(message: str | bytes) -> None:
+        parsed = parse_said(message, call.rate)
+        call.heard.set()
+        phone.hear(call, parsed)
+
+    async def speaking_until(when: float) -> None:
+        while clock.now() < when:
+            clock.advance_to(min(clock.now() + 2, when))
+            send(LOUD)
+            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
+
+    try:
+        await clock.scheduled(phone_module.IDLE_TIMEOUT_SECONDS)
+        first_deadline = clock.now() + MAX_SPEECH_SECONDS
+        send("press")
+        await speaking_until(2)
+        send("release")
+        send("press")
+        turn, deadline = floor.gate.turn, clock.now() + MAX_SPEECH_SECONDS
+        clip = Clip(2, "phone push-to-talk", destination)
+        phone.tell(ClipOpened(clip, turn), clip.reply_to)
+
+        # The first press's deadline passes while the second press is open.
+        await speaking_until(first_deadline)
+        assert (floor.gate.state, floor.gate.turn) == ("down", turn)
+        await speaking_until(deadline)
+        assert (floor.gate.place, floor.gate.state, floor.gate.ended) == ("phone", "up", ("sent", "sent"))
+        assert [phone.moves.get_nowait() for _ in range(4)] == ["start", "stop", "start", "timeout"]
+        phone.tell(ClipReleased(clip), destination)
+        assert Payload.parse(messages[-1].encode()).fields == {
+            "kind": "milestone",
+            "milestone": "released",
+            "clip": 2,
+            "place": "phone",
+        }
+
+        # A phone that finishes its own press later can still return words for the same clip.
+        send("release")
+        if recognizes:
+            send('{"kind":"words","press":2,"clip":2,"text":"the finished press"}')
+            assert await phone.recognizer(Scripted([])).transcribed(clip, Sound(b"", b"", None)) == "the finished press"
+        send("press")
+        assert (floor.gate.place, floor.gate.state, floor.gate.ended) == ("phone", "down", ("sent", "sent"))
+        taken = Clip(3, "phone push-to-talk", destination)
+        phone.tell(ClipOpened(taken, floor.gate.turn), destination)
+        _ = floor.move("start", "push-to-talk")
+        phone.tell(ClipReleased(taken), destination)
+        assert Payload.parse(messages[-1].encode()).fields == {
+            "kind": "milestone",
+            "milestone": "released",
+            "clip": 3,
+            "place": "desk",
+        }
     finally:
         await phone.stop()
 

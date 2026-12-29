@@ -40,7 +40,7 @@ from hands.voice import ortweb
 from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
 from hands.voice.floorcontrol import GatedAudio, GateWritten
-from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
+from hands.voice.milestone import ClipDiscarded, ClipOpened, ClipReleased, TurnUnopened
 from hands.voice.pairing import Invitation
 from hands.voice.phone import CallLeft, ReadbackPlayer
 from hands.voice.phoneaddress import address_with_token
@@ -265,6 +265,33 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
     hands.phone.tell(ClipDiscarded(thrown))
     await expect(page.locator("#state")).to_have_text("Heard nothing from that press.")
     await page.mouse.up()
+
+
+async def test_a_held_button_release_reports_the_place_hands_hears_from(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(WAKE_OFF)
+    page = await browser.open(hands.address("/"))
+    await page.get_by_role("button", name="Connect").click()
+    talk = page.locator("#talk")
+    await expect(talk).to_have_text("Hold to talk")
+    await talk.hover()
+    changes: ObservedGate = hands
+
+    for at_desk, text in (
+        (False, "Received. Transcribing…"),
+        (True, "Sent: hands went to the desk, and hears you there now."),
+    ):
+        await page.mouse.down()
+        await changes.until(lambda: hands.gate.gate.turn_open and hands.gate.gate.place == "phone")
+        turn = hands.gate.gate.turn
+        clip = Clip(turn + 1, "phone push-to-talk")
+        hands.phone.tell(ClipOpened(clip, turn))
+        if at_desk:
+            _ = hands.gate.move("start", "push-to-talk")
+        else:
+            _ = hands.gate.end(turn, "timeout", "phone push-to-talk")
+        hands.phone.tell(ClipReleased(clip))
+        await expect(page.locator("#state")).to_have_text(text)
+        await page.mouse.up()
 
 
 async def test_stop_stops_the_turn_the_page_shows_and_says_what_came_of_it(browser: Opened, hands: Hands) -> None:
