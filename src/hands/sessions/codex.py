@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Protocol
-from uuid import UUID
 
 from loguru import logger
 
@@ -39,7 +38,7 @@ class Server:
 @dataclass(frozen=True)
 class Chat:
     server: Server
-    thread: UUID
+    thread: str
     project: Path
     title: str
     status: str
@@ -109,7 +108,7 @@ def _threads(server: Server, files: set[Path]) -> list[Chat]:
             tuple(threads),
         ).fetchall()
         return [
-            Chat(server, UUID(tid), Path(cwd), bounded(" ".join(title.split()), 120) or "Untitled", status or "idle")
+            Chat(server, tid, Path(cwd), bounded(" ".join(title.split()), 120) or "Untitled", status or "idle")
             for tid, cwd, title, status in rows
             if Path(cwd).is_absolute()
         ]
@@ -149,7 +148,7 @@ def read(chat: Chat, *, completed: bool = False, answer: str = "") -> Reading | 
             """SELECT turn_id,final_agent_item_id FROM thread_turns
                WHERE thread_id=? AND (?=0 OR (status='completed' AND final_agent_item_id IS NOT NULL))
                AND (?='' OR turn_id=?) ORDER BY rollout_ordinal DESC LIMIT 1""",
-            (str(chat.thread), completed, answer, answer),
+            (chat.thread, completed, answer, answer),
         ).fetchone()
         if turn is None:
             return None
@@ -157,7 +156,7 @@ def read(chat: Chat, *, completed: bool = False, answer: str = "") -> Reading | 
             """SELECT item_json FROM thread_items WHERE thread_id=? AND turn_id=?
                AND item_type IN ('agentMessage','userMessage') AND (?=0 OR item_id=?)
                ORDER BY rollout_ordinal DESC LIMIT 1""",
-            (str(chat.thread), turn[0], completed, turn[1]),
+            (chat.thread, turn[0], completed, turn[1]),
         ).fetchone()
         if latest is None:
             return None
@@ -182,7 +181,7 @@ async def queue_prompt(chat: Chat, text: PromptText, children: Children, environ
         str(chat.server.program),
         "queue",
         "--thread",
-        str(chat.thread),
+        chat.thread,
         f"--message={text}",
         limit=8.0,
         cwd=chat.server.home,
@@ -193,7 +192,7 @@ async def queue_prompt(chat: Chat, text: PromptText, children: Children, environ
     if (
         isinstance(result, Ran)
         and result.ending == Exited(0)
-        and re.fullmatch(rf"Queued message [\w-]+ for thread {chat.thread}\.", result.out.text().strip())
+        and re.fullmatch(rf"Queued message [\w-]+ for thread {re.escape(chat.thread)}\.", result.out.text().strip())
     ):
         return Queued(chat.id)
     return MaybeTyped(chat.id, Text(text), "Codex didn’t confirm the queue entry")

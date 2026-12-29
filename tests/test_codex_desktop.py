@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from uuid import UUID
 
 from fakechildren import NOT_THERE, FakeChildren, exited
 from fakeprocesses import FakeProcesses, Running
@@ -24,8 +23,8 @@ from hands.virtualclock import VirtualClock
 
 BINARY = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 SERVER = codex.Server(BINARY, Path("/Users/reader/.codex"), 10)
-SHOP = codex.Chat(SERVER, UUID(int=1), Path("/work/Shop"), "Receipts", "inProgress")
-OTHER = replace(SHOP, thread=UUID(int=2), title="Refunds", status="completed")
+SHOP = codex.Chat(SERVER, "00000000-0000-0000-0000-000000000001", Path("/work/Shop"), "Receipts", "inProgress")
+OTHER = replace(SHOP, thread="00000000-0000-0000-0000-000000000002", title="Refunds", status="completed")
 
 
 class Chats:
@@ -145,7 +144,7 @@ async def test_queue_receipt_identifies_the_actual_target_and_preserves_exact_te
         result = await queue_prompt(SHOP, text, children, {"PATH": "/bin"})
         assert isinstance(result, expected)
         [command] = children.asked
-        assert command.argv == (str(BINARY), "queue", "--thread", str(SHOP.thread), f"--message={text}")
+        assert command.argv == (str(BINARY), "queue", "--thread", SHOP.thread, f"--message={text}")
         assert command.env == {"PATH": "/bin", "CODEX_HOME": str(SERVER.home)}
 
 
@@ -154,7 +153,7 @@ def test_loaded_user_threads_and_visible_replies_only(tmp_path: Path) -> None:
     home.mkdir()
     state = home / "state_5.sqlite"
     history = home / "thread_history_1.sqlite"
-    tid = str(SHOP.thread)
+    tid = SHOP.thread
     with closing(sqlite3.connect(state)) as db:
         _ = db.execute(
             """CREATE TABLE threads(id, cwd, name, title, archived, originator, source, thread_source, recency_at_ms)"""
@@ -169,7 +168,17 @@ def test_loaded_user_threads_and_visible_replies_only(tmp_path: Path) -> None:
         ):
             _ = db.execute(
                 "INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (str(UUID(int=n)), str(SHOP.project), SHOP.title, "old", archived, origin, "vscode", kind, n),
+                (
+                    f"00000000-0000-0000-0000-{n:012}",
+                    str(SHOP.project),
+                    SHOP.title,
+                    "old",
+                    archived,
+                    origin,
+                    "vscode",
+                    kind,
+                    n,
+                ),
             )
         db.commit()
     with closing(sqlite3.connect(history)) as db:
@@ -192,7 +201,7 @@ def test_loaded_user_threads_and_visible_replies_only(tmp_path: Path) -> None:
                 (tid, turn, kind, "a", json.dumps({"type": kind, "text": words}), i),
             )
         db.commit()
-    locks = {home / "thread-writer-locks" / f"{UUID(int=n)}.lock" for n in (1, 3, 4, 5, 6)}
+    locks = {home / "thread-writer-locks" / f"00000000-0000-0000-0000-{n:012}.lock" for n in (1, 3, 4, 5, 6)}
     process = Running(
         45,
         path=BINARY,
