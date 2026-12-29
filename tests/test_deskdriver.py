@@ -13,7 +13,7 @@ from typing import override
 import numpy as np
 import numpy.typing as npt
 import pytest
-from conftest import ScriptedEars, clock_smart_turn, hearing_with
+from conftest import ScriptedEars, clock_smart_turn, hearing_with, settled
 from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.vad_analyzer import VADState
@@ -28,7 +28,7 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import deskdriver, voiceturn
 from hands.voice.atdesk import apply_move
-from hands.voice.clips import Trigger
+from hands.voice.clips import Trigger, buffer
 from hands.voice.desk import (
     FOLLOW_UP_WINDOW_SECONDS,
     FollowUpWindowOpened,
@@ -575,6 +575,47 @@ async def test_a_verdict_ends_the_turn_it_judged_however_long_smart_turn_thinks(
     await stopped(driving)
     # The first verdict sends the first turn; the speech heard while it was given opens the next, which is judged too.
     assert rig.made[:7] == ["listen", "arm", "start", "stop", "arm", "start", "stop"]
+
+
+async def test_a_stalled_desk_verdict_times_out_and_releases_queued_audio() -> None:
+    rig = Rig([True])
+    floor = FloorControl(rig.clock, lambda _: None)
+    rig.turn_detector.thinking = asyncio.Event()
+    driving = rig.start(floor=floor)
+    try:
+        await rig.choose("conversation")
+        await rig.hear(b"s", b"S", b"q")
+        await rig.turn_detector.judging.wait()
+        assert floor.gate.turn_open
+
+        sample = RoomAudio(bytes(2 * buffer(RATE)), rig.clock.now())
+        queued = weakref.ref(sample)
+        rig.audio.put_nowait(sample)
+        del sample
+        await rig.drained()
+        assert queued() is not None
+
+        rig.clock.advance(59)
+        await settled()
+        assert not driving.done()
+        rig.keys[0](InputChanged(False))
+        assert floor.gate.ended == ("dropped",)
+        assert not floor.gate.turn_open
+
+        rig.clock.advance(1)
+        await settled()
+        assert driving.done()
+        with pytest.raises(ExceptionGroup) as failure:
+            await driving
+        [error] = failure.value.exceptions
+        assert isinstance(error, TimeoutError)
+        assert str(error) == "Smart Turn did not judge desk turn 1 within 60 s"
+        [verdict] = [event for event in rig.events if event.event == "desk.judged"]
+        assert (verdict.outcome, verdict.error) == ("failed", f"TimeoutError: {error}")
+        assert queued() is None
+    finally:
+        if not driving.done():
+            await stopped(driving)
 
 
 async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -37,7 +37,6 @@ from pipecat.metrics.metrics import TurnMetricsData
 
 from hands.clock import Clock
 from hands.sessions import wide
-from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, annotate, count, unit
 from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
@@ -74,7 +73,7 @@ from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.pushtotalk import Arming, KeyEvent, Talking, TapInterrupted
 from hands.voice.speechfiles import TURN
-from hands.voice.turnlife import Detected, Life, TurnDetector, TurnMetrics, Verdict
+from hands.voice.turnlife import Detected, Life, TurnDetector, TurnEvents, TurnMetrics, Verdict
 from hands.voice.voiceturn import Judging, TurnEnded
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
@@ -503,8 +502,7 @@ async def drive(
     the room is heard once `hearing` has loaded the models it is heard with, and one that cannot be loaded fails the
     drive. A listening mode chosen before then, by the start or anyone, is listened in, with its cue, from then.
     """
-    events: asyncio.Queue[Event | Overheard | Choice | Transition] = asyncio.Queue()
-    queue: Incoming[Event | Overheard | Choice | Transition] = events
+    events = TurnEvents[Event | Overheard | Choice | Transition]()
     source = object()
     # The desk may have fallen quiet before the sender confirmed the end of the response. Retain
     # the same pre-roll for the detector that the gate retains for the transcriber.
@@ -584,7 +582,7 @@ async def drive(
     pending_reset: ModelReset | None = None
     restart_word = False
     # [LAW:no-ambient-temporal-coupling] hands' speech is subscribed to as the drive starts, before anything it says can be missed.
-    async with tapped(physical), spoken() as edges, asyncio.TaskGroup() as group:
+    async with tapped(physical), spoken() as edges, asyncio.TaskGroup() as group, events.receiving():
         group.create_task(overhearing(), name="the desk's microphone, overheard")
         group.create_task(choosing(), name="the listening modes the tools chose")
         group.create_task(telling(edges), name="hands' speech starting and stopping")
@@ -601,7 +599,7 @@ async def drive(
                         if ready:
                             incoming: Event | Overheard | Choice | Transition = ready.popleft()
                         else:
-                            incoming = await queue.get()
+                            incoming = await events.get()
                         match incoming:
                             # [LAW:types-are-the-program] the stream is open whatever the desk hears: what it is deaf
                             # to, off between turns, its phase says.

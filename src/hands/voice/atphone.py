@@ -12,7 +12,6 @@ the listening mode going off, a hand at the desk, the call; or at once when its 
 to, naming the turn.
 """
 
-import asyncio
 from collections import deque
 from collections.abc import Callable, Coroutine
 from typing import Protocol
@@ -21,7 +20,7 @@ from hands.clock import Clock
 from hands.sessions.wide import Begun, WideEvent, begun, ended
 from hands.voice.floorcontrol import Cause, Ending, FloorControl, Framed, GateEnded, GateOpened, Move, fate_of
 from hands.voice.trigger import PHONE_WAKE
-from hands.voice.turnlife import Life, TurnDetector
+from hands.voice.turnlife import Life, TurnDetector, TurnEvents
 from hands.voice.voiceturn import Ended, Going, Judging, Told, Turn, Waiting, step
 
 
@@ -47,7 +46,7 @@ def drive(
 
     [LAW:no-ambient-temporal-coupling] the gate and the phone are followed from here, as it is called, so a wake that comes
     before the returned coroutine first runs is still followed."""
-    events: asyncio.Queue[Framed | GateOpened | GateEnded | Told] = asyncio.Queue()
+    events = TurnEvents[Framed | GateOpened | GateEnded | Told]()
     floor_control.watch(events.put_nowait)
     phone.follow(events.put_nowait)
     return _follow(clock, floor_control, phone, turn_detector, emit, events)
@@ -59,7 +58,7 @@ async def _follow(
     phone: Phoned,
     turn_detector: TurnDetector,
     emit: Callable[[WideEvent], None],
-    events: asyncio.Queue[Framed | GateOpened | GateEnded | Told],
+    events: TurnEvents[Framed | GateOpened | GateEnded | Told],
 ) -> None:
     # What has been told and is yet to be stepped, in the order it is stepped.
     heard: deque[Told] = deque()
@@ -114,6 +113,7 @@ async def _follow(
                     # A deadline or a verdict of a turn the gate has ended.
                     pass
     finally:
+        events.close()
         # [LAW:nothing-unseen] a turn still followed as the driver stops is still one event, ended by the driver's stop.
         if turn is not None:
             ended("phone.turn", emit, opened, None, "the driver stopped with the turn open", ended_by="stop")
