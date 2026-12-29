@@ -394,6 +394,10 @@ class FloorControl:
         write and the first frame on. Consumed once."""
         return self._frames.consume()
 
+    def close_frames(self) -> None:
+        """Release audio once pipeline input has stopped, even if it never began reading."""
+        self._frames.close()
+
     def on_departure(self, departing: Callable[[ReplyTo], None]) -> None:
         """Retire the previous listener's spoken choices only when the microphone actually moves."""
         self._departing = departing

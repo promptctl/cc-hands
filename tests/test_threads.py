@@ -14,6 +14,7 @@ import pytest
 from breakoff import BrokenOff
 from conftest import logged, settled, taken
 
+from hands import threads
 from hands.sessions.audit import Logged
 from hands.threads import SerialThread, Serving, ThreadsafeQueue, serial_threads, settles_off_loop, tell
 
@@ -302,6 +303,42 @@ async def test_a_consumer_after_the_first_has_closed_is_refused() -> None:
     queue.put(1)
     with pytest.raises(RuntimeError, match="consumed once"):
         await anext(queue.consume())
+
+
+async def test_closing_the_consumer_releases_a_queue_while_a_producer_is_waking_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Item:
+        pass
+
+    queue = ThreadsafeQueue[Item]()
+    loop = asyncio.get_running_loop()
+    waking: asyncio.Future[None] = loop.create_future()
+    resume = threading.Event()
+    notify = threads.tell
+
+    def held(target: asyncio.AbstractEventLoop, callback: Callable[[], object]) -> bool:
+        _ = loop.call_soon_threadsafe(waking.set_result, None)
+        _ = resume.wait()
+        return notify(target, callback)
+
+    queue.put(Item())
+    async with aclosing(queue.consume()) as items:
+        _ = await anext(items)
+        waiting = Item()
+        queued = ref(waiting)
+        queue.put(waiting)
+        del waiting
+        monkeypatch.setattr(threads, "tell", held)
+        producing = threading.Thread(target=queue.put, args=(Item(),))
+        producing.start()
+        try:
+            await waking
+            await items.aclose()
+            assert queued() is None
+        finally:
+            resume.set()
+            producing.join()
 
 
 async def test_a_callback_told_from_another_thread_runs_on_the_loop() -> None:

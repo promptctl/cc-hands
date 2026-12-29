@@ -12,7 +12,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import TracebackType
-from typing import Self, final, override
+from typing import Protocol, Self, final, override
 
 from loguru import logger
 
@@ -318,21 +318,29 @@ def _copied[T](done: concurrent.futures.Future[T], settled: asyncio.Future[T]) -
             pass
 
 
+class _EventWaiter(Protocol):
+    def wait(self) -> Awaitable[bool]: ...
+
+
 class ThreadsafeQueue[Item]:
     """A multi-producer, single-consumer (MPSC) FIFO queue, consumed once: any thread may put, and one consumer on the event
     loop receives every item in the order put.
 
     [LAW:no-ambient-temporal-coupling] a put needs no loop, unlike a `tell` onto an `asyncio.Queue`: what is put before
-    the consumer begins, from any thread, waits for it in order."""
+    the consumer begins, from any thread, waits for it in order. Once it closes, pending and later items are released."""
 
     def __init__(self) -> None:
-        self._items: queue.SimpleQueue[Item] = queue.SimpleQueue()
-        # Wakes the one consumer after a put; None until it begins, and kept once it has closed, so none begins again.
+        self._items: queue.SimpleQueue[Item] | None = queue.SimpleQueue()
+        # Wakes the one consumer after a put, for as long as it is subscribed.
         self._wake_consumer: Callable[[], None] | None = None
 
     def put(self, item: Item) -> None:
-        """Queue `item` behind everything put before it, from any thread."""
-        self._items.put(item)
+        """Queue `item` behind everything put before it, from any thread, until the consumer closes."""
+        if (items := self._items) is None:
+            return
+        items.put(item)
+        # Closing detaches the queue even if a producer is still notifying the loop.
+        del items
         match self._wake_consumer:
             case None:
                 pass
@@ -344,20 +352,29 @@ class ThreadsafeQueue[Item]:
 
         [LAW:single-enforcer] consumed once: an item is read in the context of every item before it, so a second
         consumer, beside the first or after it, raises rather than begin partway through."""
-        if self._wake_consumer is not None:
+        if (items := self._items) is None or self._wake_consumer is not None:
             raise RuntimeError("this queue has already been consumed, and is consumed once")
         loop, put = asyncio.get_running_loop(), asyncio.Event()
+        waiting: _EventWaiter = put
 
         def wake() -> None:
             # A put once the loop has closed is let go of with the run: no consumer is left to take it.
             _ = tell(loop, put.set)
 
         self._wake_consumer = wake
-        while True:
-            put.clear()
-            while not self._items.empty():
-                yield self._items.get_nowait()
-            await put.wait()
+        try:
+            while True:
+                put.clear()
+                while not items.empty():
+                    yield items.get_nowait()
+                await waiting.wait()
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        """Release the queue once its reader has stopped or will never start."""
+        self._items = None
+        self._wake_consumer = None
 
 
 def tell[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> bool:
