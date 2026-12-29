@@ -90,7 +90,7 @@ def interactive(home: Home, env: dict[str, str], separate: Path | None) -> None:
                         terminals = found_in(SpawnedChildren(SYSTEM, lambda _: None), env)
                         request = Type(event.hook.session_id(), target, Text(PromptText("say hello")))
                         task: Coroutine[object, object, None] = type_into(
-                            terminals, FritterSockets(guard=SYSTEM), request, require_wrapper=True
+                            terminals, FritterSockets(guard=SYSTEM), request
                         )
                         asyncio.run(task)
                         sent = True

@@ -154,10 +154,12 @@ class Setup:
 
     def ask(self, offer: Offer) -> Page:
         if offer.action == Action.SEPARATE:
-            title = "Connect one project at a time"
+            title = "Use your usual Claude Code command"
             detail = (
-                "Your shell already has commands or a plugin of its own. Get a command to run in your usual "
-                "terminal. Only that Claude session uses Hands. Your shell profile and installed plugins stay the same."
+                "Run claude as usual. Hands sees sessions with the Hands plugin and can send keys through Fritter "
+                "or tmux. Choose Refresh projects to see what’s connected.\n\n"
+                "If you need both the plugin and Fritter for one project, enable an optional command here. "
+                "Your shell profile and installed plugins stay the same."
             )
         else:
             title = "Connect Claude Code"
@@ -245,8 +247,9 @@ class Setup:
         pair = Pair(self.catalog)
         return Page(
             "Project command ready",
-            "In your usual terminal, go to your project folder and run this command to start a session with Hands. "
-            "Review any project trust prompt, then refresh projects here.\n\n"
+            "Keep using claude as usual. Hands sees sessions with the Hands plugin and can send keys "
+            "through Fritter or tmux.\n\n"
+            "To add Fritter and the plugin just for one session, run this optional command in the project folder.\n\n"
             f"{shlex.quote(str(pair.project))}\n\nThis command loads the Hands plugin for this session from\n"
             f"{self.catalog.folder}",
             "Refresh connection", self.page,
@@ -257,7 +260,7 @@ class Setup:
         return (
             f"{PLUGIN_ID} is enabled and loads from\n{self.catalog.folder}\n\n"
             "In an already open Claude Code session, run /reload-plugins. Your next prompt lets Hands discover "
-            "the project. To receive drafts, start a fresh session using the connected claude command."
+            "the project. Hands can send keys through Fritter or a foreground tmux pane."
         )
 
     def retry(self, title: str, detail: str) -> Page:

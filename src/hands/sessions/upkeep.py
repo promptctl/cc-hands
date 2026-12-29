@@ -7,16 +7,18 @@ the liveness sweep, and the reader of Claude Code's statuses and transcripts.
 import asyncio
 
 from hands.sessions.home import Home
-from hands.sessions.liveness import SWEEP_SECONDS, keep_sweeping
+from hands.sessions.liveness import SWEEP_SECONDS, Discover, keep_sweeping
 from hands.sessions.processes import Processes
 from hands.sessions.reader import READ_SECONDS, Reader
 from hands.sessions.registry import TICK_SECONDS, Sessions
 
 
-def keeping(processes: Processes, home: Home, sessions: Sessions, reader: Reader) -> list[asyncio.Task[None]]:
+def keeping(
+    processes: Processes, home: Home, sessions: Sessions, reader: Reader, discover: Discover | None = None
+) -> list[asyncio.Task[None]]:
     """The work begun, each a task that ends only by being cancelled."""
     return [
         asyncio.create_task(sessions.keep_time(TICK_SECONDS), name="the progress ticker"),
-        asyncio.create_task(keep_sweeping(processes, home, sessions, SWEEP_SECONDS), name="the session liveness sweep"),
+        asyncio.create_task(keep_sweeping(processes, home, sessions, SWEEP_SECONDS, discover), name="session sweep"),
         asyncio.create_task(reader.keep_reading(READ_SECONDS), name="the status and transcript reader"),
     ]

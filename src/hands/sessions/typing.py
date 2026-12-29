@@ -24,14 +24,10 @@ from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.screen import Box, typable
 from hands.core.session import Keystroke, PromptText, Submit
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.terminals import PromptStatus, SubmitPrompt, Unconfirmed, Untyped
+from hands.sessions.terminals import OrdinaryFritter, PromptStatus, SubmitPrompt, Unconfirmed, Untyped
 
 # A draft also allows the helper five seconds to hear UserPromptSubmit after the write.
 ANSWER_TIMEOUT = 5.0
-
-
-class OldHelper(Untyped):
-    """The connection predates read-only prompt checks."""
 
 
 class Editing(Untyped):
@@ -104,7 +100,7 @@ class Typist:
             if not reply.flag("ok"):
                 reason = reply.text("reason")
                 if "no request kind" in reason:
-                    raise OldHelper("Start claude in a new window connected by Hands setup.")
+                    raise OrdinaryFritter("Fritter does not report the screen.")
                 if reason.startswith("Finish the current input in Terminal."):
                     raise Editing(reason)
                 raise Untyped(reason)
@@ -162,6 +158,8 @@ class Typist:
                     raise Unconfirmed("The terminal did not confirm that Claude accepted the prompt.")
                 return
             if fields.get("ok") is False and isinstance(reason, str):
+                if request["kind"] == "guarded_key" and "no request kind" in reason:
+                    raise OrdinaryFritter(reason)
                 raise Untyped(f"the fritter wrapping {self.pid} did not type: {reason}")
         raise Unconfirmed(
             f"the fritter wrapping {self.pid} at {self.socket} was asked to type and answered {reply!r}, which says neither"
@@ -187,8 +185,8 @@ class FritterSockets:
         """One read-only snapshot for project readiness. A screen, token or raw refusal never leaves this adapter."""
         try:
             _ = Typist(fritter.socket, fritter.pid, self._answer, session).screen()
-        except OldHelper:
-            return "older"
+        except OrdinaryFritter:
+            return "ordinary"
         except Editing:
             return "editing"
         except Untyped as error:
@@ -204,12 +202,16 @@ class FritterSockets:
         if self._guard is None:
             await to_thread(_by_fritter, typist, input)
             return
-        token = "" if isinstance(input, Key) else await _settled(typist, self._guard)
-        await to_thread(typist.guarded, input, token)
+        try:
+            token = "" if isinstance(input, Key) else await _settled(typist, self._guard)
+            await to_thread(typist.guarded, input, token)
+        except OrdinaryFritter:
+            # Only an explicit unsupported request means no write took place.
+            await to_thread(_by_fritter, typist, input)
 
     async def prepare(self, effect: Type[Text]) -> SubmitPrompt:
         if not isinstance(effect.writer, Fritter) or self._guard is None:
-            raise Untyped("Open a new terminal connected by Hands setup and run claude in the project.")
+            raise Untyped("This destination has no guarded Fritter keyboard.")
         typist = Typist(effect.writer.socket, effect.writer.pid, self._answer, effect.session)
         token = await _settled(typist, self._guard)
         sending = Typist(typist.socket, typist.pid, self._answer + 5, typist.session)

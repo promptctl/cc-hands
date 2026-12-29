@@ -67,6 +67,14 @@ def identifier(cwd: Path, name: str | None) -> str:
 
 
 @dataclass(frozen=True)
+class Ordinary:
+    """Read-only sources for a session discovered independently of this installation's hooks."""
+
+    status: Path
+    events: Path
+
+
+@dataclass(frozen=True)
 class Membership:
     """Which process a session is, and where it works, as its hooks named it at SessionStart or at the first hook of a session that fired none."""
 
@@ -83,6 +91,8 @@ class Membership:
     # and the type says so rather than leaving a caller to find out by writing to a path
     # that is not there.
     fritter: Path | None = None
+    # [LAW:types-are-the-program] Only an ordinary session needs its own sources. The plugin log may start later.
+    ordinary: Ordinary | None = None
 
 
 @dataclass(frozen=True)

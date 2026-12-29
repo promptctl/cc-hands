@@ -43,22 +43,22 @@ a project.
 
 ## Connect a project
 
-Open **✋ → Claude Code…**. If you need Claude Code, Hands offers to
-install it. Review the proposed changes to your shell and Claude Code,
-then choose **Connect sessions**. The plugin tells Hands which projects
-are open. The included Fritter helper types a draft after you confirm it.
+Run `claude` in your usual terminal. In **✋ → Claude Code…**, choose
+**Refresh projects** to see what Hands can do with each open session.
 
-Open a new tab in your usual terminal, go to a project folder and run
-`claude`. Review any folder trust prompt there. If Hands offers **Enable
-project command** instead, copy the command it shows into your project
-terminal. That connects just that session and keeps your usual commands
-intact.
+- **Connected** means Hands can send keys through Fritter or the tmux
+  pane where Claude Code is in the foreground.
+- **Activity only** means the Hands plugin lets you follow the session.
+  To send drafts too, run Claude Code under Fritter or in tmux.
 
-The **Claude Code** pane shows the plugin’s folder and the open projects
-Hands can see. Once the plugin is enabled for your Claude Code account,
-run `/reload-plugins` in an already-open session. The next prompt announces
-the project to Hands. Start a fresh session through the connected command
-to receive drafts. Choose **Refresh projects** to check the result.
+If you need Claude Code, Hands offers to install it. **Connect sessions**
+sets up the plugin and the included Fritter helper for new terminals.
+Review any proposed changes first. To load a newly enabled plugin in an
+open session, run `/reload-plugins` there and send your next prompt.
+
+If your shell already has its own commands or plugin, you can keep them.
+**Enable project command** gives you an optional way to start just one
+session with both Fritter and the plugin.
 
 If the pane reports **iTerm2 Automation denied**, open **System Settings →
 Privacy & Security → Automation**, expand **Hands**, and enable **iTerm**.

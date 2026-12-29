@@ -10,18 +10,21 @@ Monitoring grant that lets hands hear push-to-talk; hands running; and the runni
 starts, and a daemon that is up says nothing about any of them, so this is where a missing one is heard.
 """
 
+import asyncio
 import os
 import re
 import shlex
 import shutil
 import sys
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import get_args
+
+from loguru import logger
 
 from hands.brain import configdir, pinned
 from hands.brain.configdir import Unstartable
@@ -36,15 +39,17 @@ from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
 from hands.daemon.shellcommands import Pair
 from hands.daemon.terminal import config_dir as config_dir
-from hands.sessions import child, claudestate, heartbeat, liveness, marketplace, waitstatus, wrapper
+from hands.sessions import child, claudestate, heartbeat, liveness, marketplace, ordinary, waitstatus, wrapper
 from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import PLUGIN_ID
+from hands.sessions.membership import Recorded
+from hands.sessions.panes import keyboards as read_keyboards
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes, TerminalProcess, TerminalProcesses, Undescribed, terminal_processes
-from hands.sessions.terminals import InspectPrompt
+from hands.sessions.terminals import InspectPrompt, Terminals
 from hands.voice import backends
 
 
@@ -345,20 +350,13 @@ def app_plugin(
             if mode == registration.Action.CONNECTED and pair.selected(search):
                 return Ready("Terminal connected", "Run claude in a new terminal in your project."), search
             if mode == registration.Action.SEPARATE:
-                if pair.current() and catalog.current():
-                    registration.check_release(client)
-                    return Ready(
-                        "Project command",
-                        "Use the project command in Hands Settings → Claude Code in your usual terminal.",
-                    ), search
-                return Missing("Project command", "Your usual terminal has its own commands or plugin.",
-                               "Enable the project command in Hands Settings → Claude Code"), search
+                return Ready("Terminal", "Run claude as usual. Hands can send keys through Fritter or tmux."), search
     except (terminal.Conflict, registration.Restricted) as error:
         return Missing("Terminal unavailable", str(error), "Open Claude Code in Hands Settings"), search
     except (OSError, Rejected, UnicodeError, wrapper.Unpackaged):
         return Unknown("Terminal", "Couldn’t verify the app’s plugin. Open Claude Code in Hands Settings."), search
     if mode == registration.Action.CONNECTED:
-        return Missing("Terminal commands", "New windows need this app’s commands.", "Open Claude Code in Hands Settings"), search
+        return Ready("Plugin connected", "Run claude as usual. Hands can send keys through Fritter or tmux."), search
     return Missing("Plugin unavailable", "Terminal needs the app’s plugin.", f"Open Claude Code in Hands Settings and choose {mode}"), search
 
 
@@ -381,7 +379,7 @@ def reply(turn: heartbeat.DeskTurn | None) -> Finding:
 
 def app_check(
     children: Children, processes: Processes, home: Home, machine: configdir.Machine, running: heartbeat.Verdict,
-    inspect_prompt: InspectPrompt,
+    inspect_prompt: InspectPrompt, keyboards: Keyboards,
 ) -> list[Finding]:
     """The packaged CLI runs under Terminal. Its own privacy grants cannot speak for the app."""
     findings: list[Finding] = []
@@ -405,7 +403,7 @@ def app_check(
         connection, search = app_plugin(children, terminal.Login.of(os.environ, home), machine, catalog)
     except (OSError, Rejected):
         connection, search = Unknown("Terminal", "Check the Hands installation."), Unfindable("Installation unavailable")
-    return [*findings, connection, *app_sessions(processes, home, search, inspect_prompt)]
+    return [*findings, connection, *app_sessions(processes, home, search, inspect_prompt, keyboards=keyboards)]
 
 
 def project_connection(children: Children, home: Home, path: str) -> Finding:
@@ -809,7 +807,7 @@ def _counted(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-APP_REOPEN = "Start a new session in your project using the command in Hands Settings → Claude Code"
+APP_REOPEN = "For typing, start a new session under Fritter or in tmux"
 
 
 def _unjoined(session: Unjoined, pane: Keyboard) -> Missing:
@@ -888,35 +886,104 @@ def first_problem(findings: Sequence[Finding]) -> Finding:
                 return item
     if len(findings) == 1:
         return findings[0]
-    return Ready("Projects connected", f"{len(findings)} terminals have an available prompt.")
+    return Ready("Projects connected", f"{len(findings)} terminals have a keyboard connection.")
+
+
+def ordinary_sessions(processes: Processes, home: Home, search: Search) -> tuple[list[Recorded], Unrecorded | Unfindable]:
+    found = unrecorded(processes, home, search, ())
+    records: list[Recorded] = []
+    if isinstance(found, Unrecorded):
+        for item in found.sessions:
+            process = item.process
+            try:
+                record = ordinary.terminal(process, config_dir(process.environment, process.cwd))
+            except (Rejected, OSError):
+                # Keep the process visible while Claude rewrites its status.
+                continue
+            if record is not None:
+                records.append(record)
+    return records, found
+
+
+def discover(processes: Processes, home: Home, children: Children, environment: Mapping[str, str]) -> liveness.Discover:
+    """Resolve the ordinary login off the voice loop. Reuse a working command across sweeps."""
+    login = terminal.Login.of(environment, home)
+    search: terminal.Resolution | None = None
+    retry_at = 0.0
+
+    def read() -> list[Recorded]:
+        nonlocal search, retry_at
+        if children.clock.now() < retry_at:
+            return []
+        try:
+            if search is None:
+                search = terminal.resolve(login, children)
+            records, found = ordinary_sessions(processes, home, search)
+            if isinstance(found, Unrecorded):
+                return records
+            reason = found.said
+        except (OSError, terminal.Conflict, Rejected) as error:
+            reason = str(error)
+        # [LAW:no-silent-failure] A missing command or a slow login can recover while Hands stays in the menu bar.
+        logger.warning("Cannot discover ordinary Claude Code sessions, retrying in 30 seconds: {}", reason)
+        search = None
+        retry_at = children.clock.now() + 30
+        return []
+
+    return read
+
+
+def projects(processes: Processes, home: Home, search: Search | None) -> tuple[
+    list[Membership], list[liveness.Unreadable], Unrecorded | Unfindable | None
+]:
+    if search is None:
+        return *liveness.live(processes, home), None
+    records, found = ordinary_sessions(processes, home, search)
+    members, unreadable = liveness.live(processes, home, records)
+    if isinstance(found, Unrecorded):
+        joined = {member.pid for member in members}
+        found = Unrecorded([item for item in found.sessions if item.process.pid not in joined], found.others,
+                           [item for item in found.unread if item.pid not in joined])
+    return members, unreadable, found
+
+
+def keyboards(terminals: Terminals, processes: Processes, pids: Sequence[int]) -> list[Keyboard]:
+    """The tmux pane whose keys reach each of `pids`, read on a loop of its own: the readiness check runs on none."""
+    read: Coroutine[object, object, list[Keyboard]] = read_keyboards(terminals, processes, pids, os.environ)
+    return asyncio.run(read)
+
+
+def project_keyboards(members: Sequence[Membership], keyboards: Keyboards | None) -> dict[int, Keyboard]:
+    pids = [member.pid for member in members if member.fritter is None]
+    return dict(zip(pids, keyboards(pids), strict=True)) if keyboards and pids else {}
 
 
 def app_sessions(
     processes: Processes, home: Home, search: Search, inspect_prompt: InspectPrompt,
-    cancelled: Callable[[], bool] = lambda: False,
+    cancelled: Callable[[], bool] = lambda: False, *, keyboards: Keyboards | None = None,
 ) -> list[Finding]:
     try:
-        running, unreadable = liveness.live(processes, home)
+        running, unreadable, found = projects(processes, home, search)
     except OSError:
         return [Unknown("Projects", "Can’t read this app’s sessions. Check folder access.")]
-    found = unrecorded(processes, home, search, {member.pid for member in running})
+    panes = project_keyboards(running, keyboards)
     results: list[Finding] = []
     if isinstance(found, Unrecorded):
         results.extend(before_join(item) for item in found.sessions)
     for member in running:
         if cancelled():
             return [Unknown("Projects", "Check cancelled.")]
-        results.append(prompt(member, inspect_prompt))
-    if unreadable or isinstance(found, Unfindable) or found.unread:
+        results.append(prompt(member, inspect_prompt, panes.get(member.pid, NotInTmux())))
+    if unreadable or not isinstance(found, Unrecorded) or found.unread:
         results.append(Unknown("Projects", "Couldn’t inspect every terminal. Check the project in Terminal."))
-    return results or [Ready("No sessions open", "Start claude in a new connected terminal, then check again.")]
+    return results or [Ready("No sessions open", "Run claude in your usual terminal, then check again.")]
 
 
 def before_join(item: Unjoined) -> Finding:
     process = item.process
     where = f"Terminal {process.pid}"
     if item.fritter is None:
-        return Missing(where, "This terminal started without the app’s connection.", APP_REOPEN)
+        return Missing(where, "Waiting for Claude Code session activity.", "Run /reload-plugins if you just enabled Hands. " + APP_REOPEN)
     path = claudestate.state_file(process.environment, process.cwd)
     state = path if isinstance(path, Unread) else claudestate.read(path, process.cwd)
     match claudestate.first_screen(state):
@@ -930,14 +997,23 @@ def before_join(item: Unjoined) -> Finding:
             return Missing(where, "The session hasn’t joined Hands.", "Check Terminal for prompts or run /reload-plugins")
 
 
-def prompt(member: Membership, inspect_prompt: InspectPrompt) -> Finding:
-    """Inspect the prompt once. Actual delivery still requires the writer's own settled screen and receipt."""
+def prompt(member: Membership, inspect_prompt: InspectPrompt, pane: Keyboard | None = None) -> Finding:
+    """Use the same keyboard selection as a spoken request. Only a guarded keyboard can report prompt state."""
     where = f"Terminal {member.pid}"
-    if member.fritter is None:
-        return Missing(where, "Hands sees an older terminal without a connection.", APP_REOPEN)
-    match inspect_prompt(Fritter(member.fritter, member.pid), member.id):
-        case "older":
-            return Missing(where, "This terminal uses an older connection.", APP_REOPEN)
+    match writer(member, pane or NotInTmux()):
+        case Pane(id=target):
+            return Ready(where, f"tmux pane {target}")
+        case Unwrapped(pane=Behind()):
+            return Missing(where, "Another program has the keyboard.", "Bring Claude Code to the front of its tmux pane")
+        case Unwrapped(pane=PaneUnread()):
+            return Unknown(where, "Couldn’t check the tmux pane.")
+        case Unwrapped():
+            return Missing(where, "Activity only.", APP_REOPEN)
+        case Fritter() as fritter:
+            status = inspect_prompt(fritter, member.id)
+    match status:
+        case "ordinary":
+            return Ready(where, "Fritter")
         case "editing":
             return Missing(where, "There’s unfinished keyboard input.", "Finish or save it in Terminal before sending")
         case "lost":
@@ -945,4 +1021,4 @@ def prompt(member: Membership, inspect_prompt: InspectPrompt) -> Finding:
         case "unknown":
             return Unknown(where, "Can’t verify the prompt. Check Terminal for a question or unfinished input.")
         case "available":
-            return Ready(where, "The Claude Code prompt is available.")
+            return Ready(where, "Prompt ready")

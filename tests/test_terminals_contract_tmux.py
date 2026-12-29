@@ -21,14 +21,16 @@ from typing import Self
 
 import pytest
 from doorbell import Watch
+from faketerminals import keyed
 from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract, TmuxConf
 
 from hands.clock import SYSTEM
-from hands.core.effects import Fritter, Writer
+from hands.core.effects import Command, Fritter, Input, Key, Text, Type, Writer
+from hands.core.session import CommandName, PromptText, SessionId
 from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.panes import socket_directory
-from hands.sessions.terminals import Opened, Unkept, Unopened, Untyped
+from hands.sessions.terminals import Opened, Unkept, Unopened, Untyped, type_into
 from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at, says_no_server
 from hands.sessions.typing import FritterSockets, Typist
 
@@ -388,6 +390,20 @@ async def world(fritter: Path) -> AsyncIterator[Tmux]:
     finally:
         tmux.close()
         shutil.rmtree(root, ignore_errors=True)
+
+
+async def test_app_keyboard_reaches_both_ordinary_fritter_and_bare_tmux(world: Tmux) -> None:
+    fritter = await world.wrapped()
+    opened = await world.window("plain")
+    pane = Pane(world.socket, opened.pane, "plain", 0)
+    app = FritterSockets(guard=SYSTEM)
+    assert app.inspect(fritter, "wrapped") == "ordinary"
+    for destination, name in [(fritter, "wrapped"), (pane, "plain")]:
+        inputs: list[Input] = [Text(PromptText(name)), Command(CommandName("compact"), None), Key("escape")]
+        for action in inputs:
+            await type_into(world.terminals, app, Type(SessionId(name), destination, action))
+        expected = "".join(keyed(action) for action in inputs)
+        assert await world.reads(destination, expected) == expected
 
 
 class TestTmuxTerminals(TerminalsContract):

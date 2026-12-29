@@ -179,7 +179,6 @@ def send(target: Fritter, session: str, message: str, *, refuse: str = "") -> No
             terminals,
             FritterSockets(guard=SYSTEM),
             Type(SessionId(session), target, Text(PromptText(message))),
-            require_wrapper=True,
         )
         asyncio.run(task)
     except Untyped as error:

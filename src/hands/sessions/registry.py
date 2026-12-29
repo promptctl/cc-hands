@@ -84,7 +84,7 @@ from hands.core.session import (
     status_stamp,
 )
 from hands.core.status import Stamp
-from hands.core.tmux import Keyboard, NotInTmux, PaneUnread
+from hands.core.tmux import Keyboard, NotInTmux, Pane, PaneUnread
 from hands.sessions import wide
 from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions.delta import Changes, NoChanges
@@ -523,6 +523,11 @@ class Sessions:
                 submit = _refusal(str(error))
             # [LAW:no-ambient-temporal-coupling] Screen reads yielded the loop. Decide
             # again against the current registry, then claim this version before dispatch.
+            if isinstance(decided.writer, Pane) and isinstance(decidable, drafts.Sending):
+                latest = await self._pane(decided.session)
+                if isinstance(latest, SessionEnded):
+                    return latest
+                decidable = replace(decidable, pane=latest)
             after, current = drafts.decide(self._registry, decidable)
             if not isinstance(current, Type):
                 return current

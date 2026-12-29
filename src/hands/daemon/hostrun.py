@@ -25,7 +25,7 @@ from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
 from hands.sessions.hostlink import connect
 from hands.sessions.hostnaming import HostNames
-from hands.sessions.liveness import SWEEP_SECONDS, sweep
+from hands.sessions.liveness import SWEEP_SECONDS, Discover, sweep
 from hands.sessions.panes import keyboards
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
@@ -62,6 +62,7 @@ def host_here(
     terminals: Terminals,
     fritters: Fritters,
     environment: Mapping[str, str],
+    discover: Discover | None = None,
 ) -> HostEnded:
     """`hands host` in this process, on a home it holds, until it is told to stop or to start again; how it ended.
 
@@ -83,7 +84,7 @@ def host_here(
     delivering = Delivering(clock, resumed(left, hub))
     heart.host_beat("starting", 0, hub, delivering.now)
     served = asyncio.run(
-        serve_host(clock, processes, home, joined, heart, delivering, record, terminals, fritters, environment)
+        serve_host(clock, processes, home, joined, heart, delivering, record, terminals, fritters, environment, discover)
     )
     heart.host_beat(LAST_BEAT[served.ending], served.live, hub, delivering.now)
     return served.ending
@@ -137,6 +138,7 @@ async def serve_host(
     terminals: Terminals,
     fritters: Fritters,
     environment: Mapping[str, str],
+    discover: Discover | None = None,
 ) -> Served:
     """This host's session parts, and its reporting to the hub `joined` names, until a stop signal."""
     stop = host_stop()
@@ -147,7 +149,7 @@ async def serve_host(
     sessions = Sessions(
         clock=clock,
         record=record,
-        typist=partial(type_into, terminals, fritters, require_wrapper=home.application),
+        typist=partial(type_into, terminals, fritters),
         keyboards=partial(keyboards, terminals, processes, environment=environment),
         changed=changed.set,
         names=names,
@@ -169,7 +171,7 @@ async def serve_host(
         # first snapshot is taken, so the hub is never told a host has none of the sessions it has: the files the spool
         # held as this began are kept first.
         await following.caught_up()
-        await sweep(processes, home, sessions, frozenset())
+        await sweep(processes, home, sessions, frozenset(), discover)
         client = aiohttp.ClientSession()
         _ = held.push_async_callback(client.close)
         background = [
@@ -182,7 +184,7 @@ async def serve_host(
                 name="the heartbeat",
             ),
             following.task,
-            *keeping(processes, home, sessions, reader),
+            *keeping(processes, home, sessions, reader, discover),
             asyncio.create_task(
                 keep_reporting(partial(connect, clock, client, joined), reporter, delivering, clock, record),
                 name="the reporting to the hub",

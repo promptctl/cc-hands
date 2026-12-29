@@ -20,6 +20,8 @@ def status_file(membership: Membership) -> Path:
     """Where Claude Code keeps the session's status: `sessions/<pid>.json` in the config directory the session runs
     under, which holds its transcript at `projects/<project>/<session>.jsonl`. Found from the transcript, not
     from this process's CLAUDE_CONFIG_DIR, because each session may have been started under its own."""
+    if membership.ordinary:
+        return membership.ordinary.status
     if len(membership.transcript.parents) < 3:
         raise Rejected(f"the transcript {membership.transcript} is not in a config directory's projects")
     return membership.transcript.parents[2] / "sessions" / f"{membership.pid}.json"
