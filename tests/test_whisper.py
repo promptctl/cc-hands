@@ -1,21 +1,31 @@
 """Whisper on MLX: each clip transcribed in hands' own process, with mlx_whisper's transcription standing in for the
 model, and what hands takes as said from the segments it answers with."""
 
+import asyncio
+import threading
+import weakref
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import override
 
 import mlx_whisper
 import numpy as np
+import numpy.typing as npt
 import pytest
 from conftest import events, model_facts
 from speech import spoken
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import ClipHeard, Entry
+from hands.threads import SerialThread, off_loop
 from hands.voice import transcription
+from hands.voice import whisper as whisper_module
 from hands.voice.clips import Clip, ReferenceFrames, Sound
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.mlxthread import OnMLX
+from hands.voice.phone import Phone
 from hands.voice.whisper import Whisper
 
 
@@ -294,3 +304,62 @@ async def test_a_clip_the_model_fails_raises_and_whisper_transcribes_the_next(mo
 
     assert await whisper.transcribed(clip(8), as_heard(SPOKEN)) == "Okay."
     assert [entry.clip for entry in recorded if isinstance(entry, ClipHeard)] == [8]
+
+
+async def test_a_cancelled_clip_releases_its_audio_while_an_earlier_decode_is_still_running(
+    model: Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, released = threading.Event(), threading.Event()
+    waiting = asyncio.Future[None]()
+
+    class Line(SerialThread):
+        submitted = 0
+
+        @override
+        def settles[T](self, work: Callable[[], T]) -> asyncio.Future[T]:
+            settled = super().settles(work)
+            self.submitted += 1
+            if self.submitted == 2:
+                waiting.set_result(None)
+            return settled
+
+    def decode(audio: npt.NDArray[np.float32], **options: object) -> dict[str, object]:
+        if len(model.asked) == 1:
+            entered.set()
+            _ = released.wait()
+        return model.transcribe(audio, **options)
+
+    model.answers.extend([[], [("First.", 0.38, -0.5)], [("Next.", 0.38, -0.5)]])
+    monkeypatch.setattr(mlx_whisper, "transcribe", decode)
+    async with Line("Whisper test") as line:
+        def followed_line(_name: str) -> SerialThread:
+            return line
+
+        monkeypatch.setattr(whisper_module, "SerialThread", followed_line)
+        phone = Phone(SYSTEM, FloorControl(SYSTEM, lambda _: None), 16_000, 24_000, lambda _: None, lambda: False)
+        whisper = phone.recognizer(Whisper(clock=SYSTEM, prompt=prompted(None, None, None), record=lambda _: None))
+        first = asyncio.ensure_future(whisper.transcribed(clip(1), as_heard(SPOKEN)))
+        try:
+            _ = await off_loop(entered.wait, "waiting for the first Whisper decode")
+            sound = as_heard(SPOKEN * 10)
+            queued_sound = weakref.ref(sound)
+            second = asyncio.ensure_future(whisper.transcribed(clip(2), sound))
+            del sound
+            await waiting
+            _ = second.cancel()
+            with suppress(asyncio.CancelledError):
+                await second
+            del second
+
+            # Let the loop finish delivering cancellation through the phone router.
+            delivered = asyncio.Future[None]()
+            _ = asyncio.get_running_loop().call_soon(delivered.set_result, None)
+            await delivered
+            assert queued_sound() is None
+        finally:
+            released.set()
+            first_words = await first
+
+        assert first_words == "First."
+        assert await whisper.transcribed(clip(3), as_heard(SPOKEN)) == "Next."
+        assert len(model.asked) == 3

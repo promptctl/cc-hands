@@ -75,18 +75,23 @@ class Whisper:
         and one heard where Silero heard nobody speak: those are Whisper's hallucinations, what it makes of silence and noise. The rest are said,
         every word of them. A clip with nothing said in it comes back with no segment.
         """
-        # Set once nobody waits for this clip's transcription any more: the model is not run on it if it has yet to be.
-        given_up = threading.Event()
+        # [LAW:carrying-cost] The line takes ownership only when it starts decoding. A waiter that gives up first can
+        # release the clip even while an earlier decode holds up the line.
+        ownership = threading.Lock()
+        waiting: tuple[Sound, str | None] | None = (sound, prompt)
 
-        def scored_unless_given_up() -> list[tuple[transcription.Segment, float]]:
-            return [] if given_up.is_set() else self._scored(sound, prompt)
+        def score() -> list[tuple[transcription.Segment, float]]:
+            nonlocal waiting
+            with ownership:
+                claimed, waiting = waiting, None
+            return [] if claimed is None else self._scored(*claimed)
 
         try:
-            # Off the loop, the clip's decoding and its levels with it: the model runs for a third of a second a clip, and
-            # the speaker and the gate go on meanwhile.
-            scored = await self._line.settles(scored_unless_given_up)
+            # Keep decoding off the loop so the speaker and the gate can go on meanwhile.
+            scored = await self._line.settles(score)
         finally:
-            given_up.set()
+            with ownership:
+                waiting = None
         kept: list[transcription.Segment] = []
         dropped: list[DroppedSegment] = []
         for segment, speech_probability in scored:
