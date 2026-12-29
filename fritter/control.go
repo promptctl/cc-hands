@@ -9,8 +9,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
+
+	"github.com/bmf/cc-hands/fritter/internal/terminalinput"
 )
 
 // What a caller may ask fritter to put into the child's input.
@@ -41,29 +42,6 @@ type response struct {
 	Token       string `json:"token,omitempty"`
 	OK          bool   `json:"ok"`
 	Reason      string `json:"reason,omitempty"`
-}
-
-// The named chords hands can ask for, and the bytes a terminal sends for each.
-//
-// This mapping is terminal knowledge and so it lives here rather than in hands' core.
-// What a leading slash or at-sign means to Claude Code is the opposite: that is the
-// caller's domain, and fritter types the text it is given without re-deciding it
-// `[LAW:single-enforcer]`.
-var keystrokes = map[string][]byte{
-	"escape": {0x1b},
-	"enter":  {'\r'},
-	"ctrl_c": {0x03},
-	"ctrl_e": {0x05},
-	"ctrl_h": {0x08},
-	"ctrl_k": {0x0b},
-	"ctrl_u": {0x15},
-	// Ctrl-Q is XON: it reaches a child whose terminal is raw, as Claude Code's is while it
-	// draws its prompt. The brain binds it to submitting its prompt, a chord no dialog binds.
-	"ctrl_q":    {0x11},
-	"up":        []byte("\x1b[A"),
-	"down":      []byte("\x1b[B"),
-	"tab":       {'\t'},
-	"shift_tab": []byte("\x1b[Z"),
 }
 
 // How long a caller has to send its request, and the most it may send. Without a bound, a
@@ -157,7 +135,7 @@ func (w *Wrapped) inject(asked request) response {
 	// where its output is: Claude Code turns it on once its input is up, so a caller about to
 	// type a first prompt waits on the child's own word instead of a guess at how long it takes.
 	if asked.Kind == "pasting" {
-		if !w.paste.enabled() {
+		if !w.paste.Enabled() {
 			return refuse("this session has not turned bracketed paste on")
 		}
 		return response{OK: true}
@@ -197,89 +175,21 @@ func (w *Wrapped) typeIn(keys []byte) response {
 		}
 		return refuse(fmt.Sprintf("cannot write to the session: %v", err))
 	}
-	if keys[len(keys)-1] == esc {
+	if keys[len(keys)-1] == terminalinput.Escape {
 		time.Sleep(loneEscape)
 	}
 	return response{OK: true}
 }
 
-// keys is a request as the bytes a terminal sends for it.
-//
-// A text request is the text and the chord it names to send it, as someone at the keyboard
-// would type them, pasted when the child asked for bracketing so that a newline inside it
-// stays a newline. It goes as one write: the child reads the paste and the chord behind it
-// together, and the chord sends what is in the box. Which chord sends is the caller's to
-// say: Return for a session on Claude Code's defaults, the brain's own submit chord for the
-// brain, whose Return a dialog would take as yes.
+// keys translates the input fields of a request after the socket has routed it.
 func (w *Wrapped) keys(asked request) ([]byte, error) {
-	switch asked.Kind {
-	case "text":
-		pasted, err := w.pasted(asked.Text)
-		if err != nil {
-			return nil, err
-		}
-		// Only a chord that sends a prompt: a trailing ESC, or an arrow, read with the paste
-		// would be a chord of its own and send nothing.
-		if asked.Submit != "enter" && asked.Submit != "ctrl_q" {
-			return nil, fmt.Errorf("a text request names the chord that sends it, enter or ctrl_q, and %q is neither", asked.Submit)
-		}
-		submit := keystrokes[asked.Submit]
-		return append(pasted, submit...), nil
-	case "command":
-		// A command is typed, and only its text pasted. A program that folds a long paste
-		// into a placeholder folds whatever the paste began with: a command pasted with its
-		// text reaches Claude Code as "[Pasted text #1]", which is a prompt, not a command.
-		if asked.Command == "" || strings.ContainsAny(asked.Command, " \n") {
-			return nil, fmt.Errorf("a command is one word, got %q", asked.Command)
-		}
-		if offending, at := controlByte(asked.Command); at >= 0 {
-			return nil, fmt.Errorf("this command holds the control byte %#02x at offset %d", offending, at)
-		}
-		if asked.Text == "" {
-			return append([]byte(asked.Command), keystrokes["enter"]...), nil
-		}
-		pasted, err := w.pasted(asked.Text)
-		if err != nil {
-			return nil, err
-		}
-		return append(append([]byte(asked.Command+" "), pasted...), keystrokes["enter"]...), nil
-	case "key":
-		chord, known := keystrokes[asked.Key]
-		if !known {
-			return nil, fmt.Errorf("no key named %q", asked.Key)
-		}
-		return chord, nil
-	default:
-		return nil, fmt.Errorf("no request kind named %q", asked.Kind)
-	}
-}
-
-// pasted is text as a paste into the child: bracketed when the child asked for it.
-func (w *Wrapped) pasted(text string) ([]byte, error) {
-	// [LAW:parse-dont-validate] Text is characters and newlines. A control byte in it
-	// is a keystroke wearing text's clothes: an ESC ends the bracketing early, and a
-	// 0x03 is a Ctrl-C.
-	if offending, at := controlByte(text); at >= 0 {
-		return nil, fmt.Errorf("this text holds the control byte %#02x at offset %d, which is a keystroke and not a character; send a key request for it", offending, at)
-	}
-	pasted, bracketed := w.paste.encode(text)
-	// [LAW:no-silent-failure] Bare newlines are Returns, so without bracketing a
-	// multi-line message arrives as several submitted prompts.
-	if !bracketed && strings.Contains(text, "\n") {
-		return nil, errors.New("this session has not turned bracketed paste on, so the newlines in this text would submit it as several separate prompts")
-	}
-	return pasted, nil
-}
-
-// controlByte finds the first byte in text that is a keystroke rather than a character,
-// and where it is. A newline is neither: bracketing carries it into the message.
-func controlByte(text string) (byte, int) {
-	for i := 0; i < len(text); i++ {
-		if b := text[i]; (b < 0x20 && b != '\n') || b == del {
-			return b, i
-		}
-	}
-	return 0, -1
+	return w.paste.Keys(terminalinput.Request{
+		Kind:    asked.Kind,
+		Text:    asked.Text,
+		Command: asked.Command,
+		Key:     asked.Key,
+		Submit:  asked.Submit,
+	})
 }
 
 // control is the socket callers reach this session through, and the private directory it

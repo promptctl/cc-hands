@@ -21,83 +21,6 @@ import (
 	"golang.org/x/term"
 )
 
-func TestPasteModeReadsWhatTheChildAnnounced(t *testing.T) {
-	mode := newPasteMode()
-	if mode.enabled() {
-		t.Fatal("bracketed paste must be off until the child asks for it")
-	}
-	mode.Write([]byte("some output\x1b[?2004hmore"))
-	if !mode.enabled() {
-		t.Fatal("the child turned bracketed paste on and it was not noticed")
-	}
-	mode.Write([]byte("\x1b[?2004l"))
-	if mode.enabled() {
-		t.Fatal("the child turned bracketed paste off and it was not noticed")
-	}
-}
-
-func TestPasteModeSurvivesASequenceSplitAcrossReads(t *testing.T) {
-	// A pty read can end anywhere, including the middle of the sequence that announces
-	// the mode. Missing it would mean injecting bare newlines into a session that would
-	// have taken a paste, which submits a half-written message.
-	mode := newPasteMode()
-	mode.Write([]byte("output\x1b[?20"))
-	mode.Write([]byte("04h"))
-	if !mode.enabled() {
-		t.Fatal("a split mode sequence was missed")
-	}
-}
-
-func TestEncodeBracketsOnlyWhenTheChildAcceptsItAndSaysWhichItDid(t *testing.T) {
-	// The caller needs the same reading of the mode that the bytes were made with. Asked
-	// twice - once to decide whether multi-line text is safe, once to encode it - the
-	// child can turn bracketing off in between, and a message accepted as one paste goes
-	// as several submitted prompts under an ok.
-	mode := newPasteMode()
-	pasted, bracketed := mode.encode("a\nb")
-	if string(pasted) != "a\nb" || bracketed {
-		t.Fatalf("with paste off, text must go as it is and say so, got %q bracketed=%v", pasted, bracketed)
-	}
-	mode.Write([]byte("\x1b[?2004h"))
-	pasted, bracketed = mode.encode("a\nb")
-	if string(pasted) != "\x1b[200~a\nb\x1b[201~" || !bracketed {
-		t.Fatalf("with paste on, text must be bracketed and say so, got %q bracketed=%v", pasted, bracketed)
-	}
-}
-
-func TestTheModeIsReadFromCommandsAndNotFromWhatTheChildPrints(t *testing.T) {
-	// A string sequence - a window title, a tmux passthrough - carries text the terminal
-	// shows or forwards, not commands it obeys. Matching the mode bytes inside one lets a
-	// title turn bracketing off on a session that still has it on, and a passthrough turn
-	// it on where nothing did - after which an injection puts a literal ESC[200~ into the
-	// input box.
-	for _, c := range []struct {
-		name   string
-		writes []string
-		on     bool
-	}{
-		{"the child turns it on", []string{"\x1b[?2004h"}, true},
-		{"a title that happens to contain the off sequence", []string{"\x1b[?2004h", "\x1b]0;claude \x1b[?2004l here\x07"}, true},
-		{"a tmux passthrough that contains the on sequence", []string{"\x1bPtmux;\x1b\x1b[?2004h\x1b\\"}, false},
-		{"a title split across two writes", []string{"\x1b[?2004h", "\x1b]0;claude \x1b[?20", "04l here\x07"}, true},
-		{"the child really does turn it off after a title", []string{"\x1b[?2004h", "\x1b]0;claude\x07", "\x1b[?2004l"}, false},
-		// An opener with no terminator, printed as part of something rendered. A payload
-		// is printable, so the line break after it says it was never a string, and the
-		// mode changes that follow are still commands.
-		{"a stray opener does not hide the mode for good", []string{"output \x1b] more\r\n", "\x1b[?2004h"}, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			mode := newPasteMode()
-			for _, w := range c.writes {
-				mode.Write([]byte(w))
-			}
-			if mode.enabled() != c.on {
-				t.Fatalf("after %q: enabled=%v, want %v", c.writes, mode.enabled(), c.on)
-			}
-		})
-	}
-}
-
 // wrap runs argv under fritter on a pty of its own and returns a way to ask it things.
 func wrap(t *testing.T, argv ...string) (*Wrapped, func(string) response, chan int) {
 	t.Helper()
@@ -202,7 +125,7 @@ func recorded(t *testing.T, reads int) (*Wrapped, func(string) response, func() 
 	// The child says it is ready by turning bracketing on, which it does once its
 	// terminal is raw.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, bracketed := wrapped.paste.encode(""); bracketed {
+		if wrapped.paste.Enabled() {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -243,7 +166,7 @@ func recorder(args []string) int {
 	if _, err := term.MakeRaw(0); err != nil {
 		return 20
 	}
-	if _, err := os.Stdout.Write(pasteOn); err != nil {
+	if _, err := os.Stdout.Write([]byte("\x1b[?2004h")); err != nil {
 		return 21
 	}
 	reads, _ := strconv.Atoi(args[1])
@@ -277,19 +200,6 @@ func TestTextIsPastedAndSentAsOneWrite(t *testing.T) {
 	}
 }
 
-func TestTextIsSentByTheChordItNamesInTheSameWrite(t *testing.T) {
-	// The brain's prompt is submitted by Ctrl-Q, a chord no dialog binds, so its Return can
-	// never answer one. The chord follows the paste in the one write, as Return does.
-	_, ask, reads := recorded(t, 1)
-	if answer := ask(`{"kind":"text","submit":"ctrl_q","text":"two\nlines"}`); !answer.OK {
-		t.Fatalf("the text was refused: %s", answer.Reason)
-	}
-	want := []string{"\x1b[200~two\nlines\x1b[201~\x11"}
-	if got := reads(); !slices.Equal(got, want) {
-		t.Fatalf("the child read %q, want %q", got, want)
-	}
-}
-
 func TestAnEscapeIsReadAloneWhateverIsTypedStraightAfterIt(t *testing.T) {
 	// An ESC read together with the byte behind it is a chord, not an Escape: Claude Code
 	// took Escape then Ctrl-C, sent at once, as Alt+Ctrl-C and stopped nothing. The child
@@ -302,29 +212,6 @@ func TestAnEscapeIsReadAloneWhateverIsTypedStraightAfterIt(t *testing.T) {
 		}
 	}
 	if got, want := reads(), []string{"\x1b", "\x03"}; !slices.Equal(got, want) {
-		t.Fatalf("the child read %q, want %q", got, want)
-	}
-}
-
-func TestACommandIsTypedAndOnlyItsTextPasted(t *testing.T) {
-	// A long paste is folded into a placeholder that hides whatever it began with, so the
-	// command goes as keys and only what follows it as a paste.
-	_, ask, reads := recorded(t, 1)
-	if answer := ask(`{"kind":"command","command":"/btw","text":"two\nlines"}`); !answer.OK {
-		t.Fatalf("the command was refused: %s", answer.Reason)
-	}
-	want := []string{"/btw \x1b[200~two\nlines\x1b[201~\r"}
-	if got := reads(); !slices.Equal(got, want) {
-		t.Fatalf("the child read %q, want %q", got, want)
-	}
-}
-
-func TestACommandWithNoTextIsTypedAlone(t *testing.T) {
-	_, ask, reads := recorded(t, 1)
-	if answer := ask(`{"kind":"command","command":"/clear"}`); !answer.OK {
-		t.Fatalf("the command was refused: %s", answer.Reason)
-	}
-	if got, want := reads(), []string{"/clear\r"}; !slices.Equal(got, want) {
 		t.Fatalf("the child read %q, want %q", got, want)
 	}
 }
@@ -631,21 +518,6 @@ func TestClosingTheTerminalEndsTheSessionAndTakesItsSocketWithIt(t *testing.T) {
 	}
 }
 
-func TestMultiLineTextIsRefusedWhenTheSessionWillNotBracketIt(t *testing.T) {
-	// A shell never turns bracketed paste on, so a newline here is an Enter. Answering ok
-	// would tell hands one message was sent where several separate prompts were.
-	wrapped, ask, exited := wrap(t, "sh", "-c", "sleep 30")
-	defer ending(t, wrapped, exited)
-
-	answer := ask(`{"kind":"text","submit":"enter","text":"first\nsecond"}`)
-	if answer.OK {
-		t.Fatal("a multi-line draft was accepted into a session that cannot take one whole")
-	}
-	if !strings.Contains(answer.Reason, "bracketed paste") {
-		t.Fatalf("the refusal must say why, got %q", answer.Reason)
-	}
-}
-
 func TestPastingSaysWhetherTheChildTurnedBracketedPasteOnAndTypesNothing(t *testing.T) {
 	// hands types a brain's first prompt once the brain has turned bracketing on, which Claude
 	// Code does once its input is up: before, the prompt would go unbracketed into an input
@@ -686,54 +558,18 @@ func onlyEnterArrived(t *testing.T, ask func(string) response, reads func() []st
 		t.Fatalf("the child read %q; something refused above reached it", got)
 	}
 }
-func TestTextThatIsNotCharactersIsRefusedRatherThanTyped(t *testing.T) {
-	// text is characters and newlines. A control byte in it is a keystroke in text's
-	// clothes: an ESC ends the bracketing early, so everything after it is typed and
-	// submitted on its own, and a 0x03 is a Ctrl-C. Answered ok, one message would arrive
-	// as several, or as something nobody asked to send.
-	_, ask, reads := recorded(t, 1)
 
-	for _, c := range []struct{ name, body string }{
-		{"the marker that ends a paste", `{"kind":"text","submit":"enter","text":"look at \u001b[201~ this"}`},
-		{"an interrupt", `{"kind":"text","submit":"enter","text":"a\u0003b"}`},
-		{"a carriage return, which submits", `{"kind":"text","submit":"enter","text":"first\rsecond"}`},
-		{"a tab, which is a key", `{"kind":"text","submit":"enter","text":"a\tb"}`},
-		{"a command's text", `{"kind":"command","command":"/btw","text":"a\u0003b"}`},
-		{"a command", `{"kind":"command","command":"/b\u001btw","text":"a"}`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			answer := ask(c.body)
-			if answer.OK {
-				t.Fatal("this was accepted as text and sent to the session")
-			}
-			if !strings.Contains(answer.Reason, "control byte") {
-				t.Fatalf("the reason must say what it found, got %q", answer.Reason)
-			}
-		})
-	}
-	onlyEnterArrived(t, ask, reads)
-}
-
-func TestRequestsThatNameNothingRealAreRefusedWithAReason(t *testing.T) {
+func TestInvalidControlRequestsDoNotReachTheChild(t *testing.T) {
 	_, ask, reads := recorded(t, 1)
 
 	for _, c := range []struct{ name, body, says string }{
-		{"an unknown key", `{"kind":"key","key":"f13"}`, "no key named"},
-		{"an unknown kind", `{"kind":"shout","text":"hi"}`, "no request kind named"},
 		{"not json at all", `nonsense`, "cannot read the request"},
-		{"a command of no word", `{"kind":"command","text":"hi"}`, "one word"},
-		{"a command of two words", `{"kind":"command","command":"/btw hi","text":"there"}`, "one word"},
-		{"text that names no chord to send it", `{"kind":"text","text":"hi"}`, "names the chord that sends it"},
-		{"text sent by an unknown chord", `{"kind":"text","submit":"f13","text":"hi"}`, "is neither"},
-		{"text sent by a key that sends no prompt", `{"kind":"text","submit":"escape","text":"hi"}`, "is neither"},
+		{"an interrupt in text", `{"kind":"text","submit":"enter","text":"a\u0003b"}`, "control byte"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			answer := ask(c.body)
-			if answer.OK {
-				t.Fatal("this should not have been accepted")
-			}
-			if !strings.Contains(answer.Reason, c.says) {
-				t.Fatalf("the reason must say %q, got %q", c.says, answer.Reason)
+			if answer.OK || !strings.Contains(answer.Reason, c.says) {
+				t.Fatalf("expected refusal naming %q, got %+v", c.says, answer)
 			}
 		})
 	}

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bmf/cc-hands/fritter/internal/terminalinput"
 )
 
 func submitted(message string) request {
@@ -62,7 +64,7 @@ func TestDelayedStartIsNotASubmit(t *testing.T) {
 }
 
 func TestSessionChangesInvalidateTheFormerRecipient(t *testing.T) {
-	w := &Wrapped{guard: observe(), paste: newPasteMode()}
+	w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
 	defer w.guard.close()
 	w.guarded(request{Kind: "started", Session: "shop"})
 	w.guarded(request{Kind: "ended", Session: "shop"})
@@ -77,7 +79,7 @@ func TestSessionChangesInvalidateTheFormerRecipient(t *testing.T) {
 }
 
 func TestRepaintCannotAcknowledgeKeysOrReviveTheLastCapture(t *testing.T) {
-	w := &Wrapped{guard: observe(), paste: newPasteMode()}
+	w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
 	defer w.guard.close()
 	w.guard.resize(80, 24)
 	w.guarded(request{Kind: "started", Session: "shop"})
@@ -110,7 +112,7 @@ func TestRepaintCannotAcknowledgeKeysOrReviveTheLastCapture(t *testing.T) {
 	if w.guarded(send).OK {
 		t.Fatal("accepted a capture predating the keyboard submission")
 	}
-	if _, err := output.Write(pasteOff); err != nil {
+	if _, err := output.Write([]byte("\x1b[?2004l")); err != nil {
 		t.Fatal(err)
 	}
 	if w.guarded(request{Kind: "screen", Session: "shop"}).OK {

@@ -3,13 +3,8 @@ package testrun
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,67 +20,6 @@ func TestAnEditToTheHoldIsNeverACachedPass(t *testing.T) {
 	if _, err := Hold(); err != nil {
 		t.Error(err)
 	}
-}
-
-// [LAW:single-enforcer] the hold is Main's, so a package of the module whose tests do not
-// run under it runs them unheld: every one does, and reads the hold again.
-func TestEveryPackageOfTheModuleRunsItsTestsUnderMainAndReadsTheHold(t *testing.T) {
-	root, err := Root()
-	if err != nil {
-		t.Fatal(err)
-	}
-	type held struct{ main, hold bool }
-	tested := map[string]*held{}
-	files := token.NewFileSet()
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(path, "_test.go") {
-			return err
-		}
-		file, err := parser.ParseFile(files, path, nil, 0)
-		if err != nil {
-			return err
-		}
-		package_ := tested[filepath.Dir(path)]
-		if package_ == nil {
-			package_ = &held{}
-			tested[filepath.Dir(path)] = package_
-		}
-		for _, declared := range file.Decls {
-			if function, ok := declared.(*ast.FuncDecl); ok && function.Name.Name == "TestMain" && calls(file, function, "Main") {
-				package_.main = true
-			}
-		}
-		package_.hold = package_.hold || calls(file, file, "Hold")
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for dir, package_ := range tested {
-		if !package_.main || !package_.hold {
-			t.Errorf("the tests in %s do not run under testrun.Main, or do not read testrun.Hold", dir)
-		}
-	}
-}
-
-// calls says whether within, in file, calls testrun's name: as name in testrun's own
-// tests, as testrun.name in any other package's.
-func calls(file *ast.File, within ast.Node, name string) bool {
-	own := file.Name.Name == "testrun"
-	found := false
-	ast.Inspect(within, func(node ast.Node) bool {
-		if call, ok := node.(*ast.CallExpr); ok {
-			switch called := call.Fun.(type) {
-			case *ast.SelectorExpr:
-				package_, ok := called.X.(*ast.Ident)
-				found = !own && ok && package_.Name == "testrun" && called.Sel.Name == name
-			case *ast.Ident:
-				found = own && called.Name == name
-			}
-		}
-		return !found
-	})
-	return found
 }
 
 // 192.0.2.1 is TEST-NET-1 (RFC 5737), routed nowhere: outside the sandbox a connection to

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bmf/cc-hands/fritter/internal/terminalinput"
 	"github.com/creack/pty"
 	"golang.org/x/term"
 )
@@ -22,7 +23,7 @@ import (
 type Wrapped struct {
 	master *os.File
 	cmd    *exec.Cmd
-	paste  *pasteMode
+	paste  *terminalinput.Mode
 	guard  *guard
 	// Held for each write into the child's input, the user's keys and a request's alike, so
 	// that neither lands in the middle of the other.
@@ -50,7 +51,7 @@ func start(argv []string, env []string) (*Wrapped, error) {
 		master.Close()
 		return nil, fmt.Errorf("cannot start %s on a pty: %w", argv[0], err)
 	}
-	return &Wrapped{master: master, cmd: cmd, paste: newPasteMode()}, nil
+	return &Wrapped{master: master, cmd: cmd, paste: new(terminalinput.Mode)}, nil
 }
 
 // run pumps the terminal and the child into each other until the child exits, and
