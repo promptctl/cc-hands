@@ -9,7 +9,7 @@ brain's and its compaction too, so each of them shares the main turn's cached pr
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from loguru import logger
@@ -76,6 +76,14 @@ class Store(Protocol):
     def keep(self, said: Mapping[Digest, str]) -> None: ...
 
 
+@dataclass(frozen=True)
+class _SummaryRequest:
+    call: str
+    tool: str
+    digest: Digest
+    prompt: str
+
+
 class Keeper:
     """The changes hands makes to the brain's history on the way out, and the side questions that make them possible."""
 
@@ -92,11 +100,11 @@ class Keeper:
         # None when no summary had been said of it by then. Never revisited, so the history stays byte-identical
         # between batches whatever the store learns later.
         self._decided: dict[str, str | None] = {}
-        # Results heard on a main turn that the store has no summary for, asked about once their turn ends.
-        self._pending: dict[str, Result] = {}
+        # [LAW:carrying-cost] A summary holds its excerpt and key while waiting. The original result belongs to the request.
+        self._pending: dict[str, _SummaryRequest] = {}
         # Every call whose result has been heard, so each is looked up in the store once.
         self._heard: set[str] = set()
-        self._asking: asyncio.Queue[Result] = asyncio.Queue()
+        self._asking: asyncio.Queue[_SummaryRequest] = asyncio.Queue()
 
     def changes(self, sent: Sent) -> tuple[Change, ...]:
         """What a request of the brain's goes with: its old results as lines, and a compaction its steered prompt. Every
@@ -120,9 +128,10 @@ class Keeper:
             case Sent(kind=MainTurn(), body=body):
                 fresh = [result for result in results(body) if result.call not in self._heard]
                 self._heard.update(result.call for result in fresh)
-                self._pending.update(
-                    (result.call, result) for result in fresh if self._store.known(key(result)) is None
-                )
+                for result in fresh:
+                    digest = key(result)
+                    if self._store.known(digest) is None:
+                        self._pending[result.call] = _SummaryRequest(result.call, result.tool, digest, question(result))
             # A turn a move cut off leaves its results still pending a summary, to be asked for as the next main turn ends, in the conversation
             # the brain moved to.
             case Exchanged(kind=MainTurn(), reply=Synthetic()):
@@ -137,19 +146,19 @@ class Keeper:
     async def keep_asking(self) -> None:
         """Asks for a summary for each pending result as its turn ends, one at a time, for as long as the brain runs."""
         while True:
-            result = await self._asking.get()
+            queued = await self._asking.get()
             try:
-                said = await self._ask(question(result))
+                said = await self._ask(queued.prompt)
             except AsideFailed as error:
                 # [LAW:no-silent-failure] the result goes whole once its batch is reached, and this says why.
-                logger.error(f"no summary for {result.tool} call {result.call}: {error}")
+                logger.error(f"no summary for {queued.tool} call {queued.call}: {error}")
                 continue
             # One line, however the model broke it.
-            self._store.keep({key(result): " ".join(said.split())})
+            self._store.keep({queued.digest: " ".join(said.split())})
 
     def _turn_ended(self) -> None:
-        for result in self._pending.values():
-            self._asking.put_nowait(result)
+        for request in self._pending.values():
+            self._asking.put_nowait(request)
         self._pending.clear()
 
     def _decide(self, old: tuple[Result, ...]) -> None:
