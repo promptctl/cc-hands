@@ -18,6 +18,7 @@ the words said while the detector made sure of them are in it.
 
 import asyncio
 import concurrent.futures
+import math
 from abc import ABC
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -138,6 +139,21 @@ class TrimmingSmartTurn(BaseSmartTurn, ABC):
 
     # How long warming the model up took as it loaded: none was run unless the model says how long it took.
     warmup_secs: float | None = None
+
+    @override
+    def append_audio(self, buffer: bytes, is_speech: bool) -> EndOfTurnState:
+        state = super().append_audio(buffer, is_speech)
+        # [LAW:locality-or-seam] exception: Pipecat exposes the model window but only applies it during a verdict.
+        # Keep that window plus the silence `_cut` may discard. Drop whole entries before the cutoff so waiting for a
+        # wake word amid continuous speech cannot retain the room's audio for the rest of the run.
+        audio = self._audio_buffer
+        remaining = math.ceil((self.params.max_duration_secs + self.params.stop_secs) * self.sample_rate)
+        for index in range(len(audio) - 1, -1, -1):
+            remaining -= len(audio[index][1])
+            if remaining <= 0:
+                del audio[:index]
+                break
+        return state
 
     async def judge(self) -> Verdict:
         """Smart Turn's verdict on the pause, with the silence that had run since the speech and how much of it was judged."""

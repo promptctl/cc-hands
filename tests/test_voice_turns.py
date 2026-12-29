@@ -36,6 +36,7 @@ from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frameworks.rtvi import RTVIProcessor
 from speech import spoken as recording
 from test_deskdriver import Rig as Desktop
 from test_deskdriver import stopped as stop_desk
@@ -444,6 +445,19 @@ async def rigged(
 async def test_pocket_tts_loading_as_the_voice_is_built_is_a_load_of_its_own(rig: Rig) -> None:
     [load] = events(rig.recorded, "tts.loaded")
     assert (load.outcome, model_facts(load)) == ("ok", {"voice": voicechoice.DEFAULT})
+
+
+async def test_the_live_voice_omits_the_rtvi_processor_that_tracks_every_frame(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
+    vocabulary = asyncio.Future[str | None]()
+    vocabulary.set_result(None)
+    voice = voiced(
+        SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), lambda: vocabulary, lambda _: None, lambda: PASS_THROUGH
+    )
+
+    assert not any(isinstance(processor, RTVIProcessor) for processor in voice.worker.pipeline.processors)
 
 
 async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_says_which_files_it_fetched(
