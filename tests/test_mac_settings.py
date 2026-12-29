@@ -947,7 +947,7 @@ def test_failed_scan_is_not_a_claim_that_no_projects_are_open(tmp_path: Path) ->
     window.resident.projects.scan.begin(refuse)
     _ = window.visit(Action.HELP)
     work.run()
-    empty_guidance = "Open a chat in Codex Desktop, or open a project folder"
+    empty_guidance = "Open a chat in Codex Desktop"
     failed = window.visit(Action.POLL).detail
     assert "Couldn’t check" in failed
     assert empty_guidance not in failed
