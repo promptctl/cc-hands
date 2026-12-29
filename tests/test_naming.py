@@ -1,21 +1,25 @@
 """The namer: after a turn, a session keeps a name that still fits its work, is given a new one when the work moves on,
 and a reply that is not a name of three words at most is refused; every judging is one wide event."""
 
+import asyncio
 import json
+import sys
+import weakref
+from collections.abc import Awaitable, Coroutine
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
 
 from hands.core.session import Membership, Session, SessionId, Unreported
 from hands.sessions.audit import Entry
-from hands.sessions.names import SessionNames, Due, Finished, Names
+from hands.sessions.names import Due, Finished, Names, SessionNames
 from hands.sessions.spool import title
 from hands.sessions.transcript import Held, Titles, TranscriptEnd
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
-from hands.voice.summary import Summariser
-from hands.voice.naming import NAME_ASKED, Judged, NotAName, asked, judge, parsed
-from hands.voice.summary import SummaryFailed
+from hands.voice.naming import NAME_ASKED, Judged, NotAName, asked, judge, keep_naming, parsed
+from hands.voice.summary import Summariser, SummaryFailed
 
 SID = SessionId("s1")
 PROJECT = Path("/code/cc-hands")
@@ -118,6 +122,46 @@ async def test_a_session_with_no_name_yet_is_given_its_first(tmp_path: Path) -> 
     line = await judged(transcript(tmp_path), "naming fix", names)
     assert (line.facts["judged"], line.facts["before"], line.facts["name"]) == (Judged.RENAMED, None, "naming fix")
     assert names.pending(SID) == Due("naming fix", None, through())
+
+
+async def test_waiting_names_release_full_replies_and_judge_the_same_excerpts_in_order(tmp_path: Path) -> None:
+    class ClosingReply(str):
+        pass
+
+    membership = member(transcript(tmp_path, "original title"))
+    names = Names(tmp_path / "spool")
+    first_prompt, second_prompt, third_prompt = (asyncio.Future[str]() for _ in range(3))
+    prompts = iter((first_prompt, second_prompt, third_prompt))
+    release = asyncio.Future[str]()
+
+    def name(prompt: str) -> Awaitable[str]:
+        next(prompts).set_result(prompt)
+        return release
+
+    def finish(closing: str) -> tuple[weakref.ReferenceType[ClosingReply], str]:
+        reply = ClosingReply("x" * 1_000_000 + closing)
+        names.finished(Finished(membership, reply))
+        return weakref.ref(reply), asked("new title", (), reply)
+
+    naming: Coroutine[object, object, None] = keep_naming(
+        VirtualClock(), names, lambda: (membership,), name, lambda _: None
+    )
+    worker = asyncio.create_task(naming)
+    try:
+        names.finished(Finished(membership, "the first turn"))
+        assert await first_prompt == asked("original title", (), "the first turn")
+        first, earlier = finish("the second turn")
+        second, later = finish("the third turn")
+        retained = sum(sys.getsizeof(reference()) for reference in (first, second) if reference() is not None)
+        assert retained == 0
+
+        release.set_result("new title")
+        assert [await second_prompt, await third_prompt] == [earlier, later]
+        assert names.current(SID, "original title") == "new title"
+    finally:
+        _ = worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
 
 
 async def test_a_name_that_still_fits_is_kept_and_nothing_is_given(tmp_path: Path) -> None:

@@ -13,10 +13,10 @@ from hands.clock import Clock
 from hands.core.session import Membership, Session, SessionId
 from hands.sessions.audit import Record
 from hands.sessions.channel import Ended, HostEnd
-from hands.sessions.names import Finished, SessionNames
+from hands.sessions.names import CLOSING_SHOWN, Finished, SessionNames
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import annotate
-from hands.voice.naming import CLOSING_SHOWN, NAME_TIMEOUT_SECONDS, AskName, NameContext, judge_name
+from hands.voice.naming import NAME_TIMEOUT_SECONDS, AskName, NameContext, judge_name
 from hands.voice.summary import Summariser, SummaryFailed
 
 MAX_CONTEXT = 8192
