@@ -381,7 +381,13 @@ async function open(signal) {
   try {
     signal.throwIfAborted();
     audio = new AudioContext();
-    await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], {type: "text/javascript"})));
+    const moduleURL = URL.createObjectURL(new Blob([TAP], {type: "text/javascript"}));
+    try {
+      await audio.audioWorklet.addModule(moduleURL);
+    } finally {
+      // [LAW:no-ambient-temporal-coupling] Module setup owns the URL until its load settles.
+      URL.revokeObjectURL(moduleURL);
+    }
     signal.throwIfAborted();
     const tap = new AudioWorkletNode(audio, "tap");
     const mute = audio.createGain();

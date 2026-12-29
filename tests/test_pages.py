@@ -162,6 +162,43 @@ async def until_sent(page: Page, kind: str, more: int) -> None:
     )
 
 
+async def test_connect_releases_the_microphone_worklet_url_after_success_and_failure(
+    browser: Opened, hands: Hands
+) -> None:
+    for script in (WAKE_OFF, NEVER_SILENT):
+        await browser.context.add_init_script(script)
+    await browser.context.add_init_script("""
+        if (location.protocol.startsWith("http")) {
+            window.workletLoads = [];
+            const addModule = AudioWorklet.prototype.addModule;
+            AudioWorklet.prototype.addModule = async function (url, ...options) {
+                const module = await (await fetch(url)).blob();
+                workletLoads.push({url, size: module.size});
+                if (workletLoads.length === 1) throw new Error("worklet setup failed");
+                return addModule.call(this, url, ...options);
+            };
+        }
+    """)
+    page = await browser.open(hands.address("/"))
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#state")).to_have_text("Could not connect: worklet setup failed")
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#talk")).to_have_text("Hold to talk")
+    assert await page.evaluate("workletLoads.length") == 2
+    assert await page.evaluate("workletLoads.every(({size}) => size > 0)")
+    assert await page.evaluate("""
+        Promise.all(workletLoads.map(({url}) => fetch(url).then(response => response.ok, () => false)))
+    """) == [False, False]
+
+    talk = await page.locator("#talk").bounding_box()
+    assert talk is not None
+    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await page.mouse.down()
+    await until_sent(page, "audio", 1)
+    await page.mouse.up()
+    await hands.until(lambda: hands.gate.gate.ended == ("sent",))
+
+
 async def at_the_edge(page: Page, act: Callable[[], Awaitable[None]]) -> None:
     """`act`, a press or a release at the button, while the page's main thread is busy: blocks the tap posted before it are
     still on their way, and the mark the edge posts comes behind them."""
