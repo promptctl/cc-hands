@@ -12,15 +12,18 @@ import itertools
 import queue
 import struct
 import threading
+import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
-from typing import Literal, override
+from typing import Literal, Protocol, cast, override
 
 import pytest
 from conftest import captured_under, consuming, events, model_facts, patiently, running, unprompted
 from fakedtln import PASS_THROUGH, pass_through
+from loguru import logger
 from pipecat.frames.frames import (
     Frame,
     InputAudioRawFrame,
@@ -32,11 +35,12 @@ from pipecat.frames.frames import (
     UserStoppedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
-from pipecat.observers.base_observer import BaseObserver
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.rtvi import RTVIProcessor
+from pipecat.workers.runner import WorkerRunner
 from speech import spoken as recording
 from test_deskdriver import Rig as Desktop
 from test_deskdriver import stopped as stop_desk
@@ -61,7 +65,21 @@ from hands.core.session import (
     SessionId,
 )
 from hands.core.status import Busy, Stamp
-from hands.sessions.audit import BargeIn, ClipHeard, Entry, Levels, Record, Replied, Transcribed, TurnStart, UserTurn
+from hands.daemon.run import Startup, stop_for_failure, until_told
+from hands.daemon.starting import Failed, QuitKey, Stop
+from hands.sessions.audit import (
+    BargeIn,
+    ClipHeard,
+    Entry,
+    Levels,
+    Logged,
+    Record,
+    Replied,
+    Transcribed,
+    TurnStart,
+    UserTurn,
+    logged_to,
+)
 from hands.sessions.wide import Fact, WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice import clipowner, desk, pushtotalk, streaming, voicechoice, voices, voiceturn
@@ -167,7 +185,7 @@ async def until(out: Recorded, what: Callable[[], bool]) -> None:
     await patiently(what, lambda: out.audio)
 
 
-class NoSpeech(FrameProcessor):
+class NoSpeech(IdentityFilter):
     """Stands in for pocket-tts, which loads its weights when it is made."""
 
     Settings = built.SaidInTTS.Settings
@@ -343,6 +361,18 @@ async def rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncGenerator
         yield made
 
 
+def voice_config(tmp_path: Path, voice: voicechoice.Voice) -> built.VoiceConfig:
+    return built.VoiceConfig(
+        llm=ClaudeCodeBackend(
+            model="claude-sonnet-5-5",
+            config_dir=tmp_path,
+            account=Account("claude.ai", None),
+            brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None),
+        ),
+        voice=voice,
+    )
+
+
 def voiced(
     clock: Clock,
     tmp_path: Path,
@@ -356,15 +386,7 @@ def voiced(
     canceller on the model `echo_model` loads."""
     return built.build_voice(
         clock,
-        built.VoiceConfig(
-            llm=ClaudeCodeBackend(
-                model="claude-sonnet-5-5",
-                config_dir=tmp_path,
-                account=Account("claude.ai", None),
-                brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None),
-            ),
-            voice=voice,
-        ),
+        voice_config(tmp_path, voice),
         llm=llm,
         floor_control=FloorControl(clock, record),
         player=Player(record),
@@ -373,6 +395,7 @@ def voiced(
         clips=tmp_path / "clips",
         record=record,
         echo_model=echo_model,
+        observer_failed=lambda error: pytest.fail(str(error)),
     )
 
 
@@ -458,6 +481,96 @@ async def test_the_live_voice_omits_the_rtvi_processor_that_tracks_every_frame(
     )
 
     assert not any(isinstance(processor, RTVIProcessor) for processor in voice.worker.pipeline.processors)
+
+
+async def test_a_failed_voice_observer_is_recorded_and_the_pipeline_stops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: asyncio.Queue[int] = asyncio.Queue()
+    witnessed = asyncio.Future[None]()
+
+    def audio() -> GatedAudio:
+        pcm = bytes(640)
+        return Gate().framed(pcm, pcm, None, 16000, 1)
+
+    last = audio()
+
+    class Broken(BaseObserver):
+        @override
+        async def on_push_frame(self, data: FramePushed) -> None:
+            if isinstance(data.frame, GatedAudio):
+                calls.put_nowait(data.frame.id)
+                raise ValueError("the observer broke")
+
+    class Witness(BaseObserver):
+        @override
+        async def on_push_frame(self, data: FramePushed) -> None:
+            if data.frame is last and not witnessed.done():
+                witnessed.set_result(None)
+
+    class NoTranscriber:
+        def transcribed(self, clip: Clip, sound: Sound) -> Awaitable[str | None]:
+            pytest.fail(f"clip {clip.number} has {len(sound.cancelled)} bytes, but no clip opens in this test")
+
+    class RunsVoice(Protocol):
+        def add_workers(self, worker: PipelineWorker, /) -> Awaitable[None]: ...
+        def run(self) -> Awaitable[None]: ...
+        def cancel(self, reason: str, /) -> Awaitable[None]: ...
+
+    def broken(*_args: object) -> Broken:
+        return Broken()
+
+    def witness(*_args: object) -> Witness:
+        return Witness()
+
+    monkeypatch.setattr(built, "LatencyObserver", broken)
+    monkeypatch.setattr(built, "TranscriptObserver", witness)
+    monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
+    stop = Stop()
+    clock = VirtualClock()
+    recorded: list[Entry] = []
+    voice = built.build_remote_voice(
+        clock, voice_config(tmp_path, voicechoice.DEFAULT), IdentityFilter(), FloorControl(clock, recorded.append),
+        Player(recorded.append), Floor(lambda id: id, dict, clock), NoTranscriber(), tmp_path / "clips", recorded.append,
+        observer_failed=partial(stop_for_failure, stop, "the pipeline observers"),
+    )
+    startup = Startup(desk=False, packaged=False)
+    startup.watch(voice.worker)
+    runner = cast(RunsVoice, WorkerRunner(handle_sigint=False, handle_sigterm=False))
+    await runner.add_workers(voice.worker)
+    audit = logged_to(recorded.append, lambda item: item["name"] == "hands.daemon.run")
+    pipeline = asyncio.create_task(until_told(runner.run(), stop, "the pipeline"))
+    try:
+        await startup.started.wait()
+        microphone = voice.audio.input()
+        await microphone.push_frame(audio())
+        _ = await calls.get()
+        assert stop.told
+        # A frame queued while the daemon is preparing to stop must still be drained by the proxy.
+        later = audio()
+        pending = weakref.ref(later)
+        await microphone.push_frame(later)
+        await microphone.push_frame(last)
+        del later
+        await witnessed
+    finally:
+        if not stop.told:
+            stop.tell(QuitKey())
+        try:
+            await runner.cancel("quit")
+            await pipeline
+        finally:
+            logger.remove(audit)
+
+    assert calls.empty()
+    assert pending() is None
+    assert stop.named == ("the pipeline observers",)
+    ending = stop.end
+    assert isinstance(ending, Failed)
+    [error] = ending.errors
+    assert isinstance(error.__cause__, ValueError)
+    [logged] = [entry for entry in recorded if isinstance(entry, Logged)]
+    assert "Broken failed while observing GatedAudio" in logged.message
 
 
 async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_says_which_files_it_fetched(
