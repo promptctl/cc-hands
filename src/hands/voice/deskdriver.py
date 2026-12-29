@@ -37,6 +37,7 @@ from pipecat.metrics.metrics import TurnMetricsData
 
 from hands.clock import Clock
 from hands.sessions import wide
+from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, annotate, count, unit
 from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
@@ -507,7 +508,8 @@ async def drive(
     the room is heard once `hearing` has loaded the models it is heard with, and one that cannot be loaded fails the
     drive. A listening mode chosen before then, by the start or anyone, is listened in, with its cue, from then.
     """
-    events = TurnEvents[Event | Overheard | Choice | Transition]()
+    events = TurnEvents[Event | Overheard | Choice | Transition]("desk")
+    pending: Incoming[Event | Overheard | Choice | Transition] = events
     source = object()
     # The desk may have fallen quiet before the sender confirmed the end of the response. Retain
     # the same pre-roll for the detector that the gate retains for the transcriber.
@@ -598,13 +600,14 @@ async def drive(
             with unit("desk", emit, wide.begun(clock), _COUNTED):
                 annotate(listening_mode=mode)
                 while True:
+                    events.check()
                     if heard:
                         change = advance(heard.popleft())
                     else:
                         if ready:
                             incoming: Event | Overheard | Choice | Transition = ready.popleft()
                         else:
-                            incoming = await events.get()
+                            incoming = await pending.get()
                         match incoming:
                             # [LAW:types-are-the-program] the stream is open whatever the desk hears: what it is deaf
                             # to, off between turns, its phase says.

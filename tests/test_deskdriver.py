@@ -28,7 +28,7 @@ from hands.clock import Clock
 from hands.fanout import Fanout
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
-from hands.voice import deskdriver, voiceturn
+from hands.voice import deskdriver, turnlife, voiceturn
 from hands.voice.atdesk import apply_move
 from hands.voice.clips import Trigger, buffer
 from hands.voice.desk import (
@@ -950,6 +950,56 @@ async def test_a_stalled_desk_model_releases_the_capture_queue(
         assert not model.release.is_set()
     finally:
         model.release.set()
+        if not driving.done():
+            await stopped(driving)
+
+
+async def test_desk_fails_and_releases_capture_when_timely_detection_cannot_keep_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(turnlife, "MAX_PENDING_TURN_EVENTS", 3)
+    rig = Rig([], mode="conversation")
+    detected: list[int] = []
+
+    class SlowDetection(ScriptedEars):
+        @override
+        async def detect(self, audio: bytes) -> VADState:
+            sequence = int.from_bytes(audio[:2], "little")
+            detected.append(sequence)
+            await rig.clock.sleep(0.040)
+            return VADState.SPEAKING if sequence == 4 else VADState.QUIET
+
+    driving = rig.start(SlowDetection([]))
+    awaiting_detection: list[weakref.ReferenceType[RoomAudio]] = []
+    try:
+        await rig.until(lambda: rig.made == ["listen"])
+        for index in range(1, 9):
+            # Let a detection due on this capture tick run first.
+            rig.clock.advance_to(index * 0.021)
+            await settled()
+            sample = RoomAudio(index.to_bytes(2, "little") * 320, rig.clock.now())
+            if 5 <= index <= 7:
+                awaiting_detection.append(weakref.ref(sample))
+            rig.audio.put_nowait(sample)
+            del sample
+            await rig.drained()
+            await settled()
+            if index == 7:
+                assert detected == [1, 2, 3, 4]
+                assert all(ref() is not None for ref in awaiting_detection)
+        assert not driving.done()
+        assert all(ref() is None for ref in awaiting_detection)
+        rig.clock.advance(0.021)
+        await settled()
+        assert driving.done()
+        with pytest.raises(ExceptionGroup) as failure:
+            await driving
+        [error] = failure.value.exceptions
+        assert isinstance(error, RuntimeError)
+        assert str(error) == "desk turn driver exceeded 3 pending events"
+        assert detected == [1, 2, 3, 4]
+        assert rig.made == ["listen"]
+    finally:
         if not driving.done():
             await stopped(driving)
 

@@ -17,6 +17,7 @@ from collections.abc import Callable, Coroutine
 from typing import Protocol
 
 from hands.clock import Clock
+from hands.sessions.channel import Incoming
 from hands.sessions.wide import Begun, WideEvent, begun, ended
 from hands.voice.floorcontrol import Cause, Ending, FloorControl, Framed, GateEnded, GateOpened, Move, fate_of
 from hands.voice.trigger import PHONE_WAKE
@@ -46,7 +47,7 @@ def drive(
 
     [LAW:no-ambient-temporal-coupling] the gate and the phone are followed from here, as it is called, so a wake that comes
     before the returned coroutine first runs is still followed."""
-    events = TurnEvents[Framed | GateOpened | GateEnded | Told]()
+    events = TurnEvents[Framed | GateOpened | GateEnded | Told]("phone")
     floor_control.watch(events.put_nowait)
     phone.follow(events.put_nowait)
     return _follow(clock, floor_control, phone, turn_detector, emit, events)
@@ -62,6 +63,7 @@ async def _follow(
 ) -> None:
     # What has been told and is yet to be stepped, in the order it is stepped.
     heard: deque[Told] = deque()
+    pending: Incoming[Framed | GateOpened | GateEnded | Told] = events
     life = Life(clock, turn_detector, events.put_nowait, heard.appendleft, emit, "phone")
     # The turn a wake opened, while it is open, and when it opened, for its event.
     turn: Turn | None = None
@@ -76,7 +78,8 @@ async def _follow(
 
     try:
         while True:
-            each = heard.popleft() if heard else await events.get()
+            events.check()
+            each = heard.popleft() if heard else await pending.get()
             match each:
                 case GateOpened(turn=number, by=by, at=at) if by == PHONE_WAKE:
                     turn, opened = Waiting(number, at), begun(clock)
