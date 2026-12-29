@@ -34,6 +34,7 @@ import offline
 import pytest
 import shards
 import timeouts
+from ci_reports import in_ci
 from claudelogin import auth_status
 from doorbell import Doorbell, Watch
 from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, fetched_apart
@@ -72,18 +73,6 @@ from hands.voice.turnlife import TurnDetector, TurnMetrics, Verdict
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
 pytest_plugins = ["pagefixtures"]
-
-
-def in_ci[R: pytest.TestReport | pytest.CollectReport](report: R) -> R:
-    """A skip in CI as a failure, with the skip's own reason: CI provisions every tool and machine a test needs, so a skip
-    there is one of them gone missing. An expected failure is not a skip."""
-    # [LAW:no-silent-failure] a runner image that drops jq would otherwise pass the run with the tests that needed it
-    # never run, and nothing in the log but a count.
-    if os.environ.get("CI") == "true" and report.skipped and not hasattr(report, "wasxfail"):
-        assert isinstance(report.longrepr, tuple), report.longrepr
-        report.outcome = "failed"
-        report.longrepr = f"{report.longrepr[2]}, in CI, where every test runs"
-    return report
 
 
 # The layers a run can be held to (tests/offline.py), `unit` running the tests that do not say they need the outside and

@@ -1,19 +1,11 @@
-# Every PR into master, and the merge queue, runs the unit layer in shards beside the type checks, and the check named `test`
-# passes when they all did and the PR is not built on the line master was rewound away from on 2026-10-15. Every job ends inside
-# 5 minutes, so a person waiting on a PR hears pass or fail that long after its jobs get runners. `test` says whether the unit
-# layer and the types passed, and `outside` (outside.yml) speaks for the rest of the suite: `test` is what a repository setting
-# would require on the PR and then in master's merge queue, on the commit master will be with the PR merged; none does yet, so a
-# red one blocks nothing GitHub enforces. release.yml publishes only commits on master.
-#
-# Why the tests marked `outside` are not here, and why 5 jobs: docs/testing.md, "Where CI runs the suite".
+# The source verdict covers portable contracts on the exact revision. Native checks run on the release Mac.
 name: test
 
 on:
   pull_request:
     branches: [master]
-  # The queue's run: two PRs each green on an older master cannot turn it red together.
+  # The queue tests changes together on the revision it would merge.
   merge_group:
-  # A cache a PR saves is that PR's alone; the runs on master save the ones every PR restores.
   push:
     branches: [master]
 
@@ -22,86 +14,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # [LAW:one-source-of-truth] The matrix length sets strategy.job-total. Keep the shard numbers consecutive
-  # from 1 through that total so every test runs. tests/shards.py balances them using tests/shard-costs.json.
-  # Let every shard finish so a failure in one leaves the other results visible.
-  unit:
-    name: unit ${{ matrix.shard }}/${{ strategy.job-total }}
-    # Only master pushes can use the temporary release runner.
-    runs-on: ${{ github.event_name == 'push' && vars.HANDS_MACOS_RUNNER || 'macos-15' }}
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # hatch-vcs reads the version from the history's tags when `uv sync` installs the checkout.
-          fetch-depth: 0
-      - uses: ./.github/actions/prepare
-      - uses: ./.github/actions/testbed
-      - name: make check-unit
-        id: check
-        run: make check-unit SHARD=${{ matrix.shard }}/${{ strategy.job-total }}
-      # What each test cost, into this job's log, so a cancelled or failed run keeps its numbers: `gh run view --log` reads
-      # them, and tests/shards.py makes the cost file from them. A log and nothing beyond it: a store that refused an upload
-      # would fail a suite that passed. continue-on-error for the same reason: a report that cannot be read shows red on its
-      # own step and does not gate the suite's verdict. --no-sync: the locked environment is already built.
-      - name: What each test cost
-        if: always() && steps.check.outcome != 'skipped'
-        continue-on-error: true
-        run: uv run --no-sync python tests/costs.py .pytest_cache/check-unit-log.jsonl
-      # The digest of the test ids this shard collected (tests/shards.py), for the verdict to hold the shards to one.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: collected-${{ matrix.shard }}
-          path: .pytest_cache/v/shards/collected
-          include-hidden-files: true
-          if-no-files-found: error
-
-  types:
-    runs-on: ${{ github.event_name == 'push' && vars.HANDS_MACOS_RUNNER || 'macos-15' }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/prepare
-      - name: make check-types
-        run: make check-types
-
-  # The verdict also runs the phone consumer contract on Ubuntu, without using a macOS runner.
-  # !cancelled(), not always(): a run a newer push cancelled is not one this job reports on.
   test:
-    needs: [unit, types]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          # The rewound line is refused by ancestry, which a shallow history cannot answer.
+          # The ancestry check and the version derived from tags both need history.
           fetch-depth: 0
-      # A step of the job the verdict is read from, as a job or workflow of its own could go red and the PR still merge. On a PR the
-      # commit is master merged with the PR, so a PR whose branch is on the line is refused too.
       - name: Not built on the rewound line
         run: scripts/not-rewound.sh "$GITHUB_SHA"
-      - name: Every job passed
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) is \(.value.result), not success"' <<< "$NEEDS")
-          test -z "$failed" || { echo "$failed" >&2; exit 1; }
-      # [LAW:single-enforcer] a test is in exactly one shard when every shard collected the same ids (tests/agreement.py).
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: collected-*
-          path: collected
-      - name: Every shard collected the same tests
-        run: python3 -I tests/agreement.py collected/*/collected
+      - uses: ./.github/actions/prepare
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Phone consumer contract
-        run: make check-contracts
+      - name: Portable source and phone contracts
+        run: make check-portable check-contracts

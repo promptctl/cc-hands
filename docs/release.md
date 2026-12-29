@@ -1,13 +1,15 @@
 # From a tested commit to a Hands installer
 
-GitHub builds and checks the wheels. The [release script](../scripts/release-mac.sh)
-runs on an Apple silicon Mac and uploads a draft. Only the last promotion
-step makes the installer public.
+GitHub runs the portable checks on Ubuntu and builds both Linux wheels.
+The [release script](../scripts/release-mac.sh) builds and checks the Mac
+wheel on the signing Mac, then uploads a draft. Promotion makes the
+installer public.
 
 ## Prepare the Mac
 
 Use a full checkout with tags, Xcode and its notarization tools, Python
-3.12, Go 1.26 or later, uv, pkg-config and an authenticated GitHub CLI.
+3.12, Go 1.26 or later, uv, pkg-config, PortAudio, tmux and an authenticated
+GitHub CLI.
 Use a matching Developer ID Application and Installer pair in the local
 Keychain. Check them with `security find-identity -v`. Export `TEAM`
 and `PUBLISHER` from those identities and `PROFILE` with the name of
@@ -26,15 +28,6 @@ An agent with the Mac’s existing GitHub CLI and Git access runs the whole
 release. The person trying Hands needs only **Hands.pkg**. No one has to
 sign in to the GitHub website, select a run, or press a release button.
 
-If hosted macOS capacity stalls, run the `master` push checks and Mac wheel
-job in a disposable Apple silicon guest with a unique runner label. Require
-approval for all external contributors on this repository before registering
-the temporary runner. Hold outside workflow approvals until it is gone. Set
-the repository variable `HANDS_MACOS_RUNNER` to the label before the next
-`master` push. Check the runner assignment on that push and the wheel run.
-Once the wheels are available, remove the runner and variable before
-restoring the previous approval setting.
-
 From a clean checkout of a master commit that passed the push run of
 `test.yml`, choose a new version and run
 
@@ -46,11 +39,13 @@ scripts/release-mac.sh candidate
 This **pushes a version tag**. The installer stays in a private draft.
 The command [dispatches the wheel workflow](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
 on master and watches the returned run ID. The [workflow](../.github/workflows/release.yml)
-checks that the tag points to a tested master commit and tests each wheel
-with the locked constraints. The Mac downloads those exact inputs, signs,
-notarizes, staples and checks Hands, then creates the draft. It downloads
-the assets again through the authenticated GitHub CLI and prints the
-verified installer path in Downloads.
+checks the tag against the tested master commit and exports that revision's
+locked constraints once. Both Linux wheel builds verify a fresh install
+against those constraints. The signing Mac checks the native source suite,
+builds the Mac wheel from the same tag, and verifies a fresh install with
+the same downloaded constraints. It then builds, signs, notarizes, staples
+and checks Hands. The draft is downloaded again through the authenticated
+GitHub CLI and the verified installer path is printed in Downloads.
 
 Save the printed tag, revision, run ID and draft ID, plus the Apple submission
 ID and the signing record at `build/release-$TAG-$RUN/SHA256SUMS`. The
@@ -92,11 +87,12 @@ then compares the regenerated build report with **Hands.json**.
 
 ## Automated release checks
 
-The exact revision must pass `test.yml`, including both sides of the phone
-pairing API contract. The provider runs with isolated dependencies. The
-consumer sends the same declared interactions through the JavaScript the
-phone uses. The [testing guide](testing.md) describes the separate WebRTC
-smoke coverage.
+The exact revision must pass Ubuntu `test.yml`, including both sides of the
+phone pairing API contract. The provider runs with isolated dependencies.
+The consumer sends the same declared interactions through the JavaScript
+the phone uses. On the signing Mac, the script runs the full native unit
+and type suites before signing. The [testing guide](testing.md) describes
+the provider, consumer and platform-specific suites.
 
 Before writing the signing manifest, the release script checks the shipped
 launcher and CLI, runs the installer scripts in an isolated target, and

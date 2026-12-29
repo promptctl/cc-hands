@@ -142,35 +142,30 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 
 ## The commands
 
-- `make check` runs the unit layer (`make check-unit`), both type checks (`make check-types`), and the phone consumer contract (`make check-contracts`). Run it on every turn. The consumer uses Node.js 22 or later.
+- On macOS, `make check` runs the sandboxed unit layer (`make check-unit`), both type checks (`make check-types`),
+  and the phone consumer contract (`make check-contracts`). The consumer uses Node.js 22 or later.
+- `make check-portable` runs the selected Python API, release and behavior tests independently of the desktop testbed.
+  `make check-contracts` runs the production phone request adapter against the same HTTP interactions as the provider.
 - `make check-pair`: the real pair's cases, the `outside` tests in tests/test_streaming.py, with no hold. They load the speech
   models.
 - `make check-rest`: every other `outside` test with no hold, then fritter's Go tests and wake-training's suite.
 - `make audit`: the `outside` tests under the same hold, each expected to be refused. One that is not does not need its
   mark; run it when a test moves down.
 
-## Where CI runs the suite
+## Where the suites run
 
-A job's 5 minutes hold about 100 s of tests: a macOS job spends 95 s before its first test, on the runner, the tools, the
-locked environment and pytest's collection, and a job that loads the speech models 50 to 100 s more restoring their cache. A
-Free plan runs 5 macOS jobs at once, shared by every PR, the merge queue and master. So the suite is on two paths.
+GitHub `test.yml` runs `make check-portable check-contracts` on Ubuntu for pull requests, merge queue entries,
+and pushes to `master`. Its successful push verdict is required for the exact tagged release revision. The portable
+suite replays HTTP and release interactions with isolated fixtures. The browser consumer uses Node, and the provider
+runs in process. An unexpected skip fails the CI verdict.
 
-For each PR and merge queue entry, `.github/workflows/test.yml` runs four `make check-unit` shards and one
-`make check-types` job. Together they fit on five macOS runners.
-Each shard is `pytest --shard=K/N` (tests/shards.py): the tests the Kth of N holds, packed to equal seconds from what each test cost on CI (tests/shard-costs.json), the same cut in every job. The
-cost file is made from the jobs' logs, which print each test's cost (tests/costs.py); tests/shards.py says how. A stale file
-loses no test: it unbalances the shards, and each prints what it was packed at beside what it cost, and the slow tests and
-setups the file does not name. Each also records a digest of the test ids it collected. The `test` job checks the shard and
-type results, and compares the digests so each test is assigned once.
+The scheduled `outside.yml` workflow exercises the installed headless hub and Linux adapters. The local Mac
+`make check-pair` and `make check-rest` targets exercise the real speech models, Chrome WebRTC with controlled audio,
+the pinned Claude subprocess, the Apple sandboxed Go suite, and wake-training.
 
-The phone pairing HTTP contract uses the same interactions on both sides. The Python suite tests the provider's routes in
-process. The Ubuntu `test` job runs the browser JavaScript in Node against the declared responses. The outside suite
-exercises the assembled WebRTC connection with controlled audio.
-
-`.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: `make check-pair` and `make check-rest`,
-the tests marked `outside`, fritter's Go tests and wake-training's suite. They are about 1,800 s of tests and each job spends
-150 s before its first, so held to 5 minutes they would be 60 jobs and more against the 5 runners; they are not on the path a
-merge waits on. The check `outside` passes when both did.
+Before signing, the release script reinstalls native helpers from the exact checkout and runs the complete native
+unit layer and both type checks on the signing Mac. The signed package checks exercise the deployed launcher, terminal
+commands, installation recovery and a small menu and voice smoke. [Release procedure](release.md)
 
 ## Placing a new test
 
