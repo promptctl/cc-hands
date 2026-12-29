@@ -8,14 +8,15 @@ import shutil
 import tempfile
 import threading
 import weakref
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import NoReturn, cast
 
 import pytest
-from conftest import LOGGED_IN, laid_out, onboard, patiently, pin, shell_without_hands_settings, spawned_on
+from conftest import LOGGED_IN, laid_out, onboard, pin, shell_without_hands_settings, spawned_on
 from fakechildren import FakeChildren, exited
 from fakeindicators import FIRST, FakeIndicators
 from fakeparties import main_on_fakes
@@ -59,6 +60,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.processes import parse_pid
 from hands.sessions.registry import Sessions
 from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 from hands.voice import voicechoice
 from hands.voice.backends import Account, ClaudeCodeBackend
 from hands.voice.desk import Desk, Loaded, Resting
@@ -766,26 +768,17 @@ async def test_an_edit_to_the_files_model_is_no_edit_while_a_model_flag_outranks
     home.config.write_text('[llm]\nbackend = "claude"\n')
     recorded: list[Entry] = []
     running = config.load(home, "claude-opus-5-5")
-    watching = asyncio.create_task(
-        asyncio.wait_for(
-            config.edited(home, LAID_OUT, UNMANAGED, {}, recorded.append, running, SYSTEM, period=0.01), 0.3
-        )
-    )
-    await asyncio.sleep(0.05)
-    home.config.write_text('[llm]\nbackend = "claude"\nmodel = "claude-fable-5-1"\n')
-    await asyncio.sleep(0.05)
-    # Nor is one to a model hands does not offer: outranked, it is never read, so nothing is refused.
-    home.config.write_text('[llm]\nbackend = "claude"\nmodel = "opus"\n')
-    with pytest.raises(TimeoutError):
-        await watching
-    watching = asyncio.create_task(
-        asyncio.wait_for(
-            config.edited(home, LAID_OUT, UNMANAGED, {}, recorded.append, running, SYSTEM, period=0.01), 2.0
-        )
-    )
-    await asyncio.sleep(0.05)
-    home.config.write_text('[llm]\nbackend = "claude"\nmodel = "claude-fable-5-1"\n[talk]\npersonality = "Dry."\n')
-    assert await watching == SettingsEdited(path=str(home.config), refused=None)
+    async with _watch_edits(home, recorded, running) as poll:
+        home.config.write_text('[llm]\nbackend = "claude"\nmodel = "claude-fable-5-1"\n')
+        assert await poll() is None
+        assert await poll() is None
+        # Nor is one to a model hands does not offer: outranked, it is never read, so nothing is refused.
+        home.config.write_text('[llm]\nbackend = "claude"\nmodel = "opus"\n')
+        assert await poll() is None
+        assert await poll() is None
+        home.config.write_text('[llm]\nbackend = "claude"\nmodel = "claude-fable-5-1"\n[talk]\npersonality = "Dry."\n')
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
     assert recorded == []
 
 
@@ -1290,24 +1283,58 @@ def test_the_voice_is_charles_until_one_is_chosen_and_the_chosen_one_after_a_res
 _NO_FILE = config.Settings(None, Config())
 
 
-async def _edited_within(home: Home, recorded: list[Entry], seconds: float = 0.5) -> SettingsEdited | None:
+@asynccontextmanager
+async def _watch_edits(
+    home: Home, recorded: list[Entry], running: config.Settings | None = None
+) -> AsyncGenerator[Callable[[], Awaitable[SettingsEdited | None]]]:
+    clock = VirtualClock()
+    period = config.EDIT_SECONDS
+    running = config.load(home) if running is None else running
+
+    async def watch() -> SettingsEdited:
+        return await config.edited(home, LAID_OUT, UNMANAGED, {}, recorded.append, running, clock)
+
+    watching = asyncio.create_task(watch())
+
+    async def settled() -> SettingsEdited | None:
+        # The next sleep starts after the current poll's read, any off-loop preflight, and refusal recording.
+        sleeping = clock.sleeping(clock.at + period)
+        ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+        def resume(_finished: object) -> None:
+            if not ready.done():
+                ready.set_result(None)
+
+        sleeping.add_done_callback(resume)
+        watching.add_done_callback(resume)
+        try:
+            await ready
+        finally:
+            _ = sleeping.cancel()
+            _ = watching.remove_done_callback(resume)
+        return watching.result() if watching.done() else None
+
+    async def poll() -> SettingsEdited | None:
+        clock.advance(period)
+        return await settled()
+
     try:
-        return await asyncio.wait_for(
-            config.edited(home, LAID_OUT, UNMANAGED, {}, recorded.append, config.load(home), SYSTEM, period=0.01),
-            seconds,
-        )
-    except TimeoutError:
-        return None
+        assert await settled() is None
+        yield poll
+    finally:
+        _ = watching.cancel()
+        with suppress(asyncio.CancelledError):
+            _ = await watching
 
 
 async def test_an_edit_that_parses_is_heard_and_said(tmp_path: Path) -> None:
     home = Home(tmp_path)
     laid_out(home)
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded))
-    await asyncio.sleep(0.05)
-    home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
-    assert await watching == SettingsEdited(path=str(home.config), refused=None)
+    async with _watch_edits(home, recorded) as poll:
+        home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
     assert recorded == []
 
 
@@ -1315,10 +1342,10 @@ async def test_a_file_saved_unchanged_is_no_edit(tmp_path: Path) -> None:
     home = Home(tmp_path)
     home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded, seconds=0.2))
-    await asyncio.sleep(0.05)
-    home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
-    assert await watching is None
+    async with _watch_edits(home, recorded) as poll:
+        home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
+        assert await poll() is None
+        assert await poll() is None
     assert recorded == []
 
 
@@ -1326,20 +1353,20 @@ async def test_an_edit_that_does_not_parse_is_said_and_outlived_until_one_that_d
     home = Home(tmp_path)
     laid_out(home)
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded, seconds=2.0))
-    await asyncio.sleep(0.05)
-    home.config.write_text('[llm]\nbackend = "local"\n')
-    await patiently(lambda: bool(recorded), lambda: len(recorded))
-    assert not watching.done()
-    assert recorded == [
-        SettingsEdited(
-            path=str(home.config),
-            refused=f"{home.config}: [llm] backend 'local' is not one hands runs on: it runs on claude, the brain, a Claude Code of its own, never on a model API reached with a key",
-        )
-    ]
-    assert audit.level(recorded[0]) == "error"
-    home.config.write_text('[llm]\nmodel = "claude-fable-5-1"\n')
-    assert await watching == SettingsEdited(path=str(home.config), refused=None)
+    async with _watch_edits(home, recorded) as poll:
+        home.config.write_text('[llm]\nbackend = "local"\n')
+        assert await poll() is None
+        assert await poll() is None
+        assert recorded == [
+            SettingsEdited(
+                path=str(home.config),
+                refused=f"{home.config}: [llm] backend 'local' is not one hands runs on: it runs on claude, the brain, a Claude Code of its own, never on a model API reached with a key",
+            )
+        ]
+        assert audit.level(recorded[0]) == "error"
+        home.config.write_text('[llm]\nmodel = "claude-fable-5-1"\n')
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
     assert len(recorded) == 1
 
 
@@ -1348,10 +1375,10 @@ async def test_settings_removed_are_an_edit_back_to_the_defaults(tmp_path: Path)
     laid_out(home)
     home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded))
-    await asyncio.sleep(0.05)
-    home.config.unlink()
-    assert await watching == SettingsEdited(path=str(home.config), refused=None)
+    async with _watch_edits(home, recorded) as poll:
+        home.config.unlink()
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
     assert recorded == []
 
 
@@ -1359,12 +1386,14 @@ async def test_an_edit_undone_back_to_the_settings_the_run_is_on_is_no_edit(tmp_
     home = Home(tmp_path)
     home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded, seconds=0.5))
-    await asyncio.sleep(0.05)
-    home.config.write_text('[llm]\nbackend = "local"\n')
-    await patiently(lambda: bool(recorded), lambda: len(recorded))
-    home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
-    assert await watching is None
+    async with _watch_edits(home, recorded) as poll:
+        home.config.write_text('[llm]\nbackend = "local"\n')
+        assert await poll() is None
+        assert await poll() is None
+        assert len(recorded) == 1
+        home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
+        assert await poll() is None
+        assert await poll() is None
     assert [type(entry) for entry in recorded] == [SettingsEdited]
     assert audit.level(recorded[0]) == "error"
 
@@ -1374,46 +1403,33 @@ async def test_a_file_that_cannot_be_read_is_a_refused_edit_and_outlived(tmp_pat
     laid_out(home)
     home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded, seconds=2.0))
-    await asyncio.sleep(0.05)
-    home.config.unlink()
-    home.config.mkdir()
-    await patiently(lambda: bool(recorded), lambda: len(recorded))
-    assert not watching.done()
-    assert recorded == [
-        SettingsEdited(
-            path=str(home.config),
-            refused=f"{home.config} could not be read: [Errno 21] Is a directory: '{home.config}'",
-        )
-    ]
-    home.config.rmdir()
-    home.config.write_text('[llm]\nmodel = "claude-fable-5-1"\n')
-    assert await watching == SettingsEdited(path=str(home.config), refused=None)
+    async with _watch_edits(home, recorded) as poll:
+        home.config.unlink()
+        home.config.mkdir()
+        assert await poll() is None
+        assert await poll() is None
+        assert recorded == [
+            SettingsEdited(
+                path=str(home.config),
+                refused=f"{home.config} could not be read: [Errno 21] Is a directory: '{home.config}'",
+            )
+        ]
+        home.config.rmdir()
+        home.config.write_text('[llm]\nmodel = "claude-fable-5-1"\n')
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
 
 
-async def test_a_save_written_in_two_steps_is_weighed_once_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_save_written_in_two_steps_is_weighed_once_whole(tmp_path: Path) -> None:
     home = Home(tmp_path)
     laid_out(home)
-    # What each poll after the run's read reads, as an editor that truncates and then writes leaves it: one poll lands between the two.
-    reads = iter(
-        [
-            b'[llm]\nbackend = "cla',
-            b'[llm]\nmodel = "claude-opus-5-5"\n',
-            b'[llm]\nmodel = "claude-opus-5-5"\n',
-            b'[llm]\nmodel = "claude-opus-5-5"\n',
-        ]
-    )
-
-    def held(_home: Home) -> bytes | None:
-        return next(reads)
-
-    monkeypatch.setattr(config, "_held", held)
     recorded: list[Entry] = []
-    assert await config.edited(
-        home, LAID_OUT, UNMANAGED, {}, recorded.append, _NO_FILE, SYSTEM, period=0
-    ) == SettingsEdited(path=str(home.config), refused=None)
+    async with _watch_edits(home, recorded) as poll:
+        home.config.write_text('[llm]\nbackend = "cla')
+        assert await poll() is None
+        home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
     assert recorded == []
 
 
@@ -1421,10 +1437,10 @@ async def test_a_comment_added_is_no_edit(tmp_path: Path) -> None:
     home = Home(tmp_path)
     home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded, seconds=0.2))
-    await asyncio.sleep(0.05)
-    home.config.write_text('# opus for now\n[llm]\nmodel = "claude-opus-5-5"\n')
-    assert await watching is None
+    async with _watch_edits(home, recorded) as poll:
+        home.config.write_text('# opus for now\n[llm]\nmodel = "claude-opus-5-5"\n')
+        assert await poll() is None
+        assert await poll() is None
     assert recorded == []
 
 
@@ -1432,10 +1448,10 @@ async def test_a_sample_line_edited_is_no_edit_since_it_is_read_where_it_is_said
     home = Home(tmp_path)
     home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
     recorded: list[Entry] = []
-    watching = asyncio.create_task(_edited_within(home, recorded, seconds=0.2))
-    await asyncio.sleep(0.05)
-    config.SampleLines(home, config.load(home)).keep(voicechoice.Voice("mary"), "Mary here.")
-    assert await watching is None
+    async with _watch_edits(home, recorded) as poll:
+        config.SampleLines(home, config.load(home)).keep(voicechoice.Voice("mary"), "Mary here.")
+        assert await poll() is None
+        assert await poll() is None
     assert recorded == []
     assert config.SampleLines(home, config.load(home)).read() == {voicechoice.Voice("mary"): "Mary here."}
 
@@ -1535,24 +1551,19 @@ async def test_an_edit_saved_over_while_it_is_weighed_is_not_taken(
         return preflight.preflight(weighing, pin, machine, environment)
 
     monkeypatch.setattr(config, "preflight", overwritten)
-    # Polled, not spun: a watch with no period would hold the loop against the thread this test waits on.
-    watching = asyncio.create_task(
-        config.edited(home, LAID_OUT, UNMANAGED, {}, recorded.append, config.load(home), SYSTEM, period=0.01)
-    )
-    try:
+    async with _watch_edits(home, recorded) as poll:
         home.config.write_text('[llm]\nmodel = "claude-opus-5-5"\n')
-        # Moved by each weigh, the hop to a thread that a loaded machine is slowest to take.
-        await patiently(lambda: bool(recorded) or watching.done(), lambda: len(weighed))
+        assert await poll() is None
+        assert await poll() is None
         # Had the edit saved over been taken, the watch would have ended on it before ever weighing the typo.
-        assert not watching.done(), watching.result()
+        assert await poll() is None
+        assert await poll() is None
         assert [type(entry) for entry in recorded] == [SettingsEdited]
         assert "'claud'" in str(recorded[0])
         # And it is still watching: the next edit is the one it takes.
         home.config.write_text('[llm]\nmodel = "claude-fable-5-1"\n')
-        await patiently(watching.done, lambda: len(weighed))
-        assert watching.result() == SettingsEdited(path=str(home.config), refused=None)
-    finally:
-        watching.cancel()
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
 
 
 async def test_an_edit_saved_over_while_weighed_and_back_again_is_taken(
@@ -1569,7 +1580,8 @@ async def test_an_edit_saved_over_while_weighed_and_back_again_is_taken(
 
     monkeypatch.setattr(config, "_held", held)
     recorded: list[Entry] = []
-    assert await config.edited(
-        home, LAID_OUT, UNMANAGED, {}, recorded.append, _NO_FILE, SYSTEM, period=0
-    ) == SettingsEdited(path=str(home.config), refused=None)
+    async with _watch_edits(home, recorded, _NO_FILE) as poll:
+        assert await poll() is None
+        assert await poll() is None
+        assert await poll() == SettingsEdited(path=str(home.config), refused=None)
     assert recorded == []
