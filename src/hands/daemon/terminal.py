@@ -36,7 +36,9 @@ CLAUDE_CODE = (
 TERMINAL_LIMIT = 30.0
 # Startup files can print greetings, and can define aliases only on a tty. Ask the Mac's terminal recorder
 # for a tty with recording sent to /dev/null. Only the frame following the marker belongs to the operation.
-BEGIN = r"builtin printf '\000Hands\000'"
+# Suppress the echo of the EOF character script sends when its own input closes.
+BEGIN = r"""/bin/stty -echo </dev/tty || exit
+builtin printf '\000Hands\000'"""
 PROBE = (
     r"""
 if [[ -n "${ZSH_VERSION-}" ]]; then
