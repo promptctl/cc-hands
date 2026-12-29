@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 
 from hands.core import session
 from hands.core.drafts import (
+    DestinationUnavailable,
     DifferentDraft,
     DraftAmended,
     DraftDiscarded,
@@ -24,6 +25,7 @@ from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrappe
 from hands.core.session import Known, Mode, PermissionMode, Resolution, SessionId, Staged, UnknownMode
 from hands.core.spoken import counted, verbalized
 from hands.core.tmux import Behind, NotInTmux, PaneUnread
+from hands.sessions.codex import is_chat
 from hands.sessions.registry import Listing, Sessions
 
 _WORDS = re.compile(r"[^\s]+|\n")
@@ -53,13 +55,15 @@ def readback(outcome: DraftOutcome, name: str) -> str:
             return f"There is no draft for {name}."
         case SessionEnded():
             return f"{name} has ended, so its draft cannot be staged, changed, or sent."
+        case DestinationUnavailable():
+            return f"I couldn’t check {name}. Your draft is saved. Ask me to read it again before sending."
         case Queued():
             return f"Queued the draft for {name}."
         case Typed():
             return f"Sent the draft to {name}."
         case NotTyped(input=Text(prompt=text), reason=reason):
             return f"The draft for {name} was not sent, and is no longer staged: {reason}. It said: {_said(text)}"
-        case MaybeTyped(session=id) if id.startswith("codex-"):
+        case MaybeTyped(session=id) if is_chat(id):
             return f"I couldn't confirm the draft for {name}. Check that chat in Codex before sending again."
         case MaybeTyped():
             return f"I couldn't confirm the draft for {name}. Check that terminal before sending again. It may already be there."

@@ -19,7 +19,10 @@ def tail(listed: Sequence[Mapping[str, str]], focus: Focus) -> str:
     newest message."""
     if not listed:
         return f"[hands] No Claude Code sessions are running on the hub. {_focus_said(listed, focus)} Mention this only if the user asks."
-    agents = "Claude Code and Codex Desktop" if any(s["id"].startswith("codex-") for s in listed) else "Claude Code"
+    desktop = sum(item["mode"] == "Codex Desktop" for item in listed)
+    agents = "Claude Code"
+    if desktop:
+        agents = "Codex Desktop" if desktop == len(listed) else "Claude Code and Codex Desktop"
     return (
         f"[hands] The {agents} sessions running on the hub: {_running(listed)}. {_focus_said(listed, focus)} "
         "That is how they stand as this message is sent. Mention this only if the user asks."

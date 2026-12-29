@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, dataclass
 from typing import Literal, Protocol
 
-from hands.core.drafts import DifferentDraft, DraftOutcome, Queued, SendDraft
+from hands.core.drafts import DestinationUnavailable, DifferentDraft, DraftOutcome, Queued, SendDraft
 from hands.core.effects import Allow, Deny, MaybeTyped, NotTyped, Typed
 from hands.core.keyboard import InBackground, Interrupt, KeyboardOutcome, NothingRunning
 from hands.core.permissions import Answered, Delivery, Undelivered
@@ -166,6 +166,8 @@ async def apply(sessions: ActionTarget, action: Action) -> Outcome:
                 return Outcome("answered", "The host handed the answer to the waiting permission hook.")
             return Outcome("unwritten", "The host could not apply that answer to the held permission request.")
     match result:
+        case DestinationUnavailable():
+            return Outcome("unwritten", "Couldn’t check the Codex chat. Nothing was queued.")
         case Queued():
             return Outcome("written", "Codex queued the prompt.")
         case Typed():

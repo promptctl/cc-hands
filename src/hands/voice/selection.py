@@ -10,6 +10,7 @@ from typing import Literal
 from hands.core.place import ClientCall, ReplyTo
 from hands.core.session import DraftName, Known, Session, SessionId
 from hands.core.spoken import spoken, spoken_count
+from hands.sessions.codex import is_chat
 from hands.sessions.hostregistry import HostView
 from hands.sessions.hostreport import HostName, HostSession, host_session
 from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
@@ -51,7 +52,7 @@ class Choice:
 
     def names(self) -> set[str]:
         aliases = {as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
-        if self.session.id.startswith("codex-"):
+        if is_chat(self.session.id):
             aliases.update(as_heard(text) for text in (self.work.removeprefix("Codex, "), f"Codex {self.project}"))
         number = f"choice {self.position}"
         if self.label.startswith(f"{number}, "):
@@ -426,7 +427,7 @@ def session_overview_tool(hosts: ReadHosts, current: Callable[[], Selection | No
         if agent != "all":
             snapshot = tuple(
                 replace(host, sessions=tuple(
-                    item for item in host.sessions if item.session.id.startswith("codex-") == (agent == "codex")
+                    item for item in host.sessions if is_chat(item.session.id) == (agent == "codex")
                 )) for host in snapshot
             )
         shown = overview(snapshot, include_quiet=include_quiet)

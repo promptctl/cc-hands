@@ -88,7 +88,7 @@ from hands.core.status import Stamp
 from hands.core.tmux import Keyboard, NotInTmux, Pane, PaneUnread
 from hands.sessions import wide
 from hands.sessions.audit import QueueSubmission, Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
-from hands.sessions.codex import Conversations, OpenChat
+from hands.sessions.codex import Conversations, OpenChat, is_chat
 from hands.sessions.delta import Changes, NoChanges
 from hands.sessions.hostaction import Action, SendPrompt
 from hands.sessions.hostaction import Outcome as ActionOutcome
@@ -510,11 +510,12 @@ class Sessions:
     async def draft(self, request: DraftRequest, *, reviewed: Callable[[], bool] = lambda: True) -> DraftOutcome:
         """Apply an edit, or submit the authorized prompt to its terminal or Desktop chat."""
         id = request.session
-        if self.desktop is not None and (id in self.chats or (id in self.pending_drafts and id not in self._registry.sessions)):
+        if self.desktop is not None and is_chat(id):
             before = self.generation(id)
             if isinstance(request, drafts.SendDraft):
                 # Discovery yields. Recheck both the owner and the exact read-back version before claiming it.
-                await self.desktop.refresh()
+                if not await self.desktop.refresh():
+                    return drafts.DestinationUnavailable(id)
                 if before != self.generation(id):
                     return SessionEnded(id)
             after, decision = drafts.review(self._registry, request, before)
@@ -531,7 +532,11 @@ class Sessions:
                 attempt, label = self._clock.uuid(), chat.label
             effect = QueueSubmission(id, Text(decision), attempt, label)
             self._record(Typing(effect, here()))
-            result = await self.desktop.submit(chat, decision)
+            try:
+                result = await self.desktop.submit(chat, decision)
+            except BaseException as error:
+                self._record(TypingUnconfirmed(effect, f"Stopped before Codex confirmed the queue entry: {error!r}"))
+                raise
             match result:
                 case drafts.Queued():
                     self._record(TypingConfirmed(effect))

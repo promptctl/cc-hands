@@ -83,7 +83,7 @@ class Settings:
             actions.append(self.link(Pane.KEY, "Enable talking from other apps"))
         if not projects.example:
             actions.append(self.link(Pane.PROJECTS, "See how to open a connected project"))
-        text = ["Hands lets you talk to Claude Code and direct work in your projects from any app."]
+        text = ["Talk to Claude Code and Codex Desktop from any app. Ask “Which Codex chats are open?” to hear just those chats."]
         if not app.controller.voice.active:
             text.append("Choose any starting point below. You can keep setting things up during downloads. "
                         "Open Home to start voice when you’re ready.")
@@ -99,7 +99,7 @@ class Settings:
         elif projects.names:
             text.append(f"{projects.names[0]} is visible. Check Claude Code for when it can receive a draft.")
         else:
-            text.append("No sessions open? In your usual terminal, open a project folder and run claude "
+            text.append("Open a chat in Codex Desktop, or open a project folder in your usual terminal and run claude "
                         "after connecting Claude Code. If you kept an existing command, use the command shown "
                         "in Claude Code settings. Home shows the session when it joins.")
         return Panel("How to use Hands", "\n\n".join(text), (

@@ -90,12 +90,18 @@ class DifferentDraft:
 
 
 @dataclass(frozen=True)
+class DestinationUnavailable:
+    session: SessionId
+
+
+@dataclass(frozen=True)
 class Queued:
     session: SessionId
 
 
 DraftOutcome = (
     Queued
+    | DestinationUnavailable
     | DifferentDraft
     | DraftStaged
     | DraftAmended

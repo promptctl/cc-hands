@@ -25,6 +25,13 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes, StartedAs, Undescribed
 from hands.sessions.waitstatus import Exited
 
+_PREFIX = "codex-"
+
+
+def is_chat(session: str) -> bool:
+    return session.startswith(_PREFIX)
+
+
 READ_ERRORS = (sqlite3.Error, OSError, ValueError, Rejected)
 
 
@@ -45,7 +52,7 @@ class Chat:
 
     @property
     def id(self) -> SessionId:
-        return SessionId(f"codex-{self.thread}")
+        return SessionId(f"{_PREFIX}{self.thread}")
 
     @property
     def name(self) -> str:
@@ -67,12 +74,8 @@ class Chat:
         return {"id": self.id, "name": self.label, "state": self.state, "mode": "Codex Desktop"}
 
     def same_target(self, other: "Chat") -> bool:
-        return (self.server, self.thread, self.project, self.title) == (
-            other.server,
-            other.thread,
-            other.project,
-            other.title,
-        )
+        # Titles can change automatically during work. A renamed thread still owns its drafts.
+        return (self.server, self.thread, self.project) == (other.server, other.thread, other.project)
 
 
 @dataclass(frozen=True)
@@ -121,9 +124,19 @@ def scan(processes: Processes, account: Path) -> list[Chat]:
         if process.uid != processes.user or process.terminal is not None:
             continue
         program = processes.program_of(process)
-        if not isinstance(program, Path) or program.name != "codex" or ".app/Contents/Resources/" not in str(program):
+        if isinstance(program, Undescribed):
+            started = processes.started_as(process)
+            if not isinstance(started, StartedAs):
+                continue
+            program = started.path
+        elif program is None or program.name != "codex":
             continue
-        started = processes.started_as(process)
+        else:
+            started = processes.started_as(process)
+        if program.name != "codex" or ".app/Contents/Resources/" not in str(program):
+            continue
+        if isinstance(started, Undescribed):
+            raise OSError(started.errno, started.call)
         if not isinstance(started, StartedAs) or "app-server" not in started.arguments:
             continue
         if started.environment.get("HOME") != str(account):
@@ -221,18 +234,18 @@ class Conversations(Protocol):
     @property
     def open(self) -> Mapping[SessionId, OpenChat]: ...
 
-    def refresh(self) -> Awaitable[None]: ...
+    def refresh(self) -> Awaitable[bool]: ...
 
     def submit(self, chat: Chat, text: PromptText, /) -> Awaitable[QueueResult]: ...
 
     def detail(
         self, offered: HostSession, *, completed: bool = False, answer: str = ""
-    ) -> Awaitable[tuple[Detail, str]]: ...
+    ) -> Awaitable[tuple[Detail, str | None]]: ...
 
 
 async def follow(desktop: Conversations, clock: Clock, period: float) -> None:
     while True:
-        await desktop.refresh()
+        _ = await desktop.refresh()
         await clock.sleep(period)
 
 
@@ -255,7 +268,8 @@ class Desktop:
         self._polling = asyncio.Lock()
         self._failed = False
 
-    async def refresh(self) -> None:
+    async def refresh(self) -> bool:
+        """A failed scan leaves the last inventory intact. Only a fresh observation can authorize a send."""
         async with self._polling:
             try:
                 chats: list[Chat] = await asyncio.get_running_loop().run_in_executor(None, self._scan)
@@ -263,9 +277,8 @@ class Desktop:
                 if not self._failed:
                     logger.warning("Could not list open Codex Desktop conversations: {}", error)
                 self._failed = True
-                chats = []
-            else:
-                self._failed = False
+                return False
+            self._failed = False
             current: dict[SessionId, OpenChat] = {}
             for chat in chats:
                 previous = self.open.get(chat.id)
@@ -278,9 +291,12 @@ class Desktop:
             if self.open != current:
                 self.open = current
                 self._changed()
+            return True
 
-    async def detail(self, offered: HostSession, *, completed: bool = False, answer: str = "") -> tuple[Detail, str]:
-        gone = Detail("gone", "This Codex chat changed or closed."), ""
+    async def detail(
+        self, offered: HostSession, *, completed: bool = False, answer: str = ""
+    ) -> tuple[Detail, str | None]:
+        gone = Detail("gone", "This Codex chat changed or closed."), None
         selected = self.open.get(offered.id)
         if not selected or not offered.same_choice(selected.report()):
             return gone
@@ -290,7 +306,7 @@ class Desktop:
             )
         except READ_ERRORS as error:
             logger.warning("Could not read Codex Desktop reply: {}", error)
-            return Detail("standing", "Couldn’t read this Codex chat.", membership=offered.generation), ""
+            return Detail("standing", "Couldn’t read this Codex chat.", membership=offered.generation), None
         current = self.open.get(offered.id)
         if current is None or current.generation != selected.generation:
             return gone

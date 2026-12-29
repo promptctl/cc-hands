@@ -10,18 +10,22 @@ from pathlib import Path
 
 from fakechildren import NOT_THERE, FakeChildren, exited
 from fakeprocesses import FakeProcesses, Running
+from faketerminals import FakeFritters
 from test_draft_review import BILL, Conversation, call, start
 from test_draft_submission import apply, confirm, dispatch
 
 from hands.core.drafts import Queued
 from hands.core.effects import MaybeTyped, NotTyped
 from hands.core.session import PromptText
+from hands.daemon.diagnostics import project_list
 from hands.sessions import codex
 from hands.sessions.audit import AuditLog
 from hands.sessions.codex import queue_prompt
 from hands.sessions.focus import focused
+from hands.sessions.home import Home
 from hands.sessions.recall import recall
 from hands.virtualclock import VirtualClock
+from hands.voice.vocabulary import Vocabulary
 
 BINARY = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 SERVER = codex.Server(BINARY, Path("/Users/reader/.codex"), 10)
@@ -32,6 +36,8 @@ OTHER = replace(SHOP, thread="00000000-0000-0000-0000-000000000002", title="Refu
 class Chats:
     def __init__(self, *chats: codex.Chat) -> None:
         self.chats = list(chats)
+        self.busy = False
+        self.empty = False
         self.sent: list[tuple[codex.Chat, str]] = []
         self.queued: asyncio.Future[None] = asyncio.Future()
         self.receipt: asyncio.Future[None] = asyncio.Future()
@@ -47,16 +53,20 @@ class Chats:
         self.desktop: codex.Conversations = codex.Desktop(self.discover, enqueue, lambda: None, self.read)
 
     def discover(self) -> list[codex.Chat]:
+        if self.busy:
+            raise sqlite3.OperationalError("database is busy")
         return self.chats.copy()
 
-    def read(self, chat: codex.Chat, *, completed: bool, answer: str) -> codex.Reading:
+    def read(self, chat: codex.Chat, *, completed: bool, answer: str) -> codex.Reading | None:
+        if self.empty:
+            return None
         self.reads.append((chat, completed, answer))
         return codex.Reading("answer-1", "All receipts match." if completed else "Checking the totals.")
 
 
 async def join(chats: Chats, desk: Conversation) -> None:
     desk.sessions.desktop = chats.desktop
-    await chats.desktop.refresh()
+    _ = await chats.desktop.refresh()
     await start(desk)
 
 
@@ -118,7 +128,7 @@ async def test_closed_or_reopened_thread_cannot_inherit_an_old_confirmation(tmp_
     _ = await call(desk, "stage_draft", session=SHOP.id, text="Recheck.", resolutions=[])
     receipt = confirm(desk)
     chats.chats.clear()
-    await chats.desktop.refresh()
+    _ = await chats.desktop.refresh()
     chats.chats.append(SHOP)
     chats.receipt.set_result(None)
     _ = await apply(desk, receipt)
@@ -138,9 +148,52 @@ async def test_send_rechecks_desktop_even_before_its_next_poll(tmp_path: Path) -
     _ = await apply(desk, confirm(desk))
     assert not chats.sent
     assert not desk.writes
+    desk.report()
+    empty = await call(desk, "session_overview", agent="codex", include_quiet=True)
+    assert "Codex Desktop" in str(empty["says"])
+    assert "Claude" not in str(empty["says"])
     listed = await call(desk, "list_sessions")
     assert "Billing" in str(listed)
     assert "Receipts" not in str(listed)
+
+
+async def test_busy_scan_keeps_the_draft_and_rename_preserves_the_target(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    chats = Chats(SHOP)
+    await join(chats, desk)
+    _ = await call(desk, "stage_draft", session=SHOP.id, text="Check.", resolutions=[])
+    version = desk.sessions.pending_drafts[SHOP.id]
+    chats.busy = True
+    refused = await apply(desk, confirm(desk))
+    assert "saved" in refused.message
+    assert not chats.sent
+    assert desk.sessions.pending_drafts[SHOP.id] is version
+    chats.busy = False
+    chats.chats[0] = replace(SHOP, title="Today's receipts")
+    assert await chats.desktop.refresh()
+    desk.report()
+    _ = await call(desk, "read_draft")
+    chats.receipt.set_result(None)
+    _ = await apply(desk, confirm(desk))
+    assert chats.sent == [(chats.chats[0], "Check.")]
+
+
+async def test_new_chat_names_prime_speech_and_working_is_a_normal_answer(tmp_path: Path) -> None:
+    desk = Conversation(tmp_path)
+    chats = Chats(SHOP, OTHER)
+    chats.empty = True
+    await join(chats, desk)
+    prompt = await Vocabulary(desk.sessions, desk.children, desk.home, {}, desk.events.append)()
+    assert prompt
+    assert "Receipts" in prompt
+    assert "Refunds" in prompt
+    reply = await call(desk, "tell_turn", session=SHOP.id)
+    assert reply["working"] is True
+    assert "error" not in reply
+    for tool in ("read_screen", "interrupt_session"):
+        answer = await call(desk, tool, session=SHOP.id)
+        assert "Codex Desktop" in str(answer["error"])
+    assert not desk.writes
 
 
 async def test_queue_receipt_identifies_the_actual_target_and_preserves_exact_text() -> None:
@@ -225,6 +278,11 @@ def test_loaded_user_threads_and_visible_replies_only(tmp_path: Path) -> None:
     assert not codex.scan(processes, tmp_path / "elsewhere")
     [chat] = codex.scan(processes, tmp_path)
     assert chat == replace(SHOP, server=replace(SERVER, home=home))
+    projects = project_list(
+        Home(tmp_path / "hands", application=True), processes, FakeFritters().inspect, account=tmp_path
+    )
+    assert projects.example == chat.label
+    assert "Codex, Receipts · Connected · working" in projects.detail
     assert codex.read(chat) == codex.Reading("next", "Adding totals.")
     assert codex.read(chat, completed=True) == codex.Reading("first", "Done.")
     assert codex.read(chat, completed=True, answer="missing") is None

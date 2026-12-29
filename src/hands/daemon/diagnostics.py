@@ -47,7 +47,12 @@ class ProjectList:
 
     @property
     def summary(self) -> str:
-        return ", ".join(self.names) if self.names else "Connect a project"
+        if not self.names:
+            return "Connect a project"
+        names = ", ".join(self.names)
+        if len(names) > 72:
+            return f"{len(self.names)} open sessions" if len(self.names) > 1 else "View open session"
+        return names
 
 
 def project_list(
@@ -91,6 +96,8 @@ def project_list(
         try:
             for chat in codex.scan(processes, account):
                 names.append(chat.label)
+                if example is None:
+                    example = chat.label
                 lines.append(f"{chat.label} · Connected · {chat.state}")
         except codex.READ_ERRORS:
             lines.append("Couldn’t read open Codex chats. Reopen Codex Desktop and refresh projects.")
