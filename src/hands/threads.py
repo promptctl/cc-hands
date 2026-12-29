@@ -88,18 +88,20 @@ class SerialThread:
 
     def _serve(self) -> None:
         while (piece := self._queue.get()) is not None:
-            piece()
+            try:
+                piece()
+            finally:
+                # [LAW:carrying-cost] An idle worker may wait indefinitely. Release the completed callable and its
+                # future before reporting idle or blocking in the next queue read.
+                del piece
+                self._now(lambda now: replace(now, running=False))
 
     def _run[T](self, done: "_Future[T]", work: Callable[[], T]) -> None:
         # A piece cancelled before its turn never begins.
         begins = done.set_running_or_notify_cancel()
         self._now(lambda now: Serving(now.begun + int(begins), begins, now.waiting - 1))
-        try:
-            if begins:
-                _answered(done, work)
-        finally:
-            # Ended once its waiter is told: a drain that returns has every outcome said, or handed on.
-            self._now(lambda now: replace(now, running=False))
+        if begins:
+            _answered(done, work)
 
     def _now(self, change: Callable[[Serving], Serving]) -> None:
         with self._changed:

@@ -6,7 +6,9 @@ import concurrent.futures
 import threading
 from collections.abc import Callable, Generator
 from contextlib import aclosing, contextmanager
+from functools import partial
 from typing import override
+from weakref import ref
 
 import pytest
 from breakoff import BrokenOff
@@ -57,6 +59,22 @@ def test_a_call_is_answered_once_everything_given_before_it_has_run() -> None:
     for piece in range(2):
         serial.give(lambda piece=piece: ran.append(piece))
     assert serial.call(lambda: list(ran)) == [0, 1]
+
+
+async def test_an_idle_serial_worker_releases_completed_work_without_a_new_submission() -> None:
+    class Samples(bytearray):
+        pass
+
+    async with SerialThread("model audio") as serial:
+        captured = Samples(1024 * 1024)
+        decoded = serial.call(partial(Samples, captured))
+        assert decoded == captured
+        input_ref, result_ref = ref(captured), ref(decoded)
+        del captured, decoded
+
+        serial.drain()
+        assert serial.serving() == Serving(1, False, 0)
+        assert (input_ref() is None, result_ref() is None) == (True, True)
 
 
 def test_work_that_raises_raises_on_the_thread_that_called_for_it_and_the_thread_runs_on() -> None:
