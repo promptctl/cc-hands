@@ -9,11 +9,11 @@ from collections.abc import Callable, Collection, Coroutine
 from typing import Any
 
 import pytest
-from conftest import BrokenClock, VirtualClock
-from fixtures.clocks import Interrupting
+from fixtures.clocks import BrokenClock, Interrupting
 
 from hands.clock import SYSTEM, Clock, Queue, dashed, wait_all, wait_first
 from hands.threads import settles_off_loop
+from hands.virtualclock import VirtualClock
 
 type Wait = Callable[[Clock, Collection[asyncio.Future[Any]], float], Coroutine[Any, Any, None]]
 
@@ -95,14 +95,19 @@ async def test_a_sleep_already_due_wakes_without_the_clock_moving() -> None:
 async def test_a_system_sleep_cancelled_as_its_timer_fires_is_over_with_nothing_raised() -> None:
     loop = asyncio.get_running_loop()
     raised: list[dict[str, object]] = []
+    previous = loop.get_exception_handler()
     loop.set_exception_handler(lambda _loop, context: raised.append(context))
-    sleep = SYSTEM.sleep(0)
-    # The timer is due this step, and the cancellation reaches its callbacks only in the next.
-    loop.call_soon(sleep.cancel)
-    await asyncio.sleep(0.01)
-    assert sleep.cancelled()
-    assert raised == []
-    loop.set_exception_handler(None)
+    try:
+        sleep = SYSTEM.sleep(0)
+        # Both timers are ready this turn. Cancellation runs first, and the task resumes after both timers have run.
+        _ = loop.call_soon(sleep.cancel)
+        ready: asyncio.Future[None] = loop.create_future()
+        _ = loop.call_later(0, ready.set_result, None)
+        await ready
+        assert sleep.cancelled()
+        assert raised == []
+    finally:
+        loop.set_exception_handler(previous)
 
 
 @pytest.mark.parametrize("make", [lambda: SYSTEM, VirtualClock], ids=["system", "virtual"])
