@@ -73,7 +73,7 @@ from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.pushtotalk import Arming, KeyEvent, Talking, TapInterrupted
 from hands.voice.speechfiles import TURN
-from hands.voice.turnlife import Detected, Life, TurnDetector, TurnEvents, TurnMetrics, Verdict
+from hands.voice.turnlife import Detected, Life, TurnDetector, TurnEvents, TurnMetrics, Verdict, model_deadline
 from hands.voice.voiceturn import Judging, TurnEnded
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
@@ -432,6 +432,11 @@ _COUNTED: tuple[str, ...] = (
 WakeWordDetector = Callable[[bytes, bool], Awaitable[Woken | None]]
 
 
+async def _heard_wake(clock: Clock, woken: WakeWordDetector, audio: bytes, begun: bool) -> Woken | None:
+    async with model_deadline(clock, "Wake word scoring did not complete at the desk"):
+        return await woken(audio, begun)
+
+
 class Finishing(Protocol):
     def finish_detection(self) -> Awaitable[Detected]: ...
 
@@ -652,7 +657,7 @@ async def drive(
                                     while quiet[0].sample.at < sample.at - PRE_ROLL_SECONDS:
                                         _ = quiet.popleft()
                                     if desk.mode == "wake word" and woken is not None:
-                                        wake = await woken(audio, begun)
+                                        wake = await _heard_wake(clock, woken, audio, begun)
                                         if origin is source and wake is not None:
                                             heard.append(wake)
                                     continue
@@ -664,7 +669,7 @@ async def drive(
                                 # The wake word's model is run only where it can open a turn.
                                 wake = None
                                 if origin is source and desk.mode == "wake word" and woken is not None:
-                                    wake = await woken(audio, begun)
+                                    wake = await _heard_wake(clock, woken, audio, begun)
                                 if origin is source:
                                     heard.extend(detected.told(() if wake is None else (wake,)))
                                 continue

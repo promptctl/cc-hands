@@ -26,8 +26,22 @@ from hands.voice import voiceturn
 from hands.voice.clips import RATE
 from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded
 
-# Fail the turn driver after one minute of waiting for a verdict.
-JUDGING_SECONDS = 60.0
+MODEL_SECONDS = 60.0
+
+
+@asynccontextmanager
+async def model_deadline(clock: Clock, failure: str) -> AsyncGenerator[None]:
+    """Bound a turn driver's wait on a model while capture can keep delivering audio."""
+    # [LAW:no-silent-failure] A native call can outlive its await. Fail the driver so the supervisor stops the run
+    # before a later turn can reuse those models.
+    bound = clock.timeout(MODEL_SECONDS)
+    try:
+        async with bound:
+            yield
+    except TimeoutError as error:
+        if bound.expired():
+            raise TimeoutError(f"{failure} within {MODEL_SECONDS:g} s") from error
+        raise
 
 
 class TurnEvents[Event]:
@@ -84,8 +98,8 @@ class TurnDetector(Protocol):
 
     @property
     def pending_samples(self) -> int: ...
-    async def detect(self, audio: bytes) -> VADState: ...
-    async def finish_detection(self) -> VADState | None: ...
+    def detect(self, audio: bytes) -> Awaitable[VADState]: ...
+    def finish_detection(self) -> Awaitable[VADState | None]: ...
     def heard(self, audio: bytes, speech: bool) -> bool: ...
     def judge(self) -> Awaitable[Verdict]: ...
     def clear(self) -> None: ...
@@ -185,7 +199,8 @@ class Life:
         feeds it, so the room heard otherwise is trimmed as silence is. `turn` is the one open as it is heard: the silence
         that runs out in it ends it, and in no turn it ends nothing."""
         with self._using("hear a buffer"):
-            state = await self._turn_detector.detect(audio)
+            async with model_deadline(self._clock, f"Silero did not detect speech at the {self._name}"):
+                state = await self._turn_detector.detect(audio)
             silent_too_long = self._turn_detector.heard(audio, speech_allowed and state == VADState.SPEAKING)
         # [LAW:no-ambient-temporal-coupling] One detector frame can span multiple microphone
         # callbacks and the end of a readback. Keep the first sample even across a delayed callback.
@@ -210,7 +225,8 @@ class Life:
     async def finish_detection(self) -> Detected:
         """Decide the last partial detector frame before closing the window to new speech."""
         with self._using("finish detection"):
-            state = await self._turn_detector.finish_detection()
+            async with model_deadline(self._clock, f"Silero did not finish detecting speech at the {self._name}"):
+                state = await self._turn_detector.finish_detection()
         if state is None:
             return Detected((), None)
         at, self._pending_at = self._pending_at, None
@@ -220,18 +236,8 @@ class Life:
         """Ask Smart Turn whether the speech that just stopped ends `turn`: its own unit of work, with its verdict. Whether
         it was judged complete; the verdict that ends the turn names it, and is the owner's next to step."""
         with self._using("judge"), unit(f"{self._name}.judged", self._emit, wide.begun(self._clock)):
-            # [LAW:no-silent-failure] A native judge may still be running when its await ends. Fail the driver so its
-            # supervisor stops the run and no later turn reuses the models while they judge this one.
-            bound = self._clock.timeout(JUDGING_SECONDS)
-            try:
-                async with bound:
-                    verdict = await self._turn_detector.judge()
-            except TimeoutError as error:
-                if bound.expired():
-                    raise TimeoutError(
-                        f"Smart Turn did not judge {self._name} turn {turn.id} within {JUDGING_SECONDS:g} s"
-                    ) from error
-                raise
+            async with model_deadline(self._clock, f"Smart Turn did not judge {self._name} turn {turn.id}"):
+                verdict = await self._turn_detector.judge()
             metrics = verdict.metrics
             # [LAW:nothing-unseen] the verdict, how sure of it the model was, and how much of the silence that had run it
             # judged; no metrics is a segment with no audio in it.

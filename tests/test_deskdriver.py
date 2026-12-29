@@ -2,13 +2,15 @@
 and another triple tap turns it off."""
 
 import asyncio
+import threading
 import weakref
 from array import array
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import override
+from typing import Literal, override
 
 import numpy as np
 import numpy.typing as npt
@@ -62,6 +64,7 @@ from hands.voice.pushtotalk import (
     TapInterrupted,
 )
 from hands.voice.turnlife import TurnDetector
+from hands.voice.wake import WakeWord, listening
 
 # Right Shift's triple tap: what turns conversation mode on, and what turns it off.
 TAP: tuple[KeyEvent, ...] = tuple(e for i in range(3) for e in (Pressed(1.0 + i / 10), Released()))
@@ -841,6 +844,114 @@ class FramedEars(ScriptedEars):
         self.last = self.frames.finish()
         self.state = VADState.STARTING if any(self.last) else VADState.QUIET
         return self.state
+
+
+class HeldModel:
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.entered: asyncio.Future[None] = self.loop.create_future()
+        self.release = threading.Event()
+
+    def wait(self) -> None:
+        _ = self.loop.call_soon_threadsafe(self.entered.set_result, None)
+        _ = self.release.wait()
+
+
+class HeldSilero(FramedEars):
+    def __init__(self, model: HeldModel, stage: str) -> None:
+        super().__init__()
+        self.model = model
+        self.stage = stage
+
+    @override
+    async def detect(self, audio: bytes) -> VADState:
+        if self.stage == "detect":
+            await asyncio.to_thread(self.model.wait)
+        return await super().detect(audio)
+
+    @override
+    async def finish_detection(self) -> VADState | None:
+        assert self.frames.pending_samples
+        await asyncio.to_thread(self.model.wait)
+        return await super().finish_detection()
+
+
+@dataclass
+class HeldWakeWord(WakeWord):
+    model: HeldModel
+
+    @override
+    def reset(self) -> None:
+        pass
+
+    @override
+    def score(self, audio: bytes) -> float:
+        self.model.wait()
+        return 0.0
+
+
+@pytest.mark.parametrize(
+    ("stage", "expect"),
+    [
+        ("detect", "Silero did not detect speech at the desk"),
+        ("finish detection", "Silero did not finish detecting speech at the desk"),
+        ("wake while listening", "Wake word scoring did not complete at the desk"),
+        ("wake during a pause", "Wake word scoring did not complete at the desk"),
+    ],
+)
+async def test_a_stalled_desk_model_releases_the_capture_queue(
+    stage: Literal["detect", "finish detection", "wake while listening", "wake during a pause"], expect: str
+) -> None:
+    model = HeldModel()
+    mode = "wake word" if stage.startswith("wake") else "off"
+    rig = Rig([], mode=mode)
+    woken = listening(rig.clock, HeldWakeWord(model), lambda: False, lambda: False, rig.events.append)
+    ears = HeldSilero(model, stage)
+    driving = rig.start(ears, woken=woken)
+    try:
+        if mode == "wake word":
+            await rig.until(lambda: rig.made == ["listen"])
+            if stage == "wake during a pause":
+                await rig.say(DeskQuiet(ASKED))
+                _ = await rig.choose(mode)
+        else:
+            await rig.say(STOPPED_SPEAKING)
+            await rig.until(lambda: bool(rig.windows))
+        if stage == "finish detection":
+            rig.clock.advance_to(4.99)
+            rig.audio.put_nowait(RoomAudio(bytes(640), 4.97))
+            await rig.drained()
+            _ = await rig.choose("off")
+            rig.clock.advance_to(5.2)
+        await rig.hear(bytes(640))
+        await model.entered
+        if mode == "wake word":
+            assert bool(ears.pending_samples) == (stage == "wake while listening")
+
+        sample = RoomAudio(b"\x01\x00" * 320, rig.clock.now())
+        queued = weakref.ref(sample)
+        rig.audio.put_nowait(sample)
+        del sample
+        await rig.drained()
+        assert queued() is not None
+
+        rig.clock.advance(59)
+        await settled()
+        assert not driving.done()
+        rig.clock.advance(1)
+        await settled()
+        assert driving.done()
+        with pytest.raises(ExceptionGroup) as failure:
+            await driving
+        [error] = failure.value.exceptions
+        assert isinstance(error, TimeoutError)
+        assert str(error) == f"{expect} within 60 s"
+        assert queued() is None
+        assert not model.release.is_set()
+    finally:
+        model.release.set()
+        if not driving.done():
+            await stopped(driving)
 
 
 @pytest.mark.parametrize(("at", "before", "inside"), [(4.99, 160, False), (4.99, 160, True), (4.99999, 1, False)])
