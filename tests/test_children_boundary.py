@@ -3,48 +3,15 @@ SpawnedPseudoterminals, and only a composition root names either, binding it as 
 other module, and every test of one, runs on whatever children and terminals it is given (tests/fakechildren.py,
 tests/fakepseudoterminals.py)."""
 
-import ast
 from pathlib import Path
 
 import pytest
-from imports import imported, package, qualified, typed
-from test_processes_boundary import EXCEPTION, marked
-
-import hands
-
-SPAWNED = "hands.sessions.child.SpawnedChildren"
-# The real adapters that start processes, each named only at the root every command goes through.
-ADAPTERS = (SPAWNED, "hands.sessions.pseudoterminal.SpawnedPseudoterminals")
-ROOT = "daemon/cli.py"
+from effectscan import EXCEPTION, PSEUDOTERMINALS, SPAWNED, hands_effects, scan
 
 
-def names(root: Path, adapter: str) -> dict[str, list[int]]:
-    """Each module under the package `root` that names `adapter`, qualified, but in a type or where it is marked as the
-    exception it is, by its path from `root`, with the lines it names it on: a module that builds one, or hands the class
-    on to build them, starts processes of its own."""
-
-    def found(path: Path) -> list[int]:
-        source = path.read_text()
-        tree = ast.parse(source)
-        named = imported(tree, package(root, path))
-        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-        # A type names what a value is, and makes nothing.
-        types = typed(tree)
-        uses = (
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Name | ast.Attribute)
-            and id(node) not in types
-            and qualified(node, named) == adapter
-        )
-        return sorted(use.lineno for use in uses if not marked(use, parents, source.splitlines()))
-
-    return {path.relative_to(root).as_posix(): lines for path in sorted(root.rglob("*.py")) if (lines := found(path))}
-
-
-@pytest.mark.parametrize("adapter", ADAPTERS)
+@pytest.mark.parametrize("adapter", [SPAWNED, PSEUDOTERMINALS])
 def test_only_the_root_names_an_adapter_that_starts_processes(adapter: str) -> None:
-    assert names(Path(hands.__file__).parent, adapter).keys() <= {ROOT}
+    assert hands_effects().uses[adapter].keys() <= {"daemon/cli.py"}
 
 
 def test_the_check_finds_each_unmarked_naming_that_makes_children(tmp_path: Path) -> None:
@@ -59,7 +26,7 @@ def test_the_check_finds_each_unmarked_naming_that_makes_children(tmp_path: Path
         "typed.py": "from hands.sessions.child import SpawnedChildren\ndef f(spawned: SpawnedChildren) -> SpawnedChildren: ...\nkept: SpawnedChildren\n",
     }.items():
         (root / "sessions" / name).write_text(source)
-    assert names(root, SPAWNED) == {
+    assert scan(root).uses[SPAWNED] == {
         "sessions/aliased.py": [2],
         "sessions/bare.py": [2],
         "sessions/handed.py": [2],
