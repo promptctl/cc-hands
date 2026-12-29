@@ -11,6 +11,8 @@ runs:
     - uses: actions/setup-go@v5
       with:
         go-version-file: fritter/go.mod
+        # Persistent runners already keep the Go module and build caches on disk.
+        cache: ${{ runner.environment == 'github-hosted' }}
         cache-dependency-path: fritter/go.sum
     # Without a pin uv takes the newest Python on the runner; 3.12 is the oldest hands supports.
     - uses: astral-sh/setup-uv@v6
