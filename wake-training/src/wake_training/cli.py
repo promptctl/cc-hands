@@ -12,13 +12,16 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import openwakeword.utils
 import yaml
+from numpy.typing import NDArray
 
 from wake_training import recipe
 from wake_training.corpus import ASSETS, VALIDATION_FEATURES, Asset, Corpus
@@ -31,7 +34,19 @@ CLIPS = ("positive_train", "positive_test", "negative_train", "negative_test")
 FEATURES = ("positive_features_train", "positive_features_test", "negative_features_train", "negative_features_test")
 
 
-def main(argv: list[str] | None = None) -> int:
+@dataclass(frozen=True)
+class Training:
+    """The tools a run uses to prepare feature models, train, hear, and record its elapsed time."""
+
+    feature_models: Callable[[], dict[str, Fact]]
+    run_trainer: Callable[[list[str]], None]
+    peaks: Callable[[Path, Sequence[Path]], list[float]]
+    scores: Callable[[Path, NDArray[np.float32]], list[float]]
+    monotonic: Callable[[], float]
+    wall: Callable[[], datetime]
+
+
+def main(argv: list[str] | None = None, *, training: Training | None = None) -> int:
     parser = argparse.ArgumentParser(prog="train-wake-word", description="Train a wake word for hands to listen for.")
     parser.add_argument("phrase", help='what is said to wake hands, such as "Hey Hands"')
     parser.add_argument(
@@ -51,31 +66,37 @@ def main(argv: list[str] | None = None) -> int:
     # Absolute, as the printed model path must be for hands, and the corpus's path in the run's digest is.
     work: Path = args.work.expanduser().resolve()
     to: Path = args.to.expanduser().resolve()
+    # [LAW:effects-at-boundaries] The executable selects the real training tools; the workflow drives their outcomes.
+    tools = training if training is not None else Training(
+        _feature_models, _run_trainer, peaks, scores, time.monotonic, lambda: datetime.now(UTC)
+    )
     corpus = Corpus(work / "corpus")
     run = work / "words" / recipe.made(chosen, corpus)
     log = work / "runs" / f"{chosen.name}.jsonl"
 
     def stage(name: str, done: Callable[[], dict[str, Fact]]) -> None:
         print(f"train-wake-word: {chosen.phrase}: {name}", file=sys.stderr, flush=True)
-        began = time.monotonic()
+        began = tools.monotonic()
         facts = done()
-        ended = Stage(name, time.monotonic() - began, facts)
-        at = datetime.now(UTC)
+        ended = Stage(name, tools.monotonic() - began, facts)
+        at = tools.wall()
         record(log, chosen, ended, at)
         print(line(chosen, ended, at), file=sys.stderr, flush=True)
 
     for asset in ASSETS:
         stage("corpus", partial(_fetch, corpus, asset))
-    stage("feature_models", _feature_models)
+    stage("feature_models", tools.feature_models)
     stage("recipe", lambda: _recipe(chosen, corpus, run))
     # openWakeWord's trainer (wake_training.trainer), one stage per step, each step by its own flag and what it made.
     made = run / chosen.name
     clips = [made / name for name in CLIPS]
     features = [made / f"{name}.npy" for name in FEATURES]
-    stage("generate_clips", lambda: _finished(run, "generate_clips", clips, lambda: _clips(clips)))
-    stage("augment_clips", lambda: _finished(run, "augment_clips", features, lambda: _features(features)))
-    stage("train_model", lambda: _trained(run, chosen))
-    stage("evaluate", lambda: _evaluate(chosen, corpus, run))
+    stage("generate_clips", lambda: _finished(run, "generate_clips", clips, lambda: _clips(clips), tools.run_trainer))
+    stage(
+        "augment_clips", lambda: _finished(run, "augment_clips", features, lambda: _features(features), tools.run_trainer)
+    )
+    stage("train_model", lambda: _trained(run, chosen, tools.run_trainer))
+    stage("evaluate", lambda: _evaluate(chosen, corpus, run, tools))
     model = to / f"{chosen.name}.onnx"
     stage("install", lambda: _install(chosen, run, model))
     # A JSON string is a TOML basic string, escaped as TOML escapes.
@@ -106,7 +127,9 @@ def _recipe(chosen: Word, corpus: Corpus, run: Path) -> dict[str, Fact]:
     return {"samples": recipe.SAMPLES, "validation_samples": recipe.VALIDATION_SAMPLES, "steps": recipe.STEPS}
 
 
-def _finished(run: Path, step: str, outputs: Sequence[Path], made: Callable[[], dict[str, Fact]]) -> dict[str, Fact]:
+def _finished(
+    run: Path, step: str, outputs: Sequence[Path], made: Callable[[], dict[str, Fact]], launch: Callable[[list[str]], None]
+) -> dict[str, Fact]:
     """The trainer's `step` finished, its clips or features `outputs`. The trainer would keep outputs it finds, finished
     or cut short, so [LAW:one-source-of-truth] what says they are finished is the step's mark, made once it exits
     cleanly: a step with one is not run again, and a step without one starts over from none."""
@@ -117,21 +140,22 @@ def _finished(run: Path, step: str, outputs: Sequence[Path], made: Callable[[], 
                 shutil.rmtree(output)
             else:
                 output.unlink(missing_ok=True)
-        _train(run, step)
+        _train(run, step, launch)
         done.touch()
     return made()
 
 
-def _trained(run: Path, chosen: Word) -> dict[str, Fact]:
-    _train(run, "train_model")
+def _trained(run: Path, chosen: Word, launch: Callable[[list[str]], None]) -> dict[str, Fact]:
+    _train(run, "train_model", launch)
     return {"model_bytes": (run / f"{chosen.name}.onnx").stat().st_size}
 
 
-def _train(run: Path, step: str) -> None:
-    subprocess.run(
-        [sys.executable, "-m", "wake_training.trainer", "--training_config", str(run / "training.yaml"), f"--{step}"],
-        check=True,
-    )
+def _train(run: Path, step: str, launch: Callable[[list[str]], None]) -> None:
+    launch([sys.executable, "-m", "wake_training.trainer", "--training_config", str(run / "training.yaml"), f"--{step}"])
+
+
+def _run_trainer(command: list[str]) -> None:
+    _ = subprocess.run(command, check=True)
 
 
 def _clips(made: Sequence[Path]) -> dict[str, Fact]:
@@ -142,14 +166,14 @@ def _features(made: Sequence[Path]) -> dict[str, Fact]:
     return {features.stem: int(np.load(features, mmap_mode="r").shape[0]) for features in made}
 
 
-def _evaluate(chosen: Word, corpus: Corpus, run: Path) -> dict[str, Fact]:
+def _evaluate(chosen: Word, corpus: Corpus, run: Path, tools: Training) -> dict[str, Fact]:
     model = run / f"{chosen.name}.onnx"
     made = run / chosen.name
-    validation = np.load(corpus.at(VALIDATION_FEATURES))
+    validation = cast(NDArray[np.float32], np.load(corpus.at(VALIDATION_FEATURES)))
     return evaluation(
-        peaks(model, sorted((made / "positive_test").glob("*.wav"))),
-        peaks(model, sorted((made / "negative_test").glob("*.wav"))),
-        wakes(scores(model, validation)),
+        tools.peaks(model, sorted((made / "positive_test").glob("*.wav"))),
+        tools.peaks(model, sorted((made / "negative_test").glob("*.wav"))),
+        wakes(tools.scores(model, validation)),
         len(validation) * FRAME_SECONDS / 3600,
     )
 
