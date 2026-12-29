@@ -90,6 +90,15 @@ def test_a_run_stopped_before_any_test_reports_none() -> None:
     assert report(STARTED).startswith("0 tests, 0.000 s: the log stops before the run ended\n")
 
 
+def test_a_summary_of_an_interrupted_run_keeps_the_ten_most_expensive_modules() -> None:
+    log = STARTED + "".join(spent(f"tests/test_{index:02}.py::test_case", 0, index, 0) for index in range(1, 12))
+    summary = report(log, summary=True)
+    assert "11 tests, 66.000 s: the log stops before the run ended" in summary
+    assert [line.split()[-1] for line in summary.splitlines()[3:]] == [
+        f"tests/test_{index:02}.py" for index in range(11, 1, -1)
+    ]
+
+
 def test_a_finished_line_that_is_no_record_is_loud() -> None:
     with pytest.raises(json.JSONDecodeError):
         report(STARTED + "not a record\n" + FINISHED)

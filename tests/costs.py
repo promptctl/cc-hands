@@ -2,15 +2,15 @@
 then each test, slowest first. CI prints this into the job's log, so `gh run view <id> --log` reads any run's, cancelled or
 red ones too, and reading it starts nothing.
 
-    uv run --no-sync python tests/costs.py [LOG]
+    python3 tests/costs.py [--summary] [LOG]
 
 LOG is the report log to read: a bare pytest writes the one pyproject's addopts names, which is where no LOG looks, and each of
 the Makefile's targets writes its own, which CI's cost report is given.
 """
 
+import argparse
 import json
 import re
-import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,7 +49,7 @@ def seconds(costs: list[Cost]) -> float:
     return sum(cost.total for cost in costs)
 
 
-def report(log: str) -> str:
+def report(log: str, *, summary: bool = False) -> str:
     """The report of a report log's text, which a cancelled run's pytest may still be writing: only a line its writer
     finished is a record, so a partial last line is one more way for the log to stop short."""
     records: list[dict[str, Any]] = [json.loads(line) for line in log.split("\n")[:-1]]
@@ -65,13 +65,21 @@ def report(log: str) -> str:
         modules[cost.module].append(cost)
     status = next((record["exitstatus"] for record in records if record["$report_type"] == "SessionFinish"), None)
     ended = "the log stops before the run ended" if status is None else f"the run ended with exit status {status}"
+    total = seconds(costs)
     lines = [
-        f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}",
+        f"{len(costs)} tests, {total:.3f} s: {ended}",
         "",
         f"{'seconds':>9} {'share':>5} {'tests':>5}  module",
     ]
-    for module, tests in sorted(modules.items(), key=lambda item: seconds(item[1]), reverse=True):
-        lines.append(f"{seconds(tests):9.3f} {seconds(tests) / seconds(costs):5.0%} {len(tests):5}  {module}")
+    by_cost = sorted(modules.items(), key=lambda item: seconds(item[1]), reverse=True)
+    if summary:
+        by_cost = by_cost[:10]
+    for module, tests in by_cost:
+        duration = seconds(tests)
+        share = duration / total if total else 0
+        lines.append(f"{duration:9.3f} {share:5.0%} {len(tests):5}  {module}")
+    if summary:
+        return "\n".join(lines) + "\n"
     lines += ["", f"{'total':>9} {'setup':>9} {'call':>9} {'teardown':>9}  test"]
     lines += [
         f"{cost.total:9.3f} {cost.setup:9.3f} {cost.call:9.3f} {cost.teardown:9.3f}  {cost.test}" for cost in costs
@@ -89,10 +97,20 @@ def rows(text: str) -> list[Cost]:
     ]
 
 
+class Options(argparse.Namespace):
+    log: Path = REPORT_LOG
+    summary: bool = False
+
+
 if __name__ == "__main__":
-    log = Path(sys.argv[1]) if len(sys.argv) > 1 else REPORT_LOG
+    parser = argparse.ArgumentParser(description="Report pytest phase costs from an existing report log.")
+    _ = parser.add_argument("log", nargs="?", type=Path, default=REPORT_LOG)
+    _ = parser.add_argument("--summary", action="store_true", help="show totals and the ten most expensive test modules")
+    args = Options()
+    _ = parser.parse_args(namespace=args)
+    log = args.log
     # A run that ended before pytest started writes no log; the report names that rather than failing the step that reads it.
     if log.exists():
-        print(report(log.read_text()), end="")
+        print(report(log.read_text(), summary=args.summary), end="")
     else:
         print(f"no report log at {log}: the run wrote none")

@@ -38,4 +38,15 @@ jobs:
         with:
           node-version: '22'
       - name: Portable source and phone contracts
+        id: portable
         run: make check-portable check-contracts
+      - name: Report portable Python test costs
+        if: ${{ always() && steps.portable.outcome != 'skipped' }}
+        run: |
+          python3 tests/costs.py .pytest_cache/check-portable-log.jsonl
+          {
+            echo '### Portable Python tests'
+            echo '```text'
+            python3 tests/costs.py --summary .pytest_cache/check-portable-log.jsonl
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
