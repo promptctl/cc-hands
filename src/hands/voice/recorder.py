@@ -12,22 +12,27 @@ import asyncio
 import contextlib
 import json
 import shutil
-import threading
 import wave
+from contextvars import copy_context
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 
 import numpy as np
 import soxr
+from loguru import logger
 
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, unit
-from hands.voice.clips import RATE, SLOT, Clip, Fate, Heard, Hearings, Reference, Sound, plays, voices
+from hands.threads import settles_off_loop
+from hands.voice.clips import HEARING_SECONDS, RATE, SLOT, Clip, Fate, Heard, Hearings, Reference, Sound, plays, voices
 
 # The most the clips store keeps, about nine hours of clips at 64 KB a second, cancelled and reference, kept as the most recent
 # real use to replay: past this, whole runs go, oldest first.
 CLIPS_BYTES = 2 * 1024**3
+# Two closed clips can wait in addition to the one writer that holds its audio until disk I/O ends.
+PENDING_RECORDINGS = 2
 
 
 def track(references: tuple[Reference | None, ...]) -> bytes:
@@ -161,10 +166,9 @@ class Recorder:
         self._clock = clock
         self._record = record
         self._cap = cap
-        # [LAW:no-shared-mutable-globals] the run's directory once claimed, the bytes it holds, and each earlier run and
-        # its bytes, counted once as the directory is claimed and kept up to date by each write and prune since: written
-        # by each recording's writing thread under the one lock.
-        self._writing = threading.Lock()
+        self._pending: dict[int, Sound] = {}
+        self._writing: asyncio.Future[Path] | None = None
+        # [LAW:no-shared-mutable-globals] only the single write in flight owns the on-disk state.
         self._directory: Path | None = None
         self._current = 0
         self._runs: dict[Path, int] = {}
@@ -176,38 +180,85 @@ class Recorder:
         return ()
 
     def ended(self, clip: Clip, fate: Fate, sound: Sound) -> Hearings:
+        if len(self._pending) >= PENDING_RECORDINGS:
+            return (_queue_full,)
+
+        # [LAW:carrying-cost] a hearing holds its clip's number. Its reservation owns the audio until the write starts
+        # or the hearing expires, including a hearing whose lane never starts it.
+        number = clip.number
+        self._pending[number] = sound
+
+        def expire() -> None:
+            _ = self._pending.pop(number, None)
+
+        expiry = self._clock.call_at(self._clock.now() + HEARING_SECONDS, expire)
+
         async def keep() -> Heard:
-            # [LAW:nothing-unseen] how long the clip was, whether what hands played over it went with it, and in which voices.
-            annotate(seconds=round(sound.seconds, 3), reference=sound.reference is not None, voices=voices(sound))
-            facts: dict[str, object] = {"clip": clip.number, "opener": clip.opener, "fate": fate}
-            directory = await asyncio.to_thread(self._written, str(clip.number), sound, facts)
-            annotate(kept=directory / f"{clip.number}.cancelled.wav")
-            return Heard(None, None)
+            try:
+                while self._writing is not None:
+                    # A timed-out hearing may have left native I/O running. Wait within this hearing's own deadline.
+                    _ = await asyncio.wait({self._writing})
+                audio = self._pending.pop(number, None)
+                if audio is None:
+                    raise TimeoutError(f"nothing after {HEARING_SECONDS:g} s")
+                # [LAW:nothing-unseen] how long the clip was, whether it has a reference, and in which voices.
+                annotate(seconds=round(audio.seconds, 3), reference=audio.reference is not None, voices=voices(audio))
+                facts: dict[str, object] = {"clip": number, "opener": clip.opener, "fate": fate}
+                context = copy_context()
+
+                def save() -> Path:
+                    return context.run(self._written, str(number), audio, facts)
+
+                write = settles_off_loop(save, "writing a clip")
+                self._writing = write
+                write.add_done_callback(self._finished)
+                try:
+                    directory = await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    write.add_done_callback(partial(_late_failure, number))
+                    raise
+                annotate(kept=directory / f"{number}.cancelled.wav")
+                return Heard(None, None)
+            finally:
+                expiry.cancel()
+                expire()
 
         return (keep,)
+
+    def _finished(self, write: asyncio.Future[Path]) -> None:
+        if self._writing is write:
+            self._writing = None
 
     def _written(self, name: str, sound: Sound, facts: dict[str, object]) -> Path:
         """One recording in the run's directory, claimed by the first, and the store pruned back under the cap after it
         where an earlier run is left to delete; the run's directory."""
-        with self._writing:
-            match self._directory:
-                case None:
-                    directory = self._directory = claimed(self._root, self._named)
-                    # A second installation can keep its store under this root. Only a
-                    # run has its own recordings immediately inside it.
-                    self._runs = {
-                        run: size(run)
-                        for run in self._root.iterdir()
-                        if run != directory
-                        and not run.is_symlink()
-                        and run.is_dir()
-                        and any(run.glob("*.cancelled.wav"))
-                    }
-                case Path() as directory:
-                    pass
-            self._current += recording(directory, name, sound, facts)
-            if self._runs and self._current + sum(self._runs.values()) > self._cap:
-                # Its own unit: what was written is kept whether or not the prune after it fails, which its event says.
-                with contextlib.suppress(Exception), unit("clips.pruned", self._record, begun(self._clock)):
-                    self._runs = pruned(self._runs, self._current, self._cap)
-            return directory
+        match self._directory:
+            case None:
+                directory = self._directory = claimed(self._root, self._named)
+                # A second installation can keep its store under this root. Only a
+                # run has its own recordings immediately inside it.
+                self._runs = {
+                    run: size(run)
+                    for run in self._root.iterdir()
+                    if run != directory
+                    and not run.is_symlink()
+                    and run.is_dir()
+                    and any(run.glob("*.cancelled.wav"))
+                }
+            case Path() as directory:
+                pass
+        self._current += recording(directory, name, sound, facts)
+        if self._runs and self._current + sum(self._runs.values()) > self._cap:
+            # Its own unit: what was written is kept whether or not the prune after it fails, which its event says.
+            with contextlib.suppress(Exception), unit("clips.pruned", self._record, begun(self._clock)):
+                self._runs = pruned(self._runs, self._current, self._cap)
+        return directory
+
+
+async def _queue_full() -> Heard:
+    raise RuntimeError(f"the recorder has {PENDING_RECORDINGS} clips waiting to be written")
+
+
+def _late_failure(clip: int, write: asyncio.Future[Path]) -> None:
+    if not write.cancelled() and (error := write.exception()) is not None:
+        logger.opt(exception=error).error(f"recording clip {clip} failed after its hearing ended")

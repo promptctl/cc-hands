@@ -5,11 +5,16 @@ cap by whole runs, oldest first; and anything that cannot be written failing its
 import asyncio
 import contextlib
 import json
+import threading
 import wave
+import weakref
+from collections.abc import Awaitable
 from pathlib import Path
+from typing import Protocol, cast, override
 
 import numpy as np
 import pytest
+from conftest import running
 
 from hands.core.playback import Own
 from hands.sessions.audit import Entry
@@ -17,9 +22,11 @@ from hands.sessions.home import Home
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice import recorder as recorders
-from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import RATE, Clip, Playhead, Reference, Sound, Synthesis
+from hands.voice.clipowner import HEARING_SECONDS, ClipOwner
+from hands.voice.clips import RATE, Clip, Fate, Hearings, Playhead, Reference, Sound, Synthesis
+from hands.voice.floorcontrol import Gate, GateWritten
 from hands.voice.recorder import Recorder, track
+from hands.voice.turnstop import Typed
 
 
 class Unused:
@@ -59,6 +66,103 @@ async def kept(clock: VirtualClock, recorder: Recorder, clip: Clip, sound: Sound
     with contextlib.suppress(Exception):
         await owner._heard(recorder, clip, write, begun(clock))
     return events(recorded, "hearing")[-1]
+
+
+async def test_a_stalled_recording_releases_expired_audio_and_the_next_writes_are_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, errors: list[str]
+) -> None:
+    class Receipts(Protocol):
+        def get(self) -> Awaitable[WideEvent]: ...
+        def put_nowait(self, item: WideEvent, /) -> None: ...
+
+    clock = VirtualClock()
+    loop = asyncio.get_running_loop()
+    started = asyncio.Future[None]()
+    released = threading.Event()
+    completions = cast(Receipts, asyncio.Queue[WideEvent]())
+    resolved = cast(Receipts, asyncio.Queue[WideEvent]())
+    sounds: dict[int, weakref.ReferenceType[Sound]] = {}
+    writers: list[str] = []
+
+    def record(entry: Entry) -> None:
+        if isinstance(entry, WideEvent):
+            if entry.event == "hearing":
+                completions.put_nowait(entry)
+            elif entry.event == "clip":
+                resolved.put_nowait(entry)
+
+    class Observed(Recorder):
+        @override
+        def ended(self, clip: Clip, fate: Fate, sound: Sound) -> Hearings:
+            sounds[clip.number] = weakref.ref(sound)
+            return super().ended(clip, fate, sound)
+
+        @override
+        def _written(self, name: str, sound: Sound, facts: dict[str, object]) -> Path:
+            writers.append(name)
+            return super()._written(name, sound, facts)
+
+    original_recording = recorders.recording
+
+    def recording(directory: Path, name: str, sound: Sound, facts: dict[str, object]) -> int:
+        if name == "1":
+            _ = loop.call_soon_threadsafe(started.set_result, None)
+            _ = released.wait()
+            raise OSError("the disk returned an error after the deadline")
+        return original_recording(directory, name, sound, facts)
+
+    monkeypatch.setattr(recorders, "recording", recording)
+    recorder = Observed(clock, tmp_path, "run", record)
+    owner = ClipOwner(clock, Unused(), (recorder,), record)
+    gate = Gate()
+
+    async with running([owner]) as run:
+        async def clip(number: int) -> None:
+            nonlocal gate
+            opened = gate.after("start", "push-to-talk")
+            gate = opened.after("drop", "push-to-talk")
+            pcm = tone(number, 2)
+            await run.worker.queue_frames([
+                GateWritten(gate=opened), opened.framed(pcm, pcm, None, RATE, 1), GateWritten(gate=gate)
+            ])
+            assert (await resolved.get()).facts["clip"] == number
+
+        try:
+            await clip(1)
+            await started
+            clock.advance(HEARING_SECONDS)
+            assert (await completions.get()).outcome == "failed"
+
+            await clip(2)
+            await clip(3)
+            await clock.scheduled(clock.at + HEARING_SECONDS)
+            clock.advance(5)
+            await clip(4)
+            # Let the clip resolution lane move past the last Sound without admitting another recording.
+            await run.worker.queue_frame(Typed(text="still listening"))
+            assert (await resolved.get()).facts["clip"] == 5
+            assert sounds[4]() is None
+
+            clock.advance(HEARING_SECONDS - 5)
+            receipts = [await completions.get() for _ in range(3)]
+            expired = f"TimeoutError: nothing after {HEARING_SECONDS:g} s"
+            assert [(event.facts["clip"], event.error) for event in receipts] == [
+                (2, expired), (3, expired), (4, "RuntimeError: the recorder has 2 clips waiting to be written")
+            ]
+            assert writers == ["1"]
+            assert [number for number, sound in sounds.items() if sound() is not None] == [1]
+
+            released.set()
+            await clip(6)
+            await clip(7)
+            receipts = [await completions.get() for _ in range(2)]
+            assert [(event.facts["clip"], event.outcome) for event in receipts] == [(6, "ok"), (7, "ok")]
+        finally:
+            released.set()
+
+    assert writers == ["1", "6", "7"]
+    assert errors.pop() == "recording clip 1 failed after its hearing ended"
+    assert read(tmp_path / "run" / "6.cancelled.wav")[-1] == tone(6, 2)
 
 
 async def test_a_clip_at_the_desk_is_kept_after_the_canceller_with_its_reference_and_voices(
