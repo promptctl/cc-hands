@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Literal, Protocol, cast, override
 
 import pytest
-from conftest import captured_under, consuming, events, model_facts, patiently, running, unprompted
+from conftest import captured_under, consuming, events, model_facts, running, unprompted
+from doorbell import Doorbell
 from fakedtln import PASS_THROUGH, pass_through
 from loguru import logger
 from pipecat.frames.frames import (
@@ -83,6 +84,7 @@ from hands.sessions.audit import (
     logged_to,
 )
 from hands.sessions.wide import Fact, WideEvent, begun
+from hands.threads import tell
 from hands.virtualclock import VirtualClock
 from hands.voice import desk, pushtotalk, streaming, voicechoice, voices, voiceturn
 from hands.voice import pipeline as built
@@ -116,6 +118,8 @@ class Recorded(FrameProcessor):
 
     def __init__(self) -> None:
         super().__init__()  # (untyped in Pipecat)
+        self.changed: Doorbell = Doorbell()
+        self.first_audio: asyncio.Event = asyncio.Event()
         self.sent: list[str] = []
         self.started = 0
         self.stopped = 0
@@ -131,9 +135,6 @@ class Recorded(FrameProcessor):
         self.order: list[str] = []
         # What hands handed the brain to say in its own words, in order.
         self.told: list[str] = []
-        # How many frames the test's microphone captured have come through to here: it moves while the pipeline still
-        # has that audio to work through, and stops once it has.
-        self.audio = 0
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -149,7 +150,8 @@ class Recorded(FrameProcessor):
                     self.record(announcement[0])
                 return
             case GatedAudio():
-                self.audio += 1
+                self.first_audio.set()
+                return
             case UserWords(words=words):
                 self.asked_from.append(frame.clip)
                 self.first_words.append(frame.first_clip)
@@ -177,14 +179,8 @@ class Recorded(FrameProcessor):
             case InterruptionFrame():
                 self.interrupted += 1
             case _:
-                pass
-
-
-async def until(out: Recorded, what: Callable[[], bool]) -> None:
-    """Until `what` holds, moved by the captured audio coming through to `out`: three minutes of it take longer to come
-    through on a loaded machine than a turn is given to end once it has. Nothing but the gate's clips ends a turn, so a
-    turn left open fails here instead of ending late."""
-    await patiently(what, lambda: out.audio)
+                return
+        self.changed.ring()
 
 
 class NoSpeech(IdentityFilter):
@@ -340,7 +336,8 @@ class Rig:
         await self.worker.queue_frames([GateWritten(gate=gate), gate.framed(sound, sound, None, 16000, 1)])
 
     async def until(self, what: Callable[[], bool]) -> None:
-        await until(self.out, what)
+        changed: Doorbell = self.out.changed
+        await changed.until(what)
 
     async def everything_sent(self, clips: int) -> list[str]:
         """What the model was sent once the test's `clips` clips are all resolved, closed by one more spoken clip.
@@ -419,6 +416,13 @@ async def rigged(
     recorded: list[Entry] = []
     prompted: list[None] = []
     streamed = Streamed()
+    out = Recorded()
+    loop = asyncio.get_running_loop()
+
+    def record(entry: Entry) -> None:
+        recorded.append(entry)
+        # Streaming reports its model load from its own thread.
+        _ = tell(loop, out.changed.ring)
 
     def fetched(_gating: int) -> Callable[[OnMLX], Streamed]:
         return lambda _on: streamed
@@ -430,21 +434,23 @@ async def rigged(
 
     clock = VirtualClock() if clock is None else clock
     prompt: Callable[[], Awaitable[str | None]] = vocabulary
-    voice = voiced(clock, tmp_path, voicechoice.DEFAULT, llm, prompt, recorded.append, lambda: PASS_THROUGH)
-    out, live = Recorded(), dict[SessionId, Session]()
+    voice = voiced(clock, tmp_path, voicechoice.DEFAULT, llm, prompt, record, lambda: PASS_THROUGH)
+    live: dict[SessionId, Session] = {}
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
 
     async def transcribe(_self: Whisper, clip: int, sound: Sound, _prompt: str | None) -> ClipHeard:
         # The samples the model would be given: what the microphone heard.
         heard.append(sound.cancelled)
+        out.changed.ring()
         return ClipHeard(clip, await texts.get() or None, ())
 
     monkeypatch.setattr(Whisper, "_heard", transcribe)
     # The floor sits where build_voice puts it, between the clip owner and the user aggregator.
     received: list[None] = []
-    cue_receipt(voice.user_turns, lambda _destination: received.append(None))
+    cue_receipt(voice.user_turns, out.changed.after(lambda _destination: received.append(None)))
     told: list[Told] = []
+    report = out.changed.after(told.append)
     # The assistant aggregator ends the pipeline, as build_voice puts it: a barge-in goes on once it has written what it cut off.
     stages = [
         voice.stt,
@@ -455,7 +461,7 @@ async def rigged(
         voice.assistant_turns,
     ]
     async with running(
-        stages, [LatencyObserver(clock, voice.stt, lambda item, _destination: told.append(item)), *watching]
+        stages, [LatencyObserver(clock, voice.stt, lambda item, _destination: report(item)), *watching]
     ) as run:
         yield Rig(
             run.worker,
@@ -896,6 +902,7 @@ class Speaker(FrameProcessor):
     def __init__(self) -> None:
         super().__init__()  # (untyped in Pipecat)
         self.playing: list[played.Marker] = []
+        self.marked: asyncio.Event = asyncio.Event()
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -903,6 +910,7 @@ class Speaker(FrameProcessor):
         match frame:
             case played.Marker():
                 self.playing.append(frame)
+                self.marked.set()
             case InterruptionFrame():
                 self.playing.clear()
                 await self.push_frame(frame, direction)
@@ -917,14 +925,17 @@ async def reading(
     """The rig with the player behind it, as the pipeline stands it ahead of the speaker, partway through reading a reply,
     and a line said through `heard` waiting on the speaker: what the player records, and that line's waiter."""
     cut: list[Entry] = []
-    player, speaker, output = Player(cut.append), IdentityFilter(), Speaker()
+    player, speaker = Player(cut.append), IdentityFilter()
+    output = Speaker()
     async with rigged(
         monkeypatch, tmp_path, FrameProcessor(), [player.lines, speaker, output], [player.watching(speaker, output)]
     ) as rig:
         await rig.worker.queue_frames([spoken("The parser is fixed."), spoken("Its tests pass.")])
         line = asyncio.create_task(player.heard(hands_says("Shall I push it?")))
         try:
-            await rig.until(lambda: len(output.playing) == 1)
+            marked: asyncio.Event = output.marked
+            await marked.wait()
+            assert len(output.playing) == 1
             yield rig, cut, line
         finally:
             line.cancel()
@@ -1009,9 +1020,8 @@ async def test_words_said_over_hands_in_a_clip_the_voice_opened_cut_it_off_while
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
         rig.streamed.said.put("wait, not")
         await rig.clip(["listening", "arming", *SPEAKING], by="conversation mode")
-        await rig.until(line.done)
         # Cut while the clip is still open: the user has not stopped speaking.
-        assert (line.result(), rig.out.released) == (False, 0)
+        assert (await line, rig.out.released) == (False, 0)
         assert cut == [BargeIn("The parser is fixed.", 1)]
         assert (rig.out.started, rig.out.interrupted) == (1, 1)
         await rig.clip([*SPEAKING, "listening"], by="conversation mode")
@@ -1089,8 +1099,7 @@ async def test_a_clip_the_voice_opened_not_heard_while_open_barges_in_on_the_wor
         # Heard whole as it closes, and cut on its words then; its end says why it was not heard open.
         await rig.clip([*SPEAKING, "listening"], by="conversation mode")
         await rig.texts.put("wait, not yet")
-        await rig.until(line.done)
-        assert line.result() is False
+        assert await line is False
         assert cut == [BargeIn("The parser is fixed.", 1)]
         await rig.until(lambda: user_turns(rig) == [("on a person", True)])
         await rig.until(lambda: bool(end_of(rig, 1)))
@@ -1124,8 +1133,7 @@ async def test_a_person_over_hands_in_a_clip_the_voice_opened_cuts_it_off_while_
             rig.streamed.said.put("wait")
         await rig.clip(["listening", "arming", *SPEAKING, *SPEAKING], by=by, voices=(SPOKEN_IN,))
         # Cut while the clip is still open, on the first words heard in it: the canceller took hands' voice out of the sound.
-        await rig.until(line.done)
-        assert (line.result(), rig.out.released) == (False, 0)
+        assert (await line, rig.out.released) == (False, 0)
         assert cut == [BargeIn("The parser is fixed.", 1)]
         assert (rig.out.started, rig.out.interrupted) == (1, 1)
         await rig.clip(["listening"], by=by, voices=(SPOKEN_IN,))
@@ -1174,7 +1182,7 @@ async def test_the_reply_a_turn_cut_off_is_written_ahead_of_the_words_that_cut_i
     stages: list[FrameProcessor] = [IdentityFilter() for _ in range(8)]
     async with rigged(monkeypatch, tmp_path, FrameProcessor(), stages) as rig:
         written: list[Entry] = []
-        record_turns(*rig.conversation, written.append)
+        record_turns(*rig.conversation, rig.out.changed.after(written.append))
         await rig.worker.queue_frames([LLMFullResponseStartFrame(), ended("The parser is fixed.")])
         await rig.until(lambda: "The parser is fixed." in rig.out.order)
         await rig.clip(states, by=by)
@@ -1449,7 +1457,7 @@ def by_push_to_talk(number: int) -> list[Told]:
 async def test_a_turn_with_no_words_is_told_as_that_once_it_ends(rig: Rig) -> None:
     await by_hand(rig, 1)
     await rig.texts.put("")
-    await rig.until(lambda: rig.out.stopped == 1)
+    await rig.until(lambda: rig.out.stopped == 1 and len(rig.told) >= 3)
     assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "no words")]
 
 
@@ -1462,7 +1470,7 @@ async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(ri
     await rig.until(lambda: rig.out.resolved == [1])
     await rig.clip(["up"])
     await rig.texts.put("")
-    await rig.until(lambda: rig.out.sent == ["what time is it"])
+    await rig.until(lambda: rig.out.sent == ["what time is it"] and len(rig.told) >= 5)
     assert rig.out.asked_from == [Clip(2, "push-to-talk")]
     assert rig.out.first_words == [Clip(1, "push-to-talk")]
     assert rig.told == [
@@ -1499,7 +1507,7 @@ async def test_a_clip_whisper_is_slow_to_transcribe_is_sent_with_its_own_turn(
         await clock.sleep(0)
         assert rig.out.stopped == 0
         await rig.texts.put("what time is it")
-        await rig.until(lambda: rig.out.sent == ["what time is it"])
+        await rig.until(lambda: rig.out.sent == ["what time is it"] and len(rig.told) >= 3)
         assert rig.out.stopped == 1
         assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "transcript")]
 
@@ -1512,7 +1520,7 @@ async def test_a_clip_whisper_could_not_transcribe_is_told_as_failed_and_not_as_
 
     monkeypatch.setattr(Whisper, "_heard", refused)
     await by_hand(rig, 1)
-    await rig.until(lambda: rig.out.stopped == 1)
+    await rig.until(lambda: rig.out.stopped == 1 and len(rig.told) >= 3)
     assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "failed")]
 
 
@@ -1523,20 +1531,22 @@ async def test_a_clip_whisper_never_finishes_transcribing_fails_and_ends_its_tur
     await rig.clock.sleep(0)
     assert rig.out.stopped == 0
     rig.clock.advance(1)
-    await rig.until(lambda: rig.out.stopped == 1 and rig.out.resolved == [1])
+    await rig.until(lambda: rig.out.stopped == 1 and rig.out.resolved == [1] and len(rig.told) >= 3)
     assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "failed")]
 
 
 async def test_a_long_turn_has_as_long_as_it_ran_to_be_transcribed(rig: Rig) -> None:
     seconds = int(TRANSCRIBING_SECONDS) + 5
     await rig.clip(["down"], sound=SPEECH * (50 * seconds))
-    await rig.until(lambda: rig.out.audio == 1)
+    await rig.out.first_audio.wait()
     await rig.clip(["up"])
     await rig.until(lambda: len(rig.heard) == 1)
     rig.clock.advance(seconds - 1)
     await rig.clock.sleep(0)
     await rig.texts.put("a long dictation")
-    await rig.until(lambda: rig.out.stopped == 1 and rig.out.resolved == [1])
+    await rig.until(
+        lambda: rig.out.stopped == 1 and rig.out.resolved == [1] and len(rig.told) >= 3 and bool(rig.out.sent)
+    )
     assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "transcript")]
     assert rig.out.sent == ["a long dictation"]
 
@@ -1606,17 +1616,17 @@ async def test_a_press_that_passes_the_floor_ahead_of_the_last_turns_stop_keeps_
     one, two = Clip(1, "push-to-talk"), Clip(2, "conversation mode")
     async with running([Floor(lambda id: id, dict, SYSTEM), out], []) as run:
         await run.worker.queue_frames([TurnOpened(clip=one), TurnResolved(clip=one)])
-        await until(out, lambda: out.resolved == [1])
+        await out.changed.until(lambda: out.resolved == [1])
         # The aggregator stops the first turn behind its clip's resolution, as the second clip opens.
         await run.worker.queue_frames(
             [TurnOpened(clip=two), UserStoppedSpeakingFrame(), waiting(), TextFrame("marker")]
         )
-        await until(out, lambda: "marker" in out.order)
+        await out.changed.until(lambda: "marker" in out.order)
         assert not any(each.startswith("said:") for each in out.order)
         await run.worker.queue_frame(TurnResolved(clip=two))
-        await until(out, lambda: out.resolved == [1, 2])
+        await out.changed.until(lambda: out.resolved == [1, 2])
         await run.worker.queue_frame(UserStoppedSpeakingFrame())
-        await until(out, lambda: "said: The session api is gone." in out.order)
+        await out.changed.until(lambda: "said: The session api is gone." in out.order)
         assert out.order == ["stopped", "marker", "stopped", "said: The session api is gone."]
 
 
