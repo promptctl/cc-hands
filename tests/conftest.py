@@ -907,9 +907,15 @@ def machine(pytestconfig: pytest.Config) -> dict[str, str]:
     return pytestconfig.stash[RUN].machine
 
 
+@pytest.fixture(scope="session")
+def homes(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Keep test homes in pytest's temporary tree without adding to its numbered directory scans."""
+    return tmp_path_factory.mktemp("homes", numbered=False)
+
+
 @pytest.fixture(autouse=True)
 def environment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config
+    monkeypatch: pytest.MonkeyPatch, homes: Path, pytestconfig: pytest.Config
 ) -> Generator[dict[str, str]]:
     """Each test runs in a fresh hermetic environment, whatever a test before it left, with a HOME and a tmux socket
     directory of its own that hold nothing, as pytest's own pytester gives each of its runs, so ~/.claude, ~/.hands,
@@ -917,7 +923,8 @@ def environment(
     of the environment a test runs in: a test that needs a name sets it on top, and builds no environment of its own to
     keep the developer's out."""
     run = pytestconfig.stash[RUN]
-    yield from entered(monkeypatch, run.machine, run.tools, run.sentences, tmp_path_factory.mktemp("home"))
+    home = Path(tempfile.mkdtemp(prefix="home-", dir=homes))
+    yield from entered(monkeypatch, run.machine, run.tools, run.sentences, home)
 
 
 async def unread() -> InFront:
