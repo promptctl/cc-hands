@@ -237,6 +237,43 @@ async def listening(browser: Opened, hands: Hands, *init: str) -> Page:
     return page
 
 
+async def test_a_stalled_wake_worker_releases_its_audio_without_ending_the_call(browser: Opened, hands: Hands) -> None:
+    page = await listening(browser, hands, """
+        window.wakeFeed = {posted: 0, processed: 0, block: false, stopped: 0};
+        window.Worker = class {
+            postMessage({rate, audio, reportProgress}) {
+                if (rate) {
+                    queueMicrotask(() => this.onmessage?.({
+                        data: {kind: "ready", phrase: "Hey Hands", threshold: 0.5, preRollSeconds: 1}
+                    }));
+                } else {
+                    wakeFeed.posted += audio.length;
+                    if (!wakeFeed.block) queueMicrotask(() => {
+                        wakeFeed.processed += audio.length;
+                            if (reportProgress) this.onmessage?.({data: {kind: "processed", samples: audio.length}});
+                    });
+                }
+            }
+            terminate() { wakeFeed.stopped += 1; }
+        };
+    """)
+    destination = hands.gate.gate.phone_call
+    assert destination is not None
+    # More than a window of healthy audio can go through; then the worker stops returning credit.
+    await page.wait_for_function("wakeFeed.processed > rate")
+    await page.evaluate("wakeFeed.block = true")
+    await page.wait_for_function("wakeFeed.stopped || wakeFeed.posted - wakeFeed.processed > rate")
+    assert await page.evaluate("wakeFeed.stopped") == 1
+    assert await page.evaluate("wakeFeed.posted - wakeFeed.processed <= rate")
+    await expect(page.locator("#wake-note")).to_contain_text("the wake word detector fell behind")
+    await hands.until(lambda: detector_states(hands) == ["loaded", "failed"])
+    await button_down(page)
+    await hands.until(lambda: hands.gate.gate.turn_open)
+    await page.mouse.up()
+    await hands.until(lambda: hands.gate.gate.ended == ("sent",))
+    assert hands.gate.gate.phone_call == destination
+
+
 def after(messages: list[dict[str, Any]], mark: dict[str, Any]) -> list[dict[str, Any]]:
     """What the page sent after the last message equal to `mark`."""
     at = max(index for index, each in enumerate(messages) if each == mark)

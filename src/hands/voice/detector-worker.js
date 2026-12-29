@@ -89,8 +89,7 @@ async function load() {
   return { settings, stream };
 }
 
-// What the page sends, in the order it sent it, each message held until it is read: audio sent while the models load is
-// heard once they have, none of it dropped.
+// What the page sends, in the order it sent it, each message held until it is read. The page caps audio not yet processed.
 function inbox() {
   const held = [];
   let wake = () => {};
@@ -115,12 +114,22 @@ async function run() {
   const resample = resampler(rate);
   const { settings, stream } = await load();
   postMessage({ kind: "ready", phrase: settings.phrase, threshold: settings.threshold, preRollSeconds: settings.preRollSeconds });
-  let samples = 0;
-  for await (const { audio, capturedAt } of messages) {
+  // Acknowledge at most about every 20 ms of input, even when the tap sends much smaller blocks.
+  const acknowledgeEvery = Math.round(rate / 50);
+  let samples = 0, processed = 0;
+  for await (const { audio, capturedAt, reportProgress } of messages) {
     const heard16k = resample.push(audio);
     samples += heard16k.length;
     const { heard } = await stream.feed(heard16k);
     if (heard !== null) postMessage({ kind: "heard", score: heard, at: samples / RATE, capturedAt });
+    // An already-open page can reconnect to a newer hub and start this worker with its older page script.
+    if (reportProgress) {
+      processed += audio.length;
+      if (processed >= acknowledgeEvery) {
+        postMessage({ kind: "processed", samples: processed });
+        processed = 0;
+      }
+    }
   }
 }
 
