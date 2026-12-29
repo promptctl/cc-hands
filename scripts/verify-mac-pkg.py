@@ -75,7 +75,10 @@ join_session() {
         # Even a same-version repair must open the file that passed the probe.
         [ "$probed" = "$(/usr/bin/stat -f '%d:%i' "$8")" ] || exit 7
         echo "$9" >> "$REQUESTS"
-        [ "$FAULT" != open ]
+        case "$FAULT" in
+            busy) return 75 ;;
+            open) return 1 ;;
+        esac
     else
         [ "$#" = 10 ] && [ "$8" = "$STAGE/Contents/MacOS/Hands" ] && [ "$9" = --check-install ] || exit 4
         number=$(/usr/bin/plutil -extract CFBundleVersion raw "$STAGE/Contents/Info.plist") || exit 5
@@ -232,6 +235,16 @@ def exercise(package: Path, temp: Path) -> None:
     commit("open", failure="back in Applications")
     verify_installed(app, earlier_code)
     assert attention(settings_home()).finished == "full"
+    # [LAW:behavior-not-structure] The native handoff separately proves exit 75 while setup may still hold its lock.
+    commit("busy", failure="Could not confirm Hands has stopped")
+    verify_installed(app, current_code)
+    verify_installed(stage, earlier_code)
+    # The fake has returned. Reset the two copies with the native helper before exercising a damaged stage.
+    payload_info: dict[str, object] = plistlib.loads((payload / "Contents/Info.plist").read_bytes())
+    data_format = payload_info["HandsDataFormat"]
+    assert isinstance(data_format, str)
+    _ = run(scripts / "replace", "restore", app, stage, policy, data_format)
+    print("Unconfirmed setup left the new app installed and preserved the previous signed recovery copy")
     # A damaged download cannot be committed, while a damaged installed runtime is repairable.
     interpreter = "Contents/Resources/runtime/bin/python3.12"
     (stage / interpreter).unlink()

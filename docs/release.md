@@ -15,8 +15,8 @@ the saved notarytool profile. Keep the credentials on this Mac.
 
 Export absolute paths for `SPEECH_CACHE` (a rehearsal’s speech data
 directory), `PINNED_CLAUDE` (the supported Claude Code binary) and
-`MOCK_ANTHROPIC` (the test server). Use controlled accounts and a desktop
-session for one menu smoke check. Set `BUILD_DEVELOPER_DIR` if compiling
+`MOCK_ANTHROPIC` (the test server). Use a desktop session for the automated
+menu smoke check. Set `BUILD_DEVELOPER_DIR` if compiling
 the dependencies with a different toolchain, such as
 `/Library/Developer/CommandLineTools`. Keep Xcode selected for notarization.
 
@@ -50,7 +50,7 @@ checks that the tag points to a tested master commit and tests each wheel
 with the locked constraints. The Mac downloads those exact inputs, signs,
 notarizes, staples and checks Hands, then creates the draft. It downloads
 the assets again through the authenticated GitHub CLI and prints the
-verified installer path in Downloads. Share that local path with the tester.
+verified installer path in Downloads.
 
 Save the printed tag, revision, run ID and draft ID, plus the Apple submission
 ID and the signing record at `build/release-$TAG-$RUN/SHA256SUMS`. The
@@ -88,41 +88,32 @@ scripts/release-mac.sh download
 
 The verifier compares the manifest and every file, checks Developer ID,
 notarization, Gatekeeper, native code, entitlements, CLI, wheel and sources,
-then compares the regenerated build report with **Hands.json**. Keep the
-browser download and quarantine check for the public link below.
+then compares the regenerated build report with **Hands.json**.
 
-## Try the installer
+## Automated release checks
 
-1. Leave a Claude Code project open in your usual terminal. To upgrade,
-   finish any draft or call and choose **✋ → Quit Hands**.
-2. Open the downloaded **Hands.pkg**, finish Installer and open Hands in
-   Applications. On upgrade, check that the account, voice and completed
-   speech downloads carried over.
-3. In **Claude Code**, choose **Refresh projects**. Check that the open
-   project appears. Grant iTerm2 access if offered. If the plugin was just
-   enabled in an existing session, run `/reload-plugins` there, send a
-   prompt and refresh.
-4. Start voice from **Home** if needed. Press **⌘Q**. Settings and the Dock
-   icon should disappear while the hand stays in the menu bar. Hold the
-   talk key (right Shift by default), ask “Which sessions are open?” and
-   release. Compare the answer with your terminal.
+The exact revision must pass `test.yml`, including both sides of the phone
+pairing API contract. The provider runs with isolated dependencies. The
+consumer sends the same declared interactions through the JavaScript the
+phone uses. The [testing guide](testing.md) describes the separate WebRTC
+smoke coverage.
 
-Record the build and the first unexpected result. Ticket 27 tracks the
-full live checks, including a clean Mac, permissions, delivery, phone and
-upgrade. A temporary install and a voice smoke test with sample sound
-cannot establish Finder launch, real accounts or physical audio.
+Before writing the signing manifest, the release script checks the shipped
+launcher and CLI, runs the installer scripts in an isolated target, and
+checks the native setup handoff. It exercises install, failed upgrade,
+repair, rollback and return to development. A small packaged smoke check
+exercises the assembled menu and voice path with controlled speech and a
+test server.
 
-For an upgrade, keep an earlier compatible installer signed by the same
-publisher. Record its revision, package digest and data format. Before the
-first public installer, use a verified private baseline. Install it,
-personalize it and keep real project sessions open for the update. Check a
-failed handoff, return to the baseline CLI and a successful retry.
+Keep an earlier compatible installer signed by the same publisher for
+recovery, with its revision, package digest and data format. Use the
+device scenarios in ticket 27 to investigate changes or reports involving
+physical microphones, macOS permissions, real accounts or phone networks.
 
 ## Promote the verified draft
 
-The agent runs this separate command only after ticket 27 passes for the
-exact package and sources. Check that the prior installer is available
-for recovery. Keep the README preview until the public path works.
+Run promotion after the automated checks pass for the exact revision and
+signed files. Keep the README preview until the public path works.
 
 Use the same clean tagged checkout, `TAG`, `TEAM` and `PUBLISHER`. Set
 `RUN` and `DRAFT` to the recorded numeric IDs and `EXPECTED` to the
@@ -140,40 +131,21 @@ The script checks the tag and successful runs, compares the saved records,
 and downloads and verifies the full distribution again. It requires the
 Mac wheel, both Linux wheels and constraints. It [publishes the identified
 draft](https://docs.github.com/en/rest/releases/releases#update-a-release)
-as Latest without rebuilding or replacing files. A repair needs a new
-version and fresh verification. Browsers can cache a reused download URL.
+as Latest, then downloads all eight files over the unauthenticated
+versioned URLs and verifies them against the signing record.
 
-## Start at the public repository
+If publication succeeded and public download verification was interrupted,
+resume the download check using the same `TAG`, `TEAM`, `PUBLISHER` and
+`EXPECTED`.
 
-1. Signed out, open [Hands](https://github.com/promptctl/cc-hands), follow
-   **Releases**, check **Latest** and follow **Download Hands.pkg**.
-   Check the versioned URL and save the public assets in a fresh directory.
-   Preserve quarantine. Download the eight assets into an empty directory
-   and ignore GitHub’s generated source snapshots. Compare the public
-   files with the accepted record from the release checkout.
+```bash
+scripts/release-mac.sh public
+```
 
-   ```bash
-   scripts/release-mac.sh verify /absolute/path/to/browser/downloads
-   ```
-
-2. Open that browser download on a clean Mac. Open Settings, sign in,
-   fetch speech data, grant access and start voice. Press ⌘Q. Check that
-   the hand stays, the Dock icon disappears and the terminal keeps focus.
-   Ask which sessions are open, hear the session name, correct the Shop draft, send
-   once and hear the answer. Check the terminal and `hands recall`.
-   Use the same download to upgrade the earlier installation. Confirm
-   settings, sign-in, live sessions and return to development. Check fresh
-   phone pairing and a previously configured Mac on ordinary Wi-Fi.
-3. If those steps pass, remove the README preview, link the versioned
-   package and state the verified macOS floor. Keep the walkthrough and
-   **How to use Hands** help. Describe the project command alongside
-   development, the app data folder and the phone privacy details
-   from the release. Retire resolved [setup gaps](setup-gaps.md). Keep
-   source setup clearly separate for contributors. Visit the landing page
-   again to check the final links.
-4. Record the public release URL, draft ID, run, full revision, digests,
-   machines and redacted observations for install, update and both phone
-   paths in the epic. Close only after the public route works.
+Once the public check passes, link the versioned installer from the README
+and state its macOS floor. Keep the walkthrough and separate contributor
+setup. Record the public URL, draft ID, run, full revision and digests in
+the release ticket. A repair needs a new version and fresh verification.
 
 ## Withdraw a broken release
 
@@ -196,14 +168,13 @@ allow title, notes and status changes while preserving the tag and files.
   [manual setup](setup-gaps.md#using-the-current-code-on-a-mac). v0.2.0
   has a wheel and constraints only. For people already running Hands,
   provide access to the separately verified, compatible same-publisher
-  installer from 27 with its digest, matching sources and
+  installer with its digest, matching sources and
   [rollback steps](setup-gaps.md#update-repair-or-remove-hands).
-- **Later installers.** Recheck the earlier public version against its
-  saved run, verify compatibility with current data and repeat the visitor
-  check. Only then run `gh release edit "$GOOD_TAG" --latest` and restore
+- **Later installers.** Recheck the earlier public version with `public`
+  and its saved record, then verify compatibility with current data.
+  Run `gh release edit "$GOOD_TAG" --latest` and restore
   its versioned link. If none works, use the preview route.
 
-Check the landing page, Releases and the failed release link in the same
-browser and a signed-out session. Verify where each sends a new visitor
-and what someone with Hands installed can do. Record the result and hold
-the next promotion until the affected journeys pass.
+Check that the repository links point to the verified recovery installer
+or preview setup. Record the result and verify the affected behavior before
+promoting another package.

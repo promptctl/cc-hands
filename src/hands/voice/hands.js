@@ -122,6 +122,15 @@ export async function asked(signal, method, path, body, within = ANSWER_MS) {
   }
 }
 
+// [LAW:locality-or-seam] The call view and its HTTP contract use the same requests.
+export function checkPairing(signal, within) {
+  return asked(signal, "GET", "/phone/paired", undefined, within);
+}
+
+export function offerCall(signal, {sdp, rate, page, claim, device}, within) {
+  return asked(signal, "POST", "/offer", {sdp, type: "offer", rate, page, claim, device, readback: "pcm", gesture: "arm"}, within);
+}
+
 // How many answers of a file's that do not hold to hands' sha-256 a page takes before they are what asking again would not
 // change: the first may be a copy the browser kept, the later ones are hands' own, and a run once had two of the runtime's
 // in a row arrive as other bytes (promptctl-testing-c3u.sm9).

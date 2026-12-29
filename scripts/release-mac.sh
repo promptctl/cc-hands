@@ -3,18 +3,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case ${1:-} in
-    candidate|sign|check|draft|download|publish|verify) ;;
-    *) echo "Usage: $0 candidate|sign|check|draft|download|publish|verify" >&2; exit 2 ;;
+    candidate|sign|check|draft|download|publish|public|verify) ;;
+    *) echo "Usage: $0 candidate|sign|check|draft|download|publish|public|verify" >&2; exit 2 ;;
 esac
 : "${TAG:?}" "${TEAM:?}" "${PUBLISHER:?}"
 export UV_CONCURRENT_BUILDS=2 GOMAXPROCS=3 RAYON_NUM_THREADS=3
 export GH_REPO=promptctl/cc-hands GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
-if [[ "$1" == download || "$1" == verify ]]; then
+if [[ "$1" == download || "$1" == verify || "$1" == public ]]; then
     : "${EXPECTED:?Use the SHA256SUMS saved before upload}"
     revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
     number=$(git rev-list --count "$revision")
     if [[ "$1" == verify ]]; then
         exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED" --verify "${2:?Supply the download directory}"
+    fi
+    if [[ "$1" == public ]]; then
+        exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED" --public
     fi
     exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED"
 fi
@@ -65,7 +68,8 @@ identity=(--team "$TEAM" --publisher "$PUBLISHER" --version "$version" --revisio
 if [[ "$1" == publish ]]; then
     : "${DRAFT:?Use the validated draft ID}" "${EXPECTED:?Use the accepted SHA256SUMS}"
     cmp "$EXPECTED" "$work/SHA256SUMS"
-    exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED" --publish "$DRAFT"
+    python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED" --publish "$DRAFT"
+    exec python3.12 scripts/release_draft.py "$revision" "$number" "$EXPECTED" --public
 fi
 if [[ "$1" != draft ]]; then
     : "${SPEECH_CACHE:?}" "${PINNED_CLAUDE:?}" "${MOCK_ANTHROPIC:?}"

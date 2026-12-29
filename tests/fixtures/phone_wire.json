@@ -1,0 +1,71 @@
+{
+  "invite": {
+    "request": {"method": "POST", "path": "/phone/wifi", "headers": {"Authorization": "Bearer desktop-fixture", "Hands-Run": "run-fixture"}},
+    "response": {
+      "status": 200,
+      "headers": {"Cache-Control": "no-store"},
+      "body": {
+        "reference": "fixture-reference",
+        "address": "https://192.0.2.10:47616",
+        "alternatives": ["https://192.0.2.11:47616"],
+        "code": "join.fixture",
+        "expires": "2026-01-01T00:05:00+00:00"
+      }
+    }
+  },
+  "join": {
+    "request": {"method": "POST", "path": "/phone/join", "headers": {"Authorization": "Bearer join.fixture"}, "cache": "no-store"},
+    "response": {"status": 200, "headers": {"Cache-Control": "no-store"}, "body": "phone.fixture"}
+  },
+  "spent": {
+    "request": {"method": "POST", "path": "/phone/join", "headers": {"Authorization": "Bearer join.fixture"}, "cache": "no-store"},
+    "response": {"status": 401, "body": "Choose Connect phone for a fresh code."}
+  },
+  "paired": {
+    "request": {"method": "GET", "path": "/phone/paired", "headers": {"Authorization": "Bearer phone.fixture"}},
+    "response": {"status": 204, "body": null}
+  },
+  "take": {
+    "request": {
+      "method": "POST",
+      "path": "/offer",
+      "headers": {"Authorization": "Bearer phone.fixture", "Content-Type": "application/json"},
+      "body": {"sdp": "offer-first", "type": "offer", "rate": 44100, "page": "tab-first", "claim": "take", "device": "device-one", "readback": "pcm", "gesture": "arm"}
+    },
+    "response": {"status": 200, "body": {"sdp": "answer-sdp", "type": "answer", "call": "first-call", "readback": "pcm", "gesture": "arm"}}
+  },
+  "resume": {
+    "request": {
+      "method": "POST",
+      "path": "/offer",
+      "headers": {"Authorization": "Bearer phone.fixture", "Content-Type": "application/json"},
+      "body": {"sdp": "offer-resumed", "type": "offer", "rate": 44100, "page": "tab-first", "claim": "resume", "device": "device-one", "readback": "pcm", "gesture": "arm"}
+    },
+    "response": {"status": 200, "body": {"sdp": "answer-sdp", "type": "answer", "call": "resumed-call", "readback": "pcm", "gesture": "arm"}}
+  },
+  "wrong_run": {
+    "request": {
+      "method": "POST", "path": "/phone/wifi",
+      "headers": {"Authorization": "Bearer desktop-fixture", "Hands-Run": "earlier-run", "Hands-Revoke": "fixture-reference"}
+    },
+    "response": {"status": 409, "body": "The phone connection changed."}
+  },
+  "wrong_reference": {
+    "request": {
+      "method": "POST", "path": "/phone/wifi",
+      "headers": {"Authorization": "Bearer desktop-fixture", "Hands-Run": "run-fixture", "Hands-Revoke": "earlier-reference"}
+    },
+    "response": {"status": 409, "body": "The phone connection changed."}
+  },
+  "revoke": {
+    "request": {
+      "method": "POST", "path": "/phone/wifi",
+      "headers": {"Authorization": "Bearer desktop-fixture", "Hands-Run": "run-fixture", "Hands-Revoke": "fixture-reference"}
+    },
+    "response": {"status": 204, "body": null}
+  },
+  "revoked": {
+    "request": {"method": "GET", "path": "/phone/paired", "headers": {"Authorization": "Bearer phone.fixture"}},
+    "response": {"status": 401, "body": "Choose Connect phone for a fresh code."}
+  }
+}

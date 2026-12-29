@@ -2,7 +2,10 @@
 
 import hashlib
 import json
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 import release_draft
@@ -28,6 +31,7 @@ class Releases:
             "hands-1.2.3-py3-none-linux_x86_64.whl": b"x86",
         }
         self.published: list[int] = []
+        self.public_requests: list[str] = []
         self.draft = True
         self.seal()
 
@@ -56,6 +60,19 @@ class Releases:
     def transfer(self, publish_id: int | None = None) -> None:
         release_draft.transfer(BUILD, SIGNER, self.record, self.download, publish_id=publish_id)
 
+    def open_public(self, url: str, *, timeout: int) -> BytesIO:
+        prefix = "https://github.com/promptctl/cc-hands/releases/download/v1.2.3/"
+        assert url.startswith(prefix)
+        assert timeout > 0
+        name = url.removeprefix(prefix)
+        self.public_requests.append(name)
+        if name not in self.assets:
+            raise HTTPError(url, 404, "asset unavailable", hdrs=Message(), fp=None)
+        return BytesIO(self.assets[name])
+
+    def verify_public(self) -> None:
+        release_draft.verify_public(BUILD, SIGNER, self.record, self.download)
+
 
 @pytest.fixture
 def releases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Releases:
@@ -72,6 +89,7 @@ def releases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Releases:
 
     monkeypatch.setattr(release_draft, "gh", releases.gh)
     monkeypatch.setattr(release_draft, "inspect_package", inspect)
+    monkeypatch.setattr(release_draft, "urlopen", releases.open_public)
     return releases
 
 
@@ -135,3 +153,27 @@ def test_a_different_build_report_blocks_publication_even_if_transferred_intact(
     with pytest.raises(ValueError, match="build report"):
         releases.transfer(93)
     assert releases.published == []
+
+
+def test_public_route_downloads_the_versioned_distribution(releases: Releases, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_account(*_args: str) -> str:
+        raise AssertionError("The public check needs no GitHub account")
+
+    monkeypatch.setattr(release_draft, "gh", no_account)
+    releases.verify_public()
+    assert len(releases.public_requests) == len(releases.assets)
+    assert set(releases.public_requests) == releases.assets.keys()
+    assert (releases.download / "Hands.pkg").read_bytes() == b"signed"
+    assert releases.published == []
+
+
+def test_public_route_rejects_a_changed_installer(releases: Releases) -> None:
+    releases.assets["Hands.pkg"] = b"changed after promotion"
+    with pytest.raises(ValueError, match=r"Downloaded Hands\.pkg differs"):
+        releases.verify_public()
+
+
+def test_public_route_reports_an_unavailable_release_asset(releases: Releases) -> None:
+    del releases.assets["Hands-sources.tar"]
+    with pytest.raises(HTTPError, match="asset unavailable"):
+        releases.verify_public()

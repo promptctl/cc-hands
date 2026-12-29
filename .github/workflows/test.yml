@@ -71,7 +71,7 @@ jobs:
       - name: make check-types
         run: make check-types
 
-  # The verdict of the jobs above. On ubuntu: it needs a checkout and nothing else, and a macOS runner is the scarce kind.
+  # The verdict also runs the phone consumer contract on Ubuntu, without using a macOS runner.
   # !cancelled(), not always(): a run a newer push cancelled is not one this job reports on.
   test:
     needs: [unit, types]
@@ -100,3 +100,8 @@ jobs:
           path: collected
       - name: Every shard collected the same tests
         run: python3 -I tests/agreement.py collected/*/collected
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Phone consumer contract
+        run: make check-contracts

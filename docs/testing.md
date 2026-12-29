@@ -142,7 +142,7 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 
 ## The commands
 
-- `make check`: the unit layer (`make check-unit`) and the type checks, `pyrefly` and wake-training's (`make check-types`). Run it on every turn.
+- `make check` runs the unit layer (`make check-unit`), both type checks (`make check-types`), and the phone consumer contract (`make check-contracts`). Run it on every turn. The consumer uses Node.js 22 or later.
 - `make check-pair`: the real pair's cases, the `outside` tests in tests/test_streaming.py, with no hold. They load the speech
   models.
 - `make check-rest`: every other `outside` test with no hold, then fritter's Go tests and wake-training's suite.
@@ -160,8 +160,12 @@ For each PR and merge queue entry, `.github/workflows/test.yml` runs four `make 
 Each shard is `pytest --shard=K/N` (tests/shards.py): the tests the Kth of N holds, packed to equal seconds from what each test cost on CI (tests/shard-costs.json), the same cut in every job. The
 cost file is made from the jobs' logs, which print each test's cost (tests/costs.py); tests/shards.py says how. A stale file
 loses no test: it unbalances the shards, and each prints what it was packed at beside what it cost, and the slow tests and
-setups the file does not name. Each also records a digest of the test ids it collected, and the check `test` passes when all
-of the jobs did and the shards' digests are one: a test is in exactly one shard when they collected the same.
+setups the file does not name. Each also records a digest of the test ids it collected. The `test` job checks the shard and
+type results, and compares the digests so each test is assigned once.
+
+The phone pairing HTTP contract uses the same interactions on both sides. The Python suite tests the provider's routes in
+process. The Ubuntu `test` job runs the browser JavaScript in Node against the declared responses. The outside suite
+exercises the assembled WebRTC connection with controlled audio.
 
 `.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: `make check-pair` and `make check-rest`,
 the tests marked `outside`, fritter's Go tests and wake-training's suite. They are about 1,800 s of tests and each job spends
