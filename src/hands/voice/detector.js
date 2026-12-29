@@ -28,24 +28,46 @@ export class Ring {
 // floats of -1 to 1 at `rate`, in the order they are fed; the detector takes a copy, so the caller's buffer stays its own.
 export function startDetector({ rate, onReady, onFailed, onHeard, onWaiting }) {
   const worker = new Worker("/detector-worker.js", { type: "module" });
+  let pending = 0, allowance = null, stopped = false;
+
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    worker.onmessage = worker.onerror = null;
+    worker.terminate();
+  }
+
+  function fail(why) {
+    stop();
+    onFailed(why);
+  }
+
   worker.onmessage = ({ data }) => {
     switch (data.kind) {
-      case "ready": return onReady({ phrase: data.phrase, threshold: data.threshold, preRollSeconds: data.preRollSeconds });
+      case "ready":
+        allowance = Math.round(rate * data.preRollSeconds);
+        return onReady({ phrase: data.phrase, threshold: data.threshold, preRollSeconds: data.preRollSeconds });
+      case "processed": pending -= data.samples; return;
       case "heard": return onHeard(data.score, data.at, data.capturedAt);
       case "waiting": return onWaiting(data.why);
-      case "failed": return onFailed(data.why);
-      default: return onFailed(`the wake word detector said something this page does not read: ${JSON.stringify(data)}`);
+      case "failed": return fail(data.why);
+      default: return fail(`the wake word detector said something this page does not read: ${JSON.stringify(data)}`);
     }
   };
   // A worker that fails outside its own words, as one whose script is refused or does not parse, has only the browser's.
-  worker.onerror = event => onFailed(`the wake word detector stopped: ${event.message || "its script could not be loaded"}`);
+  worker.onerror = event => fail(`the wake word detector stopped: ${event.message || "its script could not be loaded"}`);
   authorizeDetector(worker, rate);
   return {
     feed: (samples, capturedAt) => {
+      if (stopped || allowance === null) return;
+      // [LAW:single-enforcer] Count before copying or transferring a block. Once the detector falls more than
+      // a pre-roll behind, the microphone audio that would go with its wake is already being overwritten.
+      if (pending + samples.length > allowance) return fail("the wake word detector fell behind the microphone");
+      pending += samples.length;
       // A transferred buffer is detached whole, and `samples` may be a view on a buffer of the caller's: it sends its own.
       const own = samples.slice();
-      worker.postMessage({ audio: own, capturedAt }, [own.buffer]);
+      worker.postMessage({ audio: own, capturedAt, reportProgress: true }, [own.buffer]);
     },
-    stop: () => worker.terminate(),
+    stop,
   };
 }

@@ -385,10 +385,26 @@ async rate => {
 """
 
 FEED = """
-({ encoded, piece }) => {
+async ({ encoded, piece }) => {
   const bytes = Uint8Array.from(atob(encoded), each => each.charCodeAt(0));
   const heard = new Int16Array(bytes.buffer);
-  for (let at = 0; at < heard.length; at += piece) detector.feed(Float32Array.from(heard.subarray(at, at + piece), each => each / 32768));
+  for (let at = 0; at < heard.length; at += piece) {
+    const samples = Float32Array.from(heard.subarray(at, at + piece), each => each / 32768);
+    if (samples.length < piece) {
+      detector.feed(samples);
+      break;
+    }
+    const processed = new Promise(done => {
+      function heardBlock({ data }) {
+        if (data.kind !== "processed") return;
+        detectorWorker.removeEventListener("message", heardBlock);
+        done();
+      }
+      detectorWorker.addEventListener("message", heardBlock);
+    });
+    detector.feed(samples);
+    await processed;
+  }
 }
 """
 
@@ -421,12 +437,22 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
 ) -> None:
     asked_of = list[str]()
     browser.context.on("request", lambda request: asked_of.append(request.url))
+    await browser.context.add_init_script("""
+        const NativeWorker = window.Worker;
+        window.Worker = class extends NativeWorker {
+            constructor(...args) {
+                super(...args);
+                window.detectorWorker = this;
+            }
+        };
+    """)
     page = await browser.open(hands.address("/"))
     # Hands said in passing comes first, with a second of silence either side: the word is in what comes after it.
     before = silence(1.0) + spoken(IN_PASSING) + silence(1.0)
     said = silence(1.0) + spoken(PHRASE) + silence(1.0)
-    # All of it is fed as the detector starts, before its models have loaded: it is heard once they have, and in the order it came.
-    await page.evaluate(START_DETECTOR, PHONE_RATE)
+    # Feed after readiness as the call does, stepping through working audio by the worker's acknowledgments.
+    await detecting(page)
+    await page.wait_for_function("events.some(each => each.kind === 'ready')")
     await page.evaluate(FEED, {"encoded": at_the_phones_rate(before + said), "piece": PIECE})
     await page.wait_for_function("events.some(each => each.kind === 'heard')")
     [ready, *_, heard] = await page.evaluate("events")
