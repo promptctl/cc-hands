@@ -947,11 +947,14 @@ def test_failed_scan_is_not_a_claim_that_no_projects_are_open(tmp_path: Path) ->
     window.resident.projects.scan.begin(refuse)
     _ = window.visit(Action.HELP)
     work.run()
-    result = window.visit(Action.POLL)
-    assert "Couldn’t check" in result.detail
-    assert "No sessions open?" not in result.detail
+    empty_guidance = "No sessions open?"
+    failed = window.visit(Action.POLL).detail
+    assert "Couldn’t check" in failed
+    assert empty_guidance not in failed
     work.run()
-    assert "No sessions open?" in window.visit(Action.POLL).detail
+    empty = window.visit(Action.POLL).detail
+    assert empty_guidance in empty
+    assert "Couldn’t check" not in empty
 
 
 @pytest.mark.parametrize("dismiss", [False, True], ids=["quit", "dismiss"])
