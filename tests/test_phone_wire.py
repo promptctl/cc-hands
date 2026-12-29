@@ -92,6 +92,20 @@ def compare_json(response: web.Response, expected: object, *opaque: str) -> dict
     return identifiers
 
 
+async def test_the_phone_serves_its_microphone_worklet_module() -> None:
+    app = web.Application()
+    _ = app.add_routes(phone_routes(VirtualClock(), Calls("answer-sdp"), "desktop-fixture", lambda _: None))
+    router: Router = app.router
+    request = make_mocked_request("GET", "/microphone-worklet.js", app=app)
+    match = await router.resolve(request)
+    response = await match.handler(request)
+
+    assert isinstance(response, web.Response)
+    assert (response.status, response.content_type) == (200, "text/javascript")
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.body
+
+
 async def test_phone_routes_supply_the_browser_contract() -> None:
     wire = cast(
         dict[str, Exchange], json.loads(Path(__file__).with_name("fixtures").joinpath("phone_wire.json").read_text())

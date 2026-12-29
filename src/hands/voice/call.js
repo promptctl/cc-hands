@@ -2,6 +2,7 @@
 // the app's views is no move of the call's. It takes the elements of the shell's hero by id, and the transcript the Call view
 // (views/call.js) shows: the call writes it whether that view is shown or not.
 import {carriesToken, checkPairing, offerCall, paired, pairingProblem, retirePairing, wording} from "/hands.js";
+import {TAP_PROCESSOR, loadMicrophoneWorklet} from "./microphone-worklet.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
@@ -45,14 +46,6 @@ const wakeNote = document.getElementById("wake-note");
 const count = document.getElementById("count");
 const out = document.getElementById("out");
 const transcript = document.getElementById("transcript");
-
-// Every render quantum of the microphone goes to the page as it is captured; whatever is sent in comes back out after
-// every block captured before it, which is how a release is sent only once the words said before it have been.
-const TAP = `
-registerProcessor("tap", class extends AudioWorkletProcessor {
-  constructor() { super(); this.port.onmessage = ({data}) => this.port.postMessage(data); }
-  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage({samples: ch.slice(0), capturedAt: currentTime}); return true; }
-});`;
 
 // The microphone, opened at the first Connect pressed and kept across every call made again after it, which no press
 // starts: a browser opens the microphone for a press, not for a page calling on its own.
@@ -381,15 +374,9 @@ async function open(signal) {
   try {
     signal.throwIfAborted();
     audio = new AudioContext();
-    const moduleURL = URL.createObjectURL(new Blob([TAP], {type: "text/javascript"}));
-    try {
-      await audio.audioWorklet.addModule(moduleURL);
-    } finally {
-      // [LAW:no-ambient-temporal-coupling] Module setup owns the URL until its load settles.
-      URL.revokeObjectURL(moduleURL);
-    }
+    await loadMicrophoneWorklet(audio.audioWorklet);
     signal.throwIfAborted();
-    const tap = new AudioWorkletNode(audio, "tap");
+    const tap = new AudioWorkletNode(audio, TAP_PROCESSOR);
     const mute = audio.createGain();
     mute.gain.value = 0;
     // A silent output keeps the browser pulling microphone samples through the tap.
