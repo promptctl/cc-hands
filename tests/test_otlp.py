@@ -1,13 +1,14 @@
 """The OTLP export edge: each wide event goes to the audit log, and to the collector where one is set, as a span and as a
 log record; each batch sent as each signal is said in the log, by span id, with why where the collector did not take it."""
 
+import asyncio
 import json
 import queue
 import socket
 import threading
 import time
 import weakref
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,7 +61,7 @@ from hands.sessions.otlp import (
     traced,
 )
 from hands.sessions.wide import WideEvent, annotate, begun, count, root, unit
-from hands.threads import settles_off_loop
+from hands.threads import settles_off_loop, tell
 from hands.virtualclock import VirtualClock
 
 STARTED = datetime(2026, 10, 3, 12, 0, 0, 250_000, tzinfo=UTC)
@@ -658,34 +659,47 @@ class _Stuck:
     not resolve does, until the test releases it; a send to any other path is taken whole."""
 
     def __init__(self, *paths: str) -> None:
-        self.paths = paths
-        self.sending = threading.Event()
+        self.paths = frozenset(paths)
+        self._pending = set(paths)
+        self._loop = asyncio.get_running_loop()
+        self.sending: asyncio.Future[None] = self._loop.create_future()
         self.released = threading.Event()
 
     def post(self, request: Request, timeout: float) -> bytes:
-        if not request.full_url.endswith(self.paths):
+        if request.selector not in self.paths:
             return b"{}"
-        self.sending.set()
+        _ = tell(self._loop, self._entered, request.selector)
         self.released.wait()
         raise TimeoutError("never answered")
 
+    def _entered(self, path: str) -> None:
+        self._pending.discard(path)
+        if not self._pending and not self.sending.done():
+            self.sending.set_result(None)
 
-def test_a_send_still_waiting_as_the_stop_gives_up_is_said_with_every_event_queued_behind_it() -> None:
+
+async def test_a_send_still_waiting_as_the_stop_gives_up_is_said_with_every_event_queued_behind_it() -> None:
+    clock = VirtualClock()
     stuck_on = _Stuck("/v1/traces", "/v1/logs")
     recorded: list[Exported] = []
     exporter = Exporter(
-        "http://otel.example:4318", recorded.append, linger=0.01, timeout=0.2, post=stuck_on.post, clock=SYSTEM
+        "http://otel.example:4318", recorded.append, linger=0, timeout=0.5, post=stuck_on.post, clock=clock
     )
     first, behind = _event(span_id="0000000000000001"), _event(span_id="0000000000000002")
-    exporter.send(first)
-    stuck_on.sending.wait()
-    exporter.send(behind)
-    exporter.close()
-    stuck_on.released.set()
-    stuck = f"{STOPPED}: a send was still waiting on the collector"
-    assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded) == [
-        (signal, (first.span_id, behind.span_id), stuck) for signal in ("logs", "traces")
-    ]
+    try:
+        exporter.send(first)
+        await stuck_on.sending
+        exporter.send(behind)
+        stopping = settles_off_loop(exporter.close, "the exporter stop")
+        await clock.sleeping(0.5 + 1)
+        clock.advance(0.5 + 1)
+        await stopping
+        stuck = f"{STOPPED}: a send was still waiting on the collector"
+        assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded) == [
+            (signal, (first.span_id, behind.span_id), stuck) for signal in ("logs", "traces")
+        ]
+    finally:
+        stuck_on.released.set()
 
 
 async def test_a_batch_lingers_on_the_exporter_s_clock_for_what_is_sent_after_its_first_and_goes_once_the_linger_is_over() -> (
@@ -721,40 +735,84 @@ async def test_a_stop_says_a_send_still_waiting_only_once_its_time_has_passed_on
         "http://otel.example:4318", recorded.append, linger=0, timeout=0.5, post=stuck_on.post, clock=clock
     )
     first = _event(span_id="0000000000000001")
-    exporter.send(first)
-    stopping = settles_off_loop(exporter.close, "the stop")
-    # The stop waits out its timeout and a second past it, on the clock, for the first lane; nothing is said before.
-    await clock.sleeping(0.5 + 1)
-    assert recorded == []
-    clock.advance(0.5 + 1)
-    await stopping
-    stuck_on.released.set()
-    stuck = f"{STOPPED}: a send was still waiting on the collector"
-    assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded[:2]) == [
-        (signal, (first.span_id,), stuck) for signal in ("logs", "traces")
-    ]
+    try:
+        exporter.send(first)
+        await stuck_on.sending
+        stopping = settles_off_loop(exporter.close, "the stop")
+        # The stop waits out its timeout and a second past it, on the clock, for the first lane; nothing is said before.
+        await clock.sleeping(0.5 + 1)
+        assert recorded == []
+        clock.advance(0.5 + 1)
+        await stopping
+        stuck = f"{STOPPED}: a send was still waiting on the collector"
+        assert sorted((exported.signal, exported.spans, exported.error) for exported in recorded) == [
+            (signal, (first.span_id,), stuck) for signal in ("logs", "traces")
+        ]
+    finally:
+        stuck_on.released.set()
 
 
-def test_a_send_stuck_on_the_log_records_holds_up_none_of_the_spans() -> None:
+async def test_a_send_stuck_on_the_log_records_holds_up_none_of_the_spans() -> None:
+    loop = asyncio.get_running_loop()
+    closing: list[float] = []
+    waiting_on_both: asyncio.Future[None] = loop.create_future()
+
+    def waited(seconds: float) -> None:
+        closing.append(seconds)
+        if len(closing) == 2 and not waiting_on_both.done():
+            waiting_on_both.set_result(None)
+
+    class ClosingClock(VirtualClock):
+        @override
+        def wait_on(self, condition: threading.Condition, predicate: Callable[[], bool], seconds: float | None) -> bool:
+            if seconds is not None:
+                _ = tell(loop, waited, seconds)
+            return super().wait_on(condition, predicate, seconds)
+
+    clock = ClosingClock()
     stuck_on = _Stuck("/v1/logs")
-    recorded: list[Exported] = []
-    exporter = Exporter(
-        "http://otel.example:4318", recorded.append, linger=0.01, timeout=0.2, post=stuck_on.post, clock=SYSTEM
-    )
+    traces: list[Exported] = []
+    traces_sent: asyncio.Future[None] = loop.create_future()
+    log_receipts: list[Exported] = []
+
+    def traced_batch(exported: Exported) -> None:
+        traces.append(exported)
+        if len(traces) == 2 and not traces_sent.done():
+            traces_sent.set_result(None)
+
+    def record(exported: Exported) -> None:
+        if exported.signal == "traces":
+            _ = tell(loop, traced_batch, exported)
+        else:
+            log_receipts.append(exported)
+
+    exporter = Exporter("http://otel.example:4318", record, clock, linger=0, timeout=0.5, post=stuck_on.post)
     first, behind = _event(span_id="0000000000000001"), _event(span_id="0000000000000002")
-    exporter.send(first)
-    stuck_on.sending.wait()
-    exporter.send(behind)
-    exporter.close()
-    stuck_on.released.set()
-    stuck = f"{STOPPED}: a send was still waiting on the collector"
-    # Each span taken, in one batch or two: `behind` may come within the spans' linger after `first`.
-    traces = [exported for exported in recorded if exported.signal == "traces"]
-    assert [span for exported in traces for span in exported.spans] == [first.span_id, behind.span_id]
-    assert {exported.error for exported in traces} == {None}
-    assert [(exported.spans, exported.error) for exported in recorded if exported.signal == "logs"] == [
-        ((first.span_id, behind.span_id), stuck)
-    ]
+    try:
+        exporter.send(first)
+        await stuck_on.sending
+        exporter.send(behind)
+        # Both trace receipts arrive while the log request is held and before shutdown even begins.
+        await traces_sent
+        assert [(exported.spans, exported.error) for exported in traces] == [
+            ((event.span_id,), None) for event in (first, behind)
+        ]
+        assert log_receipts == []
+
+        stopping = settles_off_loop(exporter.close, "the exporter stop")
+        # Let the completed trace lane exit before expiring the shared shutdown deadline on the held log lane.
+        await waiting_on_both
+        assert closing == [0.5 + 1, 0.5 + 1]
+        await clock.sleeping(0.5 + 1)
+        clock.advance(0.5 + 1)
+        await stopping
+        stuck = f"{STOPPED}: a send was still waiting on the collector"
+        assert len(traces) == 2
+        assert [(exported.spans, exported.error) for exported in log_receipts] == [
+            ((first.span_id, behind.span_id), stuck)
+        ]
+    finally:
+        stuck_on.released.set()
 
 
 async def test_a_full_trace_queue_refuses_only_excess_traces_and_drains_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
