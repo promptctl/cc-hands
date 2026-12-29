@@ -1,6 +1,7 @@
 """The phone's call, made by a page played here by aiortc over loopback: its microphone and button in, hands' speech out."""
 
 import asyncio
+import base64
 import datetime
 import itertools
 import json
@@ -582,6 +583,7 @@ async def memory_call(
     peer, channel = Mock(spec=RTCPeerConnection), Mock(spec=RTCDataChannel)
     peer.close = AsyncMock()
     channel.readyState = "open"
+    channel.bufferedAmount = 0
     channel.send = messages
     call = phone_module.Call(
         peer, phone_module.Outbound(clock, 24000), AudioResampler(), 16000, "memory", asked, began, asyncio.Event()
@@ -2171,6 +2173,47 @@ async def test_phone_audio_retires_on_a_cut_or_silent_speaker_without_blocking_t
         assert await second
     finally:
         await phone.stop()
+
+
+async def test_readback_refuses_a_whole_segment_until_the_same_call_can_send_it() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    recorded: list[Entry] = []
+    phone = MemoryPhone(clock, floor, 16000, 24000, recorded.append, lambda: False)
+    sent: list[str] = []
+    call = await memory_call(phone, clock, "browser", sent.append, drains=True)
+    channel = cast(Mock, call.channel)
+    destination = call.asked.on_call(call.began)
+    player: phone_module.ReadbackPlayer = phone
+    audio = b"\x12\x34" * 24000
+    # The channel has room for a PCM message, but not the complete one-second segment.
+    channel.bufferedAmount = 100_000
+    attempts = [asyncio.ensure_future(player.play_readback(destination, audio, 24000))]
+    try:
+        await settled()
+        assert sent == []
+        assert attempts[0].done()
+        assert not await attempts[0]
+        assert phone.call_for(destination.call) == destination
+        [failure] = events(recorded, "client.playback")
+        assert failure.error == "the phone's readback channel is still sending previous audio"
+
+        channel.bufferedAmount = 0
+        delivered = asyncio.ensure_future(player.play_readback(destination, audio, 24000))
+        attempts.append(delivered)
+        await settled()
+        *chunks, play = [Payload.parse(message.encode()) for message in sent]
+        assert chunks
+        assert all(chunk.text("kind") == "pcm" for chunk in chunks)
+        assert b"".join(base64.b64decode(chunk.text("samples")) for chunk in chunks) == audio
+        assert play.text("kind") == "play"
+        assert play.integer("bytes") == len(audio)
+        assert all(chunk.text("utterance") == play.text("utterance") for chunk in chunks)
+        phone.hear(call, phone_module.ClientPlayed(play.text("utterance"), 1.0))
+        assert await delivered
+    finally:
+        await phone.stop()
+        _ = await asyncio.gather(*attempts)
 
 
 async def test_only_a_wake_after_the_last_played_segment_can_take_its_confirmation() -> None:
