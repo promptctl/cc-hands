@@ -136,7 +136,7 @@ TO_MOVE: Mapping[str, AbstractSet[str]] = {
     "test_update.py": {".wait", "datetime.datetime.now", "hands.clock.SYSTEM", "time", "time.sleep"},
     "test_usage.py": {"hands.clock.SYSTEM"},
     "test_utterance.py": {".wait", "asyncio.sleep", "asyncio.timeout", "hands.clock.SYSTEM"},
-    "test_voice_turns.py": {".wait", "asyncio.sleep", "hands.clock.SYSTEM"},
+    "test_voice_turns.py": {".wait", "hands.clock.SYSTEM"},
     "test_voiceprints.py": set(),
     "test_voices.py": set(),
     "test_wake.py": {"asyncio.timeout", "hands.clock.SYSTEM"},

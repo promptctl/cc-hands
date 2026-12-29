@@ -9,6 +9,7 @@ than hoped for. Whisper, the user aggregator, and the stop strategy are the ones
 import asyncio
 import heapq
 import itertools
+import math
 import queue
 import struct
 import threading
@@ -40,6 +41,7 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.rtvi import RTVIProcessor
+from pipecat.turns import user_turn_controller
 from pipecat.workers.runner import WorkerRunner
 from speech import spoken as recording
 from test_deskdriver import Rig as Desktop
@@ -82,11 +84,11 @@ from hands.sessions.audit import (
 )
 from hands.sessions.wide import Fact, WideEvent, begun
 from hands.virtualclock import VirtualClock
-from hands.voice import clipowner, desk, pushtotalk, streaming, voicechoice, voices, voiceturn
+from hands.voice import desk, pushtotalk, streaming, voicechoice, voices, voiceturn
 from hands.voice import pipeline as built
 from hands.voice import player as played
 from hands.voice.backends import Account, ClaudeCodeBackend
-from hands.voice.clipowner import ClipOwner
+from hands.voice.clipowner import TRANSCRIBING_SECONDS, ClipOwner
 from hands.voice.clips import Clip, Playhead, Reference, Sound, Synthesis
 from hands.voice.conversation import AssistantTurns, UserTurns, UserWords, cue_receipt, record_turns
 from hands.voice.desk import Act
@@ -300,7 +302,10 @@ class Rig:
         syntheses = (
             ()
             if voices is None
-            else tuple(Playhead(Synthesis(voice, "Hands here.", begun(SYSTEM), line=Own("Hands here.")), 0.0) for voice in voices)
+            else tuple(
+                Playhead(Synthesis(voice, "Hands here.", begun(self.clock), line=Own("Hands here.")), 0.0)
+                for voice in voices
+            )
         )
         reference = (
             None
@@ -406,6 +411,8 @@ async def rigged(
     llm: FrameProcessor,
     behind: list[FrameProcessor],
     watching: Sequence[BaseObserver] = (),
+    *,
+    clock: VirtualClock | None = None,
 ) -> AsyncGenerator[Rig]:
     """The rig, with `behind` run behind what records the user's turns, and `watching` beside the latency observer."""
     monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
@@ -421,8 +428,10 @@ async def rigged(
     async def vocabulary() -> None:
         prompted.append(None)
 
-    voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASS_THROUGH)
-    out, clock, live = Recorded(), VirtualClock(), dict[SessionId, Session]()
+    clock = VirtualClock() if clock is None else clock
+    prompt: Callable[[], Awaitable[str | None]] = vocabulary
+    voice = voiced(clock, tmp_path, voicechoice.DEFAULT, llm, prompt, recorded.append, lambda: PASS_THROUGH)
+    out, live = Recorded(), dict[SessionId, Session]()
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
 
@@ -446,7 +455,7 @@ async def rigged(
         voice.assistant_turns,
     ]
     async with running(
-        stages, [LatencyObserver(SYSTEM, voice.stt, lambda item, _destination: told.append(item)), *watching]
+        stages, [LatencyObserver(clock, voice.stt, lambda item, _destination: told.append(item)), *watching]
     ) as run:
         yield Rig(
             run.worker,
@@ -669,18 +678,22 @@ async def test_a_clip_of_digital_silence_has_no_level_and_a_clip_at_the_phone_ha
     assert [told.facts["levels"] for told in clips_told(rig)] == [Levels(None, None), Levels(-20.0, -20.0)]
 
 
-async def test_a_turn_is_received_once_its_words_are_written_and_a_turn_with_none_is_not(rig: Rig) -> None:
-    await rig.clip(["down", "up"])
-    await rig.texts.put("what time is it")
-    await rig.until(lambda: rig.out.sent == ["what time is it"])
-    await rig.until(lambda: len(rig.received) == 1)
-    # Heard nothing, then dropped: the gate ended both, and neither reached the model.
-    await rig.clip(["down", "up"])
-    await rig.texts.put("")
-    await rig.clip(["down", "down", "dropped"])
-    assert await rig.everything_sent(clips=3) == ["what time is it"]
-    await rig.until(lambda: len(rig.received) == 2)  # the closing clip's
-    await asyncio.sleep(0.05)
+async def test_a_turn_is_received_once_its_words_are_written_and_a_turn_with_none_is_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async with rigged(monkeypatch, tmp_path, FrameProcessor(), []) as rig:
+        await by_hand(rig, 1)
+        assert rig.received == []
+        await rig.texts.put("what time is it")
+        await rig.until(lambda: rig.out.sent == ["what time is it"])
+        await rig.until(lambda: len(rig.received) >= 1)
+        assert len(rig.received) == 1
+        # Heard nothing, then dropped: the gate ended both, and neither reached the model.
+        await rig.clip(["down", "up"])
+        await rig.texts.put("")
+        await rig.clip(["down", "down", "dropped"])
+        assert await rig.everything_sent(clips=3) == ["what time is it"]
+    # Pipecat drains pending event handlers at cleanup. Only the first and closing clips have receipts.
     assert len(rig.received) == 2
 
 
@@ -1460,15 +1473,35 @@ async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(ri
     ]
 
 
-async def test_a_clip_whisper_is_slow_to_transcribe_is_sent_with_its_own_turn(rig: Rig) -> None:
-    await by_hand(rig, 1)
-    # Longer than the 5 s after which Pipecat's user aggregator, left to its default, ends a turn on its own.
-    await asyncio.sleep(5.6)
-    assert rig.out.stopped == 0
-    await rig.texts.put("what time is it")
-    await rig.until(lambda: rig.out.sent == ["what time is it"])
-    assert rig.out.stopped == 1
-    assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "transcript")]
+async def test_a_clip_whisper_is_slow_to_transcribe_is_sent_with_its_own_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clock = VirtualClock()
+    first_wait: asyncio.Future[float | None] = asyncio.get_running_loop().create_future()
+
+    class ControllerAsyncio:
+        Event = asyncio.Event
+
+        @staticmethod
+        async def wait_for(ready: Awaitable[bool], timeout: float | None) -> bool:  # noqa: ASYNC109 - asyncio signature
+            if not first_wait.done():
+                first_wait.set_result(timeout)
+            async with clock.timeout(timeout):
+                return await ready
+
+    # Pipecat owns a second deadline in its controller. Exercise the real controller with only its timer changed.
+    monkeypatch.setattr(user_turn_controller, "asyncio", ControllerAsyncio)
+    async with rigged(monkeypatch, tmp_path, FrameProcessor(), [], clock=clock) as rig:
+        await by_hand(rig, 1)
+        await rig.until(lambda: len(rig.heard) == 1)
+        assert await first_wait == math.inf
+        clock.advance(6)  # Past Pipecat's default five-second stop deadline.
+        await clock.sleep(0)
+        assert rig.out.stopped == 0
+        await rig.texts.put("what time is it")
+        await rig.until(lambda: rig.out.sent == ["what time is it"])
+        assert rig.out.stopped == 1
+        assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "transcript")]
 
 
 async def test_a_clip_whisper_could_not_transcribe_is_told_as_failed_and_not_as_no_words(
@@ -1483,29 +1516,29 @@ async def test_a_clip_whisper_could_not_transcribe_is_told_as_failed_and_not_as_
     assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "failed")]
 
 
-async def test_a_clip_whisper_never_finishes_transcribing_fails_and_ends_its_turn(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def hung(_self: Whisper, clip: int, sound: Sound, prompt: str | None) -> ClipHeard:
-        await asyncio.Event().wait()
-        raise AssertionError("a transcription that never returns returned")
-
-    monkeypatch.setattr(Whisper, "_heard", hung)
-    monkeypatch.setattr(clipowner, "TRANSCRIBING_SECONDS", 0.2)
+async def test_a_clip_whisper_never_finishes_transcribing_fails_and_ends_its_turn(rig: Rig) -> None:
     await by_hand(rig, 1)
-    await rig.until(lambda: rig.out.stopped == 1)
+    await rig.until(lambda: len(rig.heard) == 1)
+    rig.clock.advance(TRANSCRIBING_SECONDS - 1)
+    await rig.clock.sleep(0)
+    assert rig.out.stopped == 0
+    rig.clock.advance(1)
+    await rig.until(lambda: rig.out.stopped == 1 and rig.out.resolved == [1])
     assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "failed")]
 
 
-async def test_a_long_turn_has_as_long_as_it_ran_to_be_transcribed(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The least a transcription is given, made far shorter than this turn's transcription takes.
-    monkeypatch.setattr(clipowner, "TRANSCRIBING_SECONDS", 0.2)
-    timeline = push_to_talk_timeline([(0.0, Pressed(0.0)), (180.0, Released())], 181.0)
-    await rig.play(timeline)
+async def test_a_long_turn_has_as_long_as_it_ran_to_be_transcribed(rig: Rig) -> None:
+    seconds = int(TRANSCRIBING_SECONDS) + 5
+    await rig.clip(["down"], sound=SPEECH * (50 * seconds))
+    await rig.until(lambda: rig.out.audio == 1)
+    await rig.clip(["up"])
     await rig.until(lambda: len(rig.heard) == 1)
-    await asyncio.sleep(0.5)
-    await rig.texts.put("three minutes of dictation")
-    assert await rig.everything_sent(clips=1) == ["three minutes of dictation"]
+    rig.clock.advance(seconds - 1)
+    await rig.clock.sleep(0)
+    await rig.texts.put("a long dictation")
+    await rig.until(lambda: rig.out.stopped == 1 and rig.out.resolved == [1])
+    assert rig.told == [*by_push_to_talk(1), ClipMilestone(Clip(1, "push-to-talk"), "transcript")]
+    assert rig.out.sent == ["a long dictation"]
 
 
 API, WEB = SessionId("api"), SessionId("web")
