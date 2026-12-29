@@ -44,7 +44,8 @@ jobs:
     strategy:
       matrix:
         os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
+    # [LAW:one-source-of-truth] The platform key still names the artifact when the Mac job moves to a local runner.
+    runs-on: ${{ matrix.os == 'macos-15' && vars.HANDS_MACOS_RUNNER || matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

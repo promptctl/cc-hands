@@ -27,7 +27,8 @@ jobs:
   # Let every shard finish so a failure in one leaves the other results visible.
   unit:
     name: unit ${{ matrix.shard }}/${{ strategy.job-total }}
-    runs-on: macos-15
+    # Only master pushes can use the temporary release runner.
+    runs-on: ${{ github.event_name == 'push' && vars.HANDS_MACOS_RUNNER || 'macos-15' }}
     timeout-minutes: 5
     strategy:
       fail-fast: false
@@ -60,7 +61,7 @@ jobs:
           if-no-files-found: error
 
   types:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'push' && vars.HANDS_MACOS_RUNNER || 'macos-15' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
