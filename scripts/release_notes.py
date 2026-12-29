@@ -37,7 +37,7 @@ Run `claude` as usual. In **Claude Code**, choose **Refresh projects**. Hands se
 with the Hands plugin and can send keys through Fritter or tmux.
 Review any trust prompt. Press **⌘Q** in Settings. The hand stays in the menu bar.
 Hold right Shift, ask “Which sessions are open?” and release.
-[Send your first prompt]({REPOSITORY}#send-your-first-prompt).
+[Send your first prompt]({REPOSITORY}/blob/{tag}/README.md#send-your-first-prompt).
 
 **Updating?** Finish your draft, end any call and choose **Quit Hands** from the hand menu.
 Leave your project terminals open. Open the package to update or repair Hands.
