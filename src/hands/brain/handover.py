@@ -6,6 +6,7 @@ newest login the brain sent. Only memory ever holds it (hands/daemon/sharedmemor
 """
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
 
@@ -184,7 +185,8 @@ class Carried:
     on is read from the run's Newest whenever it is asked, never kept beside it: what it was handed, until it makes one."""
 
     def __init__(self, given: HandedIn) -> None:
-        # One that could not be read holds what a first start holds: the run's start says which it was (`start_facts`).
+        # The start reports what crossed even after the brain replaces it.
+        self.start_facts: Mapping[str, Fact] = start_facts(given)
         self._handed = given if isinstance(given, Handed) else None
         # [LAW:no-ambient-temporal-coupling] the run's one Newest once it is made: none while the run starts.
         self._made: _Made | None = None
@@ -198,6 +200,8 @@ class Carried:
         handed = self._handed
         newest = Newest(session, Held() if handed is None else Held({handed.session: handed.turn}, handed.credential))
         self._made = _Made(session, newest)
+        # [LAW:carrying-cost] The startup frames still own this carrier. Only Newest needs the full turn now.
+        self._handed = None
         return newest
 
     def handing(self) -> Handing:

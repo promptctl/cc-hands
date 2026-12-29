@@ -6,7 +6,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, NoReturn
 
-from hands.brain.handover import Handed, HandedIn, Handing, Unreadable, UnreadableHandover, handed_bytes, read_handed
+from hands.brain.handover import (
+    Carried,
+    Handed,
+    HandedIn,
+    Handing,
+    Unreadable,
+    UnreadableHandover,
+    handed_bytes,
+    read_handed,
+)
 from hands.clock import Clock
 from hands.daemon import sharedmemory
 from hands.daemon.sharedmemory import Descriptor
@@ -27,8 +36,8 @@ class Handover[Crossing]:
     which the next one's side questions fork from until the brain sends one.
 
     [LAW:types-are-the-program] the brain's turn as each step of the crossing holds it: a Handing as the run hands it on,
-    the descriptor of the shared memory it is `written` to as it crosses the exec in the `arguments`, and what the run
-    after `taken` it to be."""
+    the descriptor of the shared memory it is `written` to as it crosses the exec in the `arguments`, and a Carried
+    that owns it after `taken` reads it."""
 
     indicator: Pid | None
     mode: ListeningMode
@@ -39,11 +48,6 @@ def starts_at[Crossing](handover: Handover[Crossing] | None) -> ListeningMode:
     """[LAW:one-source-of-truth] the listening mode a run's desk starts in: off on a start that is no restart, and on a
     restart the mode its handover names."""
     return "off" if handover is None else handover.mode
-
-
-def brain_of(handover: Handover[HandedIn] | None) -> HandedIn:
-    """[LAW:one-source-of-truth] what a run was handed of the brain's turn: none on a start that is no restart."""
-    return None if handover is None else handover.brain
 
 
 def handed_over(
@@ -133,10 +137,10 @@ def _written(handing: Handing, clock: Clock) -> Descriptor | None:
             return descriptor
 
 
-def taken(handover: Handover[Descriptor | None]) -> Handover[HandedIn]:
-    """The handover as this run takes it: the brain's turn read from the shared memory the run before named, whose
-    descriptor is closed as it is read; Unreadable, saying why, where it cannot be read."""
-    return Handover(handover.indicator, handover.mode, _taken(handover.brain))
+def taken(handover: Handover[Descriptor | None]) -> Handover[Carried]:
+    """Read and close the descriptor the run before named. The carrier holds the turn for the brain and the outcome
+    of the read for the start event."""
+    return Handover(handover.indicator, handover.mode, Carried(_taken(handover.brain)))
 
 
 def _taken(brain: Descriptor | None) -> HandedIn:

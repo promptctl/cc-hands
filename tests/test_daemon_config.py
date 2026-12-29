@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import threading
+import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -23,17 +24,17 @@ from faketerminals import FakeFritters, FakeScreen, FakeTerminals
 from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
 from fixtures.sessionregistry import new_sessions
-from test_asides import BRAIN, HEADERS, OPENED, answered, as_sent, main_turn, reply
+from test_asides import BRAIN, HEADERS, OPENED, Waiting, answered, as_sent, main_turn, reply
 
 from hands.brain import configdir, pinned, process
 from hands.brain.fork import Credential, Turn
-from hands.brain.handover import Carried, Handed, Handing, read_handed
+from hands.brain.handover import Carried, Handed, Handing, handed_bytes, read_handed
 from hands.brain.session import BrainSession
 from hands.clock import SYSTEM, Clock
 from hands.core.front import FrontUnread
 from hands.core.session import PinnedClaude, Runnable
 from hands.core.wire import UPSTREAM, Text
-from hands.daemon import cli, config, preflight, run, sharedmemory
+from hands.daemon import cli, config, handover, preflight, run, sharedmemory
 from hands.daemon.backend import backend
 from hands.daemon.config import Claude, Config
 from hands.daemon.handover import BRAIN_HANDOVER, Handover, arguments, handed_over
@@ -611,6 +612,47 @@ def test_a_restart_hands_the_run_after_the_brains_newest_turn_and_login_in_memor
     ] == [("none", None, None), ("taken", "x1", "x1"), ("taken", "x1", "x1")]
     # The login crossed in memory alone: no line written holds it.
     assert not [line for line in audit.forwards(home.audit) if "the-brains-own" in line]
+
+
+def test_a_restarted_run_releases_the_inherited_brain_turn_when_it_hears_the_next_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Home(tmp_path)
+    original: weakref.ReferenceType[Turn] | None = None
+
+    def track(data: bytes) -> Handed:
+        nonlocal original
+        handed = read_handed(data)
+        original = weakref.ref(handed.turn)
+        return handed
+
+    def loaded(*startup: object) -> cli.Run:
+        carried = startup[-1]
+        assert isinstance(carried, Carried)
+
+        async def ran(stop: Stop) -> Ended:
+            newest = carried.newest(BrainSession(BRAIN))
+            waiting: Waiting = newest
+            assert await waiting.turn() == TURN
+            main_turn(newest, "x2", OPENED, answered(DONE))
+            assert original is not None
+            assert original() is None
+            stop.tell(Signalled(RESTART_SIGNAL))
+            return Ended(None, 0)
+
+        return ran
+
+    monkeypatch.setattr(handover, "read_handed", track)
+    restarting_on_fakes(monkeypatch, door_open, loaded)
+    descriptor = sharedmemory.write(SYSTEM, handed_bytes(Handed(BRAIN, TURN, None)))
+    with pytest.raises(Execed) as execed:
+        main_on_fakes(
+            ["--home", str(home.root), "run", *arguments(Handover(None, "off", descriptor))], clock=SYSTEM
+        )
+    [crossing] = cast(tuple[Descriptor, ...], execed.value.args[1])
+    assert read_handed(sharedmemory.read(crossing)).turn.exchange == "x2"
+    [started] = told(home, "hands.start")
+    assert started["brain_handover_exchange"] == TURN.exchange
 
 
 def test_a_restart_that_cannot_write_the_brains_turn_still_restarts_and_says_why_and_the_run_after_starts_with_none(

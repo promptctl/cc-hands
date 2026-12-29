@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Literal, TextIO, cast
 from loguru import logger
 
 from hands.brain import configdir, pinned
-from hands.brain.handover import Carried, HandedIn, Handing, start_facts
+from hands.brain.handover import Carried, Handing, start_facts
 from hands.brain.hooklistener import Listen, listen_on_loopback
 from hands.clock import Clock
 from hands.core.tmux import Keyboard
@@ -33,7 +33,6 @@ from hands.daemon.handover import (
     LISTENING_MODE,
     Handover,
     arguments,
-    brain_of,
     handed_over,
     kept,
     starts_at,
@@ -724,7 +723,7 @@ def run_daemon(
     pin: pinned.Pin,
     environment: Mapping[str, str],
     audit_log: audit.AuditLog,
-    handover: Handover[HandedIn] | None,
+    handover: Handover[Carried] | None,
     model: str | None,
     mode_flag: ListeningMode | None,
     parent: int | None = None,
@@ -750,7 +749,7 @@ def run_daemon(
         model_flag=model,
         listening_mode_flag=mode_flag,
         listening_mode_chosen=starts_at(handover),
-        **start_facts(brain_of(handover)),
+        **(start_facts(None) if handover is None else handover.brain.start_facts),
     )
     # Refused at the door, a run holds no heartbeat yet, and leaves the one there to what wrote it: a running hands,
     # or a crash the next run must read. A restart's run holds it already, since it holds the home: the run before it
@@ -1189,7 +1188,7 @@ def run_here(
     home: Home,
     pin: pinned.Pin,
     environment: Mapping[str, str],
-    handover: Handover[HandedIn] | None,
+    handover: Handover[Carried] | None,
     after_crash: bool,
     settings: Settings,
     heart: heartbeat.Heart,
@@ -1218,9 +1217,8 @@ def run_here(
     # restart carries the mode last chosen, or, where the run never stepped its desk, the one it was to start at: the run
     # is handed it as the tools' and pages' Listening and the driver's Driving, and the run's end as Listened.
     modes = ListeningModes(starts_at(handover))
-    # [LAW:one-source-of-truth] the brain's newest main turn, made before the run from what the run before handed and read
-    # after it, as the modes are: the run's Newest holds the turn handed from its first moment, and what it hands on.
-    carried = Carried(brain_of(handover))
+    # The carrier owns the turn until the run's Newest takes it and becomes the source for the next restart.
+    carried = Carried(None) if handover is None else handover.brain
     with exporting(settings.config.collector, exports.record, clock) as exported:
         record = told_on_terminal(exported)
         ending = asyncio.run(
