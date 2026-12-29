@@ -21,6 +21,7 @@ from hands.core.session import Session
 from hands.sessions import child, waitstatus
 from hands.sessions.audit import Prompted, Record
 from hands.sessions.child import Children
+from hands.sessions.codex import Chat
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.registry import Listing, Sessions
@@ -63,24 +64,28 @@ class Vocabulary:
         began = clock.now()
         # Read off the loop: a name is read from its session's transcript.
         listings = await asyncio.to_thread(self._sessions.live)
-        prompted = await vocabulary(self._children, listings, self._focus(), self._environment, began)
+        # Both sources are oldest first, so the recent names survive Whisper's prompt budget.
+        chats = [item.chat for item in reversed(tuple(self._sessions.chats.values()))]
+        prompted = await vocabulary(self._children, [*chats, *listings], self._focus(), self._environment, began)
         self._record(prompted)
         # [LAW:dataflow-not-control-flow] no words is no prompt, which is Whisper unprompted.
         return prompt(prompted.words) or None
 
-    def _focus(self) -> Session | Unreadable | None:
+    def _focus(self) -> Session | Chat | Unreadable | None:
         match focused(self._home):
             case Unreadable() | None as unfocused:
                 return unfocused
             case session:
                 # A focused session that has ended prompts nothing of its own, as one never focused does not.
+                if item := self._sessions.chats.get(session):
+                    return item.chat
                 return self._sessions.live_session(session)
 
 
 async def vocabulary(
     children: Children,
-    listings: Sequence[Listing[Session]],
-    focus: Session | Unreadable | None,
+    listings: Sequence[Listing[Session] | Chat],
+    focus: Session | Chat | Unreadable | None,
     environment: Mapping[str, str],
     began: float,
 ) -> Prompted:
@@ -91,12 +96,14 @@ async def vocabulary(
         case Session() as session:
             repository, failed = await _repository(children, session.membership.cwd, environment, began + READING)
             focus_id = session.membership.id
+        case Chat(project=cwd, id=focus_id):
+            repository, failed = await _repository(children, cwd, environment, began + READING)
         case Unreadable(reason=reason):
             repository, failed, focus_id = (), f"the focus: {reason}", None
         case None:
             repository, failed, focus_id = (), None, None
     # [LAW:one-source-of-truth] each session as it is spoken and addressed.
-    sessions = tuple(identifier(listing) for listing in listings)
+    sessions = tuple(item.label if isinstance(item, Chat) else identifier(item) for item in listings)
     words = _unique([word for word in (*repository, *sessions) if not _SPECIAL.search(word)])[-WORDS:]
     while (tokens := _tokens(words)) > TOKENS:
         words = words[1:]

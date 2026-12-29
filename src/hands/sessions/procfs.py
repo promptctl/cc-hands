@@ -139,6 +139,20 @@ class LinuxProcesses:
 
         return _describe(process.pid, process.parent, "exe", program)
 
+    def open_files(self, process: Process) -> set[Path] | Undescribed | None:
+        def files(directory: Path) -> set[Path]:
+            paths: set[Path] = set()
+            for fd in (directory / "fd").iterdir():
+                try:
+                    path = fd.readlink()
+                except FileNotFoundError:
+                    continue
+                if path.is_absolute():
+                    paths.add(path)
+            return paths
+
+        return _describe(process.pid, process.parent, "fd", files)
+
     def directory_of(self, process: Process) -> Path | Undescribed | None:
         return _describe(process.pid, process.parent, "cwd", lambda directory: (directory / "cwd").readlink())
 

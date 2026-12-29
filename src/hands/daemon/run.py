@@ -81,7 +81,7 @@ from hands.daemon.starting import (
     keep_beating,
     start,
 )
-from hands.sessions import heartbeat, hoststart, panes
+from hands.sessions import codex, heartbeat, hoststart, panes
 from hands.sessions.attention import attention
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable
@@ -442,7 +442,18 @@ async def run(
             AppReceipts(clock, home.spool, lambda sid: sessions.live_session(sid), typist, fritters)
             if hooks is None else hooks
         )
+        desktop = None
+        if screen is not None and "HOME" in environment:
+            desktop = codex.Desktop(
+                partial(codex.scan, processes, Path(environment["HOME"])),
+                partial(codex.queue_prompt, children=children, environment=environment),
+                changed.set,
+            )
+            watching = asyncio.create_task(codex.follow(desktop, clock, SWEEP_SECONDS), name="Codex Desktop sessions")
+            watching.add_done_callback(stopping(stop))
+            held.push_async_callback(cancel_and_wait, watching)
         sessions = Sessions(
+            desktop=desktop,
             clock=clock,
             record=record,
             changes=deltas,

@@ -134,6 +134,10 @@ class Processes(Protocol):
         it started, which the kernel names none of."""
         ...
 
+    def open_files(self, process: Process) -> set[Path] | Undescribed | None:
+        """Paths of files held open by this process. A file closed during the read can be absent."""
+        ...
+
     def directory_of(self, process: Process) -> Path | Undescribed | None:
         """The directory a process of this user's runs in."""
         ...

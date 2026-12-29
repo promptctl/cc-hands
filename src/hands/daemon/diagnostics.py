@@ -7,7 +7,7 @@ from hands.core.session import identifier
 from hands.core.tmux import NotInTmux
 from hands.daemon import readiness, service
 from hands.daemon.guidance import Page
-from hands.sessions import recall
+from hands.sessions import codex, recall
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
@@ -47,12 +47,17 @@ class ProjectList:
 
     @property
     def summary(self) -> str:
-        return ", ".join(self.names) if self.names else "Connect a project"
+        if not self.names:
+            return "Connect a project"
+        names = ", ".join(self.names)
+        if len(names) > 72:
+            return f"{len(self.names)} open sessions" if len(self.names) > 1 else "View open session"
+        return names
 
 
 def project_list(
     home: Home, processes: Processes, inspect: InspectPrompt, *,
-    shell: readiness.Search | None = None, history_gap: bool = False, keyboards: readiness.Keyboards | None = None,
+    account: Path | None = None, shell: readiness.Search | None = None, history_gap: bool = False, keyboards: readiness.Keyboards | None = None,
 ) -> ProjectList:
     """Show open projects even before their first hook, with a prompt check only for joined sessions."""
     members, unreadable, found = readiness.projects(processes, home, shell)
@@ -87,6 +92,15 @@ def project_list(
                     lines.append(f"{item.process.cwd} · Open, connection needed\n{finding.detail}{next_step}")
                 if unread:
                     lines.append("Some open Claude Code projects couldn’t be checked.")
+    if account is not None:
+        try:
+            for chat in codex.scan(processes, account):
+                names.append(chat.label)
+                if example is None:
+                    example = chat.label
+                lines.append(f"{chat.label} · Connected · {chat.state}")
+        except codex.READ_ERRORS:
+            lines.append("Couldn’t read open Codex chats. Reopen Codex Desktop and refresh projects.")
     empty = "No open projects found for this Claude Code login" if shell is not None else "No projects connected to Hands"
     return ProjectList(tuple(names), "\n\n".join(lines) or empty, example,
                        last_send(home.audit, history_gap))

@@ -2,10 +2,12 @@
 test starts: `outside`."""
 
 import asyncio
+import os
 import subprocess
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import suppress
+from pathlib import Path
 
 import pytest
 from processescontract import ProcessesContract
@@ -41,6 +43,19 @@ else:
 print(pid, flush=True)
 sys.stdin.read()
 """
+
+
+def test_only_the_open_descriptor_counts(tmp_path: Path) -> None:
+    processes = parties_on(configdir.this_machine()).processes
+    this = processes.table()[os.getpid()]
+    marker = tmp_path.resolve() / "loaded.lock"
+    with marker.open("w"):
+        files = processes.open_files(this)
+        assert isinstance(files, set)
+        assert marker in files
+    remaining = processes.open_files(this)
+    assert isinstance(remaining, set)
+    assert marker not in remaining
 
 
 class Kernel:

@@ -25,7 +25,7 @@ async def move_focus(sessions: Sessions, home: Home, to: SessionId | None) -> No
     """Focus `to`, or no session: raises NotRunning for a session the registry does not hold, OSError for a focus that
     cannot be written."""
     # [LAW:single-enforcer] the one place hands moves the focus, so only a running session is ever moved to, whoever moves it.
-    if to is not None and sessions.live_session(to) is None:
+    if to is not None and sessions.generation(to) is None:
         raise NotRunning(f"no running session has the id {to!r}; take one from list_sessions")
     await asyncio.to_thread(set_focus, home, to)
 

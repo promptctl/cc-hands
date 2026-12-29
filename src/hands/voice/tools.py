@@ -72,6 +72,7 @@ from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
 from hands.spotify import osascript
+from hands.voice import talkkey
 from hands.voice.answers import CompletedAnswer
 from hands.voice.directed import ActionTools, directed_tools, host_start_tool
 from hands.voice.drafts import draft_tools
@@ -83,6 +84,7 @@ from hands.voice.readback import identifier, keyboard_readback, spoken_mode, spo
 from hands.voice.selection import (
     Choice,
     CompletedQuestion,
+    ReadCompleted,
     Selection,
     follow_session_tool,
     local_choice,
@@ -92,7 +94,6 @@ from hands.voice.selection import (
 from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Body, Result, Tool, read_back, tool
-from hands.voice import talkkey
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
 from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, Voice, parse_voice
 from hands.voice.voices import InterruptedPreview, Voices
@@ -158,11 +159,17 @@ def acts(
     eval's model is offered too.
     """
 
-    def completed(choice: Choice, question: CompletedQuestion, answer_id: str) -> Result | None:
+    async def completed(choice: Choice, question: CompletedQuestion, answer_id: str) -> Result | None:
         ref = choice.row["ref"]
         if ref["host"] != local_host:
             return {"error": "This session is on another host. Hands cannot read its completed turn here."}
         session = ref["session_id"]
+        if chat := sessions.chats.get(session):
+            if not choice.session.same_choice(chat.report()):
+                return None
+            return await _codex_reply(
+                sessions, session, answer_id=answer_id, part="test results" if question == "tests" else ""
+            )
         if not choice.matches_local(sessions.listing(session)):
             return None
         answer = CompletedAnswer.read(sessions, held_summaries, session)
@@ -170,6 +177,7 @@ def acts(
             return answer.tell(sessions, answer_id)
         return answer.expand(held_summaries, THE_TESTS.name, answer_id)
 
+    read_completed: ReadCompleted = completed
     local: list[Tool[Answer]] = []
     launch: list[Tool[Answer]] = []
     if local_sessions:
@@ -201,7 +209,7 @@ def acts(
     )
     return [
         session_overview_tool(hosts, current_selection),
-        follow_session_tool(read_detail, current_selection, hosts, completed if local_sessions else None),
+        follow_session_tool(read_detail, current_selection, hosts, read_completed if local_sessions else None),
         session_detail_tool(read_detail, current_selection),
         *directed_tools(directed),
         host_start_tool(directed),
@@ -253,7 +261,7 @@ def list_sessions_tool(
                     "tmux": _in_pane(pane),
                 }
                 for listing, pane in zip(listings, in_panes, strict=True)
-            ],
+            ] + [entry.chat.listing() for entry in sessions.chats.values()],
             "focus": focus,
         }
 
@@ -275,6 +283,8 @@ def read_screen_tool(
             session: The session's id, from list_sessions.
         """
         id = SessionId(session)
+        if id in sessions.chats:
+            return {"error": "This is a Codex Desktop chat. Use read_session to check progress."}
         live = sessions.live_session(id)
         if live is None:
             return {"error": f"no session {session} is running: list_sessions names the ones that are"}
@@ -343,6 +353,24 @@ TURN_SUMMARY_BUDGET = Budget(opening=400, said=250, input=100, result=120, steps
 TURNS_PAGE = 40
 
 
+async def _codex_reply(
+    sessions: Sessions, id: SessionId, *, completed: bool = True, answer_id: str = "", part: str = ""
+) -> Result:
+    entry = sessions.chats.get(id)
+    if entry is None or sessions.desktop is None:
+        return {"error": "This Codex chat closed."}
+    detail, turn = await sessions.desktop.detail(entry.report(), completed=completed, answer=answer_id)
+    if turn is None:
+        return {"error": detail.text}
+    chat = sessions.chats[id].chat
+    status: dict[str, object] = {"now": chat.state, "name": chat.label, "working": chat.active}
+    if not turn:
+        return {**status, "status": detail.text}
+    if part:
+        status["scope"] = f"Report {part} only if stated in this Codex reply. No separate tool records are available."
+    return {**status, "turn": detail.text, "answer_id": turn, "source": "Codex chat text"}
+
+
 def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]:
     """read_session, read_turn: what a session has done, a summary per finished turn first and one turn's steps on request."""
 
@@ -360,6 +388,10 @@ def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]
             session: The session's id, from list_sessions.
             before: A turn number from an earlier call, to read the turns before it. 0 reads the newest.
         """
+        if SessionId(session) in sessions.chats:
+            if before:
+                return {"error": "Earlier turns are available in Codex Desktop. Omit before to read current progress."}
+            return await _codex_reply(sessions, SessionId(session), completed=False)
         found = await _session_reading(sessions, session)
         if isinstance(found, str):
             return {"error": found}
@@ -406,6 +438,8 @@ def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]
             turn: The turn's number, from read_session.
             since: The record id you last read to, from an earlier call's `more_since`. Empty reads from the turn's start.
         """
+        if SessionId(session) in sessions.chats:
+            return {"error": "For a Codex chat, use read_session for progress or tell_turn for the last reply."}
         found = await _session_reading(sessions, session)
         if isinstance(found, str):
             return {"error": found}
@@ -562,19 +596,23 @@ async def _answered(
     [LAW:single-enforcer] the one place a backlog tool's read of lit fails into its answer, whichever read it was: the
     whole answer is read inside `tracked`, so a project lit holds no backlog in is said so whichever of its runs found it.
     """
-    member = sessions.membership(SessionId(session))
-    if member is None:
+    id = SessionId(session)
+    if entry := sessions.chats.get(id):
+        cwd = entry.chat.project
+    elif member := sessions.membership(id):
+        cwd = member.cwd
+    else:
         return {"error": f"there is no session {session}"}
     try:
-        match await tracked(member.cwd, answer(member.cwd)):
+        match await tracked(cwd, answer(cwd)):
             case Untracked() as none:
                 return untracked(none)
             case answered:
                 return answered
     except (LitFailed, Rejected) as error:
         # [LAW:no-silent-failure] the model is told why it got nothing, and the log keeps it.
-        logger.error(f"cannot read the backlog of session {session} in {member.cwd}: {error}")
-        return {"error": f"the backlog in {member.cwd} could not be read: {error}"}
+        logger.error(f"cannot read the backlog of session {session} in {cwd}: {error}")
+        return {"error": f"the backlog in {cwd} could not be read: {error}"}
 
 
 def _no_backlog(untracked: Untracked) -> Result:
@@ -671,7 +709,9 @@ def _kept_line(kept: Listed) -> dict[str, object]:
 
 def standing(sessions: Sessions) -> list[dict[str, str]]:
     """Every live session by its id, name, state and mode, as list_sessions describes each before what it adds."""
-    return [describe_listing(listing) for listing in sessions.live()]
+    return [describe_listing(listing) for listing in sessions.live()] + [
+        chat.chat.listing() for chat in sessions.chats.values()
+    ]
 
 
 def describe_listing(listing: Listing[Session]) -> dict[str, str]:
@@ -694,6 +734,8 @@ def tell_turn_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Re
         Args:
             session: The session's id, from list_sessions.
         """
+        if SessionId(session) in sessions.chats:
+            return await _codex_reply(sessions, SessionId(session))
         return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).tell(sessions)
 
     return tool(tell_turn)
@@ -711,6 +753,8 @@ def expand_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Resul
             part: The part the user wants more of, by the name a call with it empty gave, such as "the tests". Empty for the list of parts.
             answer_id: Copy this from the answer for follow-ups about that same turn. Omit for a new question.
         """
+        if SessionId(session) in sessions.chats:
+            return await _codex_reply(sessions, SessionId(session), answer_id=answer_id, part=part)
         return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).expand(
             held_summaries, part, answer_id
         )
@@ -1247,6 +1291,8 @@ def set_overlay_tool(
             label = choice.label
         else:
             return choice
+        if id in sessions.chats:
+            return {"error": "Ask for progress or the latest reply in this Codex chat. Automatic announcements are for Claude Code."}
         live = sessions.live_session(id)
         if live is None:
             return {"error": f"no running session has the id {id!r}. Take one from list_sessions"}
@@ -1294,6 +1340,8 @@ async def _answer[R, O](
 ) -> Result:
     # [LAW:no-silent-failure] the model hears each failure and says it; the tool's event keeps it.
     id = SessionId(session)
+    if id in sessions.chats:
+        return {"error": "Use Codex Desktop to stop a turn or run a command in this chat."}
     try:
         outcome = await apply(request(id))
     except Rejected as error:

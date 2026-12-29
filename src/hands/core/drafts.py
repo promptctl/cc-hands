@@ -89,8 +89,20 @@ class DifferentDraft:
     session: SessionId
 
 
+@dataclass(frozen=True)
+class DestinationUnavailable:
+    session: SessionId
+
+
+@dataclass(frozen=True)
+class Queued:
+    session: SessionId
+
+
 DraftOutcome = (
-    DifferentDraft
+    Queued
+    | DestinationUnavailable
+    | DifferentDraft
     | DraftStaged
     | DraftAmended
     | DraftDiscarded
@@ -102,27 +114,25 @@ DraftOutcome = (
 )
 
 
-def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutcome | Type[Text]]:
-    """One draft request in; the next registry and what came of it out, or what to type. No I/O."""
+def review(
+    registry: Registry, request: Decidable | SendDraft, generation: int | None
+) -> tuple[Registry, DraftOutcome | PromptText]:
+    """Stage an edit or identify the exact words authorized for dispatch, independently of delivery."""
     id = request.session
-    session = registry.sessions.get(id)
-    if session is None:
-        # The first hook arrives only after any workspace trust prompt.
-        return registry, UnknownSession(id)
     pending = registry.drafts.get(id)
     if isinstance(request, DiscardDraft):
         if pending is None:
             return registry, NothingStaged(id)
         return registry.unstage(id), DraftDiscarded(id, pending.words)
     if isinstance(request, StageDraft):
-        if isinstance(session, Gone):
+        if generation is None:
             return registry, SessionEnded(id)
-        new = PendingDraft(request.draft, session.generation, request.name)
+        new = PendingDraft(request.draft, generation, request.name)
         return registry.stage(id, new), DraftStaged(id, new.words, pending.words if pending else None)
 
     # [LAW:one-source-of-truth] A host action carries its own confirmed words. It
     # neither claims a local draft nor consumes one, even if the words coincide.
-    if isinstance(request, Sending) and isinstance(request.authorization, str):
+    if isinstance(request, Sending | SendDraft) and isinstance(request.authorization, str):
         if pending and pending.words.text != request.authorization:
             return registry, DifferentDraft(id)
         text = request.authorization
@@ -131,7 +141,7 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
             return registry, NothingStaged(id)
         # An ended draft can still be discarded. A resume can reuse its id, but
         # only same-process compaction keeps the generation [LAW:no-ambient-temporal-coupling].
-        if not pending.belongs_to(session):
+        if generation != pending.generation:
             return registry, SessionEnded(id)
         if isinstance(request, AmendDraft):
             edited = replace(pending, words=request.draft)
@@ -140,7 +150,24 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
         if not isinstance(request.authorization, Reviewed) or request.authorization.version is not pending:
             return registry, DifferentDraft(id)
         text = pending.words.text
-    if isinstance(session, Gone):
+    if generation is None:
+        return registry, SessionEnded(id)
+    if isinstance(request.authorization, Reviewed):
+        return registry.unstage(id), text
+    return registry, text
+
+
+def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutcome | Type[Text]]:
+    """One draft request in; the next registry and what came of it out, or what to type. No I/O."""
+    id = request.session
+    session = registry.sessions.get(id)
+    if session is None:
+        # The first hook arrives only after any workspace trust prompt.
+        return registry, UnknownSession(id)
+    after, text = review(registry, request, None if isinstance(session, Gone) else session.generation)
+    if not isinstance(text, str):
+        return after, text
+    if isinstance(session, Gone) or not isinstance(request, Sending):
         return registry, SessionEnded(id)
     match (standing_of(session), writer(session.membership, request.pane)):
         case (_, Unwrapped() as unwrapped):
@@ -150,5 +177,5 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
         case (_, Fritter() | Pane() as by):
             if isinstance(request.authorization, Reviewed):
                 reviewed = request.authorization
-                return registry.unstage(id), Submission(id, by, Text(text), reviewed.attempt, reviewed.label)
+                return after, Submission(id, by, Text(text), reviewed.attempt, reviewed.label)
             return registry, Type(id, by, Text(text))

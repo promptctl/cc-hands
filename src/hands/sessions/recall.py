@@ -261,7 +261,11 @@ class Moments:
                 # terminal attempt. A spoken status can never confirm a write.
                 self._add(_Said(when, "sent", "not sent to", session, reason, label, attempt))
             case {"type": "TypingConfirmed", "effect": object() as effect}:
-                self._settled(effect, "sent to", "")
+                match effect:
+                    case {"type": "QueueSubmission"}:
+                        self._settled(effect, "queued for", "")
+                    case _:
+                        self._settled(effect, "sent to", "")
             case {"type": "TypingFailed", "effect": object() as effect, "reason": str(reason)}:
                 self._settled(effect, "not sent to", f", because: {reason}")
             case {"type": "TypingUnconfirmed", "effect": object() as effect, "reason": str(reason)}:
@@ -346,8 +350,8 @@ def _reviewed(effect: Mapping[str, object]) -> tuple[str | None, str | None]:
     if effect.get("type") == "Type":
         return None, None
     attempt, label = effect.get("attempt"), effect.get("label")
-    if effect.get("type") != "Submission" or not isinstance(attempt, str) or not attempt:
-        raise ValueError("Unknown terminal operation or missing attempt ID.")
+    if effect.get("type") not in ("Submission", "QueueSubmission") or not isinstance(attempt, str) or not attempt:
+        raise ValueError("Unknown send operation or missing attempt ID.")
     return attempt, label if isinstance(label, str) else None
 
 
