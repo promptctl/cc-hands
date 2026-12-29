@@ -91,8 +91,9 @@ The exact revision must pass Ubuntu `test.yml`, including both sides of the
 phone pairing API contract. The provider runs with isolated dependencies.
 The consumer sends the same declared interactions through the JavaScript
 the phone uses. On the signing Mac, the script runs the full native unit
-and type suites before signing. The [testing guide](testing.md) describes
-the provider, consumer and platform-specific suites.
+and type suites, the Fritter race suite and the wake-training suite before
+signing. The [testing guide](testing.md) describes the provider, consumer
+and platform-specific suites.
 
 Before writing the signing manifest, the release script checks the shipped
 launcher and CLI, runs the installer scripts in an isolated target, and

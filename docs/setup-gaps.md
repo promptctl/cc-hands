@@ -1,17 +1,17 @@
 # Hands on a Mac
 
-The [quickstart](../README.md) describes the Mac candidate. Installation
+The [quickstart](../README.md) links to the public Mac installer. Installation
 puts Hands in Applications. The hand stays in the menu bar when you quit
 Settings. You can return to the same controls at any time.
 
-## What still needs live validation
+## Device and account investigations
 
-The public release is the earlier command-line build. A private candidate
-can establish what actually works for someone installing the package.
-The release record lives on `promptctl-first-use-syin.7j0`. Record a real
-download, installation and voice turn on `promptctl-first-use-syin.m3y`.
+The [release procedure](release.md) verifies the signed installer, its
+public downloads and the packaged voice path using controlled inputs.
+Record observations about devices, accounts and system permissions on
+`promptctl-first-use-syin.m3y`.
 
-| Controlled evidence | Check with the downloaded candidate |
+| Controlled evidence | Check when investigating device behavior |
 | --- | --- |
 | The controller accepts or skips Help and opens each permanent setting. A partial 739 profile keeps its credentials, files and preferences. | Install from Finder on a clean Mac and upgrade the previous signed build. Confirm the hand appears promptly and the movable Settings window has a Dock icon. |
 | A disposable Claude account exercises sign-in, cancellation, switching after a usage limit and a pasted key. | Check browser return with a real account. Confirm the login in the usual terminal still works. |
@@ -137,23 +137,16 @@ expands the payload into a temporary folder and exercises replacement,
 repair and rollback there. Use the same app that produced the package
 so the verifier reads settings through that build’s Python runtime.
 It simulates the login session and checks which copy macOS would open.
-The release job runs the signed app’s startup check. The authorization
-dialog, privileged install and handoff into the login session still
-need verification on a disposable Mac.
+The release script also runs the signed app’s startup check. Investigate
+system authorization or Finder handoff through the device ticket when
+those behaviors are involved.
 
 #### Verify a release build
 
-Follow the [release guide](release.md) to retrieve a candidate with the
-authenticated GitHub CLI. The signing Mac verified the downloaded 0.2.4
-installer, all 401 native images, the wheel and the companion sources.
-The tester can open the verified copy in Downloads without GitHub access.
-A temporary installation still leaves macOS authorization and Finder
-handoff untested.
-
-The public path still needs a normal download and double-click with
-macOS protections on. Verify that setup opens as the signed-in user,
-reopening the package leaves one working app, and the user can return
-to an existing development installation without repairs.
+Use the [release guide](release.md) to validate a named build against the
+signing record. It covers authenticated draft retrieval and signed-out
+public delivery. For ordinary installation, open the public package linked
+from the [quickstart](../README.md).
 
 ### Local speech
 
