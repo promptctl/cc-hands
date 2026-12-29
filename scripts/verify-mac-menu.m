@@ -199,7 +199,8 @@ static void handoff(char action) {
     }, action == 'T' || action == 'R' ? 0 : 5000);
     assert(stopped == (action == 'T'));
     if (action == 'R') {
-        assert(result == SetupBusy && flock(version, LOCK_EX | LOCK_NB) < 0);
+        // [LAW:behavior-not-structure] The installer reads exit status 75, independently of SetupBusy.
+        assert(result == 75 && flock(version, LOCK_EX | LOCK_NB) < 0);
         assert(write(send, "X", 1) == 1);
     } else if (action == 'P') {
         assert(result == SetupAccepted && receive(readStatus) == 'A');

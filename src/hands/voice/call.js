@@ -1,7 +1,7 @@
 // The call: the shell's own (app.html), run once as the document loads and never mounted or unmounted, so a move between
 // the app's views is no move of the call's. It takes the elements of the shell's hero by id, and the transcript the Call view
 // (views/call.js) shows: the call writes it whether that view is shown or not.
-import {asked, carriesToken, paired, pairingProblem, retirePairing, wording} from "/hands.js";
+import {carriesToken, checkPairing, offerCall, paired, pairingProblem, retirePairing, wording} from "/hands.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
@@ -478,7 +478,7 @@ async function connect(claim, signal) {
   talk.disabled = true;
   if (paired && !media) {
     // A code can be withdrawn while this tab sits at Connect, even after a reload.
-    const permission = await asked(signal, "GET", "/phone/paired", undefined, OFFER_MS);
+    const permission = await checkPairing(signal, OFFER_MS);
     signal.throwIfAborted();
     if (!carriesToken) return;
     if (permission.kind !== "answered") { end("Check your Wi-Fi and try Connect again."); return; }
@@ -663,7 +663,7 @@ async function connect(claim, signal) {
     });
     const device = await deviceId();
     signal.throwIfAborted();
-    const outcome = await asked(signal, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device, readback: "pcm", gesture: "arm"}, OFFER_MS);
+    const outcome = await offerCall(signal, {sdp: pc.localDescription.sdp, rate: audio.sampleRate, page: PAGE, claim, device}, OFFER_MS);
     if (made.ended) return;
     // hands declines a call made again while another page has the phone: that page is the one in the user's hand. What may
     // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's token or its offer never passes.
