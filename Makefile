@@ -1,4 +1,4 @@
-.PHONY: check check-unit check-types check-portable check-contracts check-linux-adapters check-pair check-rest audit
+.PHONY: check check-unit check-types check-discovery check-portable check-contracts check-linux-adapters check-pair check-rest audit
 
 # Each pytest target writes its own report log under `.pytest_cache` for `tests/costs.py`.
 
@@ -15,6 +15,10 @@ check-unit:
 check-types:
 	uv run pyrefly check
 	cd wake-training && uv run --locked pyrefly check
+
+# The discovery behavior runs straight from source on a Python 3.12+ interpreter.
+check-discovery:
+	PYTHONPATH=src:tests python3 -S -m unittest -v test_process_discovery
 
 # [LAW:locality-or-seam] These tests carry their own fixtures and use no desktop testbed.
 check-portable:
