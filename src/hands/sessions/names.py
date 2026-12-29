@@ -22,8 +22,16 @@ from hands.core.session import Membership, Session, SessionId
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.spool import TITLE, TitleGiven, TitleRenamed, TitleTaken, TitleUnreadable, offer_title
 from hands.sessions.transcript import Held, NameRead, TranscriptEnd, held_name, session_name
-from hands.threads import settles_off_loop
 from hands.sessions.wide import annotate, fail
+from hands.threads import settles_off_loop
+
+# The end of a session's reply is where it usually says how the work stands.
+CLOSING_SHOWN = 1500
+
+
+def closing_excerpt(closing: str) -> str:
+    """The closing shown to the naming model, with a marker when its opening is omitted."""
+    return closing if len(closing) <= CLOSING_SHOWN else f"(the start cut) ...{closing[-CLOSING_SHOWN:]}"
 
 
 @dataclass(frozen=True)
@@ -110,7 +118,8 @@ class Names(Naming, Decided):
     @override
     def finished(self, turn: Finished) -> None:
         """Have the session's name judged again, now that it has finished this turn."""
-        self._finished.put_nowait(turn)
+        # [LAW:carrying-cost] The prompt reads the excerpt alone, so queued turns can release the rest immediately.
+        self._finished.put_nowait(replace(turn, closing=closing_excerpt(turn.closing)))
 
     async def next_finished(self) -> Finished:
         return await self._finished.get()

@@ -14,7 +14,7 @@ from typing import Protocol
 from hands.clock import Clock
 from hands.core.session import Membership
 from hands.sessions.audit import Record
-from hands.sessions.names import Finished, Names
+from hands.sessions.names import Finished, Names, closing_excerpt
 from hands.sessions.payload import Rejected
 from hands.sessions.transcript import Held, NameRead, held_name
 from hands.sessions.wide import annotate, begun, fail, unit
@@ -48,10 +48,6 @@ naming fix
 NAME_ASKED = "Reply with the session's name alone, not a summary of what it said."
 
 NAME_TIMEOUT_SECONDS = 60.0
-
-# How much of the end of the session's last reply the model is shown, where a session told to close on a concise
-# overview of where its work stands writes one.
-CLOSING_SHOWN = 1500
 
 # The most words a name may have: it is said before every sentence about its session.
 NAME_WORDS = 3
@@ -176,7 +172,7 @@ def asked(before: str | None, beside: Sequence[str], closing: str) -> str:
     others = (
         f"The other sessions in its project: {'; '.join(beside)}" if beside else "No other session is in its project."
     )
-    shown = closing if len(closing) <= CLOSING_SHOWN else f"(the start cut) ...{closing[-CLOSING_SHOWN:]}"
+    shown = closing_excerpt(closing)
     return f"{has}\n\n{others}\n\nThe last thing it said, between <said> and </said>:\n\n<said>\n{shown}\n</said>\n\n{NAME_ASKED}"
 
 
