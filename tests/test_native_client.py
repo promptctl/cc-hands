@@ -1,16 +1,23 @@
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Generator
+import threading
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Protocol
 
 import pytest
 
+from hands.client import app, speech
 from hands.client.controller import Audio, Controller, Play, Recognize, Render
 from hands.client.pairing import Pairing
+from hands.clock import Clock
+from hands.sessions.channel import Incoming
 from hands.sessions.payload import Payload
+from hands.threads import SerialThread, off_loop, serial_threads, tell
 from hands.virtualclock import VirtualClock
+from hands.voice import transcription
 from hands.voice.clientrecognition import ClientRecognition
+from hands.voice.mlxthread import OnMLX
 from hands.voice.phone import ClientWords, parse_said
 from hands.voice.phonepage import parse_offer
 from hands.voice.pushtotalk import LongPressed, OtherInput, Pressed, Released, TapInterrupted
@@ -20,6 +27,88 @@ from hands.voice.voiceturn import TurnId
 
 class Ends(Protocol):
     def close(self) -> Awaitable[None]: ...
+
+
+async def test_a_native_reconnect_uses_the_speech_workers_already_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = VirtualClock()
+    loop = asyncio.get_running_loop()
+    started, release = threading.Event(), threading.Event()
+    finished: asyncio.Queue[None] = asyncio.Queue()
+    completed: Incoming[None] = finished
+    connected = asyncio.Future[Pairing]()
+    notices: list[str] = []
+    syntheses: list[str] = []
+    baseline = set(serial_threads())
+
+    class Device:
+        def close(self) -> None:
+            pass
+
+    def devices(_clock: Clock) -> Device:
+        return Device()
+
+    def load(_on: OnMLX, _weights: Path) -> None:
+        pass
+
+    def synthesizer(voice: str) -> Callable[[str], Audio]:
+        syntheses.append(voice)
+        if len(syntheses) == 1:
+            started.set()
+            _ = release.wait()
+        return lambda _text: Audio(b"", 24000)
+
+    original_renderer = speech.renderer
+
+    def renderer() -> Render:
+        render = original_renderer()
+        _ = tell(loop, finished.put_nowait, None)
+        return render
+
+    def call(pairing: Pairing, *arguments: object) -> Awaitable[None]:
+        assert callable(arguments[-3])
+        assert callable(arguments[-2])
+        connected.set_result(pairing)
+        done = asyncio.Future[None]()
+        done.set_result(None)
+        return done
+
+    def workers() -> set[SerialThread]:
+        return {
+            worker for worker in serial_threads() if worker not in baseline
+            and worker.name in ("Whisper", "Hands Client local speech")
+        }
+
+    monkeypatch.setattr(app.talkkey, "directory", lambda: tmp_path)
+    monkeypatch.setattr(app, "Devices", devices)
+    monkeypatch.setattr(app, "call", call)
+    monkeypatch.setattr(transcription, "weights", lambda: tmp_path)
+    monkeypatch.setattr(transcription, "load", load)
+    monkeypatch.setattr(speech, "synthesizer", synthesizer)
+    monkeypatch.setattr(speech, "renderer", renderer)
+    client: app.CallTasks = app.Calls(notices.append, "client", clock)
+    first = Pairing("https://first.invalid", "fixture")
+    replacement = Pairing("https://replacement.invalid", "fixture")
+    try:
+        await client.change(first, "take")
+        _ = await off_loop(started.wait, "waiting for native speech loading")
+        await client.change(None, "take")
+        assert notices[-1] == "Disconnected."
+        await client.change(replacement, "take")
+        release.set()
+        assert await connected == replacement
+        for _ in syntheses:
+            await completed.get()
+        assert (len(syntheses), sorted(worker.name for worker in workers())) == (
+            1, ["Hands Client local speech", "Whisper"]
+        )
+    finally:
+        release.set()
+        await client.change(None, "take")
+        for worker in workers():
+            ending: Ends = worker
+            await ending.close()
 
 
 def test_pairing_keeps_the_bearer_out_of_the_origin_and_representation() -> None:

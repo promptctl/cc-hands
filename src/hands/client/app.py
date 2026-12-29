@@ -11,6 +11,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Protocol
 
+from loguru import logger
+
 from hands.client.call import call
 from hands.client.controller import Recognize, Render
 from hands.client.media import Devices
@@ -50,15 +52,16 @@ class Arguments(argparse.Namespace):
 
 
 class Calls:
-    def __init__(self, native: Native, device: str, clock: Clock) -> None:
+    def __init__(self, status: Callable[[str], None], device: str, clock: Clock) -> None:
         self.tasks: CallTasks = self
-        self.native = native
+        self.status = status
         self.device = device
         self.clock = clock
         self.page = clock.token(16)
         self.recognize: Recognize | None = None
         self.render: Render | None = None
         self.loaded = False
+        self._loading: asyncio.Future[None] | None = None
         self.active: asyncio.Task[None] | None = None
         self.changes = asyncio.Lock()
 
@@ -70,27 +73,38 @@ class Calls:
         try:
             self.recognize = await off_loop(lambda: speech.recognizer(self.clock, records.record), "loading client Whisper")
         except Exception as error:
-            self.native.status(f"Using hub recognition. Local Whisper could not load ({type(error).__name__}).")
+            self.status(f"Using hub recognition. Local Whisper could not load ({type(error).__name__}).")
         try:
             self.render = await off_loop(speech.renderer, "loading client speech")
         except Exception as error:
-            self.native.status(f"Using hub speech. Local Pocket TTS could not load ({type(error).__name__}).")
+            self.status(f"Using hub speech. Local Pocket TTS could not load ({type(error).__name__}).")
         self.loaded = True
+
+    def _loaded(self, loading: asyncio.Future[None]) -> None:
+        self._loading = None
+        if not loading.cancelled() and (error := loading.exception()) is not None:
+            logger.opt(exception=error).error("loading Hands Client speech failed")
 
     async def serve(self, pair: Pairing, claim: Claim) -> None:
         try:
             with talkkey.ownership(talkkey.directory()) as owned:
                 if not owned:
-                    self.native.status("The hub at this desk owns Right Shift. Use its desk microphone.")
+                    self.status("The hub at this desk owns Right Shift. Use its desk microphone.")
                     return
                 if not self.loaded:
-                    self.native.status("Loading local speech models…")
-                    await self.tasks.load()
+                    self.status("Loading local speech models…")
+                    loading = self._loading
+                    if loading is None:
+                        loading = self._loading = asyncio.ensure_future(self.tasks.load())
+                        loading.add_done_callback(self._loaded)
+                    # [LAW:carrying-cost] The client reuses the model workers across calls. Cancelling this call's
+                    # wait must leave their one load available for its replacement.
+                    await asyncio.shield(loading)
                 trusted = ssl.create_default_context()
                 authority = talkkey.directory() / "hub-ca.pem"
                 if authority.is_file():
                     trusted.load_verify_locations(cafile=authority)
-                self.native.status(f"Connecting to {pair.origin}…")
+                self.status(f"Connecting to {pair.origin}…")
                 hardware = Devices(self.clock)
                 try:
                     await call(
@@ -104,12 +118,12 @@ class Calls:
                         global_key,
                         self.recognize,
                         self.render,
-                        self.native.status,
+                        self.status,
                     )
                 finally:
                     hardware.close()
         except Exception as error:
-            self.native.status(f"Disconnected. {error or type(error).__name__}")
+            self.status(f"Disconnected. {error or type(error).__name__}")
 
     async def change(self, pair: Pairing | None, claim: Claim) -> None:
         async with self.changes:
@@ -117,7 +131,7 @@ class Calls:
                 await cancel_and_wait(self.active)
                 self.active = None
             if pair is None:
-                self.native.status("Disconnected.")
+                self.status("Disconnected.")
             else:
                 serving: Coroutine[object, object, None] = self.tasks.serve(pair, claim)
                 self.active = asyncio.create_task(serving)
@@ -144,7 +158,7 @@ def main() -> None:
     if output:
         report.update(bundle=native.identifier().decode(), path=native.path().decode(),
                       microphone=native.microphone(), input_monitoring=eventtap.granted())
-    calls: CallTasks = Calls(native, device, clock)
+    calls: CallTasks = Calls(native.status, device, clock)
     ready: Future[tuple[asyncio.AbstractEventLoop, asyncio.Queue[Command]]] = Future()
 
     async def diagnose() -> None:
