@@ -9,13 +9,12 @@ noise (`_heard`), and no silence longer than half a second is heard (`_without_l
 """
 
 import re
-import threading
 from collections.abc import Awaitable, Callable
 
 from hands.clock import Clock
 from hands.sessions.audit import ClipHeard, DroppedSegment, Record
 from hands.sessions.wide import annotate
-from hands.threads import SerialThread
+from hands.threads import SerialThread, pending_input
 from hands.voice import loads, mlxthread, transcription
 from hands.voice.clips import RATE, SECOND, Clip, Sound, decoded
 from hands.voice.speechframes import MIN_SPEECH_PROBABILITY, SpeechFrames
@@ -75,23 +74,13 @@ class Whisper:
         and one heard where Silero heard nobody speak: those are Whisper's hallucinations, what it makes of silence and noise. The rest are said,
         every word of them. A clip with nothing said in it comes back with no segment.
         """
-        # [LAW:carrying-cost] The line takes ownership only when it starts decoding. A waiter that gives up first can
-        # release the clip even while an earlier decode holds up the line.
-        ownership = threading.Lock()
-        waiting: tuple[Sound, str | None] | None = (sound, prompt)
+        with pending_input((sound, prompt)) as claim:
+            def score() -> list[tuple[transcription.Segment, float]]:
+                claimed = claim()
+                return [] if claimed is None else self._scored(*claimed)
 
-        def score() -> list[tuple[transcription.Segment, float]]:
-            nonlocal waiting
-            with ownership:
-                claimed, waiting = waiting, None
-            return [] if claimed is None else self._scored(*claimed)
-
-        try:
             # Keep decoding off the loop so the speaker and the gate can go on meanwhile.
             scored = await self._line.settles(score)
-        finally:
-            with ownership:
-                waiting = None
         kept: list[transcription.Segment] = []
         dropped: list[DroppedSegment] = []
         for segment, speech_probability in scored:

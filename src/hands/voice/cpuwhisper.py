@@ -11,7 +11,7 @@ from sherpa_onnx.offline_recognizer import OfflineRecognizer
 from hands.clock import Clock
 from hands.sessions.audit import ClipHeard, Record
 from hands.sessions.wide import annotate, begun, unit
-from hands.threads import SerialThread
+from hands.threads import SerialThread, pending_input
 from hands.voice.clips import LANGUAGE, RATE, Clip, Samples, Sound, decoded
 from hands.voice.pinnedfile import Kept, Pin, PinnedCache
 from hands.voice.speechframes import MIN_SPEECH_PROBABILITY, SpeechFrames
@@ -69,7 +69,12 @@ class CpuWhisper:
         return stream.result.text.strip() or None
 
     async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
-        text = await self._line.settles(partial(self._decode, sound))
+        with pending_input(sound) as claim:
+            def decode() -> str | None:
+                claimed = claim()
+                return None if claimed is None else self._decode(claimed)
+
+            text = await self._line.settles(decode)
         self._record(ClipHeard(clip.number, text, ()))
         return text
 
