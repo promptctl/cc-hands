@@ -146,11 +146,10 @@ go test -race ./...
 go build -o fritter .
 ```
 
-The tests wrap a shell, or the test binary itself reading its terminal raw and recording
-each read, rather than Claude Code, so they need no session and no network, and they are
-held to none: before the first test every package's test binary puts itself in macOS's
-sandbox with the repository's `tests/offline.sb` (`testrun`), as hands' own test run is held, so a test that connects
-past loopback fails. That needs macOS 15 or later, cgo, which Go turns off on a Mac without
-Xcode's command line tools, and a shell that is not sandboxed already.
+The integration tests wrap a shell or a test process that records bytes from its
+terminal. Their test binaries enter the macOS sandbox using the repository's
+`tests/offline.sb` (`testrun`), so a connection past loopback fails. These packages
+need macOS 15 or later, cgo, and Xcode's command line tools. The input policy suite
+runs on Linux and macOS with `go test ./internal/terminalinput` from `fritter`.
 They use short temporary directories on purpose: `t.TempDir()` names the directory after
 the test, which pushes the socket path past the 104-byte limit.
