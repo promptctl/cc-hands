@@ -633,6 +633,7 @@ async def run(
                 local_sessions=hearing is not None,
             ) as minded:
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
+                observer_failed = partial(stop_for_failure, stop, "the pipeline observers")
 
                 # [LAW:one-source-of-truth] one source of what degrades hands, for every beat from here on: the brain's own beside the rest.
                 disabled = local_audio(config.devices) if home.application else ()
@@ -646,7 +647,7 @@ async def run(
                         return await off_loop(
                             lambda: build_remote_voice(
                                 clock, config, minded.llm, floor_control, player, floor, whisper,
-                                home.clips, record, session_opened=client_views.opened,
+                                home.clips, record, observer_failed=observer_failed, session_opened=client_views.opened,
                             ),
                             "the remote voice load",
                         )
@@ -656,7 +657,8 @@ async def run(
                     return await off_loop(
                         lambda: build_voice(
                             clock, config, minded.llm, floor_control, player, floor, vocabulary,
-                            home.clips, record, partial(dtln.pretrained, echo_cache(home)), session_opened=client_views.opened,
+                            home.clips, record, partial(dtln.pretrained, echo_cache(home)),
+                            observer_failed=observer_failed, session_opened=client_views.opened,
                         ),
                         "the voice load",
                     )
@@ -968,8 +970,8 @@ async def converse(
         # [LAW:no-ambient-temporal-coupling] a move reads the devices, which are known once the pipeline has opened
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
-        from hands.voice.atdesk import serve_desk
         from hands.voice import eventtap, talkkey
+        from hands.voice.atdesk import serve_desk
         from hands.voice.keys import desk_tapped, tapped
 
         assert desk is not None
@@ -1112,10 +1114,15 @@ def stopping(stop: Stop) -> Callable[[asyncio.Task[None]], None]:
 
     def stop_if_failed(task: asyncio.Task[None]) -> None:
         if not task.cancelled() and (error := task.exception()) is not None:
-            logger.opt(exception=error).error(f"{task.get_name()} failed; stopping")
-            stop.tell(Failing(task.get_name(), error))
+            stop_for_failure(stop, task.get_name(), error)
 
     return stop_if_failed
+
+
+def stop_for_failure(stop: Stop, what: str, error: BaseException) -> None:
+    """Record an essential part of the daemon failing and tell the run to stop."""
+    logger.opt(exception=error).error(f"{what} failed; stopping")
+    stop.tell(Failing(what, error))
 
 
 async def until_told(running: Awaitable[None], stop: Stop, what: str) -> None:

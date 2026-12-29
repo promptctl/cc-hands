@@ -10,8 +10,9 @@ import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, override
 
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregatorParams
@@ -67,6 +68,30 @@ class Audio(Protocol):
     def output(self) -> RoutedSpeaker: ...
 
 
+class _SupervisedObserver(BaseObserver):
+    """Report a failed frame-push callback and keep taking frames until the pipeline stops."""
+
+    def __init__(self, observer: BaseObserver, report: Callable[[Exception], None]) -> None:
+        super().__init__()
+        self._observer = observer
+        self._report = report
+        self._failed = False
+
+    @override
+    async def on_push_frame(self, data: FramePushed) -> None:
+        # [LAW:no-silent-failure] Pipecat keeps feeding an observer's queue even if its callback kills the consumer.
+        # Report the failure once and let the consumer drain while Hands shuts the pipeline down.
+        if self._failed:
+            return
+        try:
+            await self._observer.on_push_frame(data)
+        except Exception as error:
+            self._failed = True
+            failure = RuntimeError(f"{type(self._observer).__name__} failed while observing {type(data.frame).__name__}")
+            failure.__cause__ = error
+            self._report(failure)
+
+
 @dataclass(frozen=True)
 class BuiltVoice[T: Audio]:
     """The assembled pipeline plus the handles its edges need: floor control, the audio devices, the phone, the three stages that report failures (the clip owner for the user's words, the model's stage, pocket-tts), and the two sides of the conversation."""
@@ -98,6 +123,8 @@ def build_voice(
     clips: Path,
     record: Record,
     echo_model: Callable[[], dtln.Model],
+    *,
+    observer_failed: Callable[[Exception], None],
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
 ) -> Voice:
     """Wire mic, push-to-talk, the clip owner with Whisper transcribing and the streaming recognizer and the recorder
@@ -139,12 +166,13 @@ def build_voice(
         listeners = (streaming.StreamingRecognizer(clock, streaming.fetched, record), recorder)
         return ClipOwner(clock, phone.recognizer(whisper), listeners, record)
 
-    return _assemble(clock, config, llm, floor_control, player, floor, record, desk, hear, session_opened)
+    return _assemble(clock, config, llm, floor_control, player, floor, record, desk, hear, session_opened, observer_failed)
 
 
 def build_remote_voice(
     clock: Clock, config: VoiceConfig, llm: FrameProcessor, floor_control: FloorControl, player: Player,
-    floor: Floor, transcriber: Transcriber, clips: Path, record: Record,
+    floor: Floor, transcriber: Transcriber, clips: Path, record: Record, *,
+    observer_failed: Callable[[Exception], None],
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
 ) -> BuiltVoice[RemoteAudio]:
     def hear(phone: Phone) -> ClipOwner:
@@ -153,7 +181,7 @@ def build_remote_voice(
 
     return _assemble(
         clock, config, llm, floor_control, player, floor, record,
-        lambda phone: RemoteAudio(clock, floor_control, phone, record), hear, session_opened,
+        lambda phone: RemoteAudio(clock, floor_control, phone, record), hear, session_opened, observer_failed,
     )
 
 
@@ -161,6 +189,7 @@ def _assemble[T: Audio](
     clock: Clock, config: VoiceConfig, llm: FrameProcessor, floor_control: FloorControl,
     player: Player, floor: Floor, record: Record, audio: Callable[[Phone], T], hear: Callable[[Phone], ClipOwner],
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None,
+    observer_failed: Callable[[Exception], None],
 ) -> BuiltVoice[T]:
     # [LAW:one-source-of-truth] the gate is the only voice activity signal:
     # it mutes the microphone at the transport, and the clip owner reads it off
@@ -221,20 +250,21 @@ def _assemble[T: Audio](
             assistant_aggregator,
         ]
     )
+    # The phone is told each milestone of every turn, as the latency log is, and each line of the transcript, and passes
+    # them to the page of the call that is up.
+    observers = (
+        LatencyObserver(clock, stt, phone.tell, output),
+        TranscriptObserver(stt, output, phone.tell),
+        player.watching(tts, output),
+        Audible(clock, output),
+    )
     worker = PipelineWorker(
         pipeline,
         params=params,
         # [LAW:carrying-cost] Hands uses its own phone protocol. Pipecat's RTVI observer retains every frame ID,
         # including idle microphone frames, for the worker's lifetime.
         enable_rtvi=False,
-        # The phone is told each milestone of every turn, as the latency log is, and each line of the transcript, and passes
-        # them to the page of the call that is up.
-        observers=[
-            LatencyObserver(clock, stt, phone.tell, output),
-            TranscriptObserver(stt, output, phone.tell),
-            player.watching(tts, output),
-            Audible(clock, output),
-        ],
+        observers=[_SupervisedObserver(observer, observer_failed) for observer in observers],
         idle_timeout_secs=None,
     )
     return BuiltVoice(
