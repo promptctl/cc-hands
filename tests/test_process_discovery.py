@@ -1,38 +1,40 @@
 """Terminal process information used to diagnose a missing session registration."""
 
 from pathlib import Path
+from typing import override
+from unittest import TestCase
 
-import pytest
-from fakeprocesses import Running, processes
+from fakeprocesses import FakeProcesses, Running, processes
 
-from hands.sessions.processes import ControllingTerminal, terminal_processes
+from hands.sessions.processes import ControllingTerminal, Process, terminal_processes
 
 
-def test_a_relative_invocation_uses_the_executable_reported_by_the_process_host(tmp_path: Path) -> None:
-    executable = tmp_path / "versions" / "1.2.3"
-    worktree = tmp_path / "worktree"
-    invocation = Path("bin") / "claude"
-    table = processes(
-        Running(
-            42, terminal=ControllingTerminal(7, foreground=True), path=executable, invoked_as=invocation, cwd=worktree
+class ExitsAfterListing(FakeProcesses):
+    @override
+    def table(self) -> dict[int, Process]:
+        observed = super().table()
+        self.end(42)
+        return observed
+
+
+class Discovery(TestCase):
+    def test_a_relative_invocation_uses_the_executable_reported_by_the_process_host(self) -> None:
+        executable = Path("/tools/versions/1.2.3")
+        worktree = Path("/project/worktree")
+        invocation = Path("bin/claude")
+        table = processes(
+            Running(
+                42, terminal=ControllingTerminal(7, foreground=True), path=executable, invoked_as=invocation, cwd=worktree
+            )
         )
-    )
+        [process] = terminal_processes(table).found
 
-    [process] = terminal_processes(table).found
+        assert (process.executable, process.cwd) == (executable, worktree)
 
-    assert (process.executable, process.cwd) == (executable, worktree)
+    def test_a_process_that_exits_during_discovery_is_omitted_without_hiding_its_neighbor(self) -> None:
+        terminal = ControllingTerminal(7, foreground=True)
+        table = ExitsAfterListing({pid: Running(pid, terminal=terminal) for pid in (42, 43)})
+        result = terminal_processes(table)
 
-
-def test_a_process_that_exits_during_discovery_is_omitted_without_hiding_its_neighbor(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    terminal = ControllingTerminal(7, foreground=True)
-    table = processes(Running(42, terminal=terminal), Running(43, terminal=terminal))
-    snapshot = table.table()
-    table.end(42)
-    monkeypatch.setattr(table, "table", snapshot.copy)
-
-    result = terminal_processes(table)
-
-    assert [process.pid for process in result.found] == [43]
-    assert result.unread == []
+        assert [process.pid for process in result.found] == [43]
+        assert result.unread == []

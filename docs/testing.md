@@ -146,6 +146,8 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
   and the phone consumer contract (`make check-contracts`). The consumer uses Node.js 22 or later.
 - `make check-portable` runs the selected Python API, release and behavior tests independently of the desktop testbed.
   `make check-contracts` runs the production phone request adapter against the same HTTP interactions as the provider.
+- `make check-discovery` runs the session discovery regressions using the Python 3.12 standard library. Run it from an
+  ordinary checkout before installing dependencies. The same cases are collected in the native unit suite.
 - `make check-pair`: the real pair's cases, the `outside` tests in tests/test_streaming.py, with no hold. They load the speech
   models.
 - `make check-rest`: every other `outside` test with no hold, then fritter's Go tests and wake-training's suite.
@@ -154,8 +156,9 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 
 ## Where the suites run
 
-GitHub `test.yml` runs `make check-portable check-contracts` on Ubuntu for pull requests, merge queue entries,
-and pushes to `master`. Its successful push verdict is required for the exact tagged release revision. The portable
+GitHub `test.yml` runs `make check-discovery` before installing project dependencies, then runs `make check-portable
+check-contracts` on Ubuntu for pull requests, merge queue entries, and pushes to `master`. Its successful push verdict
+is required for the exact tagged release revision. The portable
 suite replays HTTP and release interactions with isolated fixtures. The browser consumer uses Node, and the provider
 runs in process. An unexpected skip fails the CI verdict.
 

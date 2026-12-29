@@ -24,6 +24,8 @@ jobs:
           fetch-depth: 0
       - name: Not built on the rewound line
         run: scripts/not-rewound.sh "$GITHUB_SHA"
+      - name: Session discovery from supplied process observations
+        run: make check-discovery
       - uses: ./.github/actions/prepare
       - uses: actions/setup-node@v4
         with:
