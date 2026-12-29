@@ -25,9 +25,9 @@ from pipecat.frames.frames import CancelFrame, EndFrame, ErrorFrame, Frame, Inpu
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.transcriptions.language import Language
 
-from hands.clock import Clock
+from hands.clock import Clock, Scheduled
 from hands.core.place import ClientCall
-from hands.sessions.audit import Record
+from hands.sessions.audit import Levels, Record
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, since, unit
 from hands.voice.clips import (
     LANGUAGE,
@@ -62,8 +62,8 @@ from hands.voice.voiceturn import TurnId
 # What every clip is said in, as Pipecat names it.
 _LANGUAGE = Language(LANGUAGE)
 
-# The least a clip's transcription is given before it fails. Whisper hears a clip of a few seconds in about a third of a
-# second, so a minute is a transcription that is not coming back; see `_transcribing_seconds` for a long one.
+# The least time between releasing a clip and giving up on its transcription. Whisper hears a clip of a few seconds in
+# about a third of a second, so a minute is a transcription that is not coming back; see `_transcribing_seconds` for a long one.
 TRANSCRIBING_SECONDS = 60.0
 
 # The longest a listener's hearing may take, from when the listener returned it, so a hearing that waits behind a slow one
@@ -73,7 +73,7 @@ HEARING_SECONDS = 60.0
 
 
 def _transcribing_seconds(length: float) -> float:
-    """The longest a clip `length` seconds long may take to transcribe before it fails: a minute, or the clip's own length.
+    """The longest a clip `length` seconds long may wait for its words: a minute, or the clip's own length.
 
     Ten minutes of speech took 17 s on this Mac, so a model still running after as long as the clip
     took to say is not coming back; a bound that did not grow with the clip would fail a long one whole on a busier Mac,
@@ -89,15 +89,35 @@ class _OpenClip:
     turn: TurnId
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Spoken:
-    """A clip of the gate's as it ended: the gate's turn it belongs to, its outcome, its audio, and when it ended."""
+    """A clip of the gate's as it ended. Its levels outlive its audio so the event can still be recorded in clip order."""
 
     clip: Clip
     turn: TurnId
     fate: Fate
-    sound: Sound
     began: Begun
+    seconds: float
+    audio: Sound | Levels
+    expiry: Scheduled | None = None
+
+    @property
+    def deadline(self) -> float:
+        return self.began.began + _transcribing_seconds(self.seconds)
+
+    def take_audio(self) -> Sound | None:
+        """Leave only the levels when the resolver claims this clip or its time to wait in line runs out."""
+        if self.expiry is not None:
+            self.expiry.cancel()
+            self.expiry = None
+        if isinstance(self.audio, Sound):
+            sound = self.audio
+            self.audio = sound.levels
+            return sound
+        return None
+
+    def forget_audio(self) -> None:
+        _ = self.take_audio()
 
 
 @dataclass(frozen=True)
@@ -130,14 +150,14 @@ def _facts(ending: "_Spoken | _Written") -> dict[str, Fact]:
     match ending:
         case _Written(clip=clip):
             return {"clip": clip.number, "opener": clip.opener}
-        case _Spoken(clip=clip, turn=turn, fate=fate, sound=sound):
+        case _Spoken(clip=clip, turn=turn, fate=fate, seconds=seconds, audio=audio):
             return {
                 "clip": clip.number,
                 "opener": clip.opener,
                 "turn": turn,
                 "fate": fate,
-                "seconds": round(sound.seconds, 3),
-                "levels": sound.levels,
+                "seconds": round(seconds, 3),
+                "levels": audio.levels if isinstance(audio, Sound) else audio,
             }
 
 
@@ -269,6 +289,8 @@ class ClipOwner(FrameProcessor):
         while not self._ended.empty():
             match self._ended.get_nowait():
                 case _Spoken() | _Written() as ending:
+                    if isinstance(ending, _Spoken):
+                        ending.forget_audio()
                     ended("clip", self._record, ending.began, asyncio.CancelledError(), **_facts(ending))
                 case None:
                     pass
@@ -376,7 +398,11 @@ class ClipOwner(FrameProcessor):
                 await self.push_frame(ClipSent(clip=clip))
             case "dropped":
                 await self.push_frame(ClipDiscarded(clip=clip))
-        await self._ended.put(_Spoken(clip, ending.turn, fate, sound, begun(self._clock)))
+        spoken = _Spoken(clip, ending.turn, fate, begun(self._clock), sound.seconds, sound)
+        # [LAW:no-ambient-temporal-coupling] A long decode can hold the resolver past a later clip's deadline. Free
+        # that clip's PCM at its own deadline, while letting the resolver say what happened in clip order.
+        spoken.expiry = self._clock.call_at(spoken.deadline, spoken.forget_audio)
+        self._ended.put_nowait(spoken)
 
     def _clear(self, clip: Clip, first: float) -> bool:
         """Whether speech first heard `first` seconds into `clip` cut hands off.
@@ -408,18 +434,18 @@ class ClipOwner(FrameProcessor):
 
     async def _resolved(self, ending: _Spoken | _Written) -> None:
         """Queue what a clip came to and its `TurnResolved`, and tell it as the `clip` event, however it ends."""
-        facts = _facts(ending)
+        facts: dict[str, Fact] = {}
         try:
             match ending:
                 case _Written(text=text):
                     self._out.put_nowait(Words(text, "", self._stamp(), _LANGUAGE, clip=ending.clip))
                     facts["transcript"] = "words"
-                case _Spoken(clip=clip, fate=fate, sound=sound):
+                case _Spoken(clip=clip, fate=fate):
                     match fate:
                         case "dropped":
-                            pass
+                            ending.forget_audio()
                         case "sent":
-                            transcription = await self._transcribed(clip, sound, facts)
+                            transcription = await self._transcribed(ending, facts)
                             # The barge-in lands ahead of the words it came with, as one while the clip was open would have.
                             match self._closing(clip, transcription):
                                 case None:
@@ -436,9 +462,9 @@ class ClipOwner(FrameProcessor):
                 TurnResolved(clip=ending.clip, sent=isinstance(ending, _Written) or ending.fate == "sent")
             )
         except asyncio.CancelledError as cancelled:
-            ended("clip", self._record, ending.began, cancelled, **facts)
+            ended("clip", self._record, ending.began, cancelled, **_facts(ending), **facts)
             raise
-        ended("clip", self._record, ending.began, None, **facts)
+        ended("clip", self._record, ending.began, None, **_facts(ending), **facts)
 
     def _closing(self, clip: Clip, transcription: tuple[Words, ...]) -> float | None:
         """When the speaker who cuts hands off as `clip` closes was first heard, None for no barge-in: a turn the voice
@@ -451,21 +477,31 @@ class ClipOwner(FrameProcessor):
             case _:
                 return None
 
-    async def _transcribed(self, clip: Clip, sound: Sound, facts: dict[str, Fact]) -> tuple[Words, ...]:
+    async def _transcribed(self, ending: _Spoken, facts: dict[str, Fact]) -> tuple[Words, ...]:
         """What a sent clip's transcription came to: its words, to be pushed, and on its event, why it had none, an error
         queued where it failed.
 
         [LAW:no-silent-failure] a transcription that never returns would hold its turn open for ever, since nothing but the
         owner resolving its clips ends one: it fails instead. A model that is running cannot be stopped, so the next
         clip's transcription waits behind it on the model's own thread, inside its own bound."""
-        seconds = _transcribing_seconds(sound.seconds)
-        bound = self._clock.timeout(seconds)
+        clip, sound = ending.clip, ending.take_audio()
+        seconds = _transcribing_seconds(ending.seconds)
+        bound = self._clock.timeout(ending.deadline - self._clock.now())
+        started = False
         try:
+            if sound is None:
+                raise TimeoutError
             async with bound:
+                started = True
                 said = await self._transcriber.transcribed(clip, sound)
         except Exception as error:
             # [LAW:no-silent-failure] a failed transcription is heard: the pipeline says an ErrorFrame from here aloud.
-            why = f"nothing after {seconds:g} s" if bound.expired() else f"{type(error).__name__}: {error}"
+            if not started:
+                why = f"still waiting to start after {seconds:g} s"
+            elif bound.expired():
+                why = f"nothing after {seconds:g} s"
+            else:
+                why = f"{type(error).__name__}: {error}"
             self._out.put_nowait(
                 TurnFailed(
                     error=f"Clip {clip.number} could not be transcribed: {why}",
