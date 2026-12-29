@@ -3,7 +3,7 @@ transport by the frames sent with what says it."""
 
 import asyncio
 import threading
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast, override
 
@@ -11,24 +11,26 @@ import numpy as np
 import pytest
 from conftest import patiently, running
 from pipecat.frames.frames import Frame, InterruptionFrame, OutputAudioRawFrame, TTSAudioRawFrame, TTSSpeakFrame
-from pipecat.observers.base_observer import FramePushed
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.transports import base_output
 from pipecat.transports.local.audio import LocalAudioTransportParams
-from test_microphone import FreshPortAudio, Room, _phone
+from test_microphone import Device, FreshPortAudio, Room, _phone
 from test_synthesis import speech
 
-from hands.clock import SYSTEM
+from hands.clock import SYSTEM, Clock
 from hands.core.effects import SessionGone
 from hands.core.playback import Own
 from hands.core.session import SessionId
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
+from hands.voice.clips import Synthesis
 from hands.voice.devicechoice import DefaultDevices, Hardware
 from hands.voice.floorcontrol import FloorControl
-from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
-from hands.voice.microphone import GatedAudioTransport, Pull
-from hands.voice.synthesis import Made, SpeakingIn, Synthesis
+from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking
+from hands.voice.microphone import GatedAudioTransport, PortAudio, Pull
+from hands.voice.synthesis import Ended, Made, SpeakingIn
 from hands.voice.utterance import Audible, Resumed, Utterance, Utterances, Uttered, Uttering, uttering
 
 API = SessionId("api")
@@ -275,39 +277,63 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
     assert speakers.speaker.sounded  # the line reached the device
 
 
-async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_stopped_speaking_at_the_desk() -> (
-    None
-):
-    speakers = Speakers()
-    params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = GatedAudioTransport(
-        SYSTEM,
-        params,
-        FloorControl(SYSTEM, lambda _: None),
-        _phone(),
-        lambda _: None,
-        portaudio=lambda: speakers,
-        hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
-        echo=Room(),
-        next_echo=Room,
-    ).output()
-    told: list[HandsVoice] = []
-    async with speaker.spoken() as edges, running([speaker]) as run:
-        # One sender chunk. A gap between writes on this accelerated device would be a real pause.
-        await run.worker.queue_frames(_synthesized(_synthesis("alba"), 1, 1280))
-        async with asyncio.timeout(5):
-            async for edge in edges:
-                told.append(edge)
-                if isinstance(edge, HandsStoppedSpeaking):
-                    break
-    assert [type(edge) for edge in told] in (
-        [HandsStartedSpeaking, HandsStoppedSpeaking],
-        [HandsStartedSpeaking, DeskQuiet, HandsStoppedSpeaking],
-    )
-    # No microphone was set up beside the speaker, so none is said to be missing.
-    assert isinstance(told[-1], HandsStoppedSpeaking)
-    assert told[-1].to == "desk"
-    assert speakers.speaker.sounded == 640
+async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_stopped_speaking_at_the_desk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock, device, portaudio = VirtualClock(), Device(), FreshPortAudio([])
+    loop = asyncio.get_running_loop()
+    sender_wait: asyncio.Future[float | None] = loop.create_future()
+    wrote_synthesis: asyncio.Future[None] = loop.create_future()
+
+    def open_device(**settings: object) -> Device:
+        return device.open(cast(Pull, settings["stream_callback"]))
+
+    monkeypatch.setattr(portaudio, "open", open_device)
+
+    class SenderAsyncio:
+        PriorityQueue = asyncio.PriorityQueue
+        Queue = asyncio.Queue
+        QueueEmpty = asyncio.QueueEmpty
+        Task = asyncio.Task
+        sleep = staticmethod(clock.sleep)
+
+        @staticmethod
+        async def wait_for[T](ready: Awaitable[T], timeout: float | None) -> T:  # noqa: ASYNC109 - asyncio signature
+            if not sender_wait.done():
+                sender_wait.set_result(timeout)
+            async with clock.timeout(timeout):
+                return await ready
+
+    # Keep Pipecat's real sender, including its stop when no TTS stop frame arrives.
+    monkeypatch.setattr(base_output, "asyncio", SenderAsyncio)
+    speaker = _speaker(portaudio, [], clock=clock).output()
+
+    class Written(BaseObserver):
+        @override
+        async def on_push_frame(self, data: FramePushed) -> None:
+            if data.source is speaker and isinstance(data.frame, Ended) and not wrote_synthesis.done():
+                wrote_synthesis.set_result(None)
+
+    async with speaker.spoken() as edges, running([speaker], observers=[Written()]) as run:
+        await run.worker.queue_frames(_synthesized(_synthesis("alba", clock), 1, 1280))
+        assert await anext(edges) == HandsStartedSpeaking()
+        await wrote_synthesis
+        fallback = await sender_wait
+        assert fallback is not None
+        await clock.scheduled(fallback)
+
+        # A single sender chunk takes two device callbacks, each queued 125 ms ahead of its DAC time.
+        assert device.take(latency=0.125)[0] == b"\x01\x00" * 320
+        clock.advance(0.020)
+        assert device.take(latency=0.125)[0] == b"\x01\x00" * 320
+        last_sample = 0.020 + 0.125 + 0.020
+        await clock.scheduled(last_sample)
+        clock.advance_to(last_sample)
+        assert await anext(edges) == DeskQuiet(())
+        assert speaker.hands_speaking
+
+        clock.advance_to(fallback)
+        assert await anext(edges) == HandsStoppedSpeaking(last_sample, "desk", ())
 
 
 async def test_a_barge_in_while_the_output_transport_still_holds_an_utterance_s_audio_cuts_it_and_its_close_still_arrives() -> (
@@ -390,12 +416,12 @@ async def test_what_a_turn_says_after_a_barge_in_it_went_on_through_is_still_its
     assert event.facts["fate"] == "played"
 
 
-def _speaker(speakers: Speakers, recorded: list[Entry]) -> GatedAudioTransport:
+def _speaker(speakers: PortAudio, recorded: list[Entry], *, clock: Clock = SYSTEM) -> GatedAudioTransport:
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
     return GatedAudioTransport(
-        SYSTEM,
+        clock,
         params,
-        FloorControl(SYSTEM, lambda _: None),
+        FloorControl(clock, lambda _: None),
         _phone(),
         recorded.append,
         portaudio=lambda: speakers,
@@ -405,8 +431,8 @@ def _speaker(speakers: Speakers, recorded: list[Entry]) -> GatedAudioTransport:
     )
 
 
-def _synthesis(voice: str) -> Synthesis:
-    return Synthesis(voice, "Hands here.", begun(SYSTEM), line=Own("Hands here."))
+def _synthesis(voice: str, clock: Clock = SYSTEM) -> Synthesis:
+    return Synthesis(voice, "Hands here.", begun(clock), line=Own("Hands here."))
 
 
 def _synthesized(synthesis: Synthesis, frames: int, length: int) -> list[Frame]:
