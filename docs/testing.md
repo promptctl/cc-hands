@@ -156,10 +156,10 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 
 ## Where the suites run
 
-GitHub `test.yml` runs `make check-discovery` before installing project dependencies, then runs `make check-portable
-check-contracts` on Ubuntu for pull requests, merge queue entries, and pushes to `master`. Its successful push verdict
-is required for the exact tagged release revision. The portable
-suite replays HTTP and release interactions with isolated fixtures. The browser consumer uses Node, and the provider
+GitHub's `test` check runs session discovery, Python API tests, and the phone contracts on Ubuntu for pull requests,
+merge queue entries, and pushes to `master`. The merge queue requires the GitHub Actions result for its combined
+revision. The release script requires a successful push verdict for the exact tagged revision. The portable suite
+exercises HTTP and release interactions with isolated fixtures. The browser consumer uses Node, and the provider
 runs in process. An unexpected skip fails the CI verdict.
 
 The scheduled `outside.yml` workflow exercises the installed headless hub and Linux adapters. The local Mac
