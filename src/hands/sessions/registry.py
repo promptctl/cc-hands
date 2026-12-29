@@ -41,6 +41,7 @@ from hands.core.effects import (
     Submitted,
     Summarise,
     Tell,
+    Text,
     Type,
     Typed,
     Unbaselined,
@@ -86,7 +87,7 @@ from hands.core.session import (
 from hands.core.status import Stamp
 from hands.core.tmux import Keyboard, NotInTmux, Pane, PaneUnread
 from hands.sessions import wide
-from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
+from hands.sessions.audit import QueueSubmission, Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions.codex import Conversations, OpenChat
 from hands.sessions.delta import Changes, NoChanges
 from hands.sessions.hostaction import Action, SendPrompt
@@ -507,7 +508,7 @@ class Sessions:
         return MappingProxyType(self._registry.drafts)
 
     async def draft(self, request: DraftRequest, *, reviewed: Callable[[], bool] = lambda: True) -> DraftOutcome:
-        """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""
+        """Apply an edit, or submit the authorized prompt to its terminal or Desktop chat."""
         id = request.session
         if self.desktop is not None and (id in self.chats or (id in self.pending_drafts and id not in self._registry.sessions)):
             before = self.generation(id)
@@ -523,7 +524,22 @@ class Sessions:
             if not reviewed():
                 return drafts.DifferentDraft(id)
             _ = self._became(after)
-            return await self.desktop.submit(self.chats[id].chat, decision)
+            chat = self.chats[id].chat
+            if isinstance(request, drafts.SendDraft) and isinstance(request.authorization, drafts.Reviewed):
+                attempt, label = request.authorization.attempt, request.authorization.label
+            else:
+                attempt, label = self._clock.uuid(), chat.label
+            effect = QueueSubmission(id, Text(decision), attempt, label)
+            self._record(Typing(effect, here()))
+            result = await self.desktop.submit(chat, decision)
+            match result:
+                case drafts.Queued():
+                    self._record(TypingConfirmed(effect))
+                case NotTyped(reason=why):
+                    self._record(TypingFailed(effect, why))
+                case MaybeTyped(reason=why):
+                    self._record(TypingUnconfirmed(effect, why))
+            return result
         match request:
             case drafts.SendDraft(session=session, authorization=authorized):
                 pane = await self._pane(session)

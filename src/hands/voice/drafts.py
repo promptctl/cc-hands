@@ -46,11 +46,13 @@ async def submit_draft(target: LocalDraft, attempt: str, reviewed: Callable[[], 
     request = SendDraft(target.ref["session_id"], Reviewed(target.pending, attempt, target.label))
     result = await target.drafts.draft(request, reviewed=reviewed)
     message = readback(result, target.label)
-    if isinstance(result, Typed) or isinstance(result, Queued):
-        return Outcome("written", message)
-    if isinstance(result, MaybeTyped):
-        return Outcome("possibly_written", message)
-    return Outcome("unwritten", message)
+    match result:
+        case Typed() | Queued():
+            return Outcome("written", message)
+        case MaybeTyped():
+            return Outcome("possibly_written", message)
+        case _:
+            return Outcome("unwritten", message)
 
 
 class Resolved(TypedDict):

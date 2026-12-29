@@ -72,6 +72,7 @@ from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
 from hands.spotify import osascript
+from hands.voice import talkkey
 from hands.voice.answers import CompletedAnswer
 from hands.voice.directed import ActionTools, directed_tools, host_start_tool
 from hands.voice.drafts import draft_tools
@@ -93,7 +94,6 @@ from hands.voice.selection import (
 from hands.voice.speech import answer_readback
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Body, Result, Tool, read_back, tool
-from hands.voice import talkkey
 from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
 from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, Voice, parse_voice
 from hands.voice.voices import InterruptedPreview, Voices

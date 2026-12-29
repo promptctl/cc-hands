@@ -17,8 +17,10 @@ from hands.core.drafts import Queued
 from hands.core.effects import MaybeTyped, NotTyped
 from hands.core.session import PromptText
 from hands.sessions import codex
+from hands.sessions.audit import AuditLog
 from hands.sessions.codex import queue_prompt
 from hands.sessions.focus import focused
+from hands.sessions.recall import recall
 from hands.virtualclock import VirtualClock
 
 BINARY = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
@@ -59,7 +61,9 @@ async def join(chats: Chats, desk: Conversation) -> None:
 
 
 async def test_mixed_project_selection_reading_and_corrected_submission(tmp_path: Path) -> None:
-    desk = Conversation(tmp_path)
+    history = tmp_path / "audit"
+    log = AuditLog(history, VirtualClock().wall)
+    desk = Conversation(tmp_path, record=log.record)
     chats = Chats(SHOP, OTHER)
     await join(chats, desk)
     all_open = await call(desk, "session_overview", include_quiet=True)
@@ -89,6 +93,8 @@ async def test_mixed_project_selection_reading_and_corrected_submission(tmp_path
     receipt = confirm(desk)
     sending = dispatch(desk, receipt)
     await chats.queued
+    [before] = recall(history, (), 2, kind="sent").moments
+    assert before.uncertain
     repeated = dispatch(desk, confirm(desk))
     chats.receipt.set_result(None)
     result = await sending
@@ -96,6 +102,11 @@ async def test_mixed_project_selection_reading_and_corrected_submission(tmp_path
     assert "Queued" in result.message
     assert "Receipts" in result.message
     assert chats.sent == [(chats.chats[0], "Recheck the last two lines.")]
+    [after] = recall(history, (), 2, kind="sent").moments
+    assert after.text == "Recheck the last two lines."
+    assert after.heading.startswith("queued for ")
+    assert "Receipts" in after.heading
+    assert not after.uncertain
     assert not desk.sessions.pending_drafts
     assert not desk.writes
 

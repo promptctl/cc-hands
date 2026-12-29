@@ -9,7 +9,15 @@ import re
 from collections.abc import Iterable, Mapping
 
 from hands.core import session
-from hands.core.drafts import DifferentDraft, DraftAmended, DraftDiscarded, DraftOutcome, DraftStaged, NothingStaged, Queued
+from hands.core.drafts import (
+    DifferentDraft,
+    DraftAmended,
+    DraftDiscarded,
+    DraftOutcome,
+    DraftStaged,
+    NothingStaged,
+    Queued,
+)
 from hands.core.effects import Command, Key, MaybeTyped, NotTyped, Text, Typed
 from hands.core.keyboard import InBackground, KeyboardOutcome, NothingRunning
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped

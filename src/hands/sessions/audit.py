@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from loguru import Message
     from loguru import Record as LogRecord
 
-from hands.core.effects import Input, Type
+from hands.core.effects import Input, Text, Type
 from hands.core.session import SessionId
 from hands.core.trace import Span
 from hands.core.wire import Ending, Exchanged, Garbled, Reached, Synthetic, Unfinished, Unreached
@@ -47,27 +47,35 @@ from hands.sessions.wide import WideEvent, chain
 
 
 @dataclass(frozen=True)
-class Typing:
-    """What is about to be typed into a session: written before the typing, so the log holds every send, and the span of
-    the unit of work that typed it, whose event says why. The line its typing ends with follows it: a TypingConfirmed,
-    a TypingFailed, or a TypingUnconfirmed, unless hands itself ended while it typed."""
+class QueueSubmission:
+    """One reviewed message handed to a chat queue. No keyboard is involved."""
 
-    effect: Type[Input]
+    session: SessionId
+    input: Text
+    attempt: str
+    label: str
+
+
+@dataclass(frozen=True)
+class Typing:
+    """Record the exact attempt before dispatch. An interrupted send with no receipt remains uncertain in recall."""
+
+    effect: Type[Input] | QueueSubmission
     span: Span
 
 
 @dataclass(frozen=True)
 class TypingConfirmed:
-    """What a Typing line said was about to be typed, which its writer said it typed: the send reached its session."""
+    """The terminal accepted the input or the chat acknowledged its queue entry."""
 
-    effect: Type[Input]
+    effect: Type[Input] | QueueSubmission
 
 
 @dataclass(frozen=True)
 class TypingFailed:
     """What a Typing line said was about to be typed, and why it was not: the send never reached its session."""
 
-    effect: Type[Input]
+    effect: Type[Input] | QueueSubmission
     reason: str
 
 
@@ -76,7 +84,7 @@ class TypingUnconfirmed:
     """What a Typing line said was about to be typed, and why its writer never said whether it was: it may have reached
     its session."""
 
-    effect: Type[Input]
+    effect: Type[Input] | QueueSubmission
     reason: str
 
 
