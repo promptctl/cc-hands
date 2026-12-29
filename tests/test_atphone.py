@@ -19,6 +19,7 @@ from pipecat.audio.vad.vad_analyzer import VADState
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
+from hands.voice import turnlife
 from hands.voice.atphone import drive
 from hands.voice.clips import RATE, buffer
 from hands.voice.floorcontrol import FloorControl, Framed, Move
@@ -331,6 +332,46 @@ async def test_a_stalled_phone_detection_releases_the_capture_queue() -> None:
         assert late() is None
     finally:
         release.set()
+        if not driving.done():
+            _ = driving.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await driving
+
+
+async def test_phone_overrun_wakes_a_waiting_driver_without_delaying_departure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(turnlife, "MAX_PENDING_TURN_EVENTS", 3)
+    rig = Rig()
+    floor = rig.floor_control
+    driving = asyncio.create_task(drive(rig.clock, floor, rig.page, rig.turn_detector, rig.recorded.append))
+
+    def captured() -> weakref.ReferenceType[Framed]:
+        audio = bytes(2 * buffer(RATE))
+        framed = floor.captured("phone", audio, audio, None, RATE, 1)
+        assert framed is not None
+        rig.page.hands(framed)
+        return weakref.ref(framed)
+
+    try:
+        await settled()
+        # The wake and two captures fill the queue before the waiting driver can run.
+        rig.page.says(Wake(0.9))
+        first, second = captured(), captured()
+        assert first() is not None
+        assert second() is not None
+        overflow, after = captured(), captured()
+        assert all(ref() is None for ref in (first, second, overflow, after))
+
+        floor.go("desk")
+        assert floor.gate.ended == ("sent",)
+        assert not floor.gate.turn_open
+        await settled()
+        assert driving.done()
+        with pytest.raises(RuntimeError, match="phone turn driver exceeded 3 pending events"):
+            await driving
+        assert rig.turn_detector.detected == []
+    finally:
         if not driving.done():
             _ = driving.cancel()
             with pytest.raises(asyncio.CancelledError):

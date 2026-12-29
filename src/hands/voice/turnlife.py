@@ -10,6 +10,7 @@ for. What it makes names the turn too, so its owner applies it only to that turn
 """
 
 import asyncio
+from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -20,13 +21,14 @@ from pipecat.audio.vad.vad_analyzer import VADState
 
 from hands.clock import Clock
 from hands.sessions import wide
-from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, annotate, unit
 from hands.voice import voiceturn
 from hands.voice.clips import RATE
 from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded
 
 MODEL_SECONDS = 60.0
+# About a minute of 50 Hz capture. Audio and control events share one FIFO budget.
+MAX_PENDING_TURN_EVENTS = 3_000
 
 
 @asynccontextmanager
@@ -47,22 +49,50 @@ async def model_deadline(clock: Clock, failure: str) -> AsyncGenerator[None]:
 class TurnEvents[Event]:
     """A turn driver's pending events. Capture callbacks and deadlines can outlive the driver that takes them."""
 
-    def __init__(self) -> None:
-        self._queue: asyncio.Queue[Event] | None = asyncio.Queue()
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._queue: deque[Event] | None = deque()
+        self._waiting: asyncio.Future[None] | None = None
+        self._overrun = False
 
     def put_nowait(self, event: Event) -> None:
-        if self._queue is not None:
-            self._queue.put_nowait(event)
+        if self._queue is None:
+            return
+        if len(self._queue) == MAX_PENDING_TURN_EVENTS:
+            # [LAW:no-silent-failure] The driver fails as it resumes. The caller may be delivering capture or
+            # writing the gate, so release the backlog here and let the caller finish its work.
+            self._overrun = True
+            self.close()
+            return
+        self._queue.append(event)
+        self._wake()
 
-    def get(self) -> Awaitable[Event]:
+    def check(self) -> None:
+        """Raise before the driver steps work it received before the overrun."""
+        if self._overrun:
+            raise RuntimeError(f"{self._name} turn driver exceeded {MAX_PENDING_TURN_EVENTS:,} pending events")
+
+    async def get(self) -> Event:
+        # The one reader waits on the signal without taking ownership of the queue.
+        if self._queue is not None and not self._queue:
+            self._waiting = asyncio.get_running_loop().create_future()
+            try:
+                await self._waiting
+            finally:
+                self._waiting = None
+        self.check()
         if self._queue is None:
             raise RuntimeError("the turn driver stopped taking events")
-        incoming: Incoming[Event] = self._queue
-        return incoming.get()
+        return self._queue.popleft()
 
     def close(self) -> None:
         # [LAW:no-ambient-temporal-coupling] Even a callback or failure traceback that outlives the driver keeps no PCM.
         self._queue = None
+        self._wake()
+
+    def _wake(self) -> None:
+        if self._waiting is not None and not self._waiting.done():
+            self._waiting.set_result(None)
 
     @asynccontextmanager
     async def receiving(self) -> AsyncGenerator[None]:
