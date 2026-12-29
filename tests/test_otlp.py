@@ -2,9 +2,11 @@
 log record; each batch sent as each signal is said in the log, by span id, with why where the collector did not take it."""
 
 import json
+import queue
 import socket
 import threading
 import time
+import weakref
 from collections.abc import Generator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -35,7 +37,7 @@ from hands.core.wire import (
     Written,
 )
 from hands.daemon import indicator
-from hands.sessions import heartbeat
+from hands.sessions import heartbeat, otlp
 from hands.sessions.audit import AuditLog, Entry, Exported, segment, segments
 from hands.sessions.home import Home
 from hands.sessions.otlp import (
@@ -753,6 +755,60 @@ def test_a_send_stuck_on_the_log_records_holds_up_none_of_the_spans() -> None:
     assert [(exported.spans, exported.error) for exported in recorded if exported.signal == "logs"] == [
         ((first.span_id, behind.span_id), stuck)
     ]
+
+
+async def test_a_full_trace_queue_refuses_only_excess_traces_and_drains_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(otlp, "PENDING_EVENTS", 2)
+    clock = VirtualClock()
+    tracing, released = threading.Event(), threading.Event()
+    logged: queue.SimpleQueue[Exported] = queue.SimpleQueue()
+    traces: list[Exported] = []
+
+    def post(request: Request, _timeout: float) -> bytes:
+        if request.full_url.endswith("/v1/traces"):
+            tracing.set()
+            _ = released.wait()
+        return b"{}"
+
+    def record(exported: Exported) -> None:
+        if exported.signal == "logs":
+            logged.put(exported)
+        else:
+            traces.append(exported)
+
+    exporter = Exporter("http://otel.example:4318", record, clock, linger=0, post=post)
+    first, second, third, excess, last = (f"{n:016x}" for n in range(1, 6))
+
+    def send(span: str) -> weakref.ReferenceType[WideEvent]:
+        event = _event(span_id=span)
+        exporter.send(event)
+        receipt = logged.get()
+        assert (receipt.spans, receipt.error) == ((span,), None)
+        return weakref.ref(event)
+
+    try:
+        _ = send(first)
+        _ = tracing.wait()
+        _ = send(second)
+        _ = send(third)
+        refused = send(excess)
+        _ = send(last)
+        # The logs worker has moved past the first excess event while the trace request is still held.
+        assert refused() is None
+        assert [(receipt.spans, receipt.error) for receipt in traces] == [
+            ((excess,), "hands' export queue is full"),
+            ((last,), "hands' export queue is full"),
+        ]
+    finally:
+        stopping = settles_off_loop(exporter.close, "closing the full trace queue")
+        try:
+            # The stop has marked the end of both queues before waiting on the held trace batch.
+            await clock.sleeping(TIMEOUT_SECONDS + 1)
+        finally:
+            released.set()
+            await stopping
+
+    assert [span for receipt in traces if receipt.error is None for span in receipt.spans] == [first, second, third]
 
 
 def _refused(error: str = "HTTPError: HTTP Error 503: Service Unavailable") -> Exported:

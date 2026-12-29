@@ -101,8 +101,19 @@ class Queue[T]:
 
     def put(self, item: T) -> None:
         with self._put:
-            self._items.append(item)
-            self._put.notify()
+            self._append(item)
+
+    def offer(self, item: T, *, limit: int) -> bool:
+        """Append if fewer than `limit` items are queued, without waiting for space."""
+        with self._put:
+            if len(self._items) >= limit:
+                return False
+            self._append(item)
+            return True
+
+    def _append(self, item: T) -> None:
+        self._items.append(item)
+        self._put.notify()
 
     def get(self, seconds: float | None = None) -> T:
         """The first item, waited for at most `seconds` on the queue's clock, or for as long as it takes where None;
