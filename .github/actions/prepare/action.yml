@@ -8,4 +8,5 @@ runs:
     - uses: ./.github/actions/setup
     - name: Install the locked environment
       shell: bash
-      run: uv sync --locked
+      # Checkout removes ignored native executables. Rebuild Hands so its editable install recreates them.
+      run: uv sync --locked --reinstall-package hands
