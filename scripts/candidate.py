@@ -1,5 +1,6 @@
 """Identity carried from the tested wheel to a downloaded Hands installer."""
 
+import argparse
 import hashlib
 import os
 import plistlib
@@ -29,8 +30,32 @@ def release_version(tag: str) -> str:
 
 def verified_release(tag: str, revision: str, tested: str) -> str:
     if not re.fullmatch("[0-9a-f]{40}", revision) or tested != revision:
-        raise ValueError("Require a successful master test run for the tagged revision.")
+        raise ValueError("Require a successful source-branch push test for the tagged revision.")
     return release_version(tag)
+
+
+def release_ancestry(branch: str, dispatch_revision: str | None) -> str | None:
+    """The branch tip the workflow saw. Local signing uses the exact push result."""
+    if branch not in {"master", "release/0.2"}:
+        raise ValueError(f"Unsupported release source branch {branch!r}.")
+    if dispatch_revision is None or branch == "master":
+        return dispatch_revision
+    return f"refs/remotes/origin/{branch}"
+
+
+def verified_push(tag: str, revision: str, branch: str, dispatch_revision: str | None) -> str:
+    ancestry = release_ancestry(branch, dispatch_revision)
+    if ancestry is not None:
+        _ = subprocess.run(["git", "merge-base", "--is-ancestor", revision, ancestry], check=True)
+    tested = subprocess.check_output(
+        [
+            "gh", "run", "list", "--workflow", "test.yml", "--event", "push", "--branch", branch,
+            "--commit", revision, "--status", "success", "--limit", "1", "--json", "headSha",
+            "--jq", ".[0].headSha // empty",
+        ],
+        text=True,
+    ).strip()
+    return verified_release(tag, revision, tested)
 
 
 @dataclass(frozen=True)
@@ -131,8 +156,19 @@ def inspect(
     }
 
 
-if __name__ == "__main__":
-    # The workflow queries the master push run independently of the tag that requested release.
-    import sys
+class Options(argparse.Namespace):
+    tag: str
+    revision: str
+    branch: str
+    dispatch_revision: str | None
 
-    print(verified_release(*sys.argv[1:]))
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Verify the exact GitHub push check for a release.")
+    _ = parser.add_argument("tag")
+    _ = parser.add_argument("revision")
+    _ = parser.add_argument("branch")
+    _ = parser.add_argument("--dispatch-revision")
+    args = Options()
+    _ = parser.parse_args(namespace=args)
+    print(verified_push(args.tag, args.revision, args.branch, args.dispatch_revision))

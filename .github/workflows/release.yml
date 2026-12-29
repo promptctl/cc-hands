@@ -5,9 +5,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing vX.Y.Z tag on a tested master commit
+        description: Existing vX.Y.Z tag on a tested source commit
         required: true
         type: string
+      source_branch:
+        description: Branch whose push check approved the source
+        type: choice
+        default: master
+        options:
+          - master
+          - release/0.2
 
 permissions:
   actions: read
@@ -31,12 +38,10 @@ jobs:
       - id: tested
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
         run: |
           sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
-          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
-          tested=$(gh run list --workflow test.yml --event push --branch master --commit "$sha" \
-            --status success --limit 1 --json headSha --jq '.[0].headSha')
-          python3 scripts/candidate.py "$TAG" "$sha" "$tested"
+          python3 scripts/candidate.py "$TAG" "$sha" "$SOURCE_BRANCH" --dispatch-revision "$GITHUB_SHA"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           git checkout --detach "$sha"
       - uses: astral-sh/setup-uv@v6

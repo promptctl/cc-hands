@@ -28,7 +28,7 @@ An agent with the Mac’s existing GitHub CLI and Git access runs the whole
 release. The person trying Hands needs only **Hands.pkg**. No one has to
 sign in to the GitHub website, select a run, or press a release button.
 
-From a clean checkout of a master commit that passed the push run of
+From a clean checkout of a source commit that passed the push run of
 `test.yml`, choose a new version and run
 
 ```bash
@@ -36,10 +36,15 @@ export TAG=v1.2.3
 scripts/release-mac.sh candidate
 ```
 
+The source branch defaults to `master`. For a maintenance build from
+`release/0.2`, export `RELEASE_SOURCE_BRANCH=release/0.2` and use the same
+value when resuming the release. The branch must contain the tagged commit
+and have the successful push check for that exact revision.
+
 This **pushes a version tag**. The installer stays in a private draft.
 The command [dispatches the wheel workflow](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
 on master and watches the returned run ID. The [workflow](../.github/workflows/release.yml)
-checks the tag against the tested master commit and exports that revision's
+checks the tag against the selected source branch and exports that revision's
 locked constraints once. Both Linux wheel builds verify a fresh install
 against those constraints. The signing Mac checks the native source suite,
 builds the Mac wheel from the same tag, and verifies a fresh install with
