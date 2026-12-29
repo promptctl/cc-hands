@@ -11,14 +11,25 @@ expected=$3
 uv=$(command -v uv)
 fresh=$(mktemp -d)
 trap 'rm -rf "$fresh"' EXIT
-# No go on this PATH: the install and everything it runs must do without one.
+# Mirror the system commands without Go when the runner's base image ships it.
+system_path=/usr/bin:/bin
+if PATH=$system_path command -v go >/dev/null 2>&1; then
+  system_path="$fresh/system-bin"
+  mkdir "$system_path"
+  for executable in /usr/bin/* /bin/*; do
+    name=${executable##*/}
+    [ "$name" != go ] && [ -f "$executable" ] && [ -x "$executable" ] || continue
+    [ -e "$system_path/$name" ] || ln -s "$executable" "$system_path/$name"
+  done
+fi
+stranger_path="$fresh/bin:$system_path"
 # Of this machine's environment, only how it reaches the network passes: its certificates and its proxy.
 # Each passes as one word, whatever spaces or globs its value holds.
 stranger() {
   for name in SSL_CERT_FILE SSL_CERT_DIR HTTPS_PROXY HTTP_PROXY https_proxy http_proxy NO_PROXY no_proxy; do
     value=$(printenv "$name") && set -- "$name=$value" "$@"
   done
-  env -i HOME="$fresh/home" PATH="$fresh/bin:/usr/bin:/bin" UV_TOOL_DIR="$fresh/tools" UV_TOOL_BIN_DIR="$fresh/bin" UV_CACHE_DIR="$fresh/cache" UV_PYTHON_INSTALL_DIR="$fresh/python" "$@"
+  env -i HOME="$fresh/home" PATH="$stranger_path" UV_TOOL_DIR="$fresh/tools" UV_TOOL_BIN_DIR="$fresh/bin" UV_CACHE_DIR="$fresh/cache" UV_PYTHON_INSTALL_DIR="$fresh/python" "$@"
 }
 mkdir -p "$fresh/home"
 stranger sh -c '! command -v go' >/dev/null || { echo "verify-wheel: go is still on the stranger's PATH" >&2; exit 1; }
@@ -46,7 +57,7 @@ set -e
 [ "$code" = 7 ] || { echo "verify-wheel: the packaged fritter at $fritter exited $code, not the program's 7" >&2; exit 1; }
 # The home's bin first on PATH, as the README has the stranger put it, so install-fritter finds its claude and exits 0.
 # A later PATH= in env's arguments wins over stranger's own.
-stranger PATH="$fresh/home/.hands/bin:$fresh/bin:/usr/bin:/bin" hands install-fritter >/dev/null
+stranger PATH="$fresh/home/.hands/bin:$stranger_path" hands install-fritter >/dev/null
 cmp -s "$fritter" "$fresh/home/.hands/bin/fritter" || { echo "verify-wheel: install-fritter did not copy the packaged fritter to the home's bin" >&2; exit 1; }
 # What the plugin in this repository runs from PATH, as Claude Code finds it on the stranger's: the attention skill's
 # command prints what is set. Its hooks run the OS's sh on a script in the plugin, and need nothing installed.
