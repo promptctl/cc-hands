@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import override
+from weakref import ReferenceType, ref
 
 import numpy as np
 import pytest
@@ -28,6 +29,7 @@ from hands.voice.clips import (
     Fate,
     Heard,
     Hearings,
+    Listener,
     Playhead,
     Recording,
     Reference,
@@ -43,6 +45,7 @@ from hands.voice.turnstop import (
     ClipDiscarded,
     ClipSent,
     SpeechHeard,
+    TurnFailed,
     TurnOpened,
     TurnResolved,
     TurnUnheard,
@@ -185,7 +188,7 @@ class Rig:
 
 @asynccontextmanager
 async def rigged(
-    transcriber: Transcriber, listeners: Sequence[Heeding] = (), clock: Clock = SYSTEM
+    transcriber: Transcriber, listeners: Sequence[Listener] = (), clock: Clock = SYSTEM
 ) -> AsyncGenerator[Rig]:
     recorded: list[Entry] = []
     owner, seen = ClipOwner(clock, transcriber, listeners, recorded.append), Seen()
@@ -675,6 +678,76 @@ async def test_a_clip_the_voice_opened_whose_transcription_does_not_return_is_gi
         [failed] = rig.run.errors
         assert failed.processor is rig.owner
         assert failed.error == f"Clip 1 could not be transcribed: nothing after {bound:g} s"
+
+
+async def test_queued_audio_expires_behind_a_long_clip_without_reordering_results() -> None:
+    clock, bound = VirtualClock(), clipowner.TRANSCRIBING_SECONDS
+    started, finish = asyncio.Event(), asyncio.Event()
+    transcribed: list[int] = []
+    released: dict[int, ReferenceType[Sound]] = {}
+
+    class Pending:
+        async def transcribed(self, clip: Clip, sound: Sound) -> str:
+            transcribed.append(clip.number)
+            if clip.number == 1:
+                assert sound.seconds == bound + 5
+                started.set()
+                await finish.wait()
+                return "long clip"
+            return "fresh clip"
+
+    class Releases(Listener):
+        name = "released audio"
+
+        @override
+        def opened(self, clip: Clip, before: Sound) -> Hearings:
+            return ()
+
+        @override
+        def heard(self, sound: Sound) -> Hearings:
+            return ()
+
+        @override
+        def ended(self, clip: Clip, fate: Fate, sound: Sound) -> Hearings:
+            released[clip.number] = ref(sound)
+            return ()
+
+    async with rigged(Pending(), (Releases(),), clock) as rig:
+        await rig.clip([frame_of(1) * int((bound + 5) * 50)], by="push-to-talk")
+        await started.wait()
+        clock.advance(1)
+        await rig.clip([frame_of(2)], by="push-to-talk")
+        await rig.until(lambda: ("sent", 2) in rig.seen.ends)
+        clock.advance_to(bound - 1)
+        await rig.clip([frame_of(3)], by="push-to-talk")
+        await rig.until(lambda: ("sent", 3) in rig.seen.ends)
+        assert all(released[number]() is not None for number in (1, 2, 3))
+
+        clock.advance_to(bound + 1)
+        # The second clip's timer runs on the loop, while the first clip is still inside the transcriber.
+        await asyncio.sleep(0)
+        assert released[2]() is None
+        assert all(released[number]() is not None for number in (1, 3))
+        assert transcribed == [1]
+        assert not rig.run.errors
+
+        finish.set()
+        await rig.until(lambda: ("resolved", 3) in rig.seen.seen and len(rig.run.errors) == 1)
+        assert transcribed == [1, 3]
+        assert [item for item in rig.seen.seen if item[0] in ("words", "resolved")] == [
+            ("words", "long clip"),
+            ("resolved", 1),
+            ("resolved", 2),
+            ("words", "fresh clip"),
+            ("resolved", 3),
+        ]
+        [failed] = rig.run.errors
+        assert isinstance(failed, TurnFailed)
+        assert failed.clip is not None
+        assert failed.clip.number == 2
+        assert failed.error == f"Clip 2 could not be transcribed: still waiting to start after {bound:g} s"
+        assert [clip.facts["transcript"] for clip in rig.events("clip")] == ["words", "failed", "words"]
+        assert all(sound() is None for sound in released.values())
 
 
 async def test_a_transcription_given_up_on_is_not_run_beside_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
