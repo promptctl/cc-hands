@@ -8,12 +8,32 @@ import asyncio
 import concurrent.futures
 import queue
 import threading
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import TracebackType
 from typing import Self, final, override
 
 from loguru import logger
+
+
+@contextmanager
+def pending_input[T](value: T) -> Generator[Callable[[], T | None]]:
+    """Let a worker claim the input once. Leaving the scope releases it if the worker has yet to take it."""
+    ownership = threading.Lock()
+    waiting: T | None = value
+
+    def claim() -> T | None:
+        nonlocal waiting
+        with ownership:
+            claimed, waiting = waiting, None
+        return claimed
+
+    try:
+        yield claim
+    finally:
+        # [LAW:carrying-cost] The queued callable can outlive the waiter without keeping the unclaimed input.
+        _ = claim()
 
 
 async def off_loop[T](work: Callable[[], T], name: str) -> T:
