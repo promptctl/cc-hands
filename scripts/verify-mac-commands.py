@@ -110,6 +110,32 @@ def until(controller: int, mark: bytes) -> bytes:
     return seen
 
 
+def probe_with_eof(login: terminal.Login, expected: terminal.Resolution) -> None:
+    """Make BSD script send EOF between two parts of the Bash command frame."""
+    script = terminal.PROBE.replace(
+        "/bin/sh -c 'printf", "read -r ignored </dev/tty || :\n/bin/sh -c 'printf", 1
+    )
+    with subprocess.Popen(
+        ["/usr/bin/script", "-q", "/dev/null", login.shell, "-ilc", script],
+        cwd=login.account,
+        env=login.environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None
+        try:
+            first = until(process.stdout.fileno(), f"\0Hands\0file\0{login.command}\0".encode())
+            process.stdin.close()
+            process.stdin = None
+            rest, _ = process.communicate(timeout=20)
+        finally:
+            if process.poll() is None:
+                process.kill()
+        assert process.returncode == 0
+    _, marker, frame = (first + rest).rpartition(b"\0Hands\0")
+    assert marker and terminal.resolution(login, frame) == expected
+
+
 def receiver(home: Home, name: str) -> Fritter:
     line = next(line for line in (home.spool / (name + spool.EVENTS)).read_bytes().splitlines() if line.strip())
     event = spool.parse_record(home.spool, line)
@@ -275,6 +301,8 @@ def check(root: Path, shell: str, *, developer: bool) -> None:
     found = terminal.resolve(login, children)
     assert found.separate(home) == developer
     assert found.real == login.command
+    if shell == "/bin/bash":
+        probe_with_eof(login, found)
     pair = Pair(catalog)
     bypass = subprocess.run(
         [catalog.app, "hands", "install-fritter"],
