@@ -74,7 +74,7 @@ TO_MOVE: Mapping[str, AbstractSet[str]] = {
     "test_conversation.py": set(),
     "test_conversationpage.py": {"asyncio.sleep", "hands.clock.SYSTEM"},
     "test_cues.py": set(),
-    "test_daemon_config.py": {"asyncio.sleep", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM"},
+    "test_daemon_config.py": {"asyncio.sleep", "datetime.datetime.now", "hands.clock.SYSTEM"},
     "test_delta.py": {".time", "asyncio.sleep", "asyncio.wait", "asyncio.wait_for", "datetime.datetime.now", "hands.clock.SYSTEM", "time"},
     "test_devices.py": {"asyncio.sleep", "hands.clock.SYSTEM"},
     "test_display.py": set(),
