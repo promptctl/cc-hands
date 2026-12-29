@@ -5,14 +5,10 @@ latest reply, and dictate the next prompt without switching windows.
 Hands reads the prompt back with the session name so you can change it before
 you send it.
 
-> **Trying the Mac release candidate?** Use the **Hands.pkg** supplied with
-> your candidate. The [public releases](https://github.com/promptctl/cc-hands/releases)
-> still list the earlier command-line build. The [setup notes](docs/setup-gaps.md)
-> cover development installs and what still needs a live check.
-
 ## Install Hands
 
-Open **Hands.pkg** on an Apple silicon Mac. Once you see the hand in the
+Download [Hands.pkg](https://github.com/promptctl/cc-hands/releases/latest/download/Hands.pkg)
+and open it on an Apple silicon Mac with macOS 15.2 or later. Once you see the hand in the
 menu bar, Hands is installed. Click **✋ → Settings…** whenever you want
 to change something. The first time, **How to use Hands** offers a few
 places to start. You can skip it and come back from the hand menu.
