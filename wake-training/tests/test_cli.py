@@ -1,24 +1,28 @@
 import json
 import subprocess
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
 import yaml
+from numpy.typing import NDArray
 from wake_training import cli, recipe
-from wake_training.corpus import ASSETS, Asset, Corpus, Download
+from wake_training.corpus import ASSETS, VALIDATION_FEATURES, Asset, Corpus, Download
 from wake_training.stage import Fact
 from wake_training.word import word
 
 TRAINER_FAILED = subprocess.CalledProcessError(1, "trainer")
 
 
-def _trainer(monkeypatch: pytest.MonkeyPatch, outputs: list[Path], fails: bool = False) -> list[list[str]]:
+def _trainer(outputs: list[Path], fails: bool = False) -> tuple[Callable[[list[str]], None], list[list[str]]]:
     """The trainer, as a stand-in that finds `outputs` as it starts, then makes them whole: what each step it ran saw."""
     seen: list[list[str]] = []
 
-    def run(command: list[str], check: bool) -> None:
+    def run(_command: list[str]) -> None:
         seen.append(sorted(path.name for path in outputs if path.exists()))
         if fails:
             raise TRAINER_FAILED
@@ -26,13 +30,10 @@ def _trainer(monkeypatch: pytest.MonkeyPatch, outputs: list[Path], fails: bool =
             output.mkdir(parents=True, exist_ok=True)
             (output / "whole.wav").touch()
 
-    monkeypatch.setattr(cli.subprocess, "run", run)
-    return seen
+    return run, seen
 
 
-def test_a_step_cut_short_starts_over_and_a_finished_one_keeps_what_it_made(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_step_cut_short_starts_over_and_a_finished_one_keeps_what_it_made(tmp_path: Path) -> None:
     clips = [tmp_path / "positive_train", tmp_path / "negative_train"]
     done = tmp_path / "generate_clips.done"
 
@@ -41,23 +42,23 @@ def test_a_step_cut_short_starts_over_and_a_finished_one_keeps_what_it_made(
         (clips[0] / "cut_short.wav").touch()
 
     cut_short()
-    seen = _trainer(monkeypatch, clips, fails=True)
+    run, seen = _trainer(clips, fails=True)
     with pytest.raises(subprocess.CalledProcessError):
-        cli._finished(tmp_path, "generate_clips", clips, dict)
+        cli._finished(tmp_path, "generate_clips", clips, dict, run)
     assert seen == [[]]
     assert not done.exists()
 
     cut_short()
-    seen = _trainer(monkeypatch, clips)
-    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips)) == {
+    run, seen = _trainer(clips)
+    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips), run) == {
         "positive_train": 1,
         "negative_train": 1,
     }
     assert seen == [[]]
     assert done.exists()
 
-    seen = _trainer(monkeypatch, clips)
-    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips)) == {
+    run, seen = _trainer(clips)
+    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips), run) == {
         "positive_train": 1,
         "negative_train": 1,
     }
@@ -93,52 +94,124 @@ def test_the_install_stage_puts_the_model_where_it_says(tmp_path: Path) -> None:
     assert [path.name for path in model.parent.iterdir()] == ["hey_hands.onnx"]
 
 
-def test_a_relative_destination_is_printed_as_hands_can_find_it(
+CLIP_SETS = ("positive_train", "positive_test", "negative_train", "negative_test")
+FEATURE_FILES = tuple(
+    f"{kind}_features_{split}.npy" for kind in ("positive", "negative") for split in ("train", "test")
+)
+FIXTURE_MODEL = b"the trained fixture model"
+AT = datetime(2026, 10, 23, 19, tzinfo=UTC)
+
+
+class InterruptedTrainer:
+    """The external trainer and evaluator for a small corpus, cut short during its first augmentation."""
+
+    def __init__(self, work: Path, validation: NDArray[np.float32]) -> None:
+        self.corpus = Corpus(work / "corpus")
+        self.run = work / "words" / recipe.made(word("Hey Hands"), self.corpus)
+        self.validation = validation
+        self.steps: list[str] = []
+        self.interrupted = False
+
+    def launch(self, command: list[str]) -> None:
+        config = self.run / "training.yaml"
+        assert command[:-1] == [sys.executable, "-m", "wake_training.trainer", "--training_config", str(config)]
+        data = cast(dict[str, object], yaml.safe_load(config.read_text()))  # (untyped in PyYAML)
+        assert data["target_phrase"] == ["hey hands"]
+        assert data["model_name"] == "hey_hands"
+        assert data["output_dir"] == str(self.run)
+        assert data["piper_sample_generator_path"] == str(self.run / "piper")
+        assert data["false_positive_validation_data_path"] == str(self.corpus.at(VALIDATION_FEATURES))
+        assert (self.run / "piper" / "generate_samples.py").read_text() == recipe.adapter(self.corpus)
+        made = self.run / "hey_hands"
+        self.steps.append(command[-1])
+        match command[-1]:
+            case "--generate_clips":
+                for group in CLIP_SETS:
+                    (made / group).mkdir(parents=True)
+                    _ = (made / group / "fixture.wav").write_bytes(b"the generated clip")
+            case "--augment_clips":
+                assert all((made / group / "fixture.wav").read_bytes() == b"the generated clip" for group in CLIP_SETS)
+                assert not any((made / name).exists() for name in FEATURE_FILES)
+                if not self.interrupted:
+                    self.interrupted = True
+                    _ = (made / FEATURE_FILES[0]).write_bytes(b"unfinished features")
+                    raise TRAINER_FAILED
+                for rows, name in enumerate(FEATURE_FILES, start=2):
+                    np.save(made / name, np.zeros((rows, 3, 2), dtype=np.float32))
+            case "--train_model":
+                features = [cast(NDArray[np.float32], np.load(made / name)) for name in FEATURE_FILES]
+                assert [feature.shape[0] for feature in features] == [2, 3, 4, 5]
+                _ = (self.run / "hey_hands.onnx").write_bytes(FIXTURE_MODEL)
+            case _:
+                raise AssertionError(command)
+
+    def peaks(self, model: Path, clips: Sequence[Path]) -> list[float]:
+        assert model.read_bytes() == FIXTURE_MODEL
+        made = self.run / "hey_hands"
+        if clips == [made / "positive_test" / "fixture.wav"]:
+            return [0.75]
+        assert clips == [made / "negative_test" / "fixture.wav"]
+        return [0.25]
+
+    def scores(self, model: Path, features: NDArray[np.float32]) -> list[float]:
+        assert model.read_bytes() == FIXTURE_MODEL
+        np.testing.assert_array_equal(features, self.validation)  # (untyped in NumPy)
+        return [0.8]
+
+
+def test_a_run_resumes_the_recipe_and_prints_an_absolute_installed_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    stages: list[str] = []
+    work = tmp_path.resolve() / "train"
+    model = tmp_path.resolve() / "models" / "hey_hands.onnx"
+    corpus = Corpus(work / "corpus")
+    validation = np.arange(900, dtype=np.float32).reshape(450, 2)
+    for asset in ASSETS:
+        path = corpus.at(asset)
+        if isinstance(asset.fetch, Download):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if asset == VALIDATION_FEATURES:
+                np.save(path, validation)
+            else:
+                _ = path.write_bytes(b"cached corpus fixture")
+        else:
+            path.mkdir(parents=True)
+    trainer = InterruptedTrainer(work, validation)
+    tools = cli.Training(dict, trainer.launch, trainer.peaks, trainer.scores, lambda: 0, lambda: AT)
+    arguments = ["Hey Hands", "--work", "train", "--to", "models"]
+    log = work / "runs" / "hey_hands.jsonl"
+    first_stages = [*["corpus"] * len(ASSETS), "feature_models", "recipe", "generate_clips"]
 
-    def stood_in(name: str) -> Callable[..., dict[str, Fact]]:
-        def stage(*_: object) -> dict[str, Fact]:
-            stages.append(name)
-            return {}
+    with pytest.raises(subprocess.CalledProcessError):
+        _ = cli.main(arguments, training=tools)
+    assert not model.exists()
+    assert (trainer.run / "generate_clips.done").is_file()
+    assert not (trainer.run / "augment_clips.done").exists()
+    assert (trainer.run / "hey_hands" / FEATURE_FILES[0]).read_bytes() == b"unfinished features"
+    assert capsys.readouterr().out == ""
+    before = log.read_text().splitlines()
+    assert [cast(dict[str, Fact], json.loads(text))["stage"] for text in before] == first_stages
 
-        return stage
+    assert cli.main(arguments, training=tools) == 0
+    assert trainer.steps == ["--generate_clips", "--augment_clips", "--augment_clips", "--train_model"]
+    assert (trainer.run / "augment_clips.done").is_file()
+    assert model.read_bytes() == FIXTURE_MODEL
 
-    def finished(_run: Path, step: str, *_: object) -> dict[str, Fact]:
-        return stood_in(step)()
-
-    for name in ("_fetch", "_feature_models", "_recipe", "_trained", "_evaluate", "_install"):
-        monkeypatch.setattr(cli, name, stood_in(name))
-    monkeypatch.setattr(cli, "_finished", finished)
-
-    assert cli.main(["Hey Hands", "--work", "train", "--to", "models"]) == 0
-
-    fetches = ["_fetch"] * len(ASSETS)
-    assert stages == [
-        *fetches,
-        "_feature_models",
-        "_recipe",
-        "generate_clips",
-        "augment_clips",
-        "_trained",
-        "_evaluate",
-        "_install",
-    ]
     printed = capsys.readouterr()
-    assert f'wake_word_model = "{tmp_path.resolve() / "models" / "hey_hands.onnx"}"' in printed.out
-    logged = (tmp_path / "train" / "runs" / "hey_hands.jsonl").read_text().splitlines()
-    assert [json.loads(line)["stage"] for line in logged] == [
-        *["corpus"] * len(ASSETS),
-        "feature_models",
-        "recipe",
-        "generate_clips",
-        "augment_clips",
-        "train_model",
-        "evaluate",
-        "install",
+    assert printed.out == f'[talk]\nwake_word = "Hey Hands"\nwake_word_model = "{model}"\n'
+    logged = log.read_text().splitlines()[len(before) :]
+    records = [cast(dict[str, Fact], json.loads(text)) for text in logged]
+    assert [entry["stage"] for entry in records] == [
+        *first_stages, "augment_clips", "train_model", "evaluate", "install"
     ]
+    assert all(entry["at"] == AT.isoformat() and entry["seconds"] == 0 for entry in records)
+    assert all(entry["fetched"] == 0 for entry in records[: len(ASSETS)])
+    assert [records[-4][Path(name).stem] for name in FEATURE_FILES] == [2, 3, 4, 5]
+    assert records[-3]["model_bytes"] == len(FIXTURE_MODEL)
+    assert records[-2]["recall"] == 1 and records[-2]["false_accepts"] == 0
+    assert records[-2]["false_wakes_per_hour"] == 100
+    assert records[-1]["model"] == str(model)
     # What each stage made is said as it ends, as it is logged.
     assert all(line in printed.err.splitlines() for line in logged)
 
