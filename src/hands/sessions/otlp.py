@@ -1,4 +1,4 @@
-"""The OTLP export edge: each wide event the audit log records is also sent to an OpenTelemetry collector, as a span and
+"""The OTLP export edge: each wide event the audit log records is also offered to an OpenTelemetry collector, as a span and
 as a log record.
 
     [telemetry]
@@ -52,6 +52,9 @@ SERVICE = "hands"
 # How long a batch waits for more events after its first, and the most it holds.
 LINGER_SECONDS = 1.0
 BATCH_SPANS = 512
+# Each signal can queue four full batches beyond the one being sent.
+PENDING_EVENTS = 4 * BATCH_SPANS
+QUEUE_FULL = "hands' export queue is full"
 # How long one batch's request may take before the collector is counted unreachable.
 TIMEOUT_SECONDS = 5.0
 # Why a batch a stop left no time for, or one sent once the exporter was closed, was not sent.
@@ -303,15 +306,16 @@ class Exporter:
             lane.thread.start()
 
     def send(self, event: WideEvent) -> None:
-        """Queue `event`; one sent once this is closed, as work a stop did not wait for ends, is recorded unsent."""
+        """Offer `event` to each signal's queue. Record it unsent where the queue is full or the exporter has closed."""
         with self._marking:
-            closed = math.isfinite(self._deadline)
-            if not closed:
-                for lane in self._lanes:
-                    lane.queue.put(event)
-        if closed:
-            for lane in self._lanes:
-                self._record(Exported(self._collector, lane.encoding.signal, (event.span_id,), 0.0, STOPPED, None))
+            if math.isfinite(self._deadline):
+                unsent, reason = self._lanes, STOPPED
+            else:
+                # [LAW:carrying-cost] A stalled collector can hold one batch in flight and only this much behind it.
+                unsent = tuple(lane for lane in self._lanes if not lane.queue.offer(event, limit=PENDING_EVENTS))
+                reason = QUEUE_FULL
+        for lane in unsent:
+            self._record(Exported(self._collector, lane.encoding.signal, (event.span_id,), 0.0, reason, None))
 
     def close(self) -> None:
         """Send what is queued and stop: every event sent before this is in an Exported line when it returns. The batches
