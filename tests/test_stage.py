@@ -13,10 +13,11 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, override
 
 import pytest
-from conftest import patiently, running, settled
+from conftest import running, settled
+from doorbell import Doorbell
 from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeServer, FakeTerminals
 from fixtures.sessionregistry import new_sessions
 from hosthub import HUB, Hub
@@ -33,6 +34,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.utils.errors import ErrorCategory
 from spoken import Received, Spoken
 from test_completed_answers import HOW, announced, finish_how_to, finish_suite, listening, shop_reply
@@ -195,6 +197,7 @@ TOOLS: Sequence[ServedTool] = (
 class FakeBrain:
     """A brain whose every turn ends when the test ends it."""
 
+    changed: Callable[[], None] = field(kw_only=True)
     session: SessionId = BRAIN
     asked: list[str] = field(default_factory=list[str])
     turns: list[asyncio.Future[BrainEnded]] = field(default_factory=list[asyncio.Future[BrainEnded]])
@@ -223,6 +226,7 @@ class FakeBrain:
             asyncio.get_running_loop().create_future(),
             awaited=True,
         )
+        self.changed()
         return await asyncio.shield(turn)
 
     def current(self) -> ClaudeTurn | None:
@@ -260,7 +264,9 @@ class FakeBrain:
         self.held += 1
         permission = Permission(tool, input)
         asked = PermissionRequested(self.session, at=0.0, request=RequestId(f"r{self.held}"), on=permission, mode=None)
-        return Asked(permission, asked.request, self.sessions.hold(asked), self.sessions, self.session)
+        replying = self.sessions.hold(asked)
+        replying.add_done_callback(lambda _: self.changed())
+        return Asked(permission, asked.request, replying, self.sessions, self.session)
 
     def interrupt(self, running: ClaudeTurn | None) -> bool:
         """Asked to stop a turn of Claude Code's, as the real brain is: whether there was one. The test ends it, as Escape would."""
@@ -285,12 +291,26 @@ class FakeBrain:
         self.answers = None
 
 
+class StageSpeaker(Spoken):
+    """Tell the rig when a frame has changed what its speaker observed."""
+
+    def __init__(self, changed: Callable[[], None]) -> None:
+        super().__init__()
+        self.changed = changed
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        self.changed()
+
+
 MAIN_TURN = MainTurn(None)
 
 
 @dataclass
 class Rig:
     worker: PipelineWorker
+    bell: Doorbell
     stage: BrainStage
     brain: FakeBrain
     out: Spoken
@@ -325,10 +345,12 @@ class Rig:
     blocks: dict[str, int] = field(default_factory=dict[str, int])
 
     async def until(self, what: Callable[[], bool]) -> None:
-        """Until `what` holds and the speaker has everything the stage handed on by then, moved by anything the stage does
-        that the rig sees: a frame reaching the speaker, an entry recorded, a turn asked of the brain. What the stage
-        records, it records as it hands its words on, which is before the speaker has them."""
-        await self._moving(what)
+        """Until `what` holds and the speaker has everything the stage handed on by then.
+
+        The fixture rings when a frame, recorded event, brain request, permission decision or pipeline error arrives.
+        An event can be recorded before the speaker gets the words it describes.
+        """
+        await self.bell.until(what)
         await self.heard_out()
 
     async def drain(self) -> None:
@@ -340,10 +362,7 @@ class Rig:
     async def heard_out(self) -> None:
         reached = asyncio.Event()
         await self.worker.queue_frame(Received(reached.set))
-        await self._moving(reached.is_set)
-
-    async def _moving(self, what: Callable[[], bool]) -> None:
-        await patiently(what, lambda: (self.out.received, len(self.recorded), len(self.brain.asked)))
+        await reached.wait()
 
     async def turned(self, count: int = 1) -> None:
         """Until `count` of the brain's turns have ended."""
@@ -464,9 +483,22 @@ async def stage_on(
     additional: Sequence[ServedTool] = (),
 ) -> AsyncGenerator[Rig, None]:
     clock = VirtualClock()
+    bell: Doorbell | None = None
+
+    def changed() -> None:
+        if bell is not None:
+            bell.ring()
+
     # The brain's model on the stage's one clock: what it holds is timed as the stage times it.
-    brain = FakeBrain(sessions=model(NoChanges(), clock, lambda _: None, lambda _: None, lambda _: None))
+    brain = FakeBrain(
+        sessions=model(NoChanges(), clock, lambda _: None, lambda _: None, lambda _: None), changed=changed
+    )
     recorded: list[Entry] = []
+
+    def record(entry: Entry) -> None:
+        recorded.append(entry)
+        changed()
+
     standing = [TAIL]
     refocused: list[tuple[SessionId, int]] = []
     # A screen left unread by default: its note is nothing, so the user's words reach the brain as they were said.
@@ -483,9 +515,9 @@ async def stage_on(
     triggers: list[Trigger] = ["push-to-talk"]
     call_spans = CallSpans()
 
-    out = Spoken()
+    out = StageSpeaker(changed)
     settings = [Attention()]
-    floor = FloorControl(clock, recorded.append)
+    floor = FloorControl(clock, record)
     directed = actions_on(call_spans, floor) if actions_on else None
     tools = [*TOOLS, *additional, *(ServedTool(act, "reply") for act in directed_tools(directed))] if directed else TOOLS
     stage = BrainStage(
@@ -496,7 +528,7 @@ async def stage_on(
         front,
         lambda: modalities[-1],
         lambda: triggers[-1],
-        recorded.append,
+        record,
         call_spans,
         out.next_barge_in,
         lambda: settings[-1],
@@ -506,11 +538,14 @@ async def stage_on(
         directed=directed,
     )
     async with running([stage, out]) as run:
+        # Share the pipeline's error notifications once the rig can wait on it.
+        bell = run.bell
         # As the daemon runs it: a watch beside the pipeline.
         asking = asyncio.create_task(stage.ask_each())
         try:
             yield Rig(
                 run.worker,
+                bell,
                 stage,
                 brain,
                 out,
