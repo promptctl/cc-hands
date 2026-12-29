@@ -26,6 +26,15 @@ An agent with the Mac’s existing GitHub CLI and Git access runs the whole
 release. The person trying Hands needs only **Hands.pkg**. No one has to
 sign in to the GitHub website, select a run, or press a release button.
 
+If hosted macOS capacity stalls, run the `master` push checks and Mac wheel
+job in a disposable Apple silicon guest with a unique runner label. Require
+approval for all external contributors on this repository before registering
+the temporary runner. Hold outside workflow approvals until it is gone. Set
+the repository variable `HANDS_MACOS_RUNNER` to the label before the next
+`master` push. Check the runner assignment on that push and the wheel run.
+Once the wheels are available, remove the runner and variable before
+restoring the previous approval setting.
+
 From a clean checkout of a master commit that passed the push run of
 `test.yml`, choose a new version and run
 
