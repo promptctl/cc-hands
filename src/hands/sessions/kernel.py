@@ -46,6 +46,9 @@ class KernelProcesses:
     def program_of(self, process: Process) -> Path | Undescribed | None:
         return _described(process.pid, process.parent, lambda: _program(process.pid))
 
+    def open_files(self, process: Process) -> set[Path] | Undescribed | None:
+        return _described(process.pid, process.parent, lambda: _open_files(process.pid))
+
     def directory_of(self, process: Process) -> Path | Undescribed | None:
         return _described(process.pid, process.parent, lambda: _cwd(process.pid))
 
@@ -225,8 +228,38 @@ def _cwd(pid: int) -> Path:
     )
 
 
+def _open_files(pid: int) -> set[Path]:
+    # PROC_PIDLISTFDS returns (fd, kind) pairs. Only PROX_FDTYPE_VNODE (1) has a filesystem path.
+    size: int = libproc.proc_pidinfo(pid, 1, 0, None, 0)
+    if size <= 0:
+        raise _Refused("proc_pidinfo list files", ctypes.get_errno())
+    while True:
+        buf = ctypes.create_string_buffer(size + 512)
+        filled: int = libproc.proc_pidinfo(pid, 1, 0, buf, len(buf))
+        if filled <= 0:
+            raise _Refused("proc_pidinfo list files", ctypes.get_errno())
+        if filled < len(buf):
+            break
+        size *= 2
+    paths: set[Path] = set()
+    data = buf.raw
+    for offset in range(0, filled, 8):
+        entry: tuple[int, int] = struct.unpack_from("=iI", data, offset)
+        fd, kind = entry
+        if kind == 1 and (record := _vnode(pid, fd)) is not None:
+            path = _string(record[-_MAXPATHLEN:])
+            if path:
+                paths.add(Path(os.fsdecode(path)))
+    return paths
+
+
 def _device(pid: int, fd: int) -> int | None:
     """The device a file pid has open as fd is, as `st_rdev`; None for a pipe, a socket, or an fd it has not open."""
+    record = _vnode(pid, fd)
+    return _FD_RDEV.unpack(record)[0] if record is not None else None
+
+
+def _vnode(pid: int, fd: int) -> bytes | None:
     record = ctypes.create_string_buffer(_FDVNODEPATHINFO_SIZE)
     filled = libproc.proc_pidfdinfo(pid, fd, _PROC_PIDFDVNODEPATHINFO, record, _FDVNODEPATHINFO_SIZE)
     if filled <= 0:
@@ -239,9 +272,7 @@ def _device(pid: int, fd: int) -> int | None:
         raise OSError(
             f"proc_pidfdinfo gave {filled} bytes for fd {fd} of pid {pid}, where this kernel's struct was taken to be {_FDVNODEPATHINFO_SIZE}"
         )
-    # A regular file's st_rdev is 0, never a terminal's device.
-    (device,) = _FD_RDEV.unpack(record.raw)
-    return device
+    return record.raw
 
 
 def _program(pid: int) -> Path:

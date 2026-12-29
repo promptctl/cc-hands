@@ -87,8 +87,9 @@ from hands.core.status import Stamp
 from hands.core.tmux import Keyboard, NotInTmux, Pane, PaneUnread
 from hands.sessions import wide
 from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
+from hands.sessions.codex import Conversations, OpenChat
 from hands.sessions.delta import Changes, NoChanges
-from hands.sessions.hostaction import Action
+from hands.sessions.hostaction import Action, SendPrompt
 from hands.sessions.hostaction import Outcome as ActionOutcome
 from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
@@ -161,6 +162,7 @@ class Sessions:
         *,
         typist: Callable[[Type[Input]], Awaitable[None]],
         keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]],
+        desktop: Conversations | None = None,
         prepare_prompt: PreparePrompt | None = None,
         changes: Changes | None = None,
         stop_hold: float = STOP_HOLD_SECONDS,
@@ -175,6 +177,7 @@ class Sessions:
         # [LAW:effects-at-boundaries] the one clock: hooks, answers, and ticks are all stamped from it, and its wall clock
         # is the one Claude Code stamps its statuses and records with [LAW:one-source-of-truth]: a Stop is heard on it and
         # a transcript read through on it, and the two are compared.
+        self.desktop = desktop
         self._clock = clock
         self._stop_hold = stop_hold
         # [LAW:single-enforcer] every event and every effect passes through here, so here is where each becomes a wide event.
@@ -488,9 +491,11 @@ class Sessions:
     async def directed(self, action: Action) -> ActionOutcome:
         with unit("host.action", self._record, begun(self._clock)):
             annotate(connection=action.connection, number=action.number, session=action.session)
-            live = self.live_session(action.session)
-            if live is None or str(live.generation) != action.membership:
+            generation = self.generation(action.session)
+            if generation is None or str(generation) != action.membership:
                 result = ActionOutcome("unwritten", "The session on this host changed after the proposal was read.")
+            elif action.session in self.chats and not isinstance(action.operation, SendPrompt):
+                result = ActionOutcome("unwritten", "Use Codex Desktop for this action.")
             else:
                 result = await apply_directed(self, action)
             annotate(status=result.status)
@@ -503,6 +508,22 @@ class Sessions:
 
     async def draft(self, request: DraftRequest, *, reviewed: Callable[[], bool] = lambda: True) -> DraftOutcome:
         """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""
+        id = request.session
+        if self.desktop is not None and (id in self.chats or (id in self.pending_drafts and id not in self._registry.sessions)):
+            before = self.generation(id)
+            if isinstance(request, drafts.SendDraft):
+                # Discovery yields. Recheck both the owner and the exact read-back version before claiming it.
+                await self.desktop.refresh()
+                if before != self.generation(id):
+                    return SessionEnded(id)
+            after, decision = drafts.review(self._registry, request, before)
+            if not isinstance(decision, str):
+                _ = self._became(after)
+                return decision
+            if not reviewed():
+                return drafts.DifferentDraft(id)
+            _ = self._became(after)
+            return await self.desktop.submit(self.chats[id].chat, decision)
         match request:
             case drafts.SendDraft(session=session, authorization=authorized):
                 pane = await self._pane(session)
@@ -615,9 +636,19 @@ class Sessions:
         """The next thing a session has to say to the user, in the order the reducer decided it."""
         return await self._heard.get()
 
+    @property
+    def chats(self) -> Mapping[SessionId, OpenChat]:
+        return self.desktop.open if self.desktop is not None else {}
+
+    def generation(self, id: SessionId) -> int | None:
+        if chat := self.chats.get(id):
+            return chat.generation
+        live = self.live_session(id)
+        return live.generation if live is not None else None
+
     def live_count(self) -> int:
         """How many sessions have not ended, without reading their transcripts."""
-        return len(self._registry.live())
+        return len(self._registry.live()) + len(self.chats)
 
     def live_members(self) -> list[Membership]:
         """The membership of every session that has not ended, without reading their transcripts."""

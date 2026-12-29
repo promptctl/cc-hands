@@ -1,7 +1,7 @@
 # Hands
 
-**Talk to your Claude Code sessions.** Ask which project needs you, hear what
-Claude just finished, and dictate the next prompt without switching windows.
+**Talk to Claude Code and Codex Desktop.** Ask what’s running, hear the
+latest reply, and dictate the next prompt without switching windows.
 Hands reads the prompt back with the session name so you can change it before
 you send it.
 
@@ -42,6 +42,22 @@ open?”** Release Shift and listen. You can ask this before connecting
 a project.
 
 ## Connect a project
+
+### Codex Desktop
+
+Open a chat in Codex Desktop on the same Mac. Hands finds open chats
+automatically. Your Claude account still powers the Hands voice interface.
+
+Ask **“Which Codex chats are open?”** If two chats share a project,
+use the title you hear. Try **“What did Receipts say?”** or **“Ask
+Receipts to double-check the totals.”** Edit the draft or say **“Send it.”**
+You’ll hear **“Queued”** when Codex accepts it. If Codex is busy, the
+follow-up can wait until the current turn ends.
+
+Keep the chat open. Ask **“What’s Receipts working on?”** for progress.
+Start chats, stop a turn, and handle approvals in Codex Desktop.
+
+### Claude Code
 
 Run `claude` in your usual terminal. In **✋ → Claude Code…**, choose
 **Refresh projects** to see what Hands can do with each open session.

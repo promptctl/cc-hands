@@ -471,8 +471,6 @@ class PendingDraft:
     generation: int
     name: DraftName
 
-    def belongs_to(self, session: Known | None) -> bool:
-        return isinstance(session, Session) and session.generation == self.generation
 
 
 @dataclass(frozen=True)

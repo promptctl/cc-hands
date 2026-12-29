@@ -4,6 +4,7 @@ import shlex
 from collections.abc import Callable
 from concurrent.futures import Executor
 from functools import partial
+from pathlib import Path
 
 from hands.daemon import audiosetup, diagnostics, discovery, readiness, service
 from hands.daemon.application import Application
@@ -116,6 +117,7 @@ class Projects:
             terminals = signed.parties.terminals_on(signed.children, signed.environment)
             self.scan.begin(partial(diagnostics.project_list, signed.home, signed.parties.processes,
                                     signed.parties.inspect_prompt, shell=shell,
+                                    account=Path(signed.environment["HOME"]) if "HOME" in signed.environment else None,
                                     keyboards=partial(readiness.keyboards, terminals, signed.parties.processes),
                                     history_gap=bool(self.reported and self.reported[1])))
 
@@ -199,7 +201,8 @@ class Projects:
             if self.projects.recent:
                 text.append(self.projects.recent)
             text.append("Hands types confirmed drafts through Fritter or the tmux pane running Claude Code.\n"
-                        "The Claude Code plugin tells Hands which projects are open and when they need you.")
+                        "The Claude Code plugin tells Hands which projects are open and when they need you.\n"
+                        "Codex Desktop chats connect automatically. Hands queues confirmed drafts in the selected chat.")
         projects = self.projects.detail
         if not self.app.voice.active:
             projects += "\n\nStart voice in Home so Hands can hear project activity and prepare drafts."

@@ -67,6 +67,7 @@ class Running:
     caught: frozenset[signal.Signals] = frozenset()
     # The leader of the process group it is in, where that is another, as a shell's background job is in the shell's.
     leader: int | None = None
+    files: frozenset[Path] = frozenset()
 
     @property
     def group(self) -> int:
@@ -134,6 +135,10 @@ class FakeProcesses:
                 return path
             case other:
                 return other
+
+    def open_files(self, process: Process) -> set[Path] | Undescribed | None:
+        result = self._described(process.pid, "open files")
+        return set(result.files) if isinstance(result, Running) else result
 
     def directory_of(self, process: Process) -> Path | Undescribed | None:
         match self._described(process.pid, VNODEPATHINFO):

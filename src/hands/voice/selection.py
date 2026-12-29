@@ -3,7 +3,7 @@
 import asyncio
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -51,6 +51,8 @@ class Choice:
 
     def names(self) -> set[str]:
         aliases = {as_heard(text) for text in (self.label, self.row["label"], self.project, self.work) if text}
+        if self.session.id.startswith("codex-"):
+            aliases.update(as_heard(text) for text in (self.work.removeprefix("Codex, "), f"Codex {self.project}"))
         number = f"choice {self.position}"
         if self.label.startswith(f"{number}, "):
             aliases.add(number)
@@ -187,7 +189,9 @@ class Selection:
     def chosen(self) -> Picked | None:
         return None if self._clarifying else self._selected
 
-    def present(self, shown: Overview, hosts: tuple[HostView, ...], include_quiet: bool) -> Result:
+    def present(
+        self, shown: Overview, hosts: tuple[HostView, ...], include_quiet: bool, *, desktop_only: bool = False
+    ) -> Result:
         sessions = {(host.host, item.session.id): item.session for host in hosts for item in host.sessions}
         choices: list[Choice] = []
         words: list[str] = []
@@ -215,7 +219,9 @@ class Selection:
 
         self._on_readback(remember)
         if not words:
-            if include_quiet:
+            if include_quiet and desktop_only:
+                words.append("No Codex chats are open. Open a chat in Codex Desktop and ask again.")
+            elif include_quiet:
                 words.append("No sessions are open.")
                 if self._application:
                     words.append("Open Claude Code in Hands Settings for the command to run in your project.")
@@ -342,7 +348,7 @@ def local_choice(
     snapshot = hosts()
     id = SessionId(session)
     listing = sessions.listing(id)
-    if listing is not None:
+    if listing is not None or id in sessions.chats:
         choice = selection.offered(local_host, id)
         if choice is None:
             return None
@@ -353,7 +359,9 @@ def local_choice(
         if choice.row["ref"]["host"] != local_host:
             return {"error": "That session is on another host. Choose a local session."}
         listing = sessions.listing(choice.row["ref"]["session_id"])
-    if not choice.current(snapshot) or not choice.matches_local(listing):
+    chat = sessions.chats.get(choice.session.id)
+    same = choice.session.same_choice(chat.report()) if chat else choice.matches_local(listing)
+    if not choice.current(snapshot) or not same:
         return {"error": "That session changed or closed. Ask for the current list."}
     return choice
 
@@ -401,7 +409,9 @@ class ConversationSelections:
 
 
 def session_overview_tool(hosts: ReadHosts, current: Callable[[], Selection | None]) -> Tool[Result]:
-    async def session_overview(include_quiet: bool = False) -> Result:
+    async def session_overview(
+        include_quiet: bool = False, agent: Literal["all", "codex", "claude"] = "all"
+    ) -> Result:
         """List open sessions by their spoken names. For “Which sessions are open?” set include_quiet to true.
         For “What needs my attention?” leave it false. Hands speaks this list. Use follow_session for the next question.
 
@@ -410,18 +420,27 @@ def session_overview_tool(hosts: ReadHosts, current: Callable[[], Selection | No
 
         Args:
             include_quiet: Include all sessions for an inventory such as “what is running?”.
+            agent: Restrict the list if the speaker asks specifically for Codex Desktop or Claude Code.
         """
         snapshot = hosts()
+        if agent != "all":
+            snapshot = tuple(
+                replace(host, sessions=tuple(
+                    item for item in host.sessions if item.session.id.startswith("codex-") == (agent == "codex")
+                )) for host in snapshot
+            )
         shown = overview(snapshot, include_quiet=include_quiet)
         selection = current()
-        return shown if selection is None else selection.present(shown, snapshot, include_quiet)
+        return shown if selection is None else selection.present(
+            shown, snapshot, include_quiet, desktop_only=agent == "codex"
+        )
 
     body: Body[Result] = session_overview
     return tool(body)
 
 
 CompletedQuestion = Literal["answer", "tests"]
-ReadCompleted = Callable[[Choice, CompletedQuestion, str], Result | None]
+ReadCompleted = Callable[[Choice, CompletedQuestion, str], Awaitable[Result | None]]
 
 
 def follow_session_tool(
@@ -458,7 +477,7 @@ def follow_session_tool(
         if question != "current":
             if not completed or not offered:
                 return {"error": "Completed answers are available for local sessions in the spoken list."}
-            result = completed(offered, question, answer_id)
+            result = await completed(offered, question, answer_id)
             if result is None:
                 return selection.changed(snapshot)
             return {**result, "ref": picked.ref, "project": offered.project, "label": offered.label}

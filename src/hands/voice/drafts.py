@@ -12,6 +12,7 @@ from hands.core.drafts import (
     DraftOutcome,
     DraftRequest,
     DraftStaged,
+    Queued,
     Reviewed,
     SendDraft,
     StageDraft,
@@ -45,7 +46,7 @@ async def submit_draft(target: LocalDraft, attempt: str, reviewed: Callable[[], 
     request = SendDraft(target.ref["session_id"], Reviewed(target.pending, attempt, target.label))
     result = await target.drafts.draft(request, reviewed=reviewed)
     message = readback(result, target.label)
-    if isinstance(result, Typed):
+    if isinstance(result, Typed) or isinstance(result, Queued):
         return Outcome("written", message)
     if isinstance(result, MaybeTyped):
         return Outcome("possibly_written", message)
@@ -121,6 +122,10 @@ def draft_tools(
     drafts: Drafts = sessions
 
     def local(id: SessionId, listing: Listing[Known] | None) -> Destination:
+        if chat := sessions.chats.get(id):
+            return Destination(id, DraftName(chat.chat.label, frozenset(as_heard(label) for label in (
+                chat.chat.label, chat.chat.title, chat.chat.project.name, f"Codex {chat.chat.project.name}"
+            ))))
         label = id if listing is None else identifier(listing)
         aliases = {as_heard(label)}
         if listing is not None:
@@ -176,13 +181,13 @@ def draft_tools(
         return chosen
 
     def choice(entry: Review, number: int) -> str:
-        live = entry.pending.belongs_to(sessions.live_session(entry.id))
+        live = entry.pending.generation == sessions.generation(entry.id)
         label = f"draft {number} for {entry.pending.name.label}"
         return label if live else label + ", now closed"
 
     def live_draft(draft: str) -> Review | Result:
         target = review(draft)
-        if isinstance(target, Review) and not target.pending.belongs_to(sessions.live_session(target.id)):
+        if isinstance(target, Review) and target.pending.generation != sessions.generation(target.id):
             return {"error": readback(SessionEnded(target.id), target.label)}
         return target
 

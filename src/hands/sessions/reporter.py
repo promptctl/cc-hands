@@ -90,10 +90,9 @@ class Reporter:
 
     def standing(self) -> dict[SessionId, HostSession]:
         """Every live session as its host reports it now."""
-        return {
-            listing.session.membership.id: host_session(listing.session, listing.name)
-            for listing in self._sessions.live()
-        }
+        result = {listing.session.membership.id: host_session(listing.session, listing.name) for listing in self._sessions.live()}
+        result.update((id, entry.report()) for id, entry in self._sessions.chats.items())
+        return result
 
     async def report(self, channel: HostEnd) -> Reported:
         """Report on `channel` until it ends."""
@@ -113,7 +112,10 @@ class Reporter:
                     return listing.session
                 return None
 
-            detail = await read_detail(current, session)
+            if offered and self._sessions.desktop and session in self._sessions.chats:
+                detail, _ = await self._sessions.desktop.detail(offered)
+            else:
+                detail = await read_detail(current, session)
             if detail.kind == "gone":
                 # The hub must hear the replacement choices before it receives this refusal.
                 await ongoing.publish(channel, sent)

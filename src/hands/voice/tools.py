@@ -83,6 +83,7 @@ from hands.voice.readback import identifier, keyboard_readback, spoken_mode, spo
 from hands.voice.selection import (
     Choice,
     CompletedQuestion,
+    ReadCompleted,
     Selection,
     follow_session_tool,
     local_choice,
@@ -158,11 +159,15 @@ def acts(
     eval's model is offered too.
     """
 
-    def completed(choice: Choice, question: CompletedQuestion, answer_id: str) -> Result | None:
+    async def completed(choice: Choice, question: CompletedQuestion, answer_id: str) -> Result | None:
         ref = choice.row["ref"]
         if ref["host"] != local_host:
             return {"error": "This session is on another host. Hands cannot read its completed turn here."}
         session = ref["session_id"]
+        if chat := sessions.chats.get(session):
+            if not choice.session.same_choice(chat.report()):
+                return None
+            return await _codex_reply(sessions, session, answer_id=answer_id)
         if not choice.matches_local(sessions.listing(session)):
             return None
         answer = CompletedAnswer.read(sessions, held_summaries, session)
@@ -170,6 +175,7 @@ def acts(
             return answer.tell(sessions, answer_id)
         return answer.expand(held_summaries, THE_TESTS.name, answer_id)
 
+    read_completed: ReadCompleted = completed
     local: list[Tool[Answer]] = []
     launch: list[Tool[Answer]] = []
     if local_sessions:
@@ -201,7 +207,7 @@ def acts(
     )
     return [
         session_overview_tool(hosts, current_selection),
-        follow_session_tool(read_detail, current_selection, hosts, completed if local_sessions else None),
+        follow_session_tool(read_detail, current_selection, hosts, read_completed if local_sessions else None),
         session_detail_tool(read_detail, current_selection),
         *directed_tools(directed),
         host_start_tool(directed),
@@ -253,7 +259,7 @@ def list_sessions_tool(
                     "tmux": _in_pane(pane),
                 }
                 for listing, pane in zip(listings, in_panes, strict=True)
-            ],
+            ] + [entry.chat.listing() for entry in sessions.chats.values()],
             "focus": focus,
         }
 
@@ -343,6 +349,18 @@ TURN_SUMMARY_BUDGET = Budget(opening=400, said=250, input=100, result=120, steps
 TURNS_PAGE = 40
 
 
+async def _codex_reply(
+    sessions: Sessions, id: SessionId, *, completed: bool = True, answer_id: str = ""
+) -> Result:
+    entry = sessions.chats.get(id)
+    if entry is None or sessions.desktop is None:
+        return {"error": "This Codex chat closed."}
+    detail, turn = await sessions.desktop.detail(entry.report(), completed=completed, answer=answer_id)
+    if not turn:
+        return {"error": detail.text}
+    return {"turn": detail.text, "answer_id": turn, "now": entry.chat.state, "name": entry.chat.label}
+
+
 def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]:
     """read_session, read_turn: what a session has done, a summary per finished turn first and one turn's steps on request."""
 
@@ -360,6 +378,8 @@ def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]
             session: The session's id, from list_sessions.
             before: A turn number from an earlier call, to read the turns before it. 0 reads the newest.
         """
+        if SessionId(session) in sessions.chats:
+            return await _codex_reply(sessions, SessionId(session), completed=False)
         found = await _session_reading(sessions, session)
         if isinstance(found, str):
             return {"error": found}
@@ -671,7 +691,9 @@ def _kept_line(kept: Listed) -> dict[str, object]:
 
 def standing(sessions: Sessions) -> list[dict[str, str]]:
     """Every live session by its id, name, state and mode, as list_sessions describes each before what it adds."""
-    return [describe_listing(listing) for listing in sessions.live()]
+    return [describe_listing(listing) for listing in sessions.live()] + [
+        chat.chat.listing() for chat in sessions.chats.values()
+    ]
 
 
 def describe_listing(listing: Listing[Session]) -> dict[str, str]:
@@ -694,6 +716,8 @@ def tell_turn_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Re
         Args:
             session: The session's id, from list_sessions.
         """
+        if SessionId(session) in sessions.chats:
+            return await _codex_reply(sessions, SessionId(session))
         return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).tell(sessions)
 
     return tool(tell_turn)
@@ -711,6 +735,8 @@ def expand_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Resul
             part: The part the user wants more of, by the name a call with it empty gave, such as "the tests". Empty for the list of parts.
             answer_id: Copy this from the answer for follow-ups about that same turn. Omit for a new question.
         """
+        if SessionId(session) in sessions.chats:
+            return await _codex_reply(sessions, SessionId(session), answer_id=answer_id)
         return CompletedAnswer.read(sessions, held_summaries, SessionId(session)).expand(
             held_summaries, part, answer_id
         )
@@ -1247,6 +1273,8 @@ def set_overlay_tool(
             label = choice.label
         else:
             return choice
+        if id in sessions.chats:
+            return {"error": "Ask for progress or the latest reply in this Codex chat. Automatic announcements are for Claude Code."}
         live = sessions.live_session(id)
         if live is None:
             return {"error": f"no running session has the id {id!r}. Take one from list_sessions"}
