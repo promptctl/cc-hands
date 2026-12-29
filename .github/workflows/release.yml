@@ -1,6 +1,6 @@
 name: release
 
-# Produce tested inputs. The release Mac downloads these by commit and signs locally.
+# Produce tested Linux wheels and shared constraints for the signing Mac.
 on:
   workflow_dispatch:
     inputs:
@@ -38,14 +38,25 @@ jobs:
             --status success --limit 1 --json headSha --jq '.[0].headSha')
           python3 scripts/candidate.py "$TAG" "$sha" "$tested"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          git checkout --detach "$sha"
+      - uses: astral-sh/setup-uv@v6
+      # [LAW:one-source-of-truth] Both Linux wheel checks and the signing Mac use the same tested lockfile export.
+      - name: Export the locked versions
+        run: |
+          mkdir -p dist
+          uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements.txt -o dist/constraints.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: constraints-${{ steps.tested.outputs.sha }}
+          path: dist/constraints.txt
+          if-no-files-found: error
 
   wheel:
     needs: revision
     strategy:
       matrix:
-        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
-    # [LAW:one-source-of-truth] The platform key still names the artifact when the Mac job moves to a local runner.
-    runs-on: ${{ matrix.os == 'macos-15' && vars.HANDS_MACOS_RUNNER || matrix.os }}
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -57,10 +68,10 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Build the wheel
         run: uv build --wheel
-      # [LAW:one-source-of-truth] `uv tool install` of a wheel ignores uv.lock and takes today's versions within
-      # pyproject's ranges; the stranger installs with uv.lock's, the ones the tests ran on, as constraints.
-      - name: Export the locked versions
-        run: uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements.txt -o dist/constraints.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: constraints-${{ needs.revision.outputs.sha }}
+          path: dist
       # [LAW:one-source-of-truth] the wheel's name, platform tag included, is hatch_build.py's; dist holds the one wheel.
       - name: Install it as a stranger would, and run it
         run: scripts/verify-wheel.sh dist/*.whl dist/constraints.txt "${TAG#v}"
@@ -68,10 +79,4 @@ jobs:
         with:
           name: wheel-${{ matrix.os }}-${{ needs.revision.outputs.sha }}
           path: dist/*.whl
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: constraints-${{ needs.revision.outputs.sha }}
-          path: dist/constraints.txt
           if-no-files-found: error

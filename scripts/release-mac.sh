@@ -82,13 +82,10 @@ case ${1:-} in
         inputs=$(mktemp -d "$work/inputs.XXXXXXXX")
         # [LAW:one-source-of-truth] The wheel jobs name their outputs with the tested commit,
         # which can be older than the dispatch's own SHA.
-        for artifact in wheel-macos-15 wheel-ubuntu-24.04 wheel-ubuntu-24.04-arm constraints; do
+        for artifact in wheel-ubuntu-24.04 wheel-ubuntu-24.04-arm constraints; do
             gh run download "$RUN" --name "$artifact-$revision" --dir "$inputs"
         done
-        wheels=("$inputs"/*.whl)
-        [[ ${#wheels[@]} == 3 && -f "$inputs/constraints.txt" ]]
-        wheel=("$inputs"/*macosx*arm64.whl)
-        [[ ${#wheel[@]} == 1 && -f "${wheel[0]}" ]]
+        [[ -f "$inputs/constraints.txt" ]]
         (
             if [[ -n ${BUILD_DEVELOPER_DIR:-} ]]; then
                 export DEVELOPER_DIR="$BUILD_DEVELOPER_DIR"
@@ -96,8 +93,19 @@ case ${1:-} in
                 SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
                 export SDKROOT
             fi
+            # [LAW:no-ambient-temporal-coupling] Rebuild native helpers that checkout may have removed or left from another tag.
+            uv sync --locked --reinstall-package hands
+            # [LAW:effects-at-boundaries] The signing Mac gates its signed output on the full native source checks.
+            CI=true make check-unit check-types SHARD=1/1
+            uv build --wheel --out-dir "$inputs"
+            wheels=("$inputs"/*.whl)
+            [[ ${#wheels[@]} == 3 ]]
+            wheel=("$inputs"/*macosx*arm64.whl)
+            [[ ${#wheel[@]} == 1 && -f "${wheel[0]}" ]]
+            scripts/verify-wheel.sh "${wheel[0]}" "$inputs/constraints.txt" "$version"
             scripts/build-mac-app.sh "${wheel[0]}"
         )
+        wheel=("$inputs"/*macosx*arm64.whl)
         python3.12 scripts/macpkg.py release dist/Hands.app "${identity[@]}" --wheel "${wheel[0]}" \
             --sources dist/Hands-sources.tar --notary-profile "$PROFILE"
         mv dist/candidate/Hands.pkg dist/Hands-sources.tar "$inputs/"
