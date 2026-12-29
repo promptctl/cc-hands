@@ -36,5 +36,5 @@ class Discovery(TestCase):
         table = ExitsAfterListing({pid: Running(pid, terminal=terminal) for pid in (42, 43)})
         result = terminal_processes(table)
 
-        assert [process.pid for process in result.found] == [43]
+        assert [process.pid for process in result.found] == [42, 43]
         assert result.unread == []
