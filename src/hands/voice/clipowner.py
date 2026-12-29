@@ -30,6 +30,9 @@ from hands.core.place import ClientCall
 from hands.sessions.audit import Levels, Record
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, since, unit
 from hands.voice.clips import (
+    HEARING_SECONDS as HEARING_SECONDS,
+)
+from hands.voice.clips import (
     LANGUAGE,
     RATE,
     Clip,
@@ -65,12 +68,6 @@ _LANGUAGE = Language(LANGUAGE)
 # The least time between releasing a clip and giving up on its transcription. Whisper hears a clip of a few seconds in
 # about a third of a second, so a minute is a transcription that is not coming back; see `_transcribing_seconds` for a long one.
 TRANSCRIBING_SECONDS = 60.0
-
-# The longest a listener's hearing may take, from when the listener returned it, so a hearing that waits behind a slow one
-# is given what is left of its own. The streaming recognizer hears 20 ms of a clip open in about 8 ms, so a minute is a
-# hearing that is not coming back.
-HEARING_SECONDS = 60.0
-
 
 def _transcribing_seconds(length: float) -> float:
     """The longest a clip `length` seconds long may wait for its words: a minute, or the clip's own length.

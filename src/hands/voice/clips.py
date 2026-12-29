@@ -290,6 +290,10 @@ type Hearing = Callable[[], Awaitable[Heard]]
 type Hearings = tuple[Hearing, ...]
 
 
+# A listener's hearing has this long from when it is returned, including time it spends behind earlier hearings.
+HEARING_SECONDS = 60.0
+
+
 class Listener(Protocol):
     """A model hearing every clip the gate opens as it is captured, in capture order.
 
