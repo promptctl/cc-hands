@@ -127,9 +127,8 @@ tests of what is read on top of the screen.
 ## The phone's pages
 
 tests/test_pages.py runs each phone page's own code in the installed Google Chrome, driven by Playwright, against
-`phonepage.phone_pages`, the routes hands serves the phone, on the route tests' fakes. Chrome must be installed, as it is
-on GitHub's macos-15 runner image, which outside.yml's `rest` job runs on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
-its pages made, whether the test passed or not.
+`phonepage.phone_pages`, the routes hands serves the phone, on the route tests' fakes. These browser tests require
+installed Chrome for the local `make check-rest` run. Every page test fails on any uncaught page error or `console.error`.
 
 A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. An init script makes the microphone the
 page hears a node of the page's own AudioContext, and the test plays a recording of speech into it (`tests/speech.py`'s
@@ -146,6 +145,7 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
   and the phone consumer contract (`make check-contracts`). The consumer uses Node.js 22 or later.
 - `make check-portable` runs the selected Python API, release and behavior tests independently of the desktop testbed.
   `make check-contracts` runs the production phone request adapter against the same HTTP interactions as the provider.
+  It also runs the production request, detector and resampling logic in Node with controlled time, transport and audio.
 - `make check-discovery` runs the session discovery regressions using the Python 3.12 standard library. Run it from an
   ordinary checkout before installing dependencies. The same cases are collected in the native unit suite.
 - `make check-pair`: the real pair's cases, the `outside` tests in tests/test_streaming.py, with no hold. They load the speech

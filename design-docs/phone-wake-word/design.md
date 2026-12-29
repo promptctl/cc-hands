@@ -249,7 +249,7 @@ A page's message is never exactly 20 ms: it is cut at the first 128-sample block
 
 No rig, and nothing measured.
 
-- **The detector's module** runs in QuickJS on fake models, beside `tests/test_handsjs.py`: the chunking, the buffers, the reset, the threshold, the resampling.
+- **The detector's module** runs in Node.js on fake models in `tests/phone-wake-stream.test.mjs`, which exercises chunking, buffering, reset, threshold and resampling.
 - **The page** runs in Chrome under Playwright with the real runtime and models (`tests/test_pages.py`). Chrome plays a WAV as its microphone, speech synthesized as the other wake word tests synthesize it (`tests/speech.py`). The test that matters: hands is sent no microphone sample before the word, and a turn opens after it.
 - **The Mac's side** runs in process, on messages fed in as the page sends them (`tests/test_phone.py`, and the driver's tests beside `tests/test_engaged.py`). A turn that opens and ends with no frame between is made by sending its messages back to back, never by timing.
 - **Brandon's iPhone** is the one check no test here can make, and is its own ticket.

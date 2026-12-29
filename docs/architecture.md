@@ -2413,7 +2413,7 @@ hands' 503, and an answer that never came, may pass; any other refusal, and an a
 cannot read, would come again the same. A read that may pass reads again with nothing seen, and
 any other ends the page's reading. A read and a request take the signal of whoever makes them, a view's or `PAGE_OPEN`'s, as their first
 argument: aborted, a read ends with nothing said and a request's outcome is `left`, neither a failure of hands' nor of the
-way to it. `tests/test_handsjs.py` runs the module in QuickJS.
+way to it. `tests/phone-requests.test.mjs` runs the module in Node.js with a controlled clock and transport.
 
 **The conversation page is the log's conversation, with a box to type in**
 (`hands.voice.conversationpage`). It is served beside the phone's page, on its port and

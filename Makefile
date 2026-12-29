@@ -31,7 +31,7 @@ check-portable:
 
 # The phone consumer uses the same interactions as the portable provider.
 check-contracts:
-	node --test tests/phone-wire.test.mjs
+	node --test tests/phone-*.test.mjs
 
 # The Linux transport, process and hub tests use their own fixtures.
 check-linux-adapters:

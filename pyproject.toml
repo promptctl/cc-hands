@@ -48,8 +48,6 @@ hands-attention = "hands.sessions.attention:entry"
 # on a move of. tests/landing.py reads a loop's main task from the `future` local of asyncio's
 # `BaseEventLoop.run_until_complete`, which tests/test_landing.py runs against every Python the suite runs on, and
 # tests/timeouts.py the loop running on the main thread from `asyncio._get_running_loop`, in asyncio's `__all__`.
-# quickjs runs the phone pages' script (src/hands/voice/hands.js) in the test's own process, its jobs stepped by the test, so
-# the unit layer, which refuses a process start, holds for it.
 # playwright drives the installed Google Chrome through the phone's pages (tests/test_pages.py), and downloads no browser.
 dev = [
     "nltk>=3.10",
@@ -59,7 +57,6 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-reportlog>=1",
     "pytest-timeout>=2.3,<3",
-    "quickjs>=1.19",
     "ruff>=0.17.6",
     "soundfile>=0.13",
 ]
