@@ -7,7 +7,7 @@ on:
   # The queue tests changes together on the revision it would merge.
   merge_group:
   push:
-    branches: [master]
+    branches: [master, release/0.2]
 
 concurrency:
   group: test-${{ github.head_ref || github.ref }}

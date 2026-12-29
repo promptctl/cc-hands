@@ -24,9 +24,8 @@ fi
 
 revision=$(git rev-parse HEAD)
 git diff --exit-code HEAD --quiet
-tested=$(gh run list --workflow test.yml --event push --branch master --commit "$revision" \
-    --status success --limit 1 --json headSha --jq '.[0].headSha')
-version=$(python3.12 scripts/candidate.py "$TAG" "$revision" "$tested")
+export RELEASE_SOURCE_BRANCH="${RELEASE_SOURCE_BRANCH:-master}"
+version=$(python3.12 scripts/candidate.py "$TAG" "$revision" "$RELEASE_SOURCE_BRANCH")
 if [[ "$1" == candidate ]]; then
     : "${PROFILE:?}" "${SPEECH_CACHE:?}" "${PINNED_CLAUDE:?}" "${MOCK_ANTHROPIC:?}"
     git show-ref --verify --quiet "refs/tags/$TAG" || git tag "$TAG" "$revision"
@@ -39,7 +38,8 @@ if [[ "$1" == candidate ]]; then
     git push origin "refs/tags/$TAG"
     # [LAW:no-ambient-temporal-coupling] Watch this dispatch even when another release starts at the same time.
     RUN=$(gh api --method POST "repos/$GH_REPO/actions/workflows/release.yml/dispatches" \
-        -H "X-GitHub-Api-Version: 2026-03-10" -f ref=master -f "inputs[tag]=$TAG" --jq '.workflow_run_id // empty')
+        -H "X-GitHub-Api-Version: 2026-03-10" -f ref=master -f "inputs[tag]=$TAG" \
+        -f "inputs[source_branch]=$RELEASE_SOURCE_BRANCH" --jq '.workflow_run_id // empty')
     : "${RUN:?GitHub did not return the release run ID}"
     export RUN
     echo "TAG=$TAG RUN=$RUN REVISION=$revision"

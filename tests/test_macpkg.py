@@ -5,7 +5,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from candidate import Build, check_sources, digest, release_version, verified_release
+from candidate import Build, check_sources, digest, release_ancestry, release_version, verified_release
 from macapp import binaries
 from macpkg import Developer, accepted, check_permissions, require_digest, runtime_permissions
 
@@ -67,6 +67,14 @@ def test_an_unverified_revision_cannot_supply_the_wheel_or_signing_job() -> None
     for invalid in ("1.2.3", "v01.2.3", "v1.2.3-rc1", "v1.2.3\nv2.0.0"):
         with pytest.raises(ValueError, match=r"vX\.Y\.Z"):
             _ = release_version(invalid)
+
+
+def test_the_wheel_gate_checks_the_selected_branch_ancestry() -> None:
+    master = "a" * 40
+    assert release_ancestry("master", master) == master
+    assert release_ancestry("release/0.2", master) == "refs/remotes/origin/release/0.2"
+    with pytest.raises(ValueError, match="Unsupported release source branch"):
+        _ = release_ancestry("private-preview", master)
 
 
 def test_retrieved_cli_and_native_app_must_agree_with_what_was_tested() -> None:

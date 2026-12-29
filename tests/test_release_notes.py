@@ -21,6 +21,7 @@ def test_download_and_source_addresses_stay_with_the_build(report: dict[str, obj
     assert notes.startswith(f"## [Download Hands.pkg]({download}/Hands.pkg)")
     assert f"({download}/Hands-sources.tar)" in notes
     assert f"({download}/SHA256SUMS)" in notes
+    assert "(https://github.com/promptctl/cc-hands/blob/v1.2.3/README.md#send-your-first-prompt)" in notes
     assert "macOS 16.3" in notes
     assert "b" * 64 in notes
     assert "/commit/" + "a" * 40 in notes
