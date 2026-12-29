@@ -1,6 +1,6 @@
 // openWakeWord's streaming steps (hands.voice.wake runs the same three models through openwakeword's Python), as one pure
 // module: audio at 16 kHz in, the wake word's score out. The three models are what it is given, as functions, so the same
-// steps run in a worker over ONNX Runtime Web and in QuickJS in a test over a stand-in that answers as a model does.
+// steps run in a worker over ONNX Runtime Web and in Node tests over stand-ins that answer as the models do.
 //
 // openWakeWord's own steps, one 80 ms chunk at a time: the melspectrogram model hears the chunk and the 30 ms before it and
 // answers 8 rows of 32 bands; every row is scaled as openWakeWord scales it; the last 76 rows go to the embedding model,

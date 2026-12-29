@@ -2,7 +2,7 @@
 // it the microphone's audio as it comes, and be told when it is ready, when it hears the word, and when it cannot listen.
 // The models run in a worker (detector-worker.js), so listening never holds up the page; nothing it hears leaves the phone.
 
-import {authorizeDetector} from "/hands.js";
+import {authorizeDetector} from "./hands.js";
 
 // The last `length` samples of the microphone made while no turn was open, in the blocks the tap gave them: the second a wake
 // sends from before the word. A block that goes over is trimmed at its start, so what it holds is exactly the newest samples.
