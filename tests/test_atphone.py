@@ -4,6 +4,8 @@ under the gate as it stands. The models are a script (`conftest.ScriptedEars`: e
 clock is one the test moves."""
 
 import asyncio
+import threading
+import weakref
 from collections.abc import Callable
 from typing import override
 from unittest.mock import Mock
@@ -18,6 +20,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.atphone import drive
+from hands.voice.clips import RATE, buffer
 from hands.voice.floorcontrol import FloorControl, Framed, Move
 from hands.voice.phone import Asked, Call, ModeSet, Outbound, Phone, Said, Wake
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
@@ -222,6 +225,116 @@ async def test_a_verdict_ends_the_turn_for_the_driver_at_once_so_the_audio_queue
     await rig.stop()
     assert rig.turn_detector.detected == [b"s", b"S", b"q"]
     assert [event.facts["ended_by"] for event in rig.events("phone.turn")] == [PHONE_WAKE]
+
+
+async def test_a_stalled_phone_verdict_times_out_and_releases_the_capture_queue() -> None:
+    rig = Rig([True])
+    floor = rig.floor_control
+    rig.turn_detector.thinking = asyncio.Event()
+    await rig.start()
+    driving = rig.driving
+    assert driving is not None
+
+    def captured() -> weakref.ReferenceType[Framed]:
+        audio = bytes(2 * buffer(RATE))
+        framed = floor.captured("phone", audio, audio, None, RATE, 1)
+        assert framed is not None
+        rig.page.hands(framed)
+        return weakref.ref(framed)
+
+    try:
+        rig.page.says(Wake(0.9))
+        for packet in (b"s", b"S", b"q"):
+            rig.page.sounds(packet)
+        await settled()
+        assert rig.turn_detector.judging.is_set()
+        assert floor.gate.turn_open
+        queued = captured()
+        assert queued() is not None
+
+        rig.clock.advance(59)
+        await settled()
+        assert not driving.done()
+        floor.go("desk")
+        assert floor.gate.ended == ("sent",)
+        assert not floor.gate.turn_open
+
+        rig.clock.advance(1)
+        await settled()
+        assert driving.done()
+        with pytest.raises(TimeoutError, match="Smart Turn did not judge phone turn 0 within 60 s") as failure:
+            await driving
+        [verdict] = rig.events("phone.judged")
+        assert (verdict.outcome, verdict.error) == ("failed", f"TimeoutError: {failure.value}")
+        assert queued() is None
+        floor.go("phone")
+        after_stop = captured()
+        assert after_stop() is None
+    finally:
+        if not driving.done():
+            _ = driving.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await driving
+
+
+async def test_a_stalled_phone_detection_releases_the_capture_queue() -> None:
+    rig = Rig()
+    floor = rig.floor_control
+    loop = asyncio.get_running_loop()
+    entered: asyncio.Future[None] = loop.create_future()
+    release = threading.Event()
+
+    def wait_for_release() -> None:
+        _ = loop.call_soon_threadsafe(entered.set_result, None)
+        _ = release.wait()
+
+    class HeldDetection(Listening):
+        @override
+        async def detect(self, audio: bytes) -> VADState:
+            await loop.run_in_executor(None, wait_for_release)
+            return VADState.QUIET
+
+    driving = asyncio.create_task(drive(rig.clock, floor, rig.page, HeldDetection([]), rig.recorded.append))
+
+    def captured() -> weakref.ReferenceType[Framed]:
+        audio = bytes(2 * buffer(RATE))
+        framed = floor.captured("phone", audio, audio, None, RATE, 1)
+        assert framed is not None
+        rig.page.hands(framed)
+        return weakref.ref(framed)
+
+    try:
+        await settled()
+        rig.page.says(Wake(0.9))
+        await settled()
+        rig.page.sounds(bytes(2 * buffer(RATE)))
+        await entered
+        queued = captured()
+        assert queued() is not None
+
+        rig.clock.advance(59)
+        await settled()
+        assert not driving.done()
+        floor.go("desk")
+        assert floor.gate.ended == ("sent",)
+        assert not floor.gate.turn_open
+
+        rig.clock.advance(1)
+        await settled()
+        assert driving.done()
+        with pytest.raises(TimeoutError, match="Silero did not detect speech at the phone within 60 s"):
+            await driving
+        assert queued() is None
+        assert not release.is_set()
+        floor.go("phone")
+        late = captured()
+        assert late() is None
+    finally:
+        release.set()
+        if not driving.done():
+            _ = driving.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await driving
 
 
 def call_ends(rig: Rig) -> None:

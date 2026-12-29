@@ -9,8 +9,9 @@ no turn: which turn is open is its owner's, the desk's phase or the gate's, and 
 for. What it makes names the turn too, so its owner applies it only to that turn.
 """
 
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import Protocol
@@ -19,10 +20,56 @@ from pipecat.audio.vad.vad_analyzer import VADState
 
 from hands.clock import Clock
 from hands.sessions import wide
+from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, annotate, unit
 from hands.voice import voiceturn
 from hands.voice.clips import RATE
 from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded
+
+MODEL_SECONDS = 60.0
+
+
+@asynccontextmanager
+async def model_deadline(clock: Clock, failure: str) -> AsyncGenerator[None]:
+    """Bound a turn driver's wait on a model while capture can keep delivering audio."""
+    # [LAW:no-silent-failure] A native call can outlive its await. Fail the driver so the supervisor stops the run
+    # before a later turn can reuse those models.
+    bound = clock.timeout(MODEL_SECONDS)
+    try:
+        async with bound:
+            yield
+    except TimeoutError as error:
+        if bound.expired():
+            raise TimeoutError(f"{failure} within {MODEL_SECONDS:g} s") from error
+        raise
+
+
+class TurnEvents[Event]:
+    """A turn driver's pending events. Capture callbacks and deadlines can outlive the driver that takes them."""
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[Event] | None = asyncio.Queue()
+
+    def put_nowait(self, event: Event) -> None:
+        if self._queue is not None:
+            self._queue.put_nowait(event)
+
+    def get(self) -> Awaitable[Event]:
+        if self._queue is None:
+            raise RuntimeError("the turn driver stopped taking events")
+        incoming: Incoming[Event] = self._queue
+        return incoming.get()
+
+    def close(self) -> None:
+        # [LAW:no-ambient-temporal-coupling] Even a callback or failure traceback that outlives the driver keeps no PCM.
+        self._queue = None
+
+    @asynccontextmanager
+    async def receiving(self) -> AsyncGenerator[None]:
+        try:
+            yield
+        finally:
+            self.close()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -51,10 +98,10 @@ class TurnDetector(Protocol):
 
     @property
     def pending_samples(self) -> int: ...
-    async def detect(self, audio: bytes) -> VADState: ...
-    async def finish_detection(self) -> VADState | None: ...
+    def detect(self, audio: bytes) -> Awaitable[VADState]: ...
+    def finish_detection(self) -> Awaitable[VADState | None]: ...
     def heard(self, audio: bytes, speech: bool) -> bool: ...
-    async def judge(self) -> Verdict: ...
+    def judge(self) -> Awaitable[Verdict]: ...
     def clear(self) -> None: ...
     def reset(self, *, after_wake: bool = False) -> None: ...
 
@@ -152,7 +199,8 @@ class Life:
         feeds it, so the room heard otherwise is trimmed as silence is. `turn` is the one open as it is heard: the silence
         that runs out in it ends it, and in no turn it ends nothing."""
         with self._using("hear a buffer"):
-            state = await self._turn_detector.detect(audio)
+            async with model_deadline(self._clock, f"Silero did not detect speech at the {self._name}"):
+                state = await self._turn_detector.detect(audio)
             silent_too_long = self._turn_detector.heard(audio, speech_allowed and state == VADState.SPEAKING)
         # [LAW:no-ambient-temporal-coupling] One detector frame can span multiple microphone
         # callbacks and the end of a readback. Keep the first sample even across a delayed callback.
@@ -177,7 +225,8 @@ class Life:
     async def finish_detection(self) -> Detected:
         """Decide the last partial detector frame before closing the window to new speech."""
         with self._using("finish detection"):
-            state = await self._turn_detector.finish_detection()
+            async with model_deadline(self._clock, f"Silero did not finish detecting speech at the {self._name}"):
+                state = await self._turn_detector.finish_detection()
         if state is None:
             return Detected((), None)
         at, self._pending_at = self._pending_at, None
@@ -187,7 +236,8 @@ class Life:
         """Ask Smart Turn whether the speech that just stopped ends `turn`: its own unit of work, with its verdict. Whether
         it was judged complete; the verdict that ends the turn names it, and is the owner's next to step."""
         with self._using("judge"), unit(f"{self._name}.judged", self._emit, wide.begun(self._clock)):
-            verdict = await self._turn_detector.judge()
+            async with model_deadline(self._clock, f"Smart Turn did not judge {self._name} turn {turn.id}"):
+                verdict = await self._turn_detector.judge()
             metrics = verdict.metrics
             # [LAW:nothing-unseen] the verdict, how sure of it the model was, and how much of the silence that had run it
             # judged; no metrics is a segment with no audio in it.
