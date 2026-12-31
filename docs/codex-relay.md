@@ -1,5 +1,8 @@
 # Observe Codex Desktop's app-server
 
+See the [wrapped app-server capability guide](wrapped-codex-app-server.md) for
+what you can do through the relay, what was verified, and where to find protocol details.
+
 Build the relay from the checkout.
 
 ```sh
