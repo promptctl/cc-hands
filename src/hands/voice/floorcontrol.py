@@ -353,6 +353,7 @@ class FloorControl:
     ) -> None:
         self._clock = clock
         self._gate = Gate()
+        self._desk_since: Instant | None = None
         self._call_end: asyncio.Future[None] | None = None
         self._modality: Modality = modality_at(self._gate.place)
         self._record = record
@@ -373,6 +374,8 @@ class FloorControl:
         reference: ReferenceFrames,
         sample_rate: int,
         num_channels: int,
+        *,
+        at: Instant | None = None,
     ) -> Framed | None:
         """Report that `place`'s microphone captured a buffer. Where hands is at `place`, the buffer is framed under the
         current gate and enqueued behind every gate write before it, and the frame comes back with that gate; elsewhere,
@@ -381,6 +384,10 @@ class FloorControl:
         [LAW:single-enforcer] the one place that decides which input the pipeline receives."""
         with self._lock:
             gate = self._gate
+            # The device may deliver an old buffer after the user switched listening back on.
+            # Exclude it from both the pre-roll and the detector at their shared handoff.
+            if place == "desk" and at is not None and self._desk_since is not None and at < self._desk_since:
+                return None
             match gate.hears(place):
                 case True:
                     framed = Framed(gate, gate.framed(audio, capture, reference, sample_rate, num_channels))
@@ -414,7 +421,9 @@ class FloorControl:
         """Report that `by` made `move`, and get back the moves the gate made, in order, to cue and tell: the desk's trigger
         and the phone's button and wake call this."""
         previous = self._gate
-        moves = self._take(move, by)
+        moves = self._become(
+            lambda gate: gate.step(move, by), "listening mode" if move in ("listen", "deafen") else by, captured_at
+        )
         # [LAW:no-ambient-temporal-coupling] A hold taking over an armed voice recording
         # keeps the audio already captured and the decisions available at its first sample.
         # Taking the desk back from a call can start a turn directly, with no earlier desk arm.
@@ -453,11 +462,9 @@ class FloorControl:
         """Report that the user asked to be taken as `to` from now on, until hands next moves between the desk and the phone."""
         self._modality = to
 
-    def _take(self, move: Move, by: Trigger) -> tuple[Move, ...]:
-        # A place's listening mode going off is no trigger's turn: what it ends, it ends as the listening mode.
-        return self._become(lambda gate: gate.step(move, by), "listening mode" if move in ("listen", "deafen") else by)
-
-    def _become(self, step: Callable[[Gate], tuple[tuple[Move, ...], Gate]], by: Cause) -> tuple[Move, ...]:
+    def _become(
+        self, step: Callable[[Gate], tuple[tuple[Move, ...], Gate]], by: Cause, at: Instant | None = None
+    ) -> tuple[Move, ...]:
         """Write the gate `step` produces from the current one, and return the moves it made."""
         # [LAW:no-ambient-temporal-coupling] reading the gate, stepping it, storing the result and enqueuing its
         # `GateWritten` are one critical section: a buffer framed on the capture thread is framed wholly before or
@@ -466,6 +473,12 @@ class FloorControl:
         with self._lock:
             before = self._gate
             moves, gate = step(before)
+            # A key can take over an open voice turn without changing its opener.
+            # In either case, delayed audio from that turn is not the next turn's pre-roll.
+            released = isinstance(before.position, Arming | Open) and isinstance(gate.position, Resting)
+            opened = before.state == "up" and gate.state != "up"
+            if gate.place == "desk" and (before.place != "desk" or opened or released):
+                self._desk_since = self._clock.now() if at is None else at
             self._gate = gate
             self._frames.put(GateWritten(gate=gate))
         # A call can connect while a desk press still owns the floor. Only relinquishing it

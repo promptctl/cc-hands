@@ -304,7 +304,7 @@ Need 8. Where the microphone is.
 - **Wake word.** Saying "Hey Hands", or the wake word config.toml names, opens
   a turn with no push-to-talk at all, and end-of-turn detection closes it as in conversation
   mode. The Hey Hands model hands ships, or one the user trained, listens to the echo-cancelled desk microphone, while hands speaks
-  as while it is quiet, except on the Mac's own microphone and speakers, where said over hands it wakes nothing. Done when, with speakers on, a turn completes with no push-to-talk and
+  as while it is quiet. Done when, with speakers on, a turn completes with no push-to-talk and
   none of hands' own words in its transcript, and room talk without the wake word
   opens no turn.
 - **The follow-up window.** Off and in wake word mode, once hands' words at the desk have asked the
@@ -328,8 +328,9 @@ Need 8. Where the microphone is.
 - **Wake word with VAD stop.** The `wake word` trigger opens the gate on
   the wake word and closes it when Silero reports the configured silence. Done when a turn completes
   with no button and no own-voice words in the transcript, speakers on.
-- **Acoustic echo cancellation.** DTLN-aec, a neural canceller, takes the speaker's echo out of
-  every desk microphone buffer, closing the own-voice bleed bug. Done when barge-in with speakers on yields a clean transcript.
+- **Acoustic echo cancellation.** Hands uses the sound sent to the speakers to cancel
+  its echo in the microphone. On Mac speakers a reply should play through while the user
+  is quiet. Speaking over it should interrupt playback and keep the first words of the interruption.
 
 ## Speaker diarization (`promptctl-diarization-lkvp`)
 

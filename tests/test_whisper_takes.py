@@ -6,7 +6,6 @@ the same two numbers are read here undated, over the stretch hands played alone 
 from difflib import SequenceMatcher
 from pathlib import Path
 
-import echoes
 import pytest
 from echoes import Line
 from echoscore import TAKES, Take, normal, recorded
@@ -74,7 +73,7 @@ VOCABULARY = vocabulary.prompt(
 
 def desk(take: Take, first: float, last: float) -> Sound:
     """The stretch of a take from `first` to `last` seconds, as the desk hears it: through the echo canceller."""
-    sound = echoes.replayed(take.capture, take.reference, take.playheads)
+    sound = take.processed
     start, stop = (
         round(min(max(second, 0.0), len(take.playheads) * SLOT / RATE) * RATE / SLOT) for second in (first, last)
     )

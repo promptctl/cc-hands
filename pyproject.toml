@@ -70,7 +70,7 @@ source = "vcs"
 [tool.hatch.build.targets.wheel]
 packages = ["src/hands"]
 
-# hatch_build.py: the package carries fritter, built for macOS arm64, in a wheel and in a checkout's editable install.
+# The wheel and checkout carry fritter and, on macOS, the client launcher and audio processor.
 [tool.hatch.build.targets.wheel.hooks.custom]
 
 # The formatter's width is the one the comments are wrapped to (120 columns holds 87% of them), so code wraps where they do.
@@ -253,6 +253,6 @@ torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 [tool.uv]
 environments = ["sys_platform == 'darwin'", "sys_platform == 'linux'"]
 # A new commit or tag rebuilds the checkout's own install, so `hands --version` there is the checkout's, and so does an
-# edit to fritter's source or its build, so the fritter in src/hands/bin is the checkout's.
-cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "mac-client/*.m" }, { file = "src/hands/packaged.py" }, { file = "fritter/go.mod" }, { file = "fritter/go.sum" }, { file = "fritter/**/*.go" }, { git = { commit = true, tags = true } }]
+# edit to a native helper or its build inputs.
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "mac-client/*.m" }, { file = "scripts/build-audio.sh" }, { file = "scripts/audio-sources.txt" }, { file = "src/hands/packaged.py" }, { file = "fritter/go.mod" }, { file = "fritter/go.sum" }, { file = "fritter/**/*.go" }, { git = { commit = true, tags = true } }]
 

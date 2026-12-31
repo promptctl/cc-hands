@@ -77,8 +77,11 @@ from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStopped
 from hands.voice.microphone import (
     WRITE_AHEAD_SECS,
     Attached,
+    CaptureCallback,
+    CaptureStream,
     Devices,
     GatedAudioTransport,
+    GatedMicrophone,
     Input,
     NoInput,
     NoOutput,
@@ -118,14 +121,16 @@ class Room:
 
     def __init__(self) -> None:
         self.references: list[tuple[bytes, int, int, tuple[Playhead, ...]]] = []
+        self.rendered_at: list[float] = []
         self.captures: list[bytes] = []
 
-    def add_reference(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...]) -> None:
+    def add_reference(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...], at: float) -> None:
         self.references.append((audio, sample_rate, channels, playheads))
+        self.rendered_at.append(at)
 
-    def cancel(self, audio: bytes, sample_rate: int, channels: int) -> Cancelled:
+    def cancel(self, audio: bytes, sample_rate: int, channels: int, at: float) -> Cancelled:
         self.captures.append(audio)
-        return Cancelled(CLEANED, REFERENCE)
+        return Cancelled(CLEANED, audio, REFERENCE, at)
 
     def counts(self) -> dict[str, int]:
         return {"frames": len(self.captures), "reference_underruns": 0, "dropped": 0}
@@ -135,9 +140,9 @@ class Rig:
     """The transport on `floor_control` with its PyAudio calls replaced: the clock is set by hand, and the audio the
     microphone pushes to the pipeline is kept, by its own task, as it pushes it."""
 
-    def __init__(self, floor_control: FloorControl) -> None:
+    def __init__(self, floor_type: type[FloorControl]) -> None:
         self.clock = VirtualClock()
-        self.floor_control = floor_control
+        self.floor_control = floor_type(self.clock, lambda _: None)
         self.phone = Phone(
             SYSTEM,
             self.floor_control,
@@ -199,12 +204,12 @@ class Rig:
 
     async def capture(self, at: float) -> None:
         self.clock.advance_to(at)
-        self.microphone._captured(self.room, LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0)
+        self.microphone._captured(self.room, LOUD, at - 0.04)
         await asyncio.sleep(0.01)
 
 
 # A rig on the floor control it is given, its processors set up as the pipeline's setup sets them up.
-Rigs = Callable[[FloorControl], Awaitable[Rig]]
+Rigs = Callable[[type[FloorControl]], Awaitable[Rig]]
 
 
 @pytest.fixture
@@ -212,7 +217,7 @@ async def rigs() -> AsyncGenerator[Rigs, None]:
     """`Rig`s, each speaker cleaned up as the test ends, which ends its stream's writer."""
     built: list[Rig] = []
 
-    async def rig(floor_control: FloorControl) -> Rig:
+    async def rig(floor_control: type[FloorControl]) -> Rig:
         built.append(Rig(floor_control))
         # The task manager the pipeline's setup gives each processor: their loop, and the tasks that end the pipeline
         # when a device fails.
@@ -227,13 +232,15 @@ async def rigs() -> AsyncGenerator[Rigs, None]:
         # [LAW:no-silent-failure] what the microphone's task raised fails the test; only the cancel that ends it is let go.
         with contextlib.suppress(asyncio.CancelledError):
             await each.forwarding
+        if each.microphone.opened is not None and not each.microphone.detached:
+            each.microphone.detach().stream.close()
         await each.speaker.cleanup()
 
 
 @pytest.fixture
 async def devices(rigs: Rigs) -> Rig:
     """The rig on floor control as a run makes it."""
-    return await rigs(FloorControl(SYSTEM, lambda _: None))
+    return await rigs(FloorControl)
 
 
 class SimpleStream:
@@ -273,7 +280,7 @@ class SimpleStream:
 async def test_the_microphone_is_heard_through_the_canceller_and_only_while_the_gate_is_down(devices: Rig) -> None:
     await devices.capture(at=1.0)  # gate up
     devices.floor_control.move("start", "push-to-talk")
-    await devices.capture(at=1.02)
+    await devices.capture(at=1.06)
     assert devices.pushed == [SILENCE, CLEANED]
     # Each frame carries what the microphone captured too, muted by the same key: a clip's level before the canceller.
     assert devices.captures == [SILENCE, LOUD]
@@ -287,6 +294,57 @@ async def test_the_canceller_hears_the_desk_microphone_while_hands_is_at_the_pho
     await devices.capture(at=1.0)
     assert devices.pushed == []  # the phone's microphone is the pipeline's
     assert devices.room.captures == [LOUD]  # and the canceller takes the speaker's sound in step all the same
+
+
+def test_the_device_can_deliver_the_next_buffer_while_processing_is_blocked() -> None:
+    clock = VirtualClock()
+    started, resume = threading.Event(), threading.Event()
+    processed: list[tuple[bytes, float]] = []
+    failures: list[Exception] = []
+    callbacks: list[CaptureCallback] = []
+
+    def connect(capture: CaptureCallback) -> NoInput:
+        callbacks.append(capture)
+        return NoInput()
+
+    def process(data: bytes, at: float) -> None:
+        started.set()
+        resume.wait()
+        processed.append((data, at))
+
+    stream = CaptureStream(connect, clock, process, failures.append)
+    [capture] = callbacks
+    try:
+        clock.advance_to(1)
+        assert capture(LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0) == (None, pyaudio.paContinue)
+        started.wait()
+        clock.advance_to(1.04)
+        assert capture(SILENCE, 320, {"current_time": 5.02, "input_buffer_adc_time": 4.98}, 0) == (None, pyaudio.paContinue)
+        assert processed == []
+    finally:
+        resume.set()
+        stream.close()
+    assert failures == []
+    assert [data for data, _ in processed] == [LOUD, SILENCE]
+    assert [at for _, at in processed] == pytest.approx([0.96, 0.98])
+
+
+async def test_a_late_pair_of_device_callbacks_keeps_both_sample_clocks(devices: Rig) -> None:
+    device, clock, room = Device(), devices.clock, devices.room
+    stream = Playout(device.open, room, 16000, 1, unfailing, unreported, clock)
+    assert device.pull is not None
+    capture = callback(devices.microphone, room)
+    # Each stream has its own clock origin. The second callbacks both reach Python 8 ms late.
+    async with devices.microphone.overheard() as heard:
+        for host, elapsed in ((1.0, 0.0), (1.028, 0.020), (1.040, 0.040)):
+            clock.advance_to(host)
+            _ = device.pull(None, 320, {"current_time": 10 + elapsed, "output_buffer_dac_time": 10.03 + elapsed}, 0)
+            _ = capture(
+                LOUD, 320, {"current_time": 5 + elapsed, "input_buffer_adc_time": 4.96 + elapsed}, 0
+            )
+            assert (await anext(heard)).at == pytest.approx(0.96 + elapsed)
+    assert room.rendered_at == pytest.approx([1.03, 1.05, 1.07])
+    stream.close()
 
 
 async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_gate_says_and_only_while_it_listens(
@@ -311,7 +369,9 @@ async def test_a_buffer_captured_during_a_hold_is_not_a_new_request_when_the_tri
         _ = floor.move("start", "push-to-talk")
         await devices.capture(1)
         _ = floor.end(floor.gate.turn, "stop", "push-to-talk")
-        await devices.capture(1.02)
+        await devices.capture(1.02)  # Captured at 0.98, while the key was down.
+        await devices.capture(1.06)
+        assert (await anext(heard)).audio == SILENCE
         assert (await anext(heard)).audio == SILENCE
         assert (await anext(heard)).audio == CLEANED
 
@@ -348,8 +408,35 @@ async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writ
 
 class Refusing(Room):
     @override
-    def cancel(self, audio: bytes, sample_rate: int, channels: int) -> Cancelled:
+    def cancel(self, audio: bytes, sample_rate: int, channels: int, at: float) -> Cancelled:
         raise RuntimeError("the audio processing module refused the frame")
+
+
+async def test_a_device_lost_during_cancellation_cannot_end_its_replacement(devices: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    mic = devices.microphone
+    port = FreshPortAudio([])
+    failures: list[str] = []
+
+    class Retiring(Refusing):
+        @override
+        def cancel(self, audio: bytes, sample_rate: int, channels: int, at: float) -> Cancelled:
+            _ = mic.detach()
+            mic.attach(port, mic.open_stream(port, Room()))
+            return super().cancel(audio, sample_rate, channels, at)
+
+    room = Retiring()
+    def failed(_processor: object, reason: str, _error: Exception) -> None:
+        failures.append(reason)
+
+    monkeypatch.setattr("hands.voice.microphone._ended", failed)
+    old = callback(mic, room)
+    assert mic.opened is not None
+    stream = mic.opened.stream
+    _ = old(LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0)
+    stream.close()
+    assert mic.opened is not None
+    assert mic.opened.echo is not room
+    assert failures == []
 
 
 class FailingFloorControl(FloorControl):
@@ -364,6 +451,8 @@ class FailingFloorControl(FloorControl):
         reference: ReferenceFrames,
         sample_rate: int,
         num_channels: int,
+        *,
+        at: float | None = None,
     ) -> Framed | None:
         raise RuntimeError("floor control could not place the frame")
 
@@ -379,7 +468,7 @@ class FailingFloorControl(FloorControl):
 async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_deaf(
     rigs: Rigs, floor_control: type[FloorControl], room: type[Room], why: str
 ) -> None:
-    devices = await rigs(floor_control(SYSTEM, lambda _: None))
+    devices = await rigs(floor_control)
     echo = room()
     audio = FreshPortAudio([])
     devices.microphone.attach(audio, devices.microphone.open_stream(audio, echo))
@@ -415,8 +504,9 @@ async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_
         with devices.microphone.watching(lambda ready: key(InputChanged(ready))):
             key(Pressed(1))
             key(LongPressed(1))
-            assert captured(LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0) == (None, pyaudio.paAbort)
+            assert captured(LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0) == (None, pyaudio.paContinue)
             await reporting.wait()
+            assert captured(LOUD, 320, {"current_time": 5.02, "input_buffer_adc_time": 4.98}, 0) == (None, pyaudio.paAbort)
             key(Released())
             _ = await desk.choose("off")
             assert desk.made == ["arm", "start", "drop"]
@@ -434,15 +524,16 @@ async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_
 
 async def test_a_capture_that_fails_once_its_loop_has_closed_still_says_why_the_microphone_stopped(rigs: Rigs) -> None:
     """The run has ended, so no pipeline is left to end, but why the device stopped is said, with what it raised."""
-    devices = await rigs(FloorControl(SYSTEM, lambda _: None))
+    devices = await rigs(FloorControl)
     closed = asyncio.new_event_loop()
     closed.close()
     await BaseObject.setup(devices.microphone, TaskManager(loop=closed))
     portaudio = FreshPortAudio([])
-    _ = devices.microphone.open_stream(cast(PortAudio, portaudio), Refusing())
+    opened = devices.microphone.open_stream(cast(PortAudio, portaudio), Refusing())
     capture = cast(Callable[[bytes, int, object, int], tuple[None, int]], portaudio.opened[-1]["stream_callback"])
     with logged() as lines:
-        assert capture(LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
+        assert capture(LOUD, 320, {"current_time": 5.0, "input_buffer_adc_time": 4.96}, 0) == (None, pyaudio.paContinue)
+        opened.stream.close()
     [line] = lines
     assert isinstance(line, Logged)
     assert (
@@ -549,7 +640,7 @@ async def test_cancelling_input_before_forwarding_runs_also_releases_capture() -
 async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> None:
     await devices.play(LOUD, at=1.0)
     devices.floor_control.move("start", "push-to-talk")
-    await devices.capture(at=1.0)  # the reply still in the room, and a word over it
+    await devices.capture(at=1.04)  # ADC time 1.0, exactly when the key went down
     assert devices.pushed == [CLEANED]
 
 
@@ -673,6 +764,12 @@ class FreshPortAudio:
 AUTO_CHOICES = Choices()
 
 
+def callback(microphone: GatedMicrophone, room: Echo) -> Callable[[bytes, int, object, int], tuple[None, int]]:
+    port = FreshPortAudio([])
+    microphone.attach(port, microphone.open_stream(port, room))
+    return cast(Callable[[bytes, int, object, int], tuple[None, int]], port.opened[-1]["stream_callback"])
+
+
 def lost_transport(
     log: list[str],
     events: list[Entry] | None = None,
@@ -757,7 +854,11 @@ async def test_a_reopen_opens_both_streams_on_one_new_canceller_and_reports_the_
     transport = lost(log, events)
     old = transport.input().opened
     assert old is not None
-    old.echo.cancel(LOUD, 16000, 1)  # a buffer heard on the old devices
+    old.echo.cancel(LOUD, 16000, 1, 0.0)  # a buffer heard on the old devices
+    old.echo.add_reference(LOUD, 16000, 1, (), 2.0)
+    port = FreshPortAudio([])
+    extra = transport.input().open_stream(port, old.echo)
+    retired = cast(Callable[[bytes, int, object, int], tuple[None, int]], port.opened[-1]["stream_callback"])
 
     await transport.reopen()
 
@@ -765,6 +866,11 @@ async def test_a_reopen_opens_both_streams_on_one_new_canceller_and_reports_the_
     assert speaker is not None
     assert microphone is not None
     assert speaker.echo is microphone.echo is not old.echo
+    # An old callback cannot feed the new stream or use the reference queued when it detached.
+    _ = retired(LOUD, 320, {"current_time": 7.0, "input_buffer_adc_time": 6.98}, 0)
+    extra.stream.close()
+    assert old.echo.counts()["frames"] == 1
+    assert microphone.echo.counts()["frames"] == 0
     assert all(isinstance(event, WideEvent) for event in events)
     assert [
         (event.event, event.outcome, event.facts, dict(event.counts)) for event in cast(list[WideEvent], events)
@@ -1297,7 +1403,8 @@ async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
 class Device:
     """A speaker device as PortAudio drives a callback stream: it takes a buffer whenever the test says it does."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: VirtualClock | None = None) -> None:
+        self.clock = clock or VirtualClock()
         self.pull: Pull | None = None
         self.log: list[str] = []
 
@@ -1307,7 +1414,8 @@ class Device:
 
     def take(self, frames: int = 320, *, latency: float = 0.0) -> tuple[bytes, int]:
         assert self.pull is not None, "the playout opens its stream as it is made"
-        return self.pull(None, frames, {"current_time": 10.0, "output_buffer_dac_time": 10.0 + latency}, 0)
+        now = self.clock.now()
+        return self.pull(None, frames, {"current_time": now, "output_buffer_dac_time": now + latency}, 0)
 
     def start_stream(self) -> None: ...
 
@@ -1361,7 +1469,7 @@ def test_padded_audio_ends_at_the_last_audible_sample_in_either_order(writer_fir
 async def test_only_the_last_spoken_sample_starts_the_window_in_either_order_with_what_it_asked(
     devices: Rig, sender_first: bool, said: Own, asked: tuple[str, ...]
 ) -> None:
-    speaker, clock, device = devices.speaker, devices.clock, Device()
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
     await speaker.let_go(speaker.detach())
     stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
     speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
@@ -1389,7 +1497,7 @@ async def test_only_the_last_spoken_sample_starts_the_window_in_either_order_wit
 
 
 async def test_what_hands_asked_is_read_off_all_it_said_at_the_desk_since_it_last_stopped_speaking(devices: Rig) -> None:
-    speaker, clock, device = devices.speaker, devices.clock, Device()
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
     await speaker.let_go(speaker.detach())
     stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
     speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
@@ -1421,7 +1529,7 @@ async def test_what_hands_asked_is_read_off_all_it_said_at_the_desk_since_it_las
 
 
 async def test_hands_stops_as_the_speaker_its_last_sample_waited_on_is_taken_away(devices: Rig) -> None:
-    speaker, clock, device = devices.speaker, devices.clock, Device()
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
     await speaker.let_go(speaker.detach())
     stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
     speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
@@ -1455,11 +1563,12 @@ def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_inc
     reading's did: written ahead instead, it moved against its echo by where the first write fell."""
     room, device = Room(), Device()
     playout = Playout(device.open, room, 16000, 1, unfailing, unreported, VirtualClock())
-    taken = [device.take()]  # nothing written yet: the device plays silence, and the canceller is given it
+    taken = [device.take(latency=0.03)]  # nothing written yet: the device plays silence, and the canceller is given it
     playout.write(LOUD[:400], None)  # a reading's first chunk, ending partway through the device's next buffer
     taken += [device.take(), device.take()]
     assert [audio for audio, _ in taken] == [SILENCE, LOUD[:400] + bytes(240), SILENCE]
     assert room.references == [(audio, 16000, 1, ()) for audio, _ in taken]
+    assert room.rendered_at[0] == pytest.approx(0.03)
     # Three 20 ms buffers, two 10 ms frames each; the frames wholly of silence are the ones nothing was written for.
     assert playout.counts() == {"pulled": 6, "underrun": 4, "underflowed": 0}
 
@@ -1468,8 +1577,8 @@ def test_a_callback_portaudio_flags_underflowed_is_counted() -> None:
     device = Device()
     playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported, VirtualClock())
     assert device.pull is not None
-    device.pull(None, 320, {}, pyaudio.paOutputUnderflow)
-    device.pull(None, 320, {}, 0)
+    device.pull(None, 320, {"current_time": 0.0, "output_buffer_dac_time": 0.02}, pyaudio.paOutputUnderflow)
+    device.pull(None, 320, {"current_time": 0.0, "output_buffer_dac_time": 0.02}, 0)
     assert playout.counts() == {"pulled": 4, "underrun": 4, "underflowed": 1}
 
 
@@ -1546,7 +1655,7 @@ async def test_stopping_no_output_refuses_every_write_waiting_out_its_time_and_e
 
 class Deafened(Room):
     @override
-    def add_reference(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...]) -> None:
+    def add_reference(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...], at: float) -> None:
         raise RuntimeError("the audio processing module refused the frame")
 
 
@@ -1574,7 +1683,7 @@ async def test_a_playout_the_canceller_fails_ends_the_pipeline_rather_than_leavi
     portaudio = FreshPortAudio([])
     devices.speaker.open_stream(cast(PortAudio, portaudio), Deafened())
     pull = cast(Pull, portaudio.opened[-1]["stream_callback"])
-    assert pull(None, 320, {}, 0)[1] == pyaudio.paAbort
+    assert pull(None, 320, {"current_time": 0.0, "output_buffer_dac_time": 0.02}, 0)[1] == pyaudio.paAbort
     # As for the microphone: the pipeline's end is the last thing pushed.
     await bell.until(lambda: bool(pushed))
     assert errors == ["the speaker stopped: its playout failed: the audio processing module refused the frame"]
@@ -1685,7 +1794,7 @@ async def test_a_side_left_off_opens_no_device_and_the_other_opens_as_chosen(los
 
 
 async def test_a_desk_readback_is_confirmable_only_after_the_last_sample_plays(devices: Rig) -> None:
-    speaker, clock, device = devices.speaker, devices.clock, Device()
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
     await speaker.let_go(speaker.detach())
     stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
     speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
@@ -1809,7 +1918,7 @@ async def test_cancelled_last_segment_cannot_complete_a_phone_readback(devices: 
 async def test_a_cut_uses_the_device_position_even_with_the_sender_still_waiting(
     devices: Rig, sentence: int, elapsed: float, heard: int
 ) -> None:
-    speaker, clock, device = devices.speaker, devices.clock, Device()
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
     await speaker.let_go(speaker.detach())
     stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
     speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))

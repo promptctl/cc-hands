@@ -4,8 +4,10 @@ mode would close, none in noise, and each word from the speaker who said it."""
 
 import contextlib
 import itertools
+import math
 import re
 import threading
+from array import array
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,7 +24,7 @@ from breakoff import BrokenOff, broken_off_in_its_wait
 from conftest import CALLED, PAIRS, model_facts
 from listening import BUFFER, LEAD, SHAPES, Live, tapped, turn
 from loguru import logger
-from numpy import concatenate
+from numpy import concatenate, zeros
 
 from hands import footprint
 from hands.clock import SYSTEM
@@ -31,7 +33,7 @@ from hands.sessions.wide import WideEvent, begun
 from hands.threads import SerialThread, off_loop
 from hands.voice import deskdriver, memory, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import Clip, Fate, Sound, buffer
+from hands.voice.clips import Clip, Fate, Sound, buffer, decoded
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import (
     CHUNK,
@@ -983,6 +985,62 @@ THEIRS = LEAD - streaming.FRAME / streaming.RATE
 @pytest.fixture
 def live(paired: streaming.Paired) -> Live:
     return Live(paired)
+
+
+@pytest.mark.outside
+def test_the_processed_microphone_keeps_the_start_of_a_quiet_reader(live: Live) -> None:
+    reader = fixture_clips(READER)[0]
+    rms = math.sqrt(sum(x * x for x in array("f", reader.tobytes())) / len(reader))
+    level = 10 ** (-50 / 20)
+    start = 3 * streaming.RATE // 10
+    capture = zeros(2 * streaming.RATE, dtype=np.int16)
+    capture[start : start + len(reader)] = np.round(reader * 32768 * level / rms)
+    cleaned = echoes.replayed(capture, zeros(len(capture), dtype=np.int16), ())
+    heard = live.spoken(decoded(cleaned.cancelled))
+    assert [word for _, word in spoken_words(heard.ended.words)] == ["door", "was", "ajar"]
+
+
+@pytest.mark.outside
+@pytest.mark.parametrize("room", ["headphones", "reflections", "recorded"])
+def test_a_readers_first_words_survive_speaker_playback(live: Live, room: str) -> None:
+    # Keep the reference, timing and reader fixed. Mix the reader into the microphone
+    # alone, at the recorded echo's RMS. The processor never learns the reader's onset.
+    take = echoscore.recorded(echoes.LONG_AND_SLOW)
+    reader = fixture_clips(READER)[0]
+    start = 3 * streaming.RATE
+    end = start + len(reader) + streaming.RATE
+    assert take.played(3, 3 + len(reader) / streaming.RATE)
+    capture = take.capture[:end].copy()
+    speaker = array("h", capture[start : start + len(reader)].tobytes())
+    human = array("f", reader.tobytes())
+    scale = math.sqrt(sum(x * x for x in speaker) / sum(x * x for x in human))
+    if room == "headphones":
+        capture[:] = 0
+    elif room == "reflections":
+        played = array("h", take.reference[:end].tobytes())
+        capture[:1047] = 0
+        for index in range(1047, end):
+            capture[index] = round(played[index - 960] * 0.57 + played[index - 1047] * 0.16)
+    recorded = array("h", capture[start : start + len(reader)].tobytes())
+    for index, (sample, echo) in enumerate(zip(human, recorded, strict=True), start):
+        capture[index] = min(32767, max(-32768, round(echo + sample * scale)))
+    mixed = echoes.replayed(capture, take.reference[:end], take.playheads)
+    # Feed the same pre-roll as a voice-opened turn. The recognizer does not receive
+    # the previous three seconds of speaker-only audio as part of the reader's turn.
+    heard = live.spoken(turn(decoded(mixed.cancelled), 3, 3 + len(reader) / streaming.RATE, deskdriver.STOP_SECS))
+    words = [word for _, word in spoken_words(heard.ended.words)]
+    assert words[:1] == ["door"]
+    # In the recorded room, "ajar" also decodes as "a jar". Measure the
+    # actual onset independently from how the recognizer splits the rest.
+    onset = streaming.RATE * 3 // 10
+    source = human[:onset]
+    clean = array("h", mixed.cancelled[2 * start : 2 * (start + onset)])
+    power = sum(x * x for x in source)
+    recovered = sum(x * y for x, y in zip(source, clean, strict=True))
+    assert recovered > 0.7 * math.sqrt(power * sum(y * y for y in clean))
+    assert recovered > 0.5 * scale * power
+    if room != "recorded":
+        assert words == ["door", "was", "ajar"]
 
 
 @pytest.mark.outside

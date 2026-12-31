@@ -1,0 +1,4 @@
+7f07daacda93b8d666ef423065594aabf4dce16115c2c9cee0ec124ffa89a050  localvqe.tar.gz  https://codeload.github.com/localai-org/LocalVQE/tar.gz/cf5bac96b3b1b49d6b0ca2ca2d75534785fc038c
+d5bdf6f42a60368ee6a73076492a880d66f9e4435bffc82992ea6dd28b70bb0d  ggml.tar.gz  https://codeload.github.com/ggml-org/ggml/tar.gz/c044a8eeae2591faa0950c8b5e514cbc4bbfc4ca
+c4f7912485c32cfc206c536f2f050b52513f2f613fdbc616391f6b26ab1d51ec  localvqe.gguf  https://huggingface.co/LocalAI-io/LocalVQE/resolve/29ca38495cba9d6393a92a4dd890f28dd81f758d/localvqe-v1.3-4.8M-f32.gguf
+d79f824f6ee6f58b2a7108d1df90db51c42c15a7400a5addbd3be9972ba657a4  adaptive.gguf  https://huggingface.co/LocalAI-io/LocalVQE/resolve/29ca38495cba9d6393a92a4dd890f28dd81f758d/localvqe-v1.4-aec-2.7K-f32.gguf

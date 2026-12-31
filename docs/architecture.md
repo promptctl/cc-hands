@@ -1956,52 +1956,32 @@ owner: a transcription that has not returned in a minute, or in the clip's own l
 that is longer, fails, said aloud like any other failure, and that resolves its clip
 (`TRANSCRIBING_SECONDS`).
 
-**The mute is decided where sound is captured, and the speaker's echo is cancelled.**
-Measured on 2026-09-14 with MacBook Pro speakers and microphone: the interruption stops
-writes to the speaker within a few milliseconds of the press, but what was already
-written stays above the room's floor at the microphone for about 185 ms, and Whisper
-turned that tail into a word ("Wow.", "Well.", "What?") in every run where nobody spoke.
-A Pipecat input filter could not stop it, because it runs when the event loop reaches a
-frame, tens of milliseconds after capture. So `hands.voice.microphone` replaces the
-local transport's two halves, joined by the echo canceller of the streams open
-(`hands.voice.echo`: DTLN-aec, `hands.voice.dtln`, a neural canceller run with TFLite). Each reopen opens the new
-pair of streams on a new canceller, which learns the new room from nothing. A stream
-still calling back after a reopen reaches only the canceller it was opened on. The `Speaker`'s stream is a
-`Playout` fed from PortAudio's callback: the device takes 20 ms whenever it needs it, what
-was written and then silence, and the canceller is given exactly that, on the device's
-clock. Told what was written as it was written instead, the reference moved against its
-echo after every silence by where a reading's first write fell between the two devices'
-callbacks, and the echo path had a new delay to read at the start of each. A write fills at most 140 ms of
-waiting sound as the device makes room, as a blocking stream's write fills its buffer. The `GatedMicrophone` hears every buffer through the
-canceller in PortAudio's capture callback, whatever the gate says and at either place, so the
-canceller keeps learning the room. The callback then lets the buffer through only while
-the gate is open to it. If the canceller raises there, the pipeline is ended and the run with it,
-instead of PyAudio aborting the stream and leaving hands deaf. The canceller
-wants one frame of reference for every frame of microphone, as a device that plays and
-records at once gives them. The two devices keep clocks of their own, so the canceller
-holds what the speaker's device took, and each 10 ms of microphone takes the next 10 ms
-of it, or silence when there is none. How much is held is how far the reference is delayed against its
-echo: the speaker starts before the microphone at a reopen, and its clock may run fast,
-and reference held through a whole second that no microphone frame needed, but for one
-spare buffer, is slipped. Whether hands' voice reaches the microphone at all is the
-canceller's to read too (`EchoPath`), off the last 2 s of capture against reference, four
-times a second: in headphones, or with the speaker muted, nothing does, and a canceller told of an echo that is not there still
-takes out what it takes for one. A reading is evidence about the stretch
-it read, so the path is unread as a canceller starts and again after 3 s of hands playing
-nothing, there once a stretch carries hands' echo, and none once a whole stretch of far-end
-single-talk, the microphone quiet, reads none: under a person's voice, an echo well down reads
-like none, and says nothing. Only a path read there has the canceller's output heard, and the delay it read is the one DTLN-aec reads the reference at; unread or
-none, every buffer is passed on as captured, so a person barging in on a reply's opening in
-headphones is heard unducked, and at the desk a reply's first half second is heard
-uncancelled, a second or more where the microphone or speaker opened mid-reply. Each reference says whether hands' voice may be in it (`Reference.reached`),
-false only where the path read none, which
-`clips.voices` reads. Each
-microphone stream let go of is one `microphone.let_go` wide event, carrying how many frames
-its canceller heard, how many of those had nothing playing, how many it dropped unheard
-because the microphone had stopped taking them, how many it slipped, and how many it
-passed on as captured with hands' TTS playing, read none and unread; each speaker stream let go of is one `speaker.let_go`, carrying how
-many frames its device took, how many of those had nothing written (underrun), and how many
-callbacks PortAudio flagged underflowed. Each synthesis, one sentence hands' TTS made, is one `speech`
+**The desk keeps listening while it plays a reply.** Each pair of devices has a
+fresh processor. The speaker callback gives it the exact samples sent to the DAC,
+including tones and underrun silence. Using the writer's queue as the reference
+would include up to 140 ms of sound that may never play.
+
+The microphone callback maps the first sample's ADC time onto the same clock and
+hands off the buffer immediately. Running inference in that callback lost audio on
+the built-in Mac microphone even when PortAudio reported no errors. One worker per
+input stream processes the buffers in order. Its bounded queue absorbs scheduling
+jitter. A real break in the sample sequence resets the processor. Late results
+from a retired pair cannot be delivered through a new input stream.
+
+`hands.voice.echo` pairs render and capture by sample time in 10 ms slots.
+Silence fills missing reference slots. `hands.voice.localvqe` processes the pair
+at 16 kHz. The 16 ms model hop and the 10 ms consumer frame meet at a constant
+30 ms delay. Raw capture and playback positions travel with the corresponding
+processed samples. Floor control uses the capture timestamp to exclude samples
+from before a press, a return from the phone, or the end of a turn. The trigger
+and recognizers share that processed stream.
+
+The `microphone.let_go` event counts processed slots, missing reference slots and
+discarded references. A nonzero `capture_overruns` counts buffers that did not fit
+in the worker queue. The `speaker.let_go` event counts slots taken by the DAC,
+underruns and underflows reported by PortAudio.
+
+Each synthesis, one sentence hands' TTS made, is one `speech`
 wide event once its end comes out of the device behind its last byte: how long of it the device played
 and the phone was handed; the underruns inside it, how many and how long the device found nothing written
 between two of its bytes, which a listener hears as crackle; the callbacks PortAudio flagged underflowed
@@ -2014,12 +1994,7 @@ frames a clip is made of, so each clip's `clip` event says its mean power in dBF
 on both sides (`levels.captured_dbfs`, `levels.cancelled_dbfs`): a transcript made of the
 reply's echo left over reads loud captured and quiet cancelled, one of the room with nobody
 speaking reads quiet on both. A level is null for digital silence, and at the phone,
-heard through no canceller, the two are equal. Measured on
-2026-10-03 through this transport: about 27 dB of echo removed. A press mid-reply with
-nobody speaking left no word of the reply in 8 clips of 8, where the raw microphone made
-one in every clip. "Stop. What time is it?", said from 50 ms after the press, kept
-"Stop." in 8 of 8. The mute this replaced held the microphone shut until the reply's
-sound had died away, and lost that first word in 8 of 8.
+heard through no canceller, the two are equal.
 
 **One owner cuts every clip, and each model is a listener on it.** The clip owner
 (`hands.voice.clipowner`) cuts and numbers each clip where the gate's counts move, and gives
@@ -2173,14 +2148,8 @@ tells whoever follows a turn as it opens and ends one (`FloorControl.watch`): th
 opened it, and for an end its fate and what ended it, a trigger or a call, so a follower keeps
 no copy of the turn that could outlive the gate's.
 
-The wake-word trigger opens the mic without a hand, as `conversation mode` does, and
-hears what it hears: the room with hands' own voice taken out by the echo canceller,
-while hands speaks as much as while it is quiet, so the wake word said over a reply cuts
-it off, except on the Mac's own microphone and speakers, where a wake with hands' voice in the second the turn would keep
-wakes nothing (`voice/desk.py`). The second is the clip owner's own, which keeps what the speaker played over each
-buffer, so the echo's tail after hands stops is still hands'; the pair is read by the data sources, `imic` and `ispk`,
-of the devices the streams opened on (`voice/coreaudio.py`), so headphones in the jack, built in too, are not it. Each
-hearing records `over_hands` and `built_in`. The
+The wake-word trigger listens to the same processed stream as conversation
+mode. This lets the user say the wake word over a reply on speakers. The
 pause after the wake word is no end of the turn: Smart Turn judges the vocative
 complete, so a stop goes to it only once speech has started again after the wake word.
 The models are reset at the wake (`Life.reset`): Silero is quiet until sure of speech
@@ -2244,10 +2213,7 @@ starts with the words said while Silero made sure of them (about 0.2 s). Listeni
 place's own: the gate holds the set of places that listen, the desk's listening mode and the phone's
 never move each other, and the gate rests at `listening` only where hands is at a place that
 listens. At the phone while the desk listens, the gate rests at `up`, what the desk hears opens
-no turn there, and the desk listens again once hands is back; the reverse holds for the phone. Both models hear the desk through the echo canceller; measured on MacBook speakers, a
-canceller that has heard one reply lets none of the next trip Silero, where the raw
-microphone tripped it at every phrase, and only the first two seconds of a fresh
-canceller's life let one through.
+no turn there, and the desk listens again once hands is back; the reverse holds for the phone. Both models hear the processed desk audio.
 
 **The phone is a second place, beside the desk.** The desk is the Mac's own mic and
 speakers; the phone is a page hands serves (`hands.voice.phonepage`) that a phone

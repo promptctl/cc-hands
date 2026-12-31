@@ -71,6 +71,11 @@ def test_two_speakers_pieces_are_not_spelled_into_each_others_words() -> None:
     assert words_of(tokens, (), 0.0) == spoken(("again", 1.0), ("only", 1.1))
 
 
+def test_the_decoder_can_finish_a_word_at_close() -> None:
+    tokens = [(0, 1.0, " start"), (1, 2.0, " no")]
+    assert words_of(tokens, [Said(0, "ed again")], 3.0) == spoken(("started", 1.0), ("no", 2.0), ("again", 3.0))
+
+
 def test_the_words_decoded_as_the_clip_closed_are_dated_where_it_closed() -> None:
     assert words_of([(0, 2.0, " say")], [Said(0, " the next, step.")], 5.0) == spoken(
         ("say", 2.0), ("the", 5.0), ("next", 5.0), ("step", 5.0)

@@ -40,6 +40,16 @@ stranger "$uv" tool install "$@"
 said=$(stranger hands --version)
 [ "$said" = "hands $expected" ] || { echo "verify-wheel: hands --version said '$said', not 'hands $expected'" >&2; exit 1; }
 if [ "$(uname -s)" = Darwin ]; then
+  # Exercise the packaged library and weights under the installer's Python, outside the checkout.
+  stranger "$fresh/tools/hands/bin/python" -I - <<'PYTHON'
+from hands.voice.echo import EchoCanceller
+
+room = EchoCanceller()
+for step in range(4):
+    room.add_reference(bytes(960), 24_000, 1, (), step * 0.020)
+    result = room.cancel(bytes(640), 16_000, 1, step * 0.020)
+    assert result is not None and len(result.audio) == 640
+PYTHON
   stranger hands install-client
   app="$fresh/home/Applications/Hands Client.app"
   /usr/bin/codesign --verify --strict "$app"

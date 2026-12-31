@@ -8,8 +8,11 @@ installer public.
 ## Prepare the Mac
 
 Use a full checkout with tags, Xcode and its notarization tools, Python
-3.12, Go 1.26 or later, uv, pkg-config, PortAudio, tmux, `lit`, `jq` and an
-authenticated GitHub CLI.
+3.12, Go 1.26 or later, CMake 3.20 or later, uv, pkg-config,
+PortAudio, tmux, `lit`, `jq` and an authenticated GitHub CLI.
+The first Mac wheel build downloads the pinned LocalVQE sources, ggml and weights
+listed in `scripts/audio-sources.txt`. The wheel includes the CPU library and
+weights so the installed app can cancel echo offline.
 Use a matching Developer ID Application and Installer pair in the local
 Keychain. Check them with `security find-identity -v`. Export `TEAM`
 and `PUBLISHER` from those identities and `PROFILE` with the name of

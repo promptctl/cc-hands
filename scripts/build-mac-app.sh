@@ -19,10 +19,10 @@ mkdir -p "$notices" "$app/Contents/MacOS"
 # A companion assembled from the exact downloads used by this build.
 sources="$stage/sources"
 mkdir -p "$sources"/{build/downloads,scripts,fritter}
-cp scripts/{build-mac-app.sh,macapp.py} "$sources/scripts/"
+cp scripts/{build-mac-app.sh,macapp.py,build-audio.sh,audio-sources.txt} "$sources/scripts/"
 cp fritter/go.{mod,sum} "$sources/fritter/"
 cp uv.lock "$sources/"
-{ clang --version; xcrun --show-sdk-version; go version; uv --version; git rev-parse HEAD; } > "$sources/toolchain.txt"
+{ clang --version; xcrun --show-sdk-version; go version; cmake --version; uv --version; git rev-parse HEAD; } > "$sources/toolchain.txt"
 
 download() {
     local url="$1" digest="$2" file="build/downloads/$3"
@@ -35,6 +35,11 @@ download() {
     printf '%s  %s\n' "$digest" "$url" >> "$notices/sources.txt"
     cp "$file" "$sources/$file"
 }
+
+# [LAW:one-source-of-truth] Record the same source and weight pins the wheel hook consumes.
+while read -r digest _ url; do
+    download "$url" "$digest" "${url##*/}"
+done < scripts/audio-sources.txt
 
 source_archive() {
     download "$1" "$2" "${1##*/}"
@@ -174,6 +179,7 @@ uv pip install --quiet --no-deps --link-mode copy --python "$UV_PROJECT_ENVIRONM
 mv "$runtime/include" "$python/"
 mv "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages" "$stdlib/"
 site="$stdlib/site-packages"
+cp "$site/hands/bin/LICENSE-audio.txt" "$notices/audio.txt"
 # DWARF companions contain debug records, even when the file inside ends in .so.
 find "$site" -type d -name '*.dSYM' -prune -exec rm -rf {} +
 rm "$site"/hands-*.dist-info/direct_url.json "$site"/_sounddevice_data/portaudio-binaries/*.dll

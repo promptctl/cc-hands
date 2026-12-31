@@ -150,15 +150,26 @@ def replayed(
     """The microphone `capture` again through a fresh echo canceller, told the
     speaker's `reference` with its `playheads` a microphone buffer at a time ahead of each buffer heard, as the desk's two
     devices give them."""
-    canceller, audio, references = EchoCanceller(), bytearray(), list[Reference | None]()
-    # [LAW:one-source-of-truth] the microphone's buffer, and the 10 ms slots of playheads it spans.
+    canceller = EchoCanceller()
     size = buffer(RATE)
-    slots, buffers = size // SLOT, min(len(capture), len(reference)) // size
-    for each in range(buffers):
-        at = slice(size * each, size * (each + 1))
-        playing = chain.from_iterable(playheads[slots * each : slots * (each + 1)])
-        canceller.add_reference(reference[at].tobytes(), RATE, 1, tuple(dict.fromkeys(playing)))
-        cancelled = canceller.cancel(capture[at].tobytes(), RATE, 1)
-        audio += cancelled.audio
-        references += cancelled.reference
-    return Sound(bytes(audio), capture[: size * buffers].tobytes(), tuple(references))
+    length = min(len(capture), len(reference)) // size * size
+    audio, raw = bytearray(), bytearray()
+    references = list[Reference | None]()
+    # The recorded pair has no device timestamps. Preserve its natural acoustic delay.
+    # Drain the last delayed speech exactly as callbacks continue after the speaker stops.
+    offset = 0
+    while len(audio) < 2 * length:
+        end = offset + size
+        playing = chain.from_iterable(playheads[offset // SLOT : end // SLOT])
+        timestamp = offset / RATE
+        speaker = reference[offset:end].tobytes().ljust(2 * size, b"\0")
+        mic = capture[offset:end].tobytes().ljust(2 * size, b"\0")
+        canceller.add_reference(speaker, RATE, 1, tuple(dict.fromkeys(playing)), timestamp)
+        cancelled = canceller.cancel(mic, RATE, 1, timestamp)
+        assert cancelled is not None
+        skip = max(0, round(-cancelled.at * RATE))
+        audio += cancelled.audio[2 * skip :]
+        raw += cancelled.capture[2 * skip :]
+        references += cancelled.reference[skip // SLOT :]
+        offset = end
+    return Sound(bytes(audio[: 2 * length]), bytes(raw[: 2 * length]), tuple(references[: length // SLOT]))

@@ -23,13 +23,15 @@ import difflib
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import cache, cached_property
+from itertools import chain
 from pathlib import Path
 
 import echoes
 import numpy as np
 from listening import Live, tapped
 
-from hands.voice.clips import RATE, SLOT, Playhead, Samples, decoded
+from hands.voice.clips import RATE, SLOT, Playhead, Samples, Sound, decoded
 from hands.voice.streaming import CHUNK, MEL_HOP, Paired, Said
 
 # How late the pair dates a word, at most: the chunk the encoder was pushed. A word spoken at t is dated in [t, t + LATE].
@@ -54,6 +56,10 @@ class Take:
                 f"{self.name}: {len(self.capture)} samples captured, {len(self.reference)} played and {len(self.playheads)} slots of {SLOT} are not one stretch"
             )
 
+    @cached_property
+    def processed(self) -> Sound:
+        return echoes.replayed(self.capture, self.reference, self.playheads)
+
     def played(self, first: float, last: float) -> bool:
         """Whether hands played anything in the stretch from `first` to `last` seconds into the take."""
         slots = self.playheads[max(0, int(first * RATE / SLOT)) : int(last * RATE / SLOT) + 1]
@@ -65,6 +71,7 @@ class Take:
         return echoes.onset(self.person)
 
 
+@cache
 def recorded(fixture: Path) -> Take:
     """The take of scripts/record-double-talk.py at `fixture`, as it was recorded."""
     capture, reference, playheads = echoes.take(fixture)
@@ -97,7 +104,7 @@ type Chain = Callable[[Take], Samples]
 
 def desk(take: Take) -> Samples:
     """hands' own canceller (hands.voice.echo), as the desk runs it."""
-    return decoded(echoes.replayed(take.capture, take.reference, take.playheads).cancelled)
+    return decoded(take.processed.cancelled)
 
 
 def raw(take: Take) -> Samples:
@@ -128,19 +135,18 @@ def words_of(tokens: Iterable[tuple[int, float, str]], closing: Iterable[Said], 
     own and are dated `closed_at`."""
     spelled = list[tuple[float, str]]()
     last = dict[int, int]()
-    for speaker, start, piece in tokens:
+    # The live stream appends the decoder's final pieces to the same speaker. A final
+    # suffix may finish a word whose onset was already dated by a streaming token.
+    tail = (
+        (said.speaker, closed_at, match.group()) for said in closing for match in re.finditer(r"\s*\S+", said.text)
+    )
+    for speaker, start, piece in chain(tokens, tail):
         if piece[:1].isspace() or speaker not in last:
             last[speaker] = len(spelled)
             spelled.append((start, piece))
         else:
             spelled[last[speaker]] = (spelled[last[speaker]][0], spelled[last[speaker]][1] + piece)
-    dated = [(start, text) for start, spelling in spelled for text in normal(spelling)]
-    return tuple(
-        Word(text, start)
-        for start, text in sorted(
-            dated + [(closed_at, text) for said in closing for text in normal(said.text)], key=lambda pair: pair[0]
-        )
-    )
+    return tuple(Word(text, start) for start, spelling in spelled for text in normal(spelling))
 
 
 def heard_words(pair: Paired, samples: Samples) -> tuple[Word, ...]:

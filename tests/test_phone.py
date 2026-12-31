@@ -1483,7 +1483,7 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
     assert call.floor_control.gate.place == "desk"
     call.page.send("press")  # ...and one opened at the phone takes it back
     await call.until(lambda: call.floor_control.gate.place == "phone")
-    transport.input()._captured(echo, b"\x7f\x7f" * 320, 320, {"current_time": 0.0, "input_buffer_adc_time": -0.02}, 0)
+    transport.input()._captured(echo, b"\x7f\x7f" * 320, -0.02)
     # The page sent no audio, so any frame received before its release ends its turn would be the desk's.
     call.page.send("release")
     assert captured_under(await call.through(lambda gate: len(gate.ended) == 2)) == []

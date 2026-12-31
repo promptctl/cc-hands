@@ -33,14 +33,16 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pyaudio
 import soundfile
 
 from hands.clock import SYSTEM
-from hands.voice.clips import RATE, SLOT, Playhead, buffer
-from hands.voice.echo import EchoCanceller
+from hands.voice.clips import RATE, SLOT, Playhead, Reference, buffer
+from hands.voice.echo import EchoCanceller, SampleClock
+from hands.voice.microphone import CaptureCallback, CaptureStream, PortAudio, Stream
 from hands.voice.recorder import track
 from hands.voice.render import Rendered, Saying, render
 from hands.voice.voicechoice import DEFAULT, parse_voice
@@ -216,11 +218,9 @@ def main(fixture: Path, script: Script, gain: float) -> None:
     made_by_hands = asyncio.run(rendering(sayings))
     heard_by_hands, said_by_person = made_by_hands[: len(script.hands)], made_by_hands[len(script.hands) :]
     made = [one.audio for one in heard_by_hands]
-    onsets = list(
-        np.cumsum(
-            [LEAD, *(len(audio) / RATE + reply.pause for audio, reply in zip(made[:-1], script.hands[1:], strict=True))]
-        )
-    )
+    onsets = [LEAD]
+    for utterance, reply in zip(made[:-1], script.hands[1:], strict=True):
+        onsets.append(onsets[-1] + len(utterance) / RATE + reply.pause)
     lines = list(zip(script.person, (one.audio for one in said_by_person), strict=True))
 
     def begins(line: Said, audio: np.ndarray) -> float:
@@ -265,7 +265,9 @@ def main(fixture: Path, script: Script, gain: float) -> None:
     reference = np.clip(hands * 32767, -32768, 32767).astype(np.int16).tobytes()
 
     echo = EchoCanceller()
-    cancelled_audio, capture, references = bytearray(), bytearray(), []
+    speaker_clock = SampleClock(SYSTEM)
+    cancelled_audio, capture = bytearray(), bytearray()
+    references: list[Reference | None] = []
     position = 0
     done = threading.Event()
 
@@ -281,31 +283,36 @@ def main(fixture: Path, script: Script, gain: float) -> None:
             for at in dict.fromkeys(sentence[start:stop].tolist())
             if at >= 0
         )
-        echo.add_reference(reference[2 * start : 2 * stop].ljust(2 * frames, b"\0"), RATE, 1, playheads)
+        timing = cast(dict[str, float], _time)
+        at = speaker_clock.at(timing["current_time"], timing["output_buffer_dac_time"])
+        echo.add_reference(reference[2 * start : 2 * stop].ljust(2 * frames, b"\0"), RATE, 1, playheads, at)
         if stop >= length:
             done.set()
         return chunk, pyaudio.paContinue if stop < length else pyaudio.paComplete
 
-    def microphone(in_data: bytes | None, _frames: int, _time: object, _status: int) -> tuple[None, int]:
-        assert in_data is not None, "an input stream's callback is handed what the microphone heard"
-        cancelled = echo.cancel(in_data, RATE, 1)
-        capture.extend(in_data)
-        cancelled_audio.extend(cancelled.audio)
-        references.extend(cancelled.reference)
-        return None, pyaudio.paContinue
+    def microphone(in_data: bytes, at: float) -> None:
+        cancelled = echo.cancel(in_data, RATE, 1, at)
+        if cancelled is not None:
+            capture.extend(cancelled.capture)
+            cancelled_audio.extend(cancelled.audio)
+            references.extend(cancelled.reference)
 
-    with speaker_up(was_muted):
-        audio = pyaudio.PyAudio()
-        listening = audio.open(
+    def listen(callback: CaptureCallback) -> Stream:
+        return devices.open(
             format=pyaudio.paInt16,
             channels=1,
             rate=RATE,
             input=True,
             frames_per_buffer=BUFFER,
-            stream_callback=microphone,
+            stream_callback=callback,
         )
+
+    errors: list[Exception] = []
+    with speaker_up(was_muted):
+        devices = cast(PortAudio, pyaudio.PyAudio())
+        listening = CaptureStream(listen, SYSTEM, microphone, errors.append)
         time.sleep(0.2)
-        speaking = audio.open(
+        speaking = devices.open(
             format=pyaudio.paInt16,
             channels=1,
             rate=RATE,
@@ -317,7 +324,9 @@ def main(fixture: Path, script: Script, gain: float) -> None:
         time.sleep(0.5)
         speaking.close()
         listening.close()
-        audio.terminate()
+        devices.terminate()
+    if errors:
+        raise errors[0]
 
     def as_float(raw: bytes | bytearray) -> np.ndarray:
         return np.frombuffer(bytes(raw), np.int16).astype(np.float32) / 32768

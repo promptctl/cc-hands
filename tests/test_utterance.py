@@ -280,7 +280,8 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
 async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_stopped_speaking_at_the_desk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clock, device, portaudio = VirtualClock(), Device(), FreshPortAudio([])
+    clock = VirtualClock()
+    device, portaudio = Device(clock), FreshPortAudio([])
     loop = asyncio.get_running_loop()
     sender_wait: asyncio.Future[float | None] = loop.create_future()
     wrote_synthesis: asyncio.Future[None] = loop.create_future()
