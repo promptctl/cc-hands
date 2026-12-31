@@ -469,7 +469,8 @@ async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_syn
     speakers, recorded = Speakers(), list[Entry]()
     alba, mary = _synthesis("alba"), _synthesis("mary")
     speaker = _speaker(speakers, recorded).output()
-    written, cut_seen = asyncio.Event(), asyncio.Event()
+    written = asyncio.Event()
+    cut_seen: asyncio.Future[None] = asyncio.Future()
 
     class Observe(BaseObserver):
         @override
@@ -477,8 +478,8 @@ async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_syn
             if data.source is speaker:
                 if isinstance(data.frame, OutputAudioRawFrame) and any(data.frame.audio):
                     written.set()
-                if isinstance(data.frame, InterruptionFrame):
-                    cut_seen.set()
+                if isinstance(data.frame, InterruptionFrame) and not cut_seen.done():
+                    cut_seen.set_result(None)
 
     try:
         speakers.speaker.holding = True
@@ -490,7 +491,7 @@ async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_syn
             assert take is not None
             assert take(None, 320, {"current_time": 1.0, "output_buffer_dac_time": 1.0}, 0)[0] == b"\x01\x00" * 320
             await run.worker.queue_frame(InterruptionFrame())
-            await cut_seen.wait()
+            await cut_seen
             speakers.speaker.holding = False
             await run.worker.queue_frames(_synthesized(mary, 1, 3200))
             speeches = await _events(recorded, 2)
