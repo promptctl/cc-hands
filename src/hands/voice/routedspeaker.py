@@ -233,8 +233,8 @@ class RoutedSpeaker(BaseOutputTransport):
                 if self._readback_call is not None:
                     self._readback_failed = True
                     self._phone.stop_playback(self._readback_call)
-                # [LAW:no-ambient-temporal-coupling] An interruption and the DAC callback can be
-                # due on the same loop step. Settle the known device position before reporting the cut.
+                # [LAW:no-ambient-temporal-coupling] Cut and the DAC callback use the same
+                # lock. Once cut returns, the tail says whether the device took its final sample.
                 cut = self._cut_desk(self._writing)
                 tail = self._tail
                 if tail is not None and (due := tail.due) is not None and due <= self._clock.now():

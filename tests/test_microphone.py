@@ -403,6 +403,11 @@ async def test_right_shift_release_delivers_pending_samples_to_the_original_clip
         assert isinstance(await anext(frames), GateWritten)  # second clip opens
         following = await anext(frames)
         assert isinstance(following, GatedAudio)
+        # The second press lands inside the following slot. Its samples survive,
+        # masked before the press, with the next contiguous buffer following them.
+        assert following.capture == bytes(160) + bytes([6, 0]) * 80
+        following = await anext(frames)
+        assert isinstance(following, GatedAudio)
         assert following.capture == bytes([6, 0]) * 160 + bytes([7, 0]) * 160
 
 

@@ -173,7 +173,9 @@ class Playback(Stream, Protocol):
 
     def write(
         self, audio: bytes, synthesis: Synthesis | None, played: Callable[[Instant], None] | None = None, /
-    ) -> None: ...
+    ) -> None:
+        """Queue audio. Report a completed chunk's DAC time from the device callback, under the queue lock."""
+        ...
     def cut(self, writing: Synthesis | None, /) -> bool: ...
     def end(self, end: Ended) -> None: ...
     def counts(self) -> dict[str, int]: ...
@@ -891,11 +893,11 @@ class GatedMicrophone(GateInput):
             case Framed(gate=Gate(position=Arming(by="push-to-talk") | Open(by="push-to-talk"))) | None:
                 # [LAW:no-ambient-temporal-coupling] while held, speech belongs to the key's clip. If the
                 # trigger reads it only after release, it still cannot start another turn on the same words.
-                overheard = bytes(len(cancelled.audio))
+                skip = len(cancelled.audio)
             case Framed(offset=offset):
-                # The prefix belonged to the released clip. Keep time for the detector
-                # while giving it only the samples on the new side of the release.
-                overheard = bytes(offset) + cancelled.audio[offset:]
+                skip = offset
+        # Keep the detector's timeline while silencing samples that belonged to the key's clip.
+        overheard = bytes(skip) + cancelled.audio[skip:]
         # What the room said once the loop has closed is let go of with the run.
         _ = tell(self.get_event_loop(), self._overheard.publish, (echo, RoomAudio(overheard, cancelled.at)))
 

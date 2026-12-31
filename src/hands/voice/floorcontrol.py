@@ -33,7 +33,7 @@ from hands.core.place import ClientCall, Modality, Place, ReplyTo, modality_at
 from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
-from hands.voice.clips import Fate, ReferenceFrames, samples_before, slot
+from hands.voice.clips import Fate, ReferenceFrames, Sound, samples_before, slot
 from hands.voice.pushtotalk import Instant
 from hands.voice.trigger import PhoneListeningMode, Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
@@ -356,6 +356,42 @@ class _DeskRelease:
     audio: ThreadsafeQueue[GatedAudio | None]
 
 
+@dataclass(frozen=True)
+class _DeskBuffer:
+    """Timestamped PCM and its reference, which is aligned to 10 ms slots."""
+
+    sound: Sound
+    at: Instant
+    rate: int
+    channels: int
+
+    def between(self, gate: Gate, start: int, stop: int) -> GatedAudio | None:
+        if start >= stop:
+            return None
+        # [LAW:one-source-of-truth] Keep the reference grid and mask samples
+        # outside the turn. A boundary inside a slot preserves both sides.
+        stride = 2 * self.channels * slot(self.rate)
+        first = start // stride
+        after = (stop + stride - 1) // stride
+        prefix = bytes(start - first * stride)
+        suffix = bytes(after * stride - stop)
+        reference = self.sound.reference
+        return gate.framed(
+            prefix + self.sound.cancelled[start:stop] + suffix,
+            prefix + self.sound.capture[start:stop] + suffix,
+            None if reference is None else reference[first:after],
+            self.rate, self.channels,
+        )
+
+    def offset(self, at: Instant | None) -> int:
+        if at is None:
+            return 0
+        return min(len(self.sound.cancelled), max(0, 2 * self.channels * samples_before(self.at, at, self.rate)))
+
+    def reaches(self, at: Instant) -> bool:
+        return self.at + len(self.sound.cancelled) / (2 * self.channels * self.rate) >= at
+
+
 class FloorControl:
     """The sole owner of the gate and of where the user is: the triggers' moves write the gate, each input's
     capture is framed under it, and the pipeline receives the writes and the frames in one order; and whether the user
@@ -407,48 +443,28 @@ class FloorControl:
                 return None
             gate = self._gate
             offset = 0
-            if place == "desk" and at is not None and (release := self._desk_release) is not None:
-                if at < release.at:
-                    offset = self._released_audio(release, audio, capture, reference, sample_rate, num_channels, at)
-                    if offset == len(audio):
-                        return None
-                    width = 2 * num_channels
-                    at += offset / (width * sample_rate)
-                    audio, capture = audio[offset:], capture[offset:]
-                    if reference is not None:
-                        reference = reference[offset // (width * slot(sample_rate)):]
-                else:
-                    self._finish_release()
-            # The device may deliver an old buffer after the user switched listening back on.
-            # Exclude it from both the pre-roll and the detector at their shared handoff.
-            if place == "desk" and at is not None and self._desk_since is not None and at < self._desk_since:
-                return None
-            match gate.hears(place):
-                case True:
-                    framed = Framed(gate, gate.framed(audio, capture, reference, sample_rate, num_channels), offset)
-                    self._frames.put(framed.frame)
-                    return framed
-                case False:
+            if place == "desk" and at is not None:
+                buffer = _DeskBuffer(Sound(audio, capture, reference), at, sample_rate, num_channels)
+                if (release := self._desk_release) is not None:
+                    offset = buffer.offset(release.at)
+                    tail = buffer.between(release.before, buffer.offset(release.since), offset)
+                    if tail is not None:
+                        release.audio.put(tail)
+                    if buffer.reaches(release.at):
+                        self._finish_release()
+                if not gate.hears(place):
                     return None
-
-    def _released_audio(
-        self, release: _DeskRelease, audio: bytes, capture: bytes, reference: ReferenceFrames,
-        rate: int, channels: int, at: Instant,
-    ) -> int:
-        """Write the released end of the clip before exposing the later gate writes."""
-        width = 2 * channels
-        slot_bytes = width * slot(rate)
-        before = min(len(audio), width * samples_before(at, release.at, rate))
-        slots = (before + slot_bytes - 1) // slot_bytes
-        padded = slots * slot_bytes
-        if release.since is None or at >= release.since:
-            release.audio.put(release.before.framed(
-                audio[:before].ljust(padded, b"\x00"), capture[:before].ljust(padded, b"\x00"),
-                None if reference is None else reference[:slots], rate, channels,
-            ))
-        if at + len(audio) / (width * rate) >= release.at:
-            self._finish_release()
-        return padded
+                # Suppress old audio at both the clip and detector handoffs.
+                offset = max(offset, buffer.offset(self._desk_since))
+                frame = buffer.between(gate, offset, len(audio))
+                if frame is None:
+                    return None
+            elif gate.hears(place):
+                frame = gate.framed(audio, capture, reference, sample_rate, num_channels)
+            else:
+                return None
+            self._frames.put(frame)
+            return Framed(gate, frame, offset)
 
     def _finish_release(self) -> None:
         """Under the floor lock, deliver the end once and resume the pipeline's gate writes."""
@@ -463,10 +479,11 @@ class FloorControl:
                 return
             self._finish_release()
         # [LAW:nothing-unseen] A stalled input cannot prevent the user's turn from being submitted.
-        ended("microphone.release_expired", self._record, begun(self._clock), None, turn=turn)
+        ended("microphone.release_expired", self._record, begun(self._clock), None,
+              turn=turn, released_at=release.at, wait_limit_s=DESK_RELEASE_LIMIT)
 
     def desk_source(self, source: object | None) -> None:
-        """Retire a release when its device can no longer deliver the rest of it."""
+        """Replace the desk input and finish any clip waiting for the outgoing device."""
         with self._lock:
             self._finish_release()
             self._desk_source = source
