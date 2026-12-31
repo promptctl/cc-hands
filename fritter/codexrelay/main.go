@@ -83,12 +83,15 @@ func stdioServer(args []string) bool {
 }
 
 func wrap(ctx context.Context, socket, program string, args []string, in io.Reader, out, diagnostics io.Writer) (int, error) {
-	listener, err := net.Listen("unix", socket)
+	listener, activeSocket, err := listenSocket(socket, os.Getpid())
 	if err != nil {
 		return 1, err
 	}
 	defer listener.Close()
-	if err := os.Chmod(socket, 0600); err != nil {
+	if activeSocket != socket {
+		fmt.Fprintf(diagnostics, "hands-codex-relay: configured socket is in use; using %s\n", activeSocket)
+	}
+	if err := os.Chmod(activeSocket, 0600); err != nil {
 		return 1, err
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -147,6 +150,23 @@ func wrap(ctx context.Context, socket, program string, args []string, in io.Read
 	default:
 		return 0, nil
 	}
+}
+
+// [LAW:no-silent-failure] Desktop may start another app-server while a prior relay still owns the configured socket.
+// Give the new child its own endpoint so socket contention cannot become an app-server startup failure.
+func listenSocket(socket string, pid int) (net.Listener, string, error) {
+	listener, err := net.Listen("unix", socket)
+	if err == nil || !errors.Is(err, syscall.EADDRINUSE) {
+		return listener, socket, err
+	}
+	activeSocket := fmt.Sprintf("%s.%d", socket, pid)
+	listener, err = net.Listen("unix", activeSocket)
+	if err == nil || !errors.Is(err, syscall.EADDRINUSE) {
+		return listener, activeSocket, err
+	}
+	activeSocket = fmt.Sprintf("%s.%d.%s", socket, pid, rand.Text()[:8])
+	listener, err = net.Listen("unix", activeSocket)
+	return listener, activeSocket, err
 }
 
 func serve(ctx context.Context, pump *relay, conn net.Conn) {

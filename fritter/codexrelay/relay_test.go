@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -175,5 +178,72 @@ func TestWrapOnlyStdioAppServer(t *testing.T) {
 		if got := stdioServer(c.args); got != c.want {
 			t.Errorf("stdioServer(%q) = %v, want %v", c.args, got, c.want)
 		}
+	}
+}
+
+func TestListenSocketUsesAnotherEndpointWhenConfiguredSocketIsBusy(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "hcr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "relay.sock")
+	first, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+
+	second, activeSocket, err := listenSocket(socket, 12345)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if want := socket + ".12345"; activeSocket != want {
+		t.Fatalf("listenSocket path = %q, want %q", activeSocket, want)
+	}
+	conn, err := net.Dial("unix", activeSocket)
+	if err != nil {
+		t.Fatalf("fallback socket does not accept connections: %v", err)
+	}
+	_ = conn.Close()
+
+	third, activeSocket, err := listenSocket(socket, 12345)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close()
+	if activeSocket == socket || activeSocket == socket+".12345" {
+		t.Fatalf("listenSocket reused an occupied fallback: %q", activeSocket)
+	}
+}
+
+func TestWrapStartsChildWhenConfiguredSocketIsBusy(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "hcr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "relay.sock")
+	occupied, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+
+	program := filepath.Join(t.TempDir(), "fake-codex")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"ready\":true}\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	code, err := wrap(context.Background(), socket, program, nil, strings.NewReader(""), &out, &diagnostics)
+	if err != nil || code != 0 {
+		t.Fatalf("wrap returned code %d and error %v", code, err)
+	}
+	if out.String() != "{\"ready\":true}\n" {
+		t.Fatalf("child output was not forwarded: %q", out.String())
+	}
+	if !strings.Contains(diagnostics.String(), socket+".") {
+		t.Fatalf("fallback socket path was not reported: %q", diagnostics.String())
 	}
 }

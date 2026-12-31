@@ -34,6 +34,11 @@ Once Desktop has launched the server, run the observer in the same shell.
 "$relay" watch "$test_root/relay.sock"
 ```
 
+If another app-server already owns that socket, the new relay uses
+`<socket>.<relay-pid>` (and adds a short suffix if that path is also occupied).
+It prints the selected path to stderr; use that path with `watch`, `request`,
+and `notify` for that app-server.
+
 The observer shows recent frame metadata and follows new traffic in both
 directions. Add `--payload` to examine the full JSON of live frames, which can
 include conversation text and media data. WebRTC audio sent directly between
