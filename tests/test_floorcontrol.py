@@ -672,6 +672,35 @@ async def released_before_phone(retire: Literal["next sample", "detach", "stalle
     assert received is phone
 
 
+async def test_two_releases_wait_for_their_own_in_flight_audio() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    source = object()
+    floor.desk_source(source)
+    clip_endings: list[GateWritten] = []
+    for at in (0.1, 0.4):
+        clock.advance_to(at)
+        floor.move("arm", "push-to-talk", captured_at=at)
+        floor.move("start", "push-to-talk")
+        clock.advance_to(at + 0.25)
+        assert floor.end(floor.gate.turn, "stop", "push-to-talk", released_at=clock.now()) == ("stop",)
+    for at, audio in ((0.33, LOUD), (0.63, b"\x02\x00" * 160)):
+        _ = floor.captured("desk", audio, audio, None, 16000, 1, at=at, source=source)
+    # Advancing past both cutoffs delivers both clips in their original order.
+    _ = floor.captured("desk", SILENCE, SILENCE, None, 16000, 1, at=0.65, source=source)
+    async with aclosing(floor.frames()) as items:
+        for audio in (LOUD, b"\x02\x00" * 160):
+            assert isinstance(await anext(items), GateWritten)
+            assert isinstance(await anext(items), GateWritten)
+            tail = await anext(items)
+            assert isinstance(tail, GatedAudio)
+            assert tail.capture == audio
+            ending = await anext(items)
+            assert isinstance(ending, GateWritten)
+            clip_endings.append(ending)
+    assert [end.gate.ended for end in clip_endings] == [("sent",), ("sent", "sent")]
+
+
 async def test_audio_from_while_muted_cannot_open_a_turn_or_enter_the_next_pre_roll() -> None:
     clock = VirtualClock()
     floor = FloorControl(clock, lambda _: None)

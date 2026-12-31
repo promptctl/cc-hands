@@ -72,7 +72,16 @@ from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import Arming, KeyEvent, Released, Talking, TapInterrupted
+from hands.voice.pushtotalk import (
+    MAX_SPEECH_SECONDS,
+    Arming,
+    KeyEvent,
+    Pressed,
+    Released,
+    Talking,
+    TapInterrupted,
+    TimedOut,
+)
 from hands.voice.speechfiles import TURN
 from hands.voice.turnlife import Detected, Life, TurnDetector, TurnEvents, TurnMetrics, Verdict, model_deadline
 from hands.voice.voiceturn import Judging, TurnEnded
@@ -544,8 +553,10 @@ async def drive(
                     if isinstance(press, Arming | Talking):
                         at = press.since if at is None else min(at, press.since)
                     act = replace(act, captured_at=at)
-                elif isinstance(event, Released) and act.move == "stop":
+                elif isinstance(event, Pressed | Released) and act.move == "stop":
                     act = replace(act, captured_at=event.at)
+                elif isinstance(event, TimedOut) and act.move == "timeout":
+                    act = replace(act, captured_at=event.pressed_at + MAX_SPEECH_SECONDS)
                 effects.extend(Made(move, act.by) for move in commit(act))
             else:
                 effects.append(act)

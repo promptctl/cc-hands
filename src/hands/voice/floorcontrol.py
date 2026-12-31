@@ -21,6 +21,7 @@ is told by the gate as it opens and ends one.
 
 import asyncio
 import threading
+from collections import deque
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractContextManager, aclosing
 from dataclasses import dataclass, replace
@@ -408,7 +409,7 @@ class FloorControl:
         self._gate = Gate()
         self._desk_since: Instant | None = None
         self._desk_source: object | None = None
-        self._desk_release: _DeskRelease | None = None
+        self._desk_releases: deque[_DeskRelease] = deque()
         self._call_end: asyncio.Future[None] | None = None
         self._modality: Modality = modality_at(self._gate.place)
         self._record = record
@@ -445,13 +446,16 @@ class FloorControl:
             offset = 0
             if place == "desk" and at is not None:
                 buffer = _DeskBuffer(Sound(audio, capture, reference), at, sample_rate, num_channels)
-                if (release := self._desk_release) is not None:
+                while self._desk_releases:
+                    release = self._desk_releases[0]
+                    start = max(offset, buffer.offset(release.since))
                     offset = buffer.offset(release.at)
-                    tail = buffer.between(release.before, buffer.offset(release.since), offset)
+                    tail = buffer.between(release.before, start, offset)
                     if tail is not None:
                         release.audio.put(tail)
-                    if buffer.reaches(release.at):
-                        self._finish_release()
+                    if not buffer.reaches(release.at):
+                        break
+                    self._finish_release()
                 if not gate.hears(place):
                     return None
                 # Suppress old audio at both the clip and detector handoffs.
@@ -468,15 +472,13 @@ class FloorControl:
 
     def _finish_release(self) -> None:
         """Under the floor lock, deliver the end once and resume the pipeline's gate writes."""
-        if (release := self._desk_release) is not None:
-            self._desk_release = None
-            release.audio.put(None)
+        self._desk_releases.popleft().audio.put(None)
 
     def _release_expired(self, turn: TurnId) -> None:
         with self._lock:
-            release = self._desk_release
-            if release is None or release.before.turn != turn:
+            if not self._desk_releases or self._desk_releases[0].before.turn != turn:
                 return
+            release = self._desk_releases[0]
             self._finish_release()
         # [LAW:nothing-unseen] A stalled input cannot prevent the user's turn from being submitted.
         ended("microphone.release_expired", self._record, begun(self._clock), None,
@@ -485,7 +487,8 @@ class FloorControl:
     def desk_source(self, source: object | None) -> None:
         """Replace the desk input and finish any clip waiting for the outgoing device."""
         with self._lock:
-            self._finish_release()
+            while self._desk_releases:
+                self._finish_release()
             self._desk_source = source
 
     async def frames(self) -> AsyncGenerator[GateWritten | GatedAudio]:
@@ -595,9 +598,8 @@ class FloorControl:
             if released_at is not None and released and before.place == gate.place == "desk" and self._desk_source is not None:
                 # [LAW:no-ambient-temporal-coupling] The floor changes now. The pipeline
                 # receives the final in-flight samples ahead of the end of the clip.
-                self._finish_release()
                 release = _DeskRelease(released_at, before, desk_since, written, ThreadsafeQueue())
-                self._desk_release = release
+                self._desk_releases.append(release)
                 self._frames.put(release)
                 _ = self._clock.call_at(
                     self._clock.now() + DESK_RELEASE_LIMIT, lambda: self._release_expired(before.turn)
