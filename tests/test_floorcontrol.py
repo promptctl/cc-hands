@@ -14,8 +14,8 @@ from hands.virtualclock import VirtualClock
 from hands.voice.clips import Fate
 from hands.voice.clips import Trigger as TriggerType
 from hands.voice.floorcontrol import (
-    Arming,
     DESK_RELEASE_LIMIT,
+    Arming,
     Beginning,
     Ending,
     FloorControl,
@@ -655,12 +655,20 @@ async def released_before_phone(retire: Literal["next sample", "detach", "stalle
             clock.advance_to(0.10 + DESK_RELEASE_LIMIT)
 
     arm, start, tail, release, routed, opened, received = await frames(floor, 7)
-    assert isinstance(arm, Gate) and arm.state == "arming"
-    assert isinstance(start, Gate) and start.turn_open
-    assert isinstance(tail, GatedAudio) and tail.capture == marker
-    assert isinstance(release, Gate) and release.state == "up" and release.turn != start.turn
-    assert isinstance(routed, Gate) and routed.place == "phone"
-    assert isinstance(opened, Gate) and opened.place == "phone" and opened.turn_open
+    assert isinstance(arm, Gate)
+    assert arm.state == "arming"
+    assert isinstance(start, Gate)
+    assert start.turn_open
+    assert isinstance(tail, GatedAudio)
+    assert tail.capture == marker
+    assert isinstance(release, Gate)
+    assert release.state == "up"
+    assert release.turn != start.turn
+    assert isinstance(routed, Gate)
+    assert routed.place == "phone"
+    assert isinstance(opened, Gate)
+    assert opened.place == "phone"
+    assert opened.turn_open
     assert received is phone
 
 

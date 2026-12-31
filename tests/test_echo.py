@@ -5,7 +5,6 @@ from array import array
 from collections import deque
 
 import pytest
-
 from echoes import LONG_AND_SLOW, NO_ECHO_OPENING, double_talk_onset, replayed, take
 
 from hands.core.playback import Own

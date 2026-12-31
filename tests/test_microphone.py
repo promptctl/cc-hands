@@ -56,7 +56,8 @@ from hands.voice.atdesk import apply_move
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames, Synthesis
 from hands.voice.cues import OPENED, sound
-from hands.voice.desk import InputChanged, Made as DeskMove
+from hands.voice.desk import InputChanged
+from hands.voice.desk import Made as DeskMove
 from hands.voice.devicechoice import (
     Auto,
     Choices,
