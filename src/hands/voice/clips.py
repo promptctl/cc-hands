@@ -146,16 +146,12 @@ class Playhead:
 
 @dataclass(frozen=True)
 class Reference:
-    """10 ms of hands' own TTS as the desk's speaker played it, as the echo canceller was given it: 16-bit at the
-    speaker's own rate and channels, which are not a clip's; each synthesis of the TTS in it, where in it; and whether it
-    may have reached the microphone: false only where the canceller, as it was matched, had read no echo path from the
-    speaker to the microphone (`hands.voice.echo.EchoPath`), in headphones, or with the speaker muted."""
+    """One 10 ms slot of speaker output and its position in the spoken reply."""
 
     audio: bytes
     rate: int
     channels: int
     playheads: tuple[Playhead, ...]
-    reached: bool
 
     @property
     def voices(self) -> tuple[str, ...]:
@@ -189,14 +185,12 @@ class Sound:
 
 
 def voices(sound: Sound) -> tuple[str, ...]:
-    """Every voice of hands' TTS that may be in `sound`, in the order first played: none where it played none, none where
-    nothing it played reached the microphone, as in headphones, and none known at the phone."""
-    # [LAW:one-source-of-truth] whether hands' voice can be in a sound is the canceller's reading of the echo path.
+    """Voices played by the desk speaker during this clip, in playback order."""
     return tuple(
         dict.fromkeys(
             voice
             for reference in sound.reference or ()
-            if reference is not None and reference.reached
+            if reference is not None
             for voice in reference.voices
         )
     )

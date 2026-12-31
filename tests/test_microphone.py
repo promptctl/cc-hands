@@ -57,7 +57,6 @@ from hands.voice.cues import OPENED, sound
 from hands.voice.desk import InputChanged
 from hands.voice.devicechoice import (
     Auto,
-    BuiltIns,
     Choices,
     Closed,
     DefaultDevices,
@@ -99,7 +98,7 @@ LOUD = b"\x7f\x7f" * 320
 SILENCE = bytes(len(LOUD))
 CLEANED = b"\x01\x00" * 320  # what the room's canceller makes of anything the microphone hears
 REFERENCE = (
-    Reference(b"\x02\x00" * 480, 48_000, 1, (Playhead(Synthesis("alba", "Hands here.", begun(SYSTEM), line=Own("Hands here.")), 0.0),), True),
+    Reference(b"\x02\x00" * 480, 48_000, 1, (Playhead(Synthesis("alba", "Hands here.", begun(SYSTEM), line=Own("Hands here.")), 0.0),)),
 ) * 2  # what it matched each buffer's two frames with
 
 
@@ -299,7 +298,7 @@ async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_gate_says_and_o
         await devices.capture(at=1.02)  # hands at the phone: the room at the desk is silence to the trigger
         first, second = await anext(heard), await anext(heard)
         assert [first.audio, second.audio] == [CLEANED, bytes(len(CLEANED))]
-        assert first.at == pytest.approx(1 - 0.04 - 0.032)
+        assert first.at == pytest.approx(1 - 0.04)
     await devices.capture(at=1.04)
     assert devices.pushed == [SILENCE]
 
@@ -671,10 +670,6 @@ class FreshPortAudio:
         self.log.append("end portaudio")
 
 
-# Devices none of which is the Mac's own microphone or speakers.
-NONE_BUILT_IN = BuiltIns(lambda _: False, lambda _: False)
-
-
 AUTO_CHOICES = Choices()
 
 
@@ -682,7 +677,6 @@ def lost_transport(
     log: list[str],
     events: list[Entry] | None = None,
     choices: Choices = AUTO_CHOICES,
-    built_ins: BuiltIns = NONE_BUILT_IN,
 ) -> GatedAudioTransport:
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
     hardware = iter([Hardware(DefaultDevices(input=1, output=1)), Hardware(DefaultDevices(input=2, output=2))])
@@ -695,7 +689,6 @@ def lost_transport(
         record,
         portaudio=lambda: FreshPortAudio(log),
         hardware=lambda: next(hardware),
-        built_ins=built_ins,
         echo=Room(),
         next_echo=Room,
         choices=choices,
@@ -723,9 +716,8 @@ async def lost() -> AsyncGenerator[Lost, None]:
         log: list[str],
         events: list[Entry] | None = None,
         choices: Choices = AUTO_CHOICES,
-        built_ins: BuiltIns = NONE_BUILT_IN,
     ) -> GatedAudioTransport:
-        built.append(lost_transport(log, events, choices, built_ins))
+        built.append(lost_transport(log, events, choices))
         return built[-1]
 
     yield building
@@ -782,7 +774,7 @@ async def test_a_reopen_opens_both_streams_on_one_new_canceller_and_reports_the_
             "microphone.let_go",
             "ok",
             {"device": "headset"},
-            {"frames": 1, "reference_underruns": 0, "dropped": 0, "slipped": 0, "unreached": 0, "unread": 0},
+            {"frames": 1, "reference_underruns": 0, "dropped": 0},
         ),
     ]
 
@@ -819,13 +811,13 @@ async def test_a_reopen_whose_speaker_cannot_be_let_go_of_still_lets_go_of_the_m
 
 
 async def test_a_reopen_whose_canceller_cannot_be_made_ends_no_portaudio_and_starts_none(lost: Lost) -> None:
-    """The streams' canceller is made before PortAudio is ended: one whose model's parts cannot be built fails the reopen
+    """The streams' canceller is made before PortAudio is ended: a processor failure fails the reopen
     with the transport's PortAudio still alive and none started that nothing holds."""
     log: list[str] = []
     transport = lost(log)
 
     def unmade() -> Echo:
-        raise ValueError("Could not open 'dtln_aec_512_1.tflite'.")
+        raise ValueError("Could not open the processor.")
 
     transport._next_echo = unmade
     with pytest.raises(ValueError, match="Could not open"):
@@ -1630,31 +1622,6 @@ async def test_a_named_device_is_opened_whatever_the_default_and_kept_to_while_t
     # The default moving changes nothing of where they are wanted, so the follower reopens nothing.
     transport._hardware = lambda: Hardware(DefaultDevices(5, 5), there.inputs, there.outputs)
     assert transport.wanted() == transport.opened_on
-
-
-async def test_the_streams_are_on_the_macs_own_pair_by_the_devices_they_opened_on_as_those_are_now(lost: Lost) -> None:
-    log: list[str] = []
-    speakers = {20}
-    transport = lost(
-        log,
-        choices=Choices(Named("Studio Display Microphone"), Named("Studio Display Speakers")),
-        built_ins=BuiltIns({10}.__contains__, speakers.__contains__),
-    )
-    transport._portaudio = lambda: FreshPortAudio(log, BUILT_IN + DISPLAY)
-    transport._hardware = lambda: Hardware(
-        DefaultDevices(10, 20), {"Studio Display Microphone": 11}.get, {"Studio Display Speakers": 21}.get
-    )
-    await transport.reopen()
-    assert not transport.built_in()  # on the display, though the defaults are the Mac's own
-
-    # The display unplugged, both sides fall back to the Mac's own; headphones in its jack then move the speakers' data
-    # source off them, with no new device and no reopen.
-    transport._portaudio = lambda: FreshPortAudio(log, BUILT_IN)
-    transport._hardware = lambda: Hardware(DefaultDevices(10, 20))
-    await transport.reopen()
-    assert transport.built_in()
-    speakers.clear()
-    assert not transport.built_in()
 
 
 async def test_a_named_device_that_is_missing_falls_back_to_the_default_and_says_so(lost: Lost) -> None:

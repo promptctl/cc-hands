@@ -31,7 +31,6 @@ from hands.core.playback import Own
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import RATE, SLOT, Playhead, Reference, ReferenceFrames, Sound, Synthesis, buffer
-from hands.voice.dtln import Stages
 from hands.voice.echo import EchoCanceller
 
 # hands' eight sentences, as its TTS was given them: read back off the recordings one sentence at a time, the names as
@@ -60,7 +59,7 @@ def reference_frames(onsets: tuple[float, ...], stopped: float, start: float, se
             for onset, end, synthesis in zip(onsets, [*onsets[1:], stopped], said, strict=False)
             if onset <= moment < end
         )
-        return Reference(bytes(2 * SLOT), RATE, 1, playing, True) if playing else None
+        return Reference(bytes(2 * SLOT), RATE, 1, playing) if playing else None
 
     return tuple(at(start + slot * SLOT / RATE) for slot in range(round(seconds * RATE / SLOT)))
 
@@ -146,12 +145,12 @@ def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, .
 
 
 def replayed(
-    stages: Stages, capture: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]
+    capture: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]
 ) -> Sound:
-    """The microphone `capture` again through a fresh echo canceller on the model's `stages`, told the
+    """The microphone `capture` again through a fresh echo canceller, told the
     speaker's `reference` with its `playheads` a microphone buffer at a time ahead of each buffer heard, as the desk's two
     devices give them."""
-    canceller, audio, references = EchoCanceller(stages), bytearray(), list[Reference | None]()
+    canceller, audio, references = EchoCanceller(), bytearray(), list[Reference | None]()
     # [LAW:one-source-of-truth] the microphone's buffer, and the 10 ms slots of playheads it spans.
     size = buffer(RATE)
     slots, buffers = size // SLOT, min(len(capture), len(reference)) // size

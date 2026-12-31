@@ -44,12 +44,6 @@ async def check(home: Home, clock: Clock) -> int:
             detector: SpeechDetector = models
             _ = await detector.detect(bytes(1024))
 
-        component = Component.ECHO
-        from hands.daemon.run import echo_cache
-        from hands.voice import dtln
-
-        _ = dtln.pretrained(echo_cache(home)).stages()
-
         component = Component.WAKE
         from hands.voice.wake import WakeWord
         from hands.voice.wakemodels import OPENWAKEWORD, Files

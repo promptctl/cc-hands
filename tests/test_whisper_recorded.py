@@ -21,7 +21,6 @@ from speech import RATE, silence, spoken
 from hands.virtualclock import VirtualClock
 from hands.voice import vocabulary
 from hands.voice.clips import SLOT, Clip, Sound
-from hands.voice.dtln import pretrained
 from hands.voice.whisper import Whisper
 
 pytestmark = pytest.mark.outside
@@ -189,7 +188,7 @@ async def test_a_long_dictation_comes_back_whole(over: float) -> None:
 
 async def test_far_end_single_talk_through_the_canceller_sends_nothing() -> None:
     # Up to where the second voice first speaks: no word of hands' is left to match.
-    sound, slots = replayed(pretrained().stages(), *take(CANCELLED)), round(double_talk_onset(CANCELLED) * 100)
+    sound, slots = replayed(*take(CANCELLED)), round(double_talk_onset(CANCELLED) * 100)
     single_talk = Sound(
         sound.cancelled[: 2 * SLOT * slots], sound.capture[: 2 * SLOT * slots], (sound.reference or ())[:slots]
     )
@@ -200,7 +199,7 @@ async def test_far_end_single_talk_through_the_canceller_sends_nothing() -> None
 async def test_a_person_saying_hands_words_over_hands_through_the_canceller_is_sent_every_word() -> None:
     # "the build is" and "Say the next step", said where hands says them: the person's, whatever hands says.
     said = await whisper(VOCABULARY).transcribed(
-        Clip(1, "push-to-talk"), replayed(pretrained().stages(), *take(CANCELLED))
+        Clip(1, "push-to-talk"), replayed(*take(CANCELLED))
     )
 
     assert said is not None, said
@@ -208,9 +207,8 @@ async def test_a_person_saying_hands_words_over_hands_through_the_canceller_is_s
 
 
 async def test_a_person_saying_hands_words_over_hands_in_headphones_is_sent_every_word() -> None:
-    # No echo of hands' reached the microphone: the canceller, reading so, passes on what it captured, unducked.
     said = await whisper(VOCABULARY).transcribed(
-        Clip(1, "push-to-talk"), replayed(pretrained().stages(), *take(NO_ECHO))
+        Clip(1, "push-to-talk"), replayed(*take(NO_ECHO))
     )
 
     assert said is not None, said
@@ -218,9 +216,7 @@ async def test_a_person_saying_hands_words_over_hands_in_headphones_is_sent_ever
 
 
 async def test_hands_heard_alone_over_each_replys_opening_on_the_desks_speaker_sends_nothing() -> None:
-    # Up to where the second voice first speaks: each reply's opening is heard as the microphone captured it until a
-    # stretch reads the echo path there, 0.26 s of it, too short for Whisper to write a word from.
-    sound, slots = replayed(pretrained().stages(), *take(OPENING)), round(double_talk_onset(OPENING) * 100)
+    sound, slots = replayed(*take(OPENING)), round(double_talk_onset(OPENING) * 100)
     alone = Sound(
         sound.cancelled[: 2 * SLOT * slots], sound.capture[: 2 * SLOT * slots], (sound.reference or ())[:slots]
     )

@@ -629,7 +629,7 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
 
     async def woken(audio: bytes, begun: bool) -> Woken | None:
         said, spoke[0] = not spoke[0], True
-        return Woken(rig.clock.now(), over_hands=False, built_in=False) if said else None
+        return Woken(rig.clock.now()) if said else None
 
     driving = asyncio.create_task(
         drive(
@@ -712,7 +712,7 @@ async def test_a_wake_in_a_pause_is_heard_before_the_next_sentence() -> None:
 
     async def wake(audio: bytes, _begun: bool) -> Woken | None:
         heard.append(audio)
-        return Woken(rig.clock.now(), over_hands=False, built_in=False) if audio == b"wake" else None
+        return Woken(rig.clock.now()) if audio == b"wake" else None
 
     driving = rig.start(woken=wake)
     try:
@@ -797,7 +797,7 @@ async def test_a_hold_over_a_window_or_unanswered_wake_delivers_only_the_held_re
     floor.on_desk_capture(lambda _, at: onsets.append(at))
 
     async def woken(audio: bytes, begun: bool) -> Woken | None:
-        return Woken(rig.clock.now(), over_hands=False, built_in=False)
+        return Woken(rig.clock.now())
 
     driving = rig.start(floor=floor, woken=woken)
     try:
@@ -905,7 +905,7 @@ async def test_a_stalled_desk_model_releases_the_capture_queue(
     model = HeldModel()
     mode = "wake word" if stage.startswith("wake") else "off"
     rig = Rig([], mode=mode)
-    woken = listening(rig.clock, HeldWakeWord(model), lambda: False, lambda: False, rig.events.append)
+    woken = listening(rig.clock, HeldWakeWord(model), rig.events.append)
     ears = HeldSilero(model, stage)
     driving = rig.start(ears, woken=woken)
     try:
@@ -1379,7 +1379,7 @@ async def test_a_hold_reached_mid_question_ends_one_clip_with_its_original_trigg
     floor = FloorControl(rig.clock, lambda _: None)
 
     async def woken(audio: bytes, begun: bool) -> Woken | None:
-        return Woken(rig.clock.now(), over_hands=False, built_in=False) if audio == b"q" else None
+        return Woken(rig.clock.now()) if audio == b"q" else None
 
     driving = rig.start(floor=floor, woken=woken)
     try:

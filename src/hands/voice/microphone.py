@@ -58,7 +58,6 @@ from hands.voice.clips import Playhead, Synthesis, buffer
 from hands.voice.cues import Cue, sound
 from hands.voice.devicechoice import (
     Auto,
-    BuiltIns,
     Choice,
     Choices,
     Hardware,
@@ -69,7 +68,6 @@ from hands.voice.devicechoice import (
     Off,
     Placement,
     PlayedOn,
-    built_in,
     hears_nothing,
     lost_microphone,
     placed,
@@ -77,7 +75,6 @@ from hands.voice.devicechoice import (
 from hands.voice.devicechoice import (
     Devices as Devices,
 )
-from hands.voice.dtln import Dtln
 from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, frame_bytes, seconds
 from hands.voice.floorcontrol import Arming, FloorControl, Framed, Gate, Open
 from hands.voice.gateinput import GateInput, end_input
@@ -805,7 +802,7 @@ class GatedMicrophone(GateInput):
                     overheard = cancelled.audio
             # What the room said once the loop has closed is let go of with the run.
             timing = cast(dict[str, float], time_info)
-            at = now + (timing["input_buffer_adc_time"] - timing["current_time"]) - Dtln.LATENCY / self._sample_rate
+            at = now + (timing["input_buffer_adc_time"] - timing["current_time"])
             _ = tell(self.get_event_loop(), self._overheard.publish, (echo, RoomAudio(overheard, at)))
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
@@ -849,7 +846,6 @@ class GatedAudioTransport(LocalAudioTransport):
         next_echo: Callable[[], Echo],
         portaudio: Callable[[], PortAudio] = lambda: cast(PortAudio, pyaudio.PyAudio()),
         hardware: Callable[[], Hardware] = coreaudio.hardware,
-        built_ins: BuiltIns = coreaudio.BUILT_INS,
         choices: Choices = NO_CHOICES,
     ) -> None:
         # [LAW:one-source-of-truth] where the streams are is read where PortAudio lists the devices, just before it
@@ -857,7 +853,6 @@ class GatedAudioTransport(LocalAudioTransport):
         # miss an unplug during the models' loads between this and the pipeline's start.
         self._choices = choices
         self._hardware = hardware
-        self._built_ins = built_ins
         self.opened_on = self.wanted()
         # [LAW:single-enforcer] PortAudio is started by the one factory, here and at every reopen. LocalAudioTransport's
         # own init would start an instance of its own, and while two are alive, ending one lists no devices again.
@@ -887,12 +882,6 @@ class GatedAudioTransport(LocalAudioTransport):
     def wanted(self) -> Placement:
         """Where config.toml puts the streams on the devices there are now. Blocking: CoreAudio is asked."""
         return placed(self._choices, self._hardware())
-
-    def built_in(self) -> bool:
-        """Whether the streams are open on the Mac's own microphone and speakers, which hear each other through the room.
-        Blocking: CoreAudio is asked."""
-        # [LAW:one-source-of-truth] the devices the streams opened on, by CoreAudio's ids for them, as the follower reads them.
-        return built_in(self.opened_on, self._built_ins)
 
     async def reopen(self) -> Devices:
         """Close both streams and PortAudio itself, and open them again where config.toml puts them on the devices as they are now."""

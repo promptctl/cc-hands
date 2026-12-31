@@ -34,7 +34,7 @@ from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 from hands.brain import pinned
 from hands.clock import SYSTEM
 from hands.sessions.audit import jsonable
-from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints, wakemodels
+from hands.voice import deskdriver, ortweb, streaming, transcription, voiceprints, wakemodels
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
@@ -118,13 +118,12 @@ def in_pytest_cache(name: str, *pins: object) -> Cache:
 # the change that broke it. conftest makes the directories in pytest's cache by these names, and CI keeps each under its
 # key (tests/cacheoutputs.py).
 NLTK_DATA = in_pytest_cache("nltk-data", PUNKT_TAB)
-DTLN_AEC = in_pytest_cache("dtln-aec", dtln.REPOSITORY, dtln.REVISION, dtln.PARTS)
 WAKE_WORD = in_pytest_cache("wake-word", wakemodels.OPENWAKEWORD)
 ONNXRUNTIME_WEB = in_pytest_cache("onnxruntime-web", ortweb.BUILD)
 # Claude Code's build and the mock's executable are each one platform's.
 CLAUDE_CODE = in_pytest_cache("claude-code", pinned.PIN.version, pinned.PIN.build(platform.machine()))
 MOCK_ANTHROPIC = in_pytest_cache("mock-anthropic", MOCK, platform.system(), platform.machine())
-IN_PYTEST_CACHE = (NLTK_DATA, DTLN_AEC, WAKE_WORD, ONNXRUNTIME_WEB, CLAUDE_CODE, MOCK_ANTHROPIC)
+IN_PYTEST_CACHE = (NLTK_DATA, WAKE_WORD, ONNXRUNTIME_WEB, CLAUDE_CODE, MOCK_ANTHROPIC)
 # The whole hub: a model's directory holds only links into the hub's shared store of blobs, where its weights are.
 HUGGINGFACE_HUB = keyed(
     "huggingface-hub", huggingface_hub.constants.HF_HUB_CACHE, *(weights.snapshot for weights in WEIGHTS)
@@ -210,12 +209,6 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
     )
     if fetches.unit:
         return
-    fetching(
-        write,
-        f"DTLN-aec's models at {dtln.REVISION[:12]}",
-        (Unserved,),
-        partial(dtln.fetched, fetches.of(DTLN_AEC)),
-    )
     for weights in WEIGHTS:
         # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
         fetching(

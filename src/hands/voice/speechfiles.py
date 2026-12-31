@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hands.sessions.home import Home
-from hands.voice import dtln, ortweb, wakemodels
+from hands.voice import ortweb, wakemodels
 from hands.voice.pinnedfile import Pin
 from hands.voice.voicechoice import DEFAULT, Voice
 
@@ -190,10 +190,6 @@ def inventory(home: Home) -> tuple[Asset, ...]:
         *SPEAKER.assets(hub, "Spoken replies"),
         embeddings(home)[DEFAULT],
         Asset("English sentences", cache / SENTENCES.name, SENTENCES, 4_319_076),
-        *(
-            Asset("Echo cancellation", cache / dtln.MODEL_DIRECTORY / pin.name, pin, size)
-            for pin, size in zip(dtln.pins(), (17_358_136, 24_163_668), strict=True)
-        ),
         Asset("Wake word", home.wake_word / wakemodels.MELSPECTROGRAM.name, wakemodels.MELSPECTROGRAM, 1_087_958),
         Asset("Wake word", home.wake_word / wakemodels.EMBEDDING.name, wakemodels.EMBEDDING, 1_326_578),
     )

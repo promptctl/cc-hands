@@ -43,7 +43,6 @@ from hands.voice.clips import (
     Recording,
     Sound,
     Transcriber,
-    voices,
 )
 from hands.voice.floorcontrol import Gate, GatedAudio, GateWritten
 from hands.voice.processortask import task_of
@@ -233,10 +232,6 @@ class ClipOwner(FrameProcessor):
                 )
             case _:
                 await self.push_frame(frame, direction)
-
-    def holds_hands(self) -> bool:
-        """Whether hands' voice may be in what a clip opened now would keep from before it opened."""
-        return bool(voices(self._recording.sound))
 
     def _stamp(self) -> str:
         """The time a transcript is stamped with, in the form pipecat's own stamps take."""

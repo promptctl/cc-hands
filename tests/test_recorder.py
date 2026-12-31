@@ -172,7 +172,7 @@ async def test_a_clip_at_the_desk_is_kept_after_the_canceller_with_its_reference
     recorded: list[Entry] = []
     directory = tmp_path / "clips" / "run"
     clip = Clip(7, "conversation mode")
-    references = (Reference(tone(-1), RATE, 1, (ALBA,), True), Reference(tone(-2), RATE, 1, (ALBA, MARY), False), None)
+    references = (Reference(tone(-1), RATE, 1, (ALBA,)), Reference(tone(-2), RATE, 1, (ALBA, MARY)), None)
     event = await kept(
         clock,
         Recorder(clock, tmp_path / "clips", "run", recorded.append),
@@ -192,8 +192,7 @@ async def test_a_clip_at_the_desk_is_kept_after_the_canceller_with_its_reference
         "fate": "sent",
         "seconds": 0.03,
         "reference": True,
-        "voices": ["alba"],
-        "unreached": 0.01,
+        "voices": ["alba", "mary"],
         # Each sentence hands said over it, from the 10 ms it began playing in, as far into it as it was, to the end of
         # the last.
         "said": [
@@ -201,13 +200,11 @@ async def test_a_clip_at_the_desk_is_kept_after_the_canceller_with_its_reference
             {"voice": "mary", "text": "Turn ended.", "start": 0.01, "into": 1.5, "stop": 0.02},
         ],
     }
-    # [LAW:nothing-unseen] where it went, how long, whether what was played went with it, and the voices of hands' that
-    # may be in it: not mary's, which reached nothing.
     assert (event.facts["kept"], event.facts["seconds"], event.facts["reference"], event.facts["voices"]) == (
         directory / "7.cancelled.wav",
         0.03,
         True,
-        ("alba",),
+        ("alba", "mary"),
     )
 
 
@@ -218,7 +215,7 @@ def test_what_the_speaker_played_is_put_in_the_clips_format_a_run_at_a_time_slot
     stereo = np.repeat(wave_, 2).tobytes()
     size = 4 * reference_rate // 100
     references = tuple(
-        Reference(stereo[at : at + size], reference_rate, 2, (ALBA,), True) for at in range(0, len(stereo), size)
+        Reference(stereo[at : at + size], reference_rate, 2, (ALBA,)) for at in range(0, len(stereo), size)
     )
     reference = np.frombuffer(track((*references, None)), np.int16).astype(np.float64)
     # One slot for each reference, the last silent; and the same tone at the clip's rate, past the resampler's edges.

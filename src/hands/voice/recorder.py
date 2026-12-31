@@ -5,7 +5,7 @@ It is one listener on the clip owner (`hands.voice.clipowner`), given each clip 
 event loop into its run's own directory: `<clip>.cancelled.wav`, mono 16-bit at RATE; `<clip>.reference.wav`, what the
 desk's speaker played over it, the echo canceller's reference, put in the clip's format so the two line up sample for sample,
 which the phone has none of; and `<clip>.json`, what opened it, what the gate did with it, and every voice of hands'
-own TTS that may be in it: played over it, its echo path not read none.
+own TTS played over it.
 """
 
 import asyncio
@@ -71,9 +71,7 @@ def written(path: Path, audio: bytes) -> int:
 def recording(directory: Path, name: str, sound: Sound, facts: dict[str, object]) -> int:
     """[LAW:single-enforcer] one recording, a clip's, in its run's `directory`: `<name>.cancelled.wav`,
     `<name>.reference.wav` where what the speaker played is known, and `<name>.json`, `facts` with how long it was, every
-    voice of hands' TTS that may be in it, each sentence it said over it, with when, so whose words were whose can be told from
-    the recording alone, and how much of hands' TTS over it, in seconds, played with no echo path to the microphone; how
-    many bytes they are."""
+    voice and sentence played during the clip. Return the size of the recording in bytes."""
     size = written(directory / f"{name}.cancelled.wav", sound.cancelled)
     match sound.reference:
         case tuple() as references:
@@ -81,9 +79,6 @@ def recording(directory: Path, name: str, sound: Sound, facts: dict[str, object]
         case None:
             pass
     described = directory / f"{name}.json"
-    unreached = (
-        sum(reference is not None and not reference.reached for reference in sound.reference or ()) * SLOT / RATE
-    )
     described.write_text(
         json.dumps(
             {
@@ -92,7 +87,6 @@ def recording(directory: Path, name: str, sound: Sound, facts: dict[str, object]
                 "reference": sound.reference is not None,
                 "voices": voices(sound),
                 "said": said(sound),
-                "unreached": unreached,
             }
         )
         + "\n"

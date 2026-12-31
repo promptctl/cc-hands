@@ -25,7 +25,6 @@ from conftest import captured_under, consuming, events, patiently, settled
 from cryptography import x509
 from doorbell import Doorbell
 from fakechildren import FakeChildren
-from fakedtln import pass_through
 from loguru import logger
 from phonehearing import hearing
 from pipecat.frames.frames import OutputAudioRawFrame
@@ -1455,7 +1454,7 @@ class Desk:
 async def a_transport(call: Call) -> AsyncGenerator[tuple[GatedAudioTransport, Desk], None]:
     """The gated transport on the call's gate and phone, its desk stream kept, and cleaned up as the test ends, which ends
     its stream's writer."""
-    echo = EchoCanceller(pass_through())
+    echo = EchoCanceller()
     transport = GatedAudioTransport(
         SYSTEM,
         LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -1463,7 +1462,7 @@ async def a_transport(call: Call) -> AsyncGenerator[tuple[GatedAudioTransport, D
         call.phone,
         lambda _: None,
         echo=echo,
-        next_echo=lambda: EchoCanceller(pass_through()),
+        next_echo=EchoCanceller,
     )
     desk = Desk()
     transport.output().attach(cast(PortAudio, SimpleNamespace()), Output(desk, "MacBook Pro Speakers", echo))

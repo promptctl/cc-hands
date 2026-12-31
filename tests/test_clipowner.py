@@ -157,11 +157,10 @@ class Rig:
         self.gate = gate
         await self.run.worker.queue_frame(GateWritten(gate=gate))
 
-    async def frame(self, gate: Gate, sound: bytes, voices: tuple[str, ...] = (), reached: bool = True) -> None:
-        """`gate` written, and a frame captured under it, hands playing in `voices` over it, its voice `reached` the
-        microphone or not. The writer writes on every move, so a gate written again is one the owner has already."""
+    async def frame(self, gate: Gate, sound: bytes, voices: tuple[str, ...] = ()) -> None:
+        """A gate write followed by a frame captured under it, with Hands playing in `voices`."""
         await self.write(gate)
-        await self.run.worker.queue_frame(gate.framed(sound, sound, played_with(sound, voices, reached), 16000, 1))
+        await self.run.worker.queue_frame(gate.framed(sound, sound, played_with(sound, voices), 16000, 1))
 
     async def clip(
         self,
@@ -169,13 +168,11 @@ class Rig:
         fate: Fate = "sent",
         by: Trigger = "conversation mode",
         voices: tuple[str, ...] = (),
-        reached: bool = True,
     ) -> None:
-        """A clip opened by `by`, a frame of each sound captured while it is open, hands playing in `voices` over it, its
-        voice `reached` the microphone or not, then sent or thrown away by the gate's write alone, with no frame after it."""
+        """A clip ending on the gate write alone, with no trailing audio frame."""
         down = started(self.gate, by)
         for sound in sounds:
-            await self.frame(down, sound, voices, reached)
+            await self.frame(down, sound, voices)
         await self.write(down.after("stop" if fate == "sent" else "drop", by))
 
     def events(self, name: str) -> list[WideEvent]:
@@ -183,7 +180,7 @@ class Rig:
 
     async def until(self, what: Callable[[], bool]) -> None:
         async with asyncio.timeout(10):
-            await patiently(what, moved=lambda: (len(self.seen.seen), len(self.seen.ends), self.owner.holds_hands()))
+            await patiently(what, moved=lambda: (len(self.seen.seen), len(self.seen.ends)))
 
 
 @asynccontextmanager
@@ -211,13 +208,10 @@ def frame_of(n: int) -> bytes:
     return n.to_bytes(2, "little") * 320
 
 
-def played_with(sound: bytes, voices: tuple[str, ...] = (), reached: bool = True) -> tuple[Reference, ...]:
-    """What the speaker played over `sound`, as the canceller hands it on, one reference for each 10 ms: the same sound,
-    a sentence of hands' TTS in each of `voices`, that `reached` the microphone or not."""
+def played_with(sound: bytes, voices: tuple[str, ...] = ()) -> tuple[Reference, ...]:
+    """What the speaker played over `sound`, one reference for each 10 ms."""
     syntheses = tuple(Playhead(Synthesis(voice, "The parser is fixed.", begun(SYSTEM), line=Own("The parser is fixed.")), 0.0) for voice in voices)
-    return tuple(
-        Reference(sound[start : start + 320], 16000, 1, syntheses, reached) for start in range(0, len(sound), 320)
-    )
+    return tuple(Reference(sound[start : start + 320], 16000, 1, syntheses) for start in range(0, len(sound), 320))
 
 
 async def test_every_listener_is_given_the_same_samples_in_capture_order_what_the_clip_kept_from_before_it_included() -> (
@@ -265,23 +259,6 @@ def test_the_second_a_clip_keeps_from_before_it_keeps_what_was_played_over_that_
     # A frame the phone heard has nothing of the desk's speaker under it: the recording says nothing was referenced.
     recording.add(Sound(frame_of(1), frame_of(1), None), gathering=True)
     assert recording.sound.reference is None
-
-
-async def test_hands_voice_is_held_in_what_a_clip_opened_now_would_keep_until_a_clip_takes_that_away() -> None:
-    async with rigged(Scripted([None])) as rig:
-        listening = rig.gate.after("listen", "wake word")
-        # Hands played over the second the desk heard: a clip opened now would keep hands' voice.
-        await rig.frame(listening, frame_of(1), ("alba",))
-        await rig.until(rig.owner.holds_hands)
-        # The clip opened, kept it, and was sent: what a clip opened after it would keep starts again, without hands.
-        await rig.clip([frame_of(2)], by="wake word")
-        await rig.until(lambda: rig.seen.ends == [("sent", 1)])
-        assert not rig.owner.holds_hands()
-        # Played where it could not reach the microphone, as in headphones, hands' voice is in nothing a clip keeps.
-        await rig.frame(rig.gate, frame_of(3), ("alba",), reached=False)
-        await rig.clip([frame_of(4)], by="wake word", voices=("alba",), reached=False)
-        await rig.until(lambda: rig.seen.ends == [("sent", 1), ("sent", 2)])
-        assert not rig.owner.holds_hands()
 
 
 async def test_the_transcribers_words_go_on_in_the_order_the_clips_ended_and_a_typed_clip_waits_its_turn() -> None:

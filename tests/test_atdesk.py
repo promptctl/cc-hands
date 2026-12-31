@@ -155,8 +155,6 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     off, wake, conversation, deaf = map(spoken, [ask, "Hey Hands. What is the status of the build?", ask, ask])
 
     said, choose = listening_tools(modes, lambda: None, HEY_HANDS)
-    # Whether hands' voice is in what a turn would keep, and the desk is on the Mac's own microphone and speakers.
-    echoed = [False]
     serving = asyncio.create_task(
         serve_desk(
             floor_control=floor_control,
@@ -164,8 +162,6 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
             tapped=keyboard.tapped,
             microphone=microphone,
             speaker=lambda: speaker,
-            over_hands=lambda: echoed[0],
-            built_in=lambda: echoed[0],
             models=WakeModels(models, SYSTEM),
             word=HEY_HANDS,
             taken=took,
@@ -230,19 +226,6 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     assert str((await said.body())["readback"]).startswith("Say Hey Hands")
     await settled()
     del taken[:]
-
-    # On the Mac's own microphone and speakers, the wake word over hands' voice may be hands' own: it opens nothing.
-    echoed[0] = True
-    microphone.say(silence(0.5) + wake + silence(1.0))
-    await settled()
-    assert taken == []
-    hearings = [
-        (event.facts["over_hands"], event.facts["built_in"])
-        for event in events
-        if event.event == "desk.wake_word_heard"
-    ]
-    assert hearings == [(True, True)]
-    echoed[0] = False
 
     # Said, the wake word opens a turn, and Smart Turn's verdict on what was asked sends it.
     microphone.say(silence(0.5) + wake + silence(4.0))
@@ -317,7 +300,7 @@ async def test_a_missing_word_stops_before_readiness_and_names_the_model(tmp_pat
     with pytest.raises(ExceptionGroup) as failed:
         await serve_desk(
             floor_control=floor, modes=modes, tapped=Keyboard().tapped, microphone=Microphone(), speaker=Speaker,
-            over_hands=lambda: False, built_in=lambda: False, models=WakeModels(tmp_path, SYSTEM),
+            models=WakeModels(tmp_path, SYSTEM),
             word=Word("Hey Computer", tmp_path / "missing.onnx"), taken=taken, beat=ready.set, record=lambda _: None,
             ready=ready.set, clock=SYSTEM,
         )

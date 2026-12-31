@@ -24,7 +24,6 @@ from typing import Literal, Protocol, cast, override
 import pytest
 from conftest import captured_under, consuming, events, model_facts, running, unprompted
 from doorbell import Doorbell
-from fakedtln import PASS_THROUGH, pass_through
 from loguru import logger
 from pipecat.frames.frames import (
     Frame,
@@ -94,7 +93,6 @@ from hands.voice.clipowner import TRANSCRIBING_SECONDS, ClipOwner
 from hands.voice.clips import Clip, Playhead, Reference, Sound, Synthesis
 from hands.voice.conversation import AssistantTurns, UserTurns, UserWords, cue_receipt, record_turns
 from hands.voice.desk import Act
-from hands.voice.dtln import Model, Stages
 from hands.voice.floor import Announcements, AnnouncementsReady, Floor
 from hands.voice.floorcontrol import Arming, FloorControl, Gate, GatedAudio, GateState, GateWritten, Move, Open, Resting
 from hands.voice.handsvoice import DeskQuiet, HandsStoppedSpeaking
@@ -306,7 +304,7 @@ class Rig:
         reference = (
             None
             if voices is None
-            else tuple(Reference(bytes(320), 16000, 1, syntheses, True) for _ in range(len(sound) // 320))
+            else tuple(Reference(bytes(320), 16000, 1, syntheses) for _ in range(len(sound) // 320))
         )
         received: list[Frame] = []
         for state in states:
@@ -382,10 +380,8 @@ def voiced(
     llm: FrameProcessor,
     prompt: Callable[[], Awaitable[str | None]],
     record: Record,
-    echo_model: Callable[[], Model],
 ) -> built.Voice:
-    """The voice as build_voice wires it, speaking in `voice`, with what it records said to `record` and its echo
-    canceller on the model `echo_model` loads."""
+    """The voice as build_voice wires it, speaking in `voice`, with what it records said to `record` ."""
     return built.build_voice(
         clock,
         voice_config(tmp_path, voice),
@@ -396,7 +392,6 @@ def voiced(
         prompt=prompt,
         clips=tmp_path / "clips",
         record=record,
-        echo_model=echo_model,
         observer_failed=lambda error: pytest.fail(str(error)),
     )
 
@@ -434,7 +429,7 @@ async def rigged(
 
     clock = VirtualClock() if clock is None else clock
     prompt: Callable[[], Awaitable[str | None]] = vocabulary
-    voice = voiced(clock, tmp_path, voicechoice.DEFAULT, llm, prompt, record, lambda: PASS_THROUGH)
+    voice = voiced(clock, tmp_path, voicechoice.DEFAULT, llm, prompt, record)
     live: dict[SessionId, Session] = {}
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
@@ -492,7 +487,7 @@ async def test_the_live_voice_omits_the_rtvi_processor_that_tracks_every_frame(
     vocabulary = asyncio.Future[str | None]()
     vocabulary.set_result(None)
     voice = voiced(
-        SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), lambda: vocabulary, lambda _: None, lambda: PASS_THROUGH
+        SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), lambda: vocabulary, lambda _: None
     )
 
     assert not any(isinstance(processor, RTVIProcessor) for processor in voice.worker.pipeline.processors)
@@ -586,57 +581,6 @@ async def test_a_failed_voice_observer_is_recorded_and_the_pipeline_stops(
     assert isinstance(error.__cause__, ValueError)
     [logged] = [entry for entry in recorded if isinstance(entry, Logged)]
     assert "Broken failed while observing GatedAudio" in logged.message
-
-
-async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_says_which_files_it_fetched(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The 41 MB of a first run's fetch, and the first canceller's parts built from them, are timed by a load of their
-    own, before the transport opens its streams on that canceller."""
-    monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
-
-    async def vocabulary() -> None: ...
-
-    recorded: list[Entry] = []
-    voiced(
-        SYSTEM,
-        tmp_path,
-        voicechoice.DEFAULT,
-        FrameProcessor(),
-        vocabulary,
-        recorded.append,
-        lambda: Model({"dtln_aec_512_1.tflite": "fetched", "dtln_aec_512_2.tflite": "kept"}, pass_through),
-    )
-    [load] = events(recorded, "echo.loaded")
-    assert (load.outcome, load.facts["fetched"], load.facts["replaced"]) == ("ok", "dtln_aec_512_1.tflite", "")
-
-
-def _unfetched() -> Model:
-    raise OSError("the network is unreachable")
-
-
-def _unbuilt() -> Stages:
-    raise ValueError("Could not open 'dtln_aec_512_1.tflite'.")
-
-
-@pytest.mark.parametrize(
-    ("echo_model", "error"),
-    [
-        (_unfetched, "OSError: the network is unreachable"),
-        (lambda: Model({}, _unbuilt), "ValueError: Could not open 'dtln_aec_512_1.tflite'."),
-    ],
-    ids=["unfetched", "unbuilt"],
-)
-async def test_an_echo_model_that_cannot_be_fetched_or_whose_parts_cannot_be_built_fails_its_load(
-    tmp_path: Path, echo_model: Callable[[], Model], error: str
-) -> None:
-    async def vocabulary() -> None: ...
-
-    recorded: list[Entry] = []
-    with pytest.raises((OSError, ValueError)):
-        voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, echo_model)
-    [load] = events(recorded, "echo.loaded")
-    assert (load.outcome, load.error) == ("failed", error)
 
 
 async def test_a_spoken_clip_is_sent(rig: Rig) -> None:

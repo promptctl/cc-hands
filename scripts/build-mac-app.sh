@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ "$(uname -sm)" == "Darwin arm64" ]] || { echo 'Build Hands.app on an Apple silicon Mac.' >&2; exit 1; }
 
 # [LAW:one-source-of-truth] select compatible MLX wheels even on a newer builder.
-# The arm64 load commands of the result, including LiteRT, determine the actual minimum.
+# The arm64 load commands of the result determine the actual minimum.
 export MACOSX_DEPLOYMENT_TARGET=15.2
 export GOMAXPROCS=3
 mkdir -p build/downloads dist

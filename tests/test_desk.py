@@ -210,7 +210,7 @@ def test_a_third_press_held_to_talk_is_a_turn_and_no_tap() -> None:
 def test_under_the_wake_word_the_word_opens_a_turn_and_end_of_turn_closes_it() -> None:
     desk, made = run(
         [
-            Woken(1.0, over_hands=False, built_in=False),
+            Woken(1.0),
             SpeechStopped(),
             SpeechStarted(1.5),
             SpeechStopped(),
@@ -229,22 +229,13 @@ def test_under_the_wake_word_the_word_opens_a_turn_and_end_of_turn_closes_it() -
 
 @pytest.mark.parametrize("mode", ["off", "conversation"])
 def test_the_wake_word_opens_nothing_but_in_wake_word_mode(mode: ListeningMode) -> None:
-    assert run([Woken(1.0, over_hands=False, built_in=False)], at(mode))[1] == []
+    assert run([Woken(1.0)], at(mode))[1] == []
 
 
-def test_the_wake_word_over_hands_on_the_macs_own_pair_opens_nothing_and_said_after_it_opens_a_turn() -> None:
-    desk, made = run(
-        [Woken(1.0, over_hands=True, built_in=True), Woken(2.0, over_hands=False, built_in=True)], at("wake word")
-    )
+def test_the_wake_word_opens_a_turn_while_hands_is_speaking() -> None:
+    desk, made = run([HandsStartedSpeaking(), Woken(1.0)], at("wake word"))
     assert made == [Made("arm", "wake word"), Made("start", "wake word")]
-    assert desk.turns == 1
-
-
-def test_the_wake_word_over_hands_on_any_other_pair_opens_a_turn() -> None:
-    assert run([Woken(1.0, over_hands=True, built_in=False)], at("wake word"))[1] == [
-        Made("arm", "wake word"),
-        Made("start", "wake word"),
-    ]
+    assert desk.phase == Woke(Waiting(T1, 1.0))
 
 
 @pytest.mark.parametrize("mode", ["off", "wake word"])
@@ -270,7 +261,7 @@ def test_conversation_mode_speech_opens_a_turn_and_a_noise_disarms() -> None:
 @pytest.mark.parametrize(
     ("mode", "opening"),
     [
-        ("wake word", [Woken(1.0, over_hands=False, built_in=False)]),
+        ("wake word", [Woken(1.0)]),
         ("conversation", [SpeechStarting()]),
     ],
 )
@@ -288,7 +279,7 @@ def test_push_to_talk_over_what_the_voice_has_open_talks_and_leaves_the_gate_to_
 
 @pytest.mark.parametrize(
     ("mode", "opening"),
-    [("wake word", [Woken(1.0, over_hands=False, built_in=False)]), ("conversation", [SpeechStarted(1.0)])],
+    [("wake word", [Woken(1.0)]), ("conversation", [SpeechStarted(1.0)])],
 )
 def test_shift_typed_over_a_voice_turn_leaves_it_open(mode: ListeningMode, opening: list[Event]) -> None:
     trigger = "wake word" if mode == "wake word" else "conversation mode"
@@ -331,7 +322,7 @@ def test_the_voice_opens_nothing_while_push_to_talk_is_down(mode: ListeningMode)
         [
             Pressed(1.0),
             LongPressed(1.0),
-            Woken(1.2, over_hands=False, built_in=False),
+            Woken(1.2),
             SpeechStarted(1.2),
             SpeechStopped(),
             TurnEnded("verdict", T1),
@@ -345,7 +336,7 @@ def test_the_voice_opens_nothing_while_push_to_talk_is_down(mode: ListeningMode)
 @pytest.mark.parametrize(
     ("mode", "opening", "opened_by", "heard_for"),
     [
-        ("wake word", [Woken(1.0, over_hands=False, built_in=False), SpeechStarted(2)], "wake word", "wake word"),
+        ("wake word", [Woken(1.0), SpeechStarted(2)], "wake word", "wake word"),
         ("conversation", [SpeechStarted(1.0)], "conversation mode", "conversation mode"),
         # The turn is the follow-up window's, and the room was heard for the wake word.
         ("wake word", [HandsStoppedSpeaking(1.0, "desk", ASKED), SpeechStarted(2.0)], "follow-up window", "wake word"),
@@ -376,7 +367,7 @@ def test_a_mode_chosen_again_changes_nothing() -> None:
 
 def test_a_voice_turn_open_past_the_limit_is_sent_and_a_stale_limit_is_nothing() -> None:
     _, made = run(
-        [Woken(1.0, over_hands=False, built_in=False), MaxSpeechTimeout(T2), MaxSpeechTimeout(T1)], at("wake word")
+        [Woken(1.0), MaxSpeechTimeout(T2), MaxSpeechTimeout(T1)], at("wake word")
     )
     assert moves(made) == [Made("arm", "wake word"), Made("start", "wake word"), Made("timeout", "wake word")]
 
@@ -385,12 +376,12 @@ def test_a_voice_turn_open_past_the_limit_is_sent_and_a_stale_limit_is_nothing()
     "events",
     [
         # Before what is asked has started, a stop or silence ends nothing: it is the end of the wake word.
-        [Woken(1.0, over_hands=False, built_in=False), SpeechStopped(), TurnEnded("silence", T1)],
+        [Woken(1.0), SpeechStopped(), TurnEnded("silence", T1)],
         # The wake word said again inside a turn is part of the turn.
         [
-            Woken(1.0, over_hands=False, built_in=False),
+            Woken(1.0),
             SpeechStarted(1.5),
-            Woken(2.0, over_hands=False, built_in=False),
+            Woken(2.0),
         ],
     ],
 )
@@ -411,12 +402,12 @@ def test_each_listening_mode_has_its_own_cue() -> None:
 def test_a_wake_with_nothing_asked_after_it_is_thrown_away_and_a_stale_one_is_nothing() -> None:
     assert (NO_INPUT_SECONDS + 1.0, NoInputTimeout(T1)) in deadlines(Waiting(T1, 1.0))
     desk, made = run(
-        [Woken(1.0, over_hands=False, built_in=False), NoInputTimeout(T2), NoInputTimeout(T1)], at("wake word")
+        [Woken(1.0), NoInputTimeout(T2), NoInputTimeout(T1)], at("wake word")
     )
     assert moves(made) == [Made("arm", "wake word"), Made("start", "wake word"), Made("drop", "wake word")]
     assert desk.mode == "wake word"
     _, asked = run(
-        [Woken(1.0, over_hands=False, built_in=False), SpeechStarted(1.5), NoInputTimeout(T1)], at("wake word")
+        [Woken(1.0), SpeechStarted(1.5), NoInputTimeout(T1)], at("wake word")
     )
     assert Made("drop", "wake word") not in asked
 
@@ -455,7 +446,7 @@ UNTIL = 1.0 + FOLLOW_UP_WINDOW_SECONDS
 OPENED = FollowUpWindowOpened(FollowUpWindowOver(UNTIL), ASKED)
 # The listening modes in which speech alone opens no turn between turns.
 Unasked = Literal["off", "wake word"]
-WOKEN = Woken(2.0, over_hands=False, built_in=False)
+WOKEN = Woken(2.0)
 WAKE = [Made("arm", "wake word"), Made("start", "wake word")]
 
 
@@ -565,7 +556,7 @@ def test_hands_speaking_again_closes_the_window_and_the_next_stop_opens_another(
     )
 
 
-def test_the_wake_word_said_in_the_window_opens_its_own_turn_unless_hands_may_have_said_it() -> None:
+def test_the_wake_word_said_in_the_window_opens_its_own_turn() -> None:
     desk, made = run([STOPPED_SPEAKING, WOKEN], at("wake word"))
     assert made == [OPENED, *WAKE, closed("wake word")]
     assert desk.phase == Woke(Waiting(T1, 2.0))
@@ -577,9 +568,6 @@ def test_the_wake_word_said_in_the_window_opens_its_own_turn_unless_hands_may_ha
         *WAKE,
         closed("wake word"),
     ]
-    desk, made = run([STOPPED_SPEAKING, Woken(2.0, over_hands=True, built_in=True)], at("wake word"))
-    assert made == [OPENED]
-    assert desk.phase == InWindow(FollowUpWindow("wake word", UNTIL))
 
 
 def test_an_interrupted_hold_forgets_its_taps_and_audio_in_conversation_mode() -> None:

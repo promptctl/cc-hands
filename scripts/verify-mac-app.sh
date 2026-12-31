@@ -38,20 +38,16 @@ from pathlib import Path
 from hands.daemon.desktop import application_home, environment
 home = application_home(Path.home())
 os.environ.update(environment(os.environ, home, Path(sys.prefix)))
-from hands.daemon.run import echo_cache
-assert echo_cache(home).is_relative_to(home.root)
 from importlib.metadata import version
 child = subprocess.check_output([sys.executable, "-P", "-m", "hands.daemon", "--version"], text=True)
 assert child.strip() == "hands " + version("hands")
 import mlx.core as mx
 import pyaudio, torch, hands, mlx_whisper
 from hands.sessions.wrapper import PACKAGED
-from ai_edge_litert.interpreter import Interpreter
-from hands.voice import dtln
 from hands.brain.process import PLUGIN_SKILLS
 assert PLUGIN_SKILLS
 root = Path(sys.executable).resolve().parents[1]
-for module in (pyaudio, torch, hands, mx, mlx_whisper, dtln):
+for module in (pyaudio, torch, hands, mx, mlx_whisper):
     assert Path(module.__file__).resolve().is_relative_to(root), module
 assert PACKAGED.resolve().is_relative_to(root)
 assert mx.sum(mx.arange(4)).item() == 6

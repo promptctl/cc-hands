@@ -10,7 +10,6 @@ from typing import cast
 
 import pytest
 from conftest import unprompted
-from fakedtln import PASS_THROUGH
 from loguru import logger
 from pipecat.frames.frames import (
     AggregatedTextFrame,
@@ -401,7 +400,6 @@ def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(
         FrameProcessor(),
         unprompted,
         lambda _: None,
-        lambda: PASS_THROUGH,
     )
     filters = given["text_filters"]
     assert isinstance(filters, list)

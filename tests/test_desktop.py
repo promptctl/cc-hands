@@ -6,10 +6,9 @@ import pytest
 from macapp import load_commands
 
 from hands.daemon.desktop import application_home, environment
-from hands.daemon.run import echo_cache
 from hands.daemon.starting import invocation
 from hands.sessions.home import default_home
-from hands.voice import dtln, voicechoice
+from hands.voice import voicechoice
 
 
 def test_help_is_offered_once_and_every_destination_is_permanent(tmp_path: Path) -> None:
@@ -137,9 +136,6 @@ def test_developer_shell_cannot_select_the_app_runtime_or_state(tmp_path: Path) 
     assert child["HOME"] == str(tmp_path)
     assert child["PATH"].split(":")[0] == str(runtime / "bin")
     assert Path(child["HF_HOME"]).is_relative_to(app.root)
-    assert echo_cache(app).is_relative_to(app.root)
-    assert echo_cache(default_home(child)) == dtln.CACHE
-    assert echo_cache(default_home(inherited)) == dtln.CACHE
     assert all(str(development) not in value for value in child.values())
     assert default_home(inherited).root == development
     dev = default_home(inherited)

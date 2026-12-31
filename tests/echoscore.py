@@ -30,7 +30,6 @@ import numpy as np
 from listening import Live, tapped
 
 from hands.voice.clips import RATE, SLOT, Playhead, Samples, decoded
-from hands.voice.dtln import pretrained
 from hands.voice.streaming import CHUNK, MEL_HOP, Paired, Said
 
 # How late the pair dates a word, at most: the chunk the encoder was pushed. A word spoken at t is dated in [t, t + LATE].
@@ -98,7 +97,7 @@ type Chain = Callable[[Take], Samples]
 
 def desk(take: Take) -> Samples:
     """hands' own canceller (hands.voice.echo), as the desk runs it."""
-    return decoded(echoes.replayed(pretrained().stages(), take.capture, take.reference, take.playheads).cancelled)
+    return decoded(echoes.replayed(take.capture, take.reference, take.playheads).cancelled)
 
 
 def raw(take: Take) -> Samples:

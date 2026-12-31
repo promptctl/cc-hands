@@ -15,7 +15,7 @@ import CoreFoundation
 import objc
 from loguru import logger
 
-from hands.voice.devicechoice import BuiltIns, DefaultDevices, Endpoint, Hardware
+from hands.voice.devicechoice import DefaultDevices, Endpoint, Hardware
 
 _SYSTEM = CoreAudio.kAudioObjectSystemObject
 
@@ -34,12 +34,6 @@ _INPUT_SOURCE = _address(CoreAudio.kAudioDevicePropertyDataSource, CoreAudio.kAu
 _OUTPUT_SOURCE = _address(CoreAudio.kAudioDevicePropertyDataSource, CoreAudio.kAudioObjectPropertyScopeOutput)
 # What device_changes listens for, each by the name a refusal to stop is said in.
 _LISTENED = (("the default input", _INPUT), ("the default output", _OUTPUT), ("the device list", _DEVICES))
-
-# The data sources of the Mac's own microphone and speakers, IOAudio's port subtypes 'imic' and 'ispk'. Their transport
-# alone, built-in, does not say so: the headphone jack is built in too, a device of its own on Apple silicon and, on an
-# Intel Mac, the speakers' own device with its data source moved to 'hdpn'.
-_INTERNAL_MICROPHONE = int.from_bytes(b"imic")
-_INTERNAL_SPEAKERS = int.from_bytes(b"ispk")
 
 
 def hardware() -> Hardware:
@@ -146,30 +140,6 @@ def muted(device: int, read: _Read = _read) -> bool:
         if volume and struct.unpack("f", volume)[0] == 0.0:
             return True
     return False
-
-
-def _on_source(read: _Read, address: object, source: int, device: int) -> bool:
-    """Whether `device` is on the data source `source` now: read as it is asked, since a headphone plug can move it with
-    no new device. A device with no data source, Bluetooth's or a virtual one, is on none, and so is one gone."""
-    status, data = read(device, address)
-    if status == CoreAudio.kAudioHardwareUnknownPropertyError:
-        return False
-    try:
-        _of_device(status, "say which data source an audio device is on")
-    except _Gone:
-        return False
-    return struct.unpack("I", data)[0] == source
-
-
-def _built_ins(read: _Read) -> BuiltIns:
-    """The Mac's own microphone and speakers, by the data source each device is on as `read` reads it."""
-    return BuiltIns(
-        partial(_on_source, read, _INPUT_SOURCE, _INTERNAL_MICROPHONE),
-        partial(_on_source, read, _OUTPUT_SOURCE, _INTERNAL_SPEAKERS),
-    )
-
-
-BUILT_INS = _built_ins(_read)
 
 
 def _has_streams(device: int, scope: object) -> bool:

@@ -37,7 +37,7 @@ import timeouts
 from ci_reports import in_ci
 from claudelogin import auth_status
 from doorbell import Doorbell, Watch
-from fetches import CLAUDE_CODE, DTLN_AEC, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, fetched_apart
+from fetches import CLAUDE_CODE, NLTK_DATA, ONNXRUNTIME_WEB, WAKE_WORD, Fetches, fetched_apart
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 from loguru import logger
@@ -65,7 +65,7 @@ from hands.sessions.pseudoterminal import SpawnedPseudoterminals
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
-from hands.voice import coreaudio, dtln, memory, mlxthread, streaming, transcription
+from hands.voice import coreaudio, memory, mlxthread, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
@@ -861,9 +861,6 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     monkeypatch.setattr(nltk.data, "path", [str(sentences)])
     stack.enter_context(contextmanager(entered)(monkeypatch, machine, tools, sentences, home))
     layer = config.getoption("layer", None)
-    # The echo canceller's model is read by the outside tests of what it takes out, from a directory of the run's, not each
-    # test's own HOME; the unit layer's tests give the canceller parts of no inference (tests/fakedtln.py).
-    monkeypatch.setattr(dtln, "CACHE", fetches.of(DTLN_AEC))
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
     fetched_apart(fetches)
@@ -876,7 +873,6 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
                     Path(huggingface_hub.constants.HF_HUB_CACHE),
                     Path(huggingface_hub.constants.HF_XET_CACHE),
                     fetches.of(WAKE_WORD),
-                    fetches.of(DTLN_AEC),
                 )
             )
         )

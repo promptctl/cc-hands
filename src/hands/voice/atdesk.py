@@ -62,8 +62,6 @@ async def serve_desk(
     tapped: Callable[[Clock, Callable[[KeyEvent], None]], AbstractAsyncContextManager[None]],
     microphone: Microphone,
     speaker: Callable[[], Speaker],
-    over_hands: Callable[[], bool],
-    built_in: Callable[[], bool],
     models: WakeFiles,
     word: Word,
     taken: Callable[[Move], Awaitable[None]],
@@ -74,9 +72,7 @@ async def serve_desk(
     moved: Callable[[Move], None] = lambda move: None,
 ) -> None:
     """Drive the desk until cancelled: each move it makes goes to the gate, and what the gate takes it as to `taken`; each
-    change of listening mode plays its cue and is beaten, the driver having told `modes` of it as it stepped it. `over_hands`
-    says whether hands' voice may be in what a turn opened now would keep, and `built_in` whether the desk's streams are
-    on the Mac's own microphone and speakers: what the wake word is heard with (`hands.voice.wake.listening`)."""
+    change of listening mode plays its cue and is beaten, the driver having told `modes` of it as it stepped it."""
 
     @asynccontextmanager
     async def inputs(into: Callable[[KeyEvent | InputChanged], None]) -> AsyncGenerator[None]:
@@ -124,7 +120,7 @@ async def serve_desk(
             wake.loaded(clock, rate, files, word, record) as heard,
         ):
             ready()
-            yield turn_detector, wake.listening(clock, heard, over_hands, built_in, record)
+            yield turn_detector, wake.listening(clock, heard, record)
 
     notify: Callable[[Served], Awaitable[None]] = served
     await drive(
