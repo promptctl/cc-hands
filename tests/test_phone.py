@@ -1433,6 +1433,9 @@ class Desk:
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
         self.written.append(audio)
 
+    def cut(self, _writing: Synthesis | None, /) -> bool:
+        return False
+
     def when_played(self, played: Callable[[float], None]) -> None:
         played(0.0)
 
@@ -1461,8 +1464,7 @@ async def a_transport(call: Call) -> AsyncGenerator[tuple[GatedAudioTransport, D
         call.floor_control,
         call.phone,
         lambda _: None,
-        echo=echo,
-        next_echo=EchoCanceller,
+        make_echo=lambda: echo,
     )
     desk = Desk()
     transport.output().attach(cast(PortAudio, SimpleNamespace()), Output(desk, "MacBook Pro Speakers", echo))

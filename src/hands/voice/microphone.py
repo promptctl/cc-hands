@@ -173,6 +173,7 @@ class Playback(Stream, Protocol):
 
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None: ...
     def when_played(self, played: Callable[[Instant], None], /) -> None: ...
+    def cut(self, writing: Synthesis | None, /) -> bool: ...
     def end(self, end: Ended) -> None: ...
     def counts(self) -> dict[str, int]: ...
 
@@ -219,6 +220,7 @@ class Playout:
         # [LAW:no-shared-mutable-globals] written by the speaker's writer thread, taken by the device's callback, under
         # the one condition, which wakes a waiting write as the device takes sound and as the stream stops.
         self._waiting = bytearray()
+        self._cut: Synthesis | None = None
         # [LAW:one-source-of-truth] whose what is waiting is, in order: how many bytes of it each run of one synthesis or
         # of none is, and the end of each synthesis behind its last byte.
         self._voiced: deque[tuple[int, Synthesis | None] | Ended] = deque()
@@ -239,7 +241,12 @@ class Playout:
         it, as PortAudio's does."""
         with self._room:
             while audio:
-                self._room.wait_for(lambda: self._stopped or len(self._waiting) < self._ahead_bytes)
+                self._room.wait_for(
+                    lambda: self._stopped or len(self._waiting) < self._ahead_bytes
+                    or (synthesis is not None and synthesis is self._cut)
+                )
+                if synthesis is not None and synthesis is self._cut:
+                    return
                 if self._stopped:
                     raise OSError("the speaker stream is stopped")
                 room = self._ahead_bytes - len(self._waiting)
@@ -264,10 +271,37 @@ class Playout:
         if at is not None:
             played(at)
 
+    def cut(self, writing: Synthesis | None, /) -> bool:
+        """Discard only unplayed speech. Keep cue bytes and every accounting marker in order."""
+        with self._room:
+            # A sender cancelled on the loop can still have a write queued or asleep here.
+            # The corresponding end marker follows it on the same serial writer.
+            self._cut = writing
+            dropped = self._remaining > 0 or writing is not None
+            waiting = bytearray()
+            kept: deque[tuple[int, Synthesis | None] | Ended] = deque()
+            offset = 0
+            for part in self._voiced:
+                if isinstance(part, Ended):
+                    kept.append(part)
+                else:
+                    length, synthesis = part
+                    if synthesis is None:
+                        waiting.extend(self._waiting[offset : offset + length])
+                        kept.append(part)
+                    offset += length
+            self._waiting, self._voiced = waiting, kept
+            self._remaining = 0
+            self._played = None
+            self._room.notify_all()
+            return dropped
+
     def end(self, end: Ended) -> None:
         """Queue the end of a synthesis behind what is waiting: it comes out as its last byte is taken. Never waits, so a
         stopped stream takes it too, and lets go of it as it closes."""
         with self._room:
+            if self._cut is end.synthesis:
+                self._cut = None
             self._voiced.append(end)
 
     def counts(self) -> dict[str, int]:
@@ -414,6 +448,9 @@ class NoOutput:
 
     def when_played(self, _played: Callable[[Instant], None]) -> None:
         raise RuntimeError("disabled output cannot play a reply")
+
+    def cut(self, _writing: Synthesis | None, /) -> bool:
+        return False
 
     def end(self, end: Ended) -> None:
         # Nothing written to it plays, so a synthesis ends as its end is written.
@@ -616,6 +653,11 @@ class Speaker(RoutedSpeaker):
             # The closed stream's report was queued on the loop before its close returned, and has run: only the
             # syntheses no stream held are left.
             self.syntheses.close()
+
+    @override
+    def _cut_desk(self, writing: Synthesis | None, /) -> bool:
+        opened = self._held()
+        return opened is not None and opened.stream.cut(writing)
 
     @override
     def _end(self, end: Ended) -> None:
@@ -888,8 +930,7 @@ class GatedAudioTransport(LocalAudioTransport):
         floor_control: FloorControl,
         phone: Phone,
         record: Record,
-        echo: Echo,
-        next_echo: Callable[[], Echo],
+        make_echo: Callable[[], Echo],
         portaudio: Callable[[], PortAudio] = lambda: cast(PortAudio, pyaudio.PyAudio()),
         hardware: Callable[[], Hardware] = coreaudio.hardware,
         choices: Choices = NO_CHOICES,
@@ -907,10 +948,9 @@ class GatedAudioTransport(LocalAudioTransport):
         self._params = params
         self._pyaudio = cast(pyaudio.PyAudio, portaudio())
         # [LAW:one-source-of-truth] one canceller for the streams opened together: what the speaker plays is what it
-        # takes out of what the microphone hears. The first pair's is made before the transport, with its model's load
-        # (`hands.voice.pipeline.build_voice`); a reopen opens the next pair with a new one, which learns the new
-        # devices' room from nothing and holds none of the old one's sound.
-        self._next_echo = next_echo
+        # takes out of what the microphone hears. The same factory starts each room from silence.
+        self._make_echo = make_echo
+        echo = make_echo()
         self._speaker = Speaker(
             self._pyaudio, params, floor_control, phone, echo, record, clock, choices.output, lambda: self.deaf
         )
@@ -993,7 +1033,7 @@ class GatedAudioTransport(LocalAudioTransport):
     def _start_again(self, ending: PortAudio) -> "_Started":
         # [LAW:no-silent-failure] the canceller is made first, its model's parts built: one that fails fails the reopen
         # before PortAudio is ended, with nothing started to be let go of.
-        cancelling = self._next_echo()
+        cancelling = self._make_echo()
         ending.terminate()
         placement = self.wanted()
         portaudio = self._portaudio()

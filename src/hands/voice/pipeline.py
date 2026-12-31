@@ -142,7 +142,6 @@ def build_voice(
             floor_control,
             phone,
             record,
-            EchoCanceller(),
             EchoCanceller,
             choices=config.devices,
         )

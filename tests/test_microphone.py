@@ -163,8 +163,7 @@ class Rig:
             self.floor_control,
             self.phone,
             lambda _: None,
-            echo=self.room,
-            next_echo=lambda: self.room,
+            make_echo=lambda: self.room,
         )
         self.speaker = self.transport.output()
         self.microphone = self.transport.input()
@@ -259,6 +258,9 @@ class SimpleStream:
         _ = self.allowed.wait()
         self.written.append(audio)
         self.labels.append(synthesis)
+
+    def cut(self, _writing: Synthesis | None, /) -> bool:
+        return False
 
     def when_played(self, played: Callable[[float], None]) -> None:
         played(0.0)
@@ -691,6 +693,9 @@ class LostStream:
         self.log.append(f"write returned from {self.name}")
         raise OSError(-9986, "Internal PortAudio error")
 
+    def cut(self, _writing: Synthesis | None, /) -> bool:
+        return False
+
     def when_played(self, _played: Callable[[float], None]) -> None:
         raise AssertionError("the lost stream cannot play sound")
 
@@ -786,8 +791,7 @@ def lost_transport(
         record,
         portaudio=lambda: FreshPortAudio(log),
         hardware=lambda: next(hardware),
-        echo=Room(),
-        next_echo=Room,
+        make_echo=Room,
         choices=choices,
     )
     speaker, microphone = transport.output(), transport.input()
@@ -925,7 +929,7 @@ async def test_a_reopen_whose_canceller_cannot_be_made_ends_no_portaudio_and_sta
     def unmade() -> Echo:
         raise ValueError("Could not open the processor.")
 
-    transport._next_echo = unmade
+    transport._make_echo = unmade
     with pytest.raises(ValueError, match="Could not open"):
         await transport.reopen()
     assert log == ["stop old speaker", "close old speaker", "stop old microphone", "close old microphone"]
@@ -1003,7 +1007,7 @@ def test_a_param_only_pipecats_audio_task_applies_is_refused_as_the_transport_is
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True, **ignored)
     with pytest.raises(ValueError, match="unfiltered"):
         GatedAudioTransport(
-            SYSTEM, params, FloorControl(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room
+            SYSTEM, params, FloorControl(SYSTEM, lambda _: None), _phone(), lambda _: None, make_echo=Room
         )
 
 
@@ -1019,7 +1023,7 @@ async def test_the_streams_are_opened_as_pipecat_opens_them() -> None:
         audio_out_sample_rate=24000,
     )
     speaker = GatedAudioTransport(
-        SYSTEM, params, FloorControl(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room
+        SYSTEM, params, FloorControl(SYSTEM, lambda _: None), _phone(), lambda _: None, make_echo=Room
     ).output()
     for portaudio, output, input_ in (
         (
@@ -1031,8 +1035,7 @@ async def test_the_streams_are_opened_as_pipecat_opens_them() -> None:
                 FloorControl(SYSTEM, lambda _: None),
                 _phone(),
                 lambda _: None,
-                echo=Room(),
-                next_echo=Room,
+                make_echo=Room,
             ).input(),
         ),
         (
@@ -1098,8 +1101,7 @@ async def test_a_daemon_started_with_no_microphone_runs_rather_than_failing_its_
         lambda _: None,
         portaudio=lambda: DeafPortAudio([]),
         hardware=lambda: Hardware(DefaultDevices(0, 1)),
-        echo=Room(),
-        next_echo=Room,
+        make_echo=Room,
     )
     assert not transport.deaf  # nothing is said of hearing before setup opens the microphone
     setup = FrameProcessorSetup(
@@ -1839,6 +1841,38 @@ async def test_a_readback_on_a_removed_speaker_cannot_confirm_on_the_next_one(de
     devices.clock.advance_to(3.0)
     await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.02, 0.02, None)))
     assert not receipt.played
+
+
+async def test_a_desk_cut_keeps_only_played_speech_and_preserves_the_cue_and_end(devices: Rig) -> None:
+    speaker, clock = devices.speaker, devices.clock
+    await speaker.let_go(speaker.detach())
+    device, reports = Device(clock), list[Taken]()
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, reports.append, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    receipt = PlaybackReceipt()
+    speaker.syntheses.opened(synthesis)
+    await speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1)
+    await devices.tts(LOUD, at=1)
+    assert device.take()[0] == LOUD
+    stream.write(CLEANED, None)
+    clock.advance(0.020)
+    await speaker.push_frame(InterruptionFrame())
+    # A write left on the serial writer arrives after the cut, before its end marker.
+    stream.write(LOUD, synthesis)
+    end = Ended(synthesis, Made(synthesis, 0.01, 0.06, None))
+    await speaker.write_transport_frame(end)
+    await devices.written()
+    assert device.take()[0] == CLEANED
+    assert device.take()[0] == SILENCE
+    assert not receipt.played
+    assert [piece for report in reports for piece in report.pieces] == [(synthesis, 0.020)]
+    assert [marker for report in reports for marker in report.ends] == [end]
+    assert [ref[0] for ref in devices.room.references] == [LOUD, CLEANED, SILENCE]
+    # A new reply can play immediately.
+    stream.write(LOUD, _synthesis("alba"))
+    assert device.take()[0] == LOUD
 
 
 async def test_an_uninterruptible_end_marker_does_not_confirm_a_truncated_readback(devices: Rig) -> None:
