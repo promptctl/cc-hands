@@ -30,9 +30,9 @@ jobs:
         with:
           go-version-file: fritter/go.mod
           cache: false
-      - name: Fritter terminal input policy
+      - name: Fritter input policy and Codex relay
         working-directory: fritter
-        run: go test ./internal/terminalinput
+        run: go test ./internal/terminalinput ./codexrelay
       - uses: ./.github/actions/prepare
       - uses: actions/setup-node@v4
         with:
