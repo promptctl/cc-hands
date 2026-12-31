@@ -3,7 +3,7 @@
 import itertools
 import threading
 from contextlib import aclosing
-from typing import cast, get_args
+from typing import Literal, cast, get_args
 
 import pytest
 from conftest import Contended, events
@@ -14,6 +14,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice.clips import Fate
 from hands.voice.clips import Trigger as TriggerType
 from hands.voice.floorcontrol import (
+    DESK_RELEASE_LIMIT,
     Arming,
     Beginning,
     Ending,
@@ -621,6 +622,83 @@ def test_a_hold_ending_a_voice_opened_clip_does_not_retrigger_on_its_delayed_tai
     assert floor.end(floor.gate.turn, "stop", "conversation mode") == ("stop",)
     assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=2.945) is None
     assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=3) is not None
+
+
+async def test_a_released_clip_precedes_the_phone_even_if_the_desk_cannot_finish() -> None:
+    for retire in ("next sample", "detach", "stalled"):
+        await released_before_phone(retire)
+
+
+async def released_before_phone(retire: Literal["next sample", "detach", "stalled"]) -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    source = object()
+    floor.desk_source(source)
+    floor.move("arm", "push-to-talk", captured_at=0.02)
+    floor.move("start", "push-to-talk")
+    clock.advance_to(0.10)
+    assert floor.end(floor.gate.turn, "stop", "push-to-talk", released_at=0.10) == ("stop",)
+    floor.go("phone", ClientCall("device", "call"))
+    floor.move("start", "phone push-to-talk")
+    phone = framed(floor.captured("phone", LOUD, LOUD, None, 16000, 1)).frame
+    # A pre-press desk buffer that was still queued must never be assigned to the old clip.
+    assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=0, source=source) is None
+    marker = b"\x02\x00" * 160
+    assert floor.captured("desk", marker, marker, None, 16000, 1, at=0.08, source=source) is None
+    match retire:
+        case "next sample":
+            assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=0.10, source=source) is None
+        case "detach":
+            floor.desk_source(None)
+            assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=0.09, source=source) is None
+        case "stalled":
+            clock.advance_to(0.10 + DESK_RELEASE_LIMIT)
+
+    arm, start, tail, release, routed, opened, received = await frames(floor, 7)
+    assert isinstance(arm, Gate)
+    assert arm.state == "arming"
+    assert isinstance(start, Gate)
+    assert start.turn_open
+    assert isinstance(tail, GatedAudio)
+    assert tail.capture == marker
+    assert isinstance(release, Gate)
+    assert release.state == "up"
+    assert release.turn != start.turn
+    assert isinstance(routed, Gate)
+    assert routed.place == "phone"
+    assert isinstance(opened, Gate)
+    assert opened.place == "phone"
+    assert opened.turn_open
+    assert received is phone
+
+
+async def test_two_releases_wait_for_their_own_in_flight_audio() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    source = object()
+    floor.desk_source(source)
+    clip_endings: list[GateWritten] = []
+    for at in (0.1, 0.4):
+        clock.advance_to(at)
+        floor.move("arm", "push-to-talk", captured_at=at)
+        floor.move("start", "push-to-talk")
+        clock.advance_to(at + 0.25)
+        assert floor.end(floor.gate.turn, "stop", "push-to-talk", released_at=clock.now()) == ("stop",)
+    for at, audio in ((0.33, LOUD), (0.63, b"\x02\x00" * 160)):
+        _ = floor.captured("desk", audio, audio, None, 16000, 1, at=at, source=source)
+    # Advancing past both cutoffs delivers both clips in their original order.
+    _ = floor.captured("desk", SILENCE, SILENCE, None, 16000, 1, at=0.65, source=source)
+    async with aclosing(floor.frames()) as items:
+        for audio in (LOUD, b"\x02\x00" * 160):
+            assert isinstance(await anext(items), GateWritten)
+            assert isinstance(await anext(items), GateWritten)
+            tail = await anext(items)
+            assert isinstance(tail, GatedAudio)
+            assert tail.capture == audio
+            ending = await anext(items)
+            assert isinstance(ending, GateWritten)
+            clip_endings.append(ending)
+    assert [end.gate.ended for end in clip_endings] == [("sent",), ("sent", "sent")]
 
 
 async def test_audio_from_while_muted_cannot_open_a_turn_or_enter_the_next_pre_roll() -> None:

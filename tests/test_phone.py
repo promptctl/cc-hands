@@ -1430,14 +1430,15 @@ class Desk:
     def __init__(self) -> None:
         self.written: list[bytes] = []
 
-    def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
+    def write(
+        self, audio: bytes, _synthesis: Synthesis | None, played: Callable[[float], None] | None = None
+    ) -> None:
         self.written.append(audio)
+        if played is not None:
+            played(0.0)
 
     def cut(self, _writing: Synthesis | None, /) -> bool:
         return False
-
-    def when_played(self, played: Callable[[float], None]) -> None:
-        played(0.0)
 
     def end(self, end: Ended) -> None:
         pass

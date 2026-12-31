@@ -13,7 +13,7 @@ from hands.clock import Clock
 from hands.voice.clips import RATE, Playhead, Reference, Samples, decoded, slot
 
 SAMPLE_BYTES = 2
-COUNTS = ("frames", "reference_underruns", "dropped")
+COUNTS = ("frames", "reference_underruns", "dropped", "resets")
 PERIOD = 0.010
 
 
@@ -61,7 +61,7 @@ class Processor(Protocol):
     @property
     def delay_slots(self) -> int: ...
     def reset(self) -> None: ...
-    def process(self, mic: bytes, speaker: bytes) -> bytes: ...
+    def process(self, mic: bytes, speaker: bytes, /) -> bytes: ...
 
 
 def _processor() -> Processor:
@@ -96,6 +96,7 @@ class _Frames:
     def __init__(self) -> None:
         self._tail = b""
         self._next = 0.0
+        self._observed_end = 0.0
         self.segment = object()
         self.timeline = object()
         self._format: tuple[int, int] | None = None
@@ -106,16 +107,21 @@ class _Frames:
 
     def pack(self, audio: bytes, rate: int, channels: int, at: float) -> tuple[float, bytes, bool]:
         size = frame_bytes(rate, channels)
-        # A small callback scheduling error must not tear a frame in two. A real break must never
-        # splice samples from before it onto the next buffer.
-        gap = self._format is not None and (self._format != (rate, channels) or abs(at - self._next) > PERIOD / 2)
+        # [LAW:no-ambient-temporal-coupling] Only a break between adjacent observations
+        # can interrupt PCM. The slot grid follows the device clock gradually, without
+        # passing callback jitter into the pairing or moving a partially packed slot.
+        step = at - self._observed_end
+        gap = self._format is not None and (self._format != (rate, channels) or abs(step) > PERIOD / 2)
         if self._format is None or gap:
-            if at < self._next:
+            if gap and step < -PERIOD / 2:
                 self.timeline = object()
             self._next = at
             self._tail = b""
             if gap:
                 self.segment = object()
+        elif not self._tail:
+            self._next += (at - self._next) / 32
+        self._observed_end = at + seconds(len(audio), rate, channels)
         self._format = rate, channels
         first = self._next - seconds(len(self._tail), rate, channels)
         joined = self._tail + audio
@@ -187,8 +193,10 @@ class EchoCanceller:
         if frame is None:
             return bytes(frame_bytes(RATE, 1)), None
         if frame.segment is not self._render_segment:
+            # [LAW:locality-or-seam] A render gap breaks the speaker converter's input.
+            # The microphone and processor still receive a continuous stream.
             self._render_segment = frame.segment
-            self._reset()
+            self._render = None
         ref = frame.reference
         if self._render is None:
             self._render = _convert(ref.rate, RATE)
@@ -229,6 +237,7 @@ class EchoCanceller:
 
     def _reset(self) -> None:
         self._processor.reset()
+        self._counts["resets"] += 1
         self._history.clear()
         self._render = self._input = self._output = None
 

@@ -233,12 +233,12 @@ class RoutedSpeaker(BaseOutputTransport):
                 if self._readback_call is not None:
                     self._readback_failed = True
                     self._phone.stop_playback(self._readback_call)
-                # [LAW:no-ambient-temporal-coupling] An interruption and the DAC callback can be
-                # due on the same loop step. Settle the known device position before reporting the cut.
-                tail = self._tail
-                if tail is not None and tail.due is not None and tail.due <= self._clock.now():
-                    self.played_through(tail, tail.due)
+                # [LAW:no-ambient-temporal-coupling] Cut and the DAC callback use the same
+                # lock. Once cut returns, the tail says whether the device took its final sample.
                 cut = self._cut_desk(self._writing)
+                tail = self._tail
+                if tail is not None and (due := tail.due) is not None and due <= self._clock.now():
+                    self.played_through(tail, due)
                 if cut and tail is not None and tail.due is None and not tail.played.done():
                     self.desk_detached()
             case BotStartedSpeakingFrame():
@@ -291,7 +291,6 @@ class RoutedSpeaker(BaseOutputTransport):
         if tail.played.done() or tail is not self._tail:
             return
         if at > self._clock.now():
-            tail.due = at
             _ = self._clock.call_at(at, lambda: self.played_through(tail, at))
             return
         tail.settle(True)

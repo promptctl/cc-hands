@@ -53,6 +53,12 @@ def slot(rate: int) -> int:
 SLOT = slot(RATE)
 
 
+def samples_before(at: float, until: float, rate: int) -> int:
+    """Index of the first sample at or after the deadline."""
+    index = round((until - at) * rate)
+    return index + (at + index / rate < until)
+
+
 def buffer(rate: int) -> int:
     """The microphone's buffer, in samples at the `rate` its stream is opened at: two 10 ms slots, 20 ms, as Pipecat opens
     it, and so what each listener is given of a clip at a time."""
