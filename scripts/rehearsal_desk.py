@@ -54,8 +54,10 @@ class Stream:
             assert self.rate == 16000
         else:
             replace_whole(root / "rate", str(self.rate), 0o600)
+        period = self.frames / self.rate
+        at = SYSTEM.now() + period
         with (root / ("microphone" if self.input else "speaker")).open("wb", buffering=0) as out:
-            while not self.stopping.wait(self.frames / self.rate):
+            while not self.stopping.wait(max(0, at - SYSTEM.now())):
                 if self.input and not asked and (root / "speak").exists():
                     incoming = (root / "question").read_bytes() + bytes(self.rate // 2)
                     asked = True
@@ -63,8 +65,11 @@ class Stream:
                     replace_whole(root / "release", "yes", 0o600)
                 captured = incoming[:size].ljust(size, b"\0")
                 incoming = incoming[size:]
-                timing = {"current_time": 0.0, "output_buffer_dac_time": 0.0, "input_buffer_adc_time": -self.frames / self.rate}
+                # [LAW:one-source-of-truth] Device time follows the PCM sample count.
+                # Map both directions to the clock that dates the synthetic key events.
+                timing = {"current_time": at, "output_buffer_dac_time": at, "input_buffer_adc_time": at - period}
                 played, code = self.callback(captured if self.input else None, self.frames, timing, 0)
+                at += period
                 assert code == 0
                 if played and (root / "release").exists():
                     _ = out.write(played)
@@ -121,7 +126,8 @@ def tap(
             while not (root / name).exists():
                 if done.wait(0.02):
                     return
-            into(Pressed(clock.now()) if name == "press" else Released())
+            at = clock.now()
+            into(Pressed(at) if name == "press" else Released(at))
 
     thread = threading.Thread(target=listen, daemon=True)
     thread.start()
