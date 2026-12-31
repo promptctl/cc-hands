@@ -20,13 +20,11 @@ dependencies = [
     "aiortc>=1.14,<2",
     "ifaddr>=0.2",
     "segno>=1.6",
-    "livekit>=1.1.20,<2",
     "openwakeword>=0.6,<0.7; sys_platform == 'darwin'",
     "tomlkit>=0.15.1",  # hands.daemon.config sets the model chosen by voice in config.toml, every other line kept
     "mlx-audio==0.6.2; sys_platform == 'darwin'",  # hands.voice.streaming runs Nemotron Speech Streaming paired with Nemotron 3 Diarization in its speaker streaming session, and closes each speaker's stream at a clip's end through the session's own state, which no release promises; hands.voice.deskdriver judges each stop with its Smart Turn port's predict_endpoint, whose settings and verdicts hands measured: so the version is pinned
     "sherpa-onnx>=2.0.1,<3",  # hands.voice.voiceprints runs ERes2Net speaker embeddings with its SpeakerEmbeddingExtractor, on the CPU
     "soxr>=1.0,<2",  # hands.voice.echo and hands.voice.recorder resample the speaker's output to the clips' rate
-    "ai-edge-litert>=2.3,<3; sys_platform == 'darwin'",  # hands.voice.dtln runs DTLN-aec's two TFLite parts with its Interpreter
     "mlx==0.32.4; sys_platform == 'darwin'",  # hands.voice.memory bounds MLX's buffer cache and reads its allocator's counters, whose functions moved from mx.metal once already; hands.voice.mlxthread lets a weight go on any thread because this release's allocator frees under its mutex, which no release promises: so the version is pinned
     "cryptography>=50,<51",  # hands.sessions.authority mints the authority and the certificate hands' proxy answers the API's host with
     "pyyaml>=6",  # hands.sessions.backlog reads the descriptions lit lists as yaml, every scalar as text, with its CBaseLoader
@@ -72,7 +70,7 @@ source = "vcs"
 [tool.hatch.build.targets.wheel]
 packages = ["src/hands"]
 
-# hatch_build.py: the package carries fritter, built for macOS arm64, in a wheel and in a checkout's editable install.
+# The wheel and checkout carry fritter and, on macOS, the client launcher and audio processor.
 [tool.hatch.build.targets.wheel.hooks.custom]
 
 # The formatter's width is the one the comments are wrapped to (120 columns holds 87% of them), so code wraps where they do.
@@ -255,6 +253,6 @@ torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 [tool.uv]
 environments = ["sys_platform == 'darwin'", "sys_platform == 'linux'"]
 # A new commit or tag rebuilds the checkout's own install, so `hands --version` there is the checkout's, and so does an
-# edit to fritter's source or its build, so the fritter in src/hands/bin is the checkout's.
-cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "mac-client/*.m" }, { file = "src/hands/packaged.py" }, { file = "fritter/go.mod" }, { file = "fritter/go.sum" }, { file = "fritter/**/*.go" }, { git = { commit = true, tags = true } }]
+# edit to a native helper or its build inputs.
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "mac-client/*.m" }, { file = "scripts/build-audio.sh" }, { file = "scripts/audio-sources.txt" }, { file = "src/hands/packaged.py" }, { file = "fritter/go.mod" }, { file = "fritter/go.sum" }, { file = "fritter/**/*.go" }, { git = { commit = true, tags = true } }]
 

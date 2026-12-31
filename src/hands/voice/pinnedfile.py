@@ -1,5 +1,4 @@
-"""A file hands fetches whole from a URL and holds to the sha256 digest it pins it to: DTLN-aec's models
-(`hands.voice.dtln`), ONNX Runtime Web's files (`hands.voice.ortweb`) and openWakeWord's (`hands.voice.wakemodels`) are
+"""A file hands fetches whole from a URL and holds to the sha256 digest it pins it to: ONNX Runtime Web's files (`hands.voice.ortweb`) and openWakeWord's (`hands.voice.wakemodels`) are
 fetched this way.
 """
 

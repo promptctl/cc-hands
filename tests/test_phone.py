@@ -25,7 +25,6 @@ from conftest import captured_under, consuming, events, patiently, settled
 from cryptography import x509
 from doorbell import Doorbell
 from fakechildren import FakeChildren
-from fakedtln import pass_through
 from loguru import logger
 from phonehearing import hearing
 from pipecat.frames.frames import OutputAudioRawFrame
@@ -1434,6 +1433,9 @@ class Desk:
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
         self.written.append(audio)
 
+    def cut(self, _writing: Synthesis | None, /) -> bool:
+        return False
+
     def when_played(self, played: Callable[[float], None]) -> None:
         played(0.0)
 
@@ -1455,15 +1457,14 @@ class Desk:
 async def a_transport(call: Call) -> AsyncGenerator[tuple[GatedAudioTransport, Desk], None]:
     """The gated transport on the call's gate and phone, its desk stream kept, and cleaned up as the test ends, which ends
     its stream's writer."""
-    echo = EchoCanceller(pass_through())
+    echo = EchoCanceller()
     transport = GatedAudioTransport(
         SYSTEM,
         LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
         call.floor_control,
         call.phone,
         lambda _: None,
-        echo=echo,
-        next_echo=lambda: EchoCanceller(pass_through()),
+        make_echo=lambda: echo,
     )
     desk = Desk()
     transport.output().attach(cast(PortAudio, SimpleNamespace()), Output(desk, "MacBook Pro Speakers", echo))
@@ -1484,7 +1485,7 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
     assert call.floor_control.gate.place == "desk"
     call.page.send("press")  # ...and one opened at the phone takes it back
     await call.until(lambda: call.floor_control.gate.place == "phone")
-    transport.input()._captured(echo, b"\x7f\x7f" * 320, 320, {"current_time": 0.0, "input_buffer_adc_time": -0.02}, 0)
+    transport.input()._captured(echo, b"\x7f\x7f" * 320, -0.02)
     # The page sent no audio, so any frame received before its release ends its turn would be the desk's.
     call.page.send("release")
     assert captured_under(await call.through(lambda gate: len(gate.ended) == 2)) == []

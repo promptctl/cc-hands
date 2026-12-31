@@ -19,7 +19,6 @@ PURPOSE = {
     "End of turn": "Know when you finish speaking",
     "Spoken replies": f"Pocket TTS · reply in {spoken(DEFAULT)}",
     "English sentences": "Split replies into sentences",
-    "Echo cancellation": "Keep Hands from hearing its own reply",
     "Wake word": "Recognize “Hey Hands” on this Mac",
 }
 

@@ -1,16 +1,8 @@
 """The Mac's own microphone and speakers, deciding what the pipeline hears at the moment sound is captured.
 
-Two sounds must not reach the pipeline as the user's voice. The first is anything
-captured while the gate is up. Pipecat's input filter decides that when the event
-loop gets to a frame, tens of milliseconds after capture, so a press passes audio
-recorded before it; the gate is read in the capture callback instead. The second is
-the pipeline's own speech, which crosses the room from the speakers: an interruption
-stops new audio reaching the speaker within a few milliseconds, but what was already
-written still plays for about 185 ms (measured 2026-09-14, MacBook Pro speakers and
-microphone), and Whisper made a word of it with nobody speaking. So everything the
-speaker plays is given to the echo canceller (`hands.voice.echo`), and every buffer
-the microphone captures is heard through it: the microphone stays open while the
-speaker plays, and a press mid-reply keeps its first word.
+PortAudio delivers the device timestamp and PCM. A worker for this input stream processes
+every buffer, even during playback. Floor control excludes samples older than the user's
+last gate change. Both the trigger and the pipeline hear the same processed microphone.
 
 Each side is on the device config.toml chooses for it (`hands.voice.devicechoice`): the system's default, one
 device by name, or the default while that one is missing. When a device goes, a
@@ -25,13 +17,13 @@ where the user is.
 """
 
 import asyncio
+import queue
 import threading
 from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
-from functools import partial
 from typing import Protocol, cast, override
 
 import pyaudio
@@ -58,7 +50,6 @@ from hands.voice.clips import Playhead, Synthesis, buffer
 from hands.voice.cues import Cue, sound
 from hands.voice.devicechoice import (
     Auto,
-    BuiltIns,
     Choice,
     Choices,
     Hardware,
@@ -69,7 +60,6 @@ from hands.voice.devicechoice import (
     Off,
     Placement,
     PlayedOn,
-    built_in,
     hears_nothing,
     lost_microphone,
     placed,
@@ -77,8 +67,7 @@ from hands.voice.devicechoice import (
 from hands.voice.devicechoice import (
     Devices as Devices,
 )
-from hands.voice.dtln import Dtln
-from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, frame_bytes, seconds
+from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, SampleClock, frame_bytes, seconds
 from hands.voice.floorcontrol import Arming, FloorControl, Framed, Gate, Open
 from hands.voice.gateinput import GateInput, end_input
 from hands.voice.handsvoice import RoomAudio
@@ -120,11 +109,71 @@ class Stream(Protocol):
     def close(self) -> None: ...
 
 
+CaptureCallback = Callable[[bytes, int, object, int], tuple[None, int]]
+
+
+class CaptureStream:
+    """Keep inference off Core Audio's thread. A single worker owns each room in sample order."""
+
+    def __init__(
+        self,
+        connect: Callable[[CaptureCallback], Stream],
+        clock: Clock,
+        process: Callable[[bytes, float], None],
+        failed: Callable[[Exception], None],
+    ) -> None:
+        self._samples = SampleClock(clock)
+        self._process = process
+        self._failed = failed
+        self._abort = False
+        self.overruns = 0
+        # Ten 20 ms callbacks. If the worker falls behind, the next ADC timestamp
+        # exposes the gap to the processor instead of building up stale speech.
+        self._pending: queue.Queue[tuple[bytes, float] | None] = queue.Queue(maxsize=10)
+        self._stream = connect(self._capture)
+        self._worker = threading.Thread(target=self._run, name="microphone processing", daemon=True)
+        self._worker.start()
+
+    def _capture(self, audio: bytes, _frames: int, time_info: object, _status: int) -> tuple[None, int]:
+        if self._abort:
+            return None, pyaudio.paAbort
+        timing = cast(dict[str, float], time_info)
+        at = self._samples.at(timing["current_time"], timing["input_buffer_adc_time"])
+        try:
+            self._pending.put_nowait((audio, at))
+        except queue.Full:
+            self.overruns += 1
+        return None, pyaudio.paContinue
+
+    def _run(self) -> None:
+        while (item := self._pending.get()) is not None:
+            if not self._abort:
+                try:
+                    self._process(*item)
+                except Exception as error:
+                    self._abort = True
+                    self._failed(error)
+
+    def start_stream(self) -> None:
+        self._stream.start_stream()
+
+    def stop_stream(self) -> None:
+        self._stream.stop_stream()
+
+    def close(self) -> None:
+        try:
+            self._stream.close()
+        finally:
+            self._pending.put(None)
+            self._worker.join()
+
+
 class Playback(Stream, Protocol):
     """A stream the speaker writes to."""
 
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None: ...
     def when_played(self, played: Callable[[Instant], None], /) -> None: ...
+    def cut(self, writing: Synthesis | None, /) -> bool: ...
     def end(self, end: Ended) -> None: ...
     def counts(self) -> dict[str, int]: ...
 
@@ -161,7 +210,7 @@ class Playout:
         self._frame_bytes = frame_bytes(sample_rate, channels)
         self._ahead_bytes = round(sample_rate * WRITE_AHEAD_SECS) * channels * SAMPLE_BYTES
         self._failed = failed
-        self._clock = clock
+        self._samples = SampleClock(clock)
         # Bytes through the last audible frame in the queue, including whatever precedes it.
         self._remaining = 0
         self._speech_at: Instant | None = None
@@ -171,6 +220,7 @@ class Playout:
         # [LAW:no-shared-mutable-globals] written by the speaker's writer thread, taken by the device's callback, under
         # the one condition, which wakes a waiting write as the device takes sound and as the stream stops.
         self._waiting = bytearray()
+        self._cut: Synthesis | None = None
         # [LAW:one-source-of-truth] whose what is waiting is, in order: how many bytes of it each run of one synthesis or
         # of none is, and the end of each synthesis behind its last byte.
         self._voiced: deque[tuple[int, Synthesis | None] | Ended] = deque()
@@ -191,7 +241,12 @@ class Playout:
         it, as PortAudio's does."""
         with self._room:
             while audio:
-                self._room.wait_for(lambda: self._stopped or len(self._waiting) < self._ahead_bytes)
+                self._room.wait_for(
+                    lambda: self._stopped or len(self._waiting) < self._ahead_bytes
+                    or (synthesis is not None and synthesis is self._cut)
+                )
+                if synthesis is not None and synthesis is self._cut:
+                    return
                 if self._stopped:
                     raise OSError("the speaker stream is stopped")
                 room = self._ahead_bytes - len(self._waiting)
@@ -216,10 +271,37 @@ class Playout:
         if at is not None:
             played(at)
 
+    def cut(self, writing: Synthesis | None, /) -> bool:
+        """Discard only unplayed speech. Keep cue bytes and every accounting marker in order."""
+        with self._room:
+            # A sender cancelled on the loop can still have a write queued or asleep here.
+            # The corresponding end marker follows it on the same serial writer.
+            self._cut = writing
+            dropped = self._remaining > 0 or writing is not None
+            waiting = bytearray()
+            kept: deque[tuple[int, Synthesis | None] | Ended] = deque()
+            offset = 0
+            for part in self._voiced:
+                if isinstance(part, Ended):
+                    kept.append(part)
+                else:
+                    length, synthesis = part
+                    if synthesis is None:
+                        waiting.extend(self._waiting[offset : offset + length])
+                        kept.append(part)
+                    offset += length
+            self._waiting, self._voiced = waiting, kept
+            self._remaining = 0
+            self._played = None
+            self._room.notify_all()
+            return dropped
+
     def end(self, end: Ended) -> None:
         """Queue the end of a synthesis behind what is waiting: it comes out as its last byte is taken. Never waits, so a
         stopped stream takes it too, and lets go of it as it closes."""
         with self._room:
+            if self._cut is end.synthesis:
+                self._cut = None
             self._voiced.append(end)
 
     def counts(self) -> dict[str, int]:
@@ -251,25 +333,22 @@ class Playout:
     def _pull(self, in_data: bytes | None, frame_count: int, time_info: object, status: int) -> tuple[bytes, int]:
         # [LAW:dataflow-not-control-flow] the device takes a whole buffer every time: what is waiting, then silence.
         size = frame_count * self._channels * SAMPLE_BYTES
-        now = self._clock.now()
+        timing = cast(dict[str, float], time_info)
+        render_at = self._samples.at(timing["current_time"], timing["output_buffer_dac_time"])
         played = None
         with self._room:
             taken = bytes(self._waiting[:size])
             del self._waiting[:size]
             pieces, ends = self._taken(len(taken))
             if 0 < self._remaining <= size:
-                timing = cast(dict[str, float], time_info)
-                # [LAW:one-source-of-truth] PortAudio times share an origin with each other.
-                # Publish the timestamp and consume its last sample in the same critical section.
-                lead = timing["output_buffer_dac_time"] - timing["current_time"]
-                self._speech_at = now + lead + seconds(self._remaining, self._rate, self._channels)
+                self._speech_at = render_at + seconds(self._remaining, self._rate, self._channels)
                 played, self._played = self._played, None
             self._remaining = max(0, self._remaining - size)
             at = self._speech_at
             self._room.notify_all()
         output = taken + bytes(size - len(taken))
         try:
-            self._echo.add_reference(output, self._rate, self._channels, self._playheads(pieces, ends))
+            self._echo.add_reference(output, self._rate, self._channels, self._playheads(pieces, ends), render_at)
             if played is not None and at is not None:
                 played(at)
             # [LAW:dataflow-not-control-flow] an underrun is before the sound it delays: the underrun and underflowed callbacks
@@ -369,6 +448,9 @@ class NoOutput:
 
     def when_played(self, _played: Callable[[Instant], None]) -> None:
         raise RuntimeError("disabled output cannot play a reply")
+
+    def cut(self, _writing: Synthesis | None, /) -> bool:
+        return False
 
     def end(self, end: Ended) -> None:
         # Nothing written to it plays, so a synthesis ends as its end is written.
@@ -573,6 +655,11 @@ class Speaker(RoutedSpeaker):
             self.syntheses.close()
 
     @override
+    def _cut_desk(self, writing: Synthesis | None, /) -> bool:
+        opened = self._held()
+        return opened is not None and opened.stream.cut(writing)
+
+    @override
     def _end(self, end: Ended) -> None:
         # Never waits, so an interruption that cancels the sender's audio task cannot lose it. It goes where the bytes
         # before it went, behind them on the writer thread: the stream last attached, still let go of at a reopen until
@@ -704,17 +791,25 @@ class GatedMicrophone(GateInput):
                 return Input(self._open(py_audio, echo, None), Instead(missing, heard), echo)
 
     def _open(self, py_audio: PortAudio, echo: Echo, index: int | None) -> Stream:
-        return py_audio.open(
-            format=py_audio.get_format_from_width(2),
-            channels=self._params.audio_in_channels,
-            rate=self._sample_rate,
-            frames_per_buffer=buffer(self._sample_rate),
-            # [LAW:single-enforcer] a stream's buffers are heard through its own canceller alone: one still calling
-            # back after a reopen has attached the next never touches the new one from a second thread.
-            stream_callback=partial(self._captured, echo),
-            input=True,
-            input_device_index=self._input_index if index is None else index,
-        )
+        def connect(capture: CaptureCallback) -> Stream:
+            return py_audio.open(
+                format=py_audio.get_format_from_width(2),
+                channels=self._params.audio_in_channels,
+                rate=self._sample_rate,
+                frames_per_buffer=buffer(self._sample_rate),
+                stream_callback=capture,
+                input=True,
+                input_device_index=self._input_index if index is None else index,
+            )
+
+        def failed(error: Exception) -> None:
+            if self._current(echo):
+                _ended(self, "the microphone stopped: its capture failed", error)
+
+        return CaptureStream(connect, self._clock, lambda data, at: self._captured(echo, data, at), failed)
+
+    def _current(self, echo: Echo) -> bool:
+        return self.opened is None or (not self.detached and self.opened.echo is echo)
 
     def attach(self, py_audio: PortAudio, opened: Input) -> None:
         self._py_audio = cast(pyaudio.PyAudio, py_audio)
@@ -755,6 +850,8 @@ class GatedMicrophone(GateInput):
             try:
                 await off_loop(stop_and_close, "closing the microphone")
             finally:
+                if isinstance(opened.stream, CaptureStream) and opened.stream.overruns:
+                    annotate(capture_overruns=opened.stream.overruns)
                 count(**opened.echo.counts())
 
     @asynccontextmanager
@@ -764,7 +861,7 @@ class GatedMicrophone(GateInput):
         async with self._overheard.subscribed() as captured:
             async def current() -> AsyncIterator[RoomAudio]:
                 async for echo, audio in captured:
-                    if self.opened is None or (not self.detached and self.opened.echo is echo):
+                    if self._current(echo):
                         yield audio
 
             yield current()
@@ -780,39 +877,27 @@ class GatedMicrophone(GateInput):
         await super().cleanup()
         await _let_go_at_cleanup(self._clock, self._held(), self.let_go, lambda: None)
 
-    def _captured(
-        self, echo: Echo, in_data: bytes, frame_count: int, time_info: object, status: int
-    ) -> tuple[None, int]:
-        # [LAW:no-ambient-temporal-coupling] decided on the audio thread, not when the event loop gets to the frame.
-        # [LAW:dataflow-not-control-flow] every buffer goes through the canceller, whatever the gate says and at either place:
-        # it keeps learning the room, and takes the speaker's sound in step with it.
-        try:
-            now = self._clock.now()
-            cancelled = echo.cancel(in_data, self._sample_rate, self._params.audio_in_channels)
-            if self.opened is not None and (self._in_stream is None or self.opened.echo is not echo):
-                return None, pyaudio.paContinue
-            # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
-            # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and
-            # the trigger receives silence of the same length, so sound in the room opens nothing.
-            match self._floor_control.captured(
-                "desk", cancelled.audio, in_data, cancelled.reference, self._sample_rate, self._params.audio_in_channels
-            ):
-                case Framed(gate=Gate(position=Arming(by="push-to-talk") | Open(by="push-to-talk"))) | None:
-                    # [LAW:no-ambient-temporal-coupling] while held, speech belongs to the key's clip. If the
-                    # trigger reads it only after release, it still cannot start another turn on the same words.
-                    overheard = bytes(len(cancelled.audio))
-                case Framed():
-                    overheard = cancelled.audio
-            # What the room said once the loop has closed is let go of with the run.
-            timing = cast(dict[str, float], time_info)
-            at = now + (timing["input_buffer_adc_time"] - timing["current_time"]) - Dtln.LATENCY / self._sample_rate
-            _ = tell(self.get_event_loop(), self._overheard.publish, (echo, RoomAudio(overheard, at)))
-        except Exception as error:
-            # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
-            # hands running deaf; the pipeline is ended instead, and the run with it.
-            _ended(self, "the microphone stopped: its capture failed", error)
-            return None, pyaudio.paAbort
-        return None, pyaudio.paContinue
+    def _captured(self, echo: Echo, in_data: bytes, at: float) -> None:
+        if not self._current(echo):
+            return
+        cancelled = echo.cancel(in_data, self._sample_rate, self._params.audio_in_channels, at)
+        if cancelled is None or not self._current(echo):
+            return
+        # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
+        # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and
+        # the trigger receives silence of the same length, so sound in the room opens nothing.
+        match self._floor_control.captured(
+            "desk", cancelled.audio, cancelled.capture, cancelled.reference, self._sample_rate, self._params.audio_in_channels,
+            at=cancelled.at,
+        ):
+            case Framed(gate=Gate(position=Arming(by="push-to-talk") | Open(by="push-to-talk"))) | None:
+                # [LAW:no-ambient-temporal-coupling] while held, speech belongs to the key's clip. If the
+                # trigger reads it only after release, it still cannot start another turn on the same words.
+                overheard = bytes(len(cancelled.audio))
+            case Framed():
+                overheard = cancelled.audio
+        # What the room said once the loop has closed is let go of with the run.
+        _ = tell(self.get_event_loop(), self._overheard.publish, (echo, RoomAudio(overheard, cancelled.at)))
 
 
 def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
@@ -845,11 +930,9 @@ class GatedAudioTransport(LocalAudioTransport):
         floor_control: FloorControl,
         phone: Phone,
         record: Record,
-        echo: Echo,
-        next_echo: Callable[[], Echo],
+        make_echo: Callable[[], Echo],
         portaudio: Callable[[], PortAudio] = lambda: cast(PortAudio, pyaudio.PyAudio()),
         hardware: Callable[[], Hardware] = coreaudio.hardware,
-        built_ins: BuiltIns = coreaudio.BUILT_INS,
         choices: Choices = NO_CHOICES,
     ) -> None:
         # [LAW:one-source-of-truth] where the streams are is read where PortAudio lists the devices, just before it
@@ -857,7 +940,6 @@ class GatedAudioTransport(LocalAudioTransport):
         # miss an unplug during the models' loads between this and the pipeline's start.
         self._choices = choices
         self._hardware = hardware
-        self._built_ins = built_ins
         self.opened_on = self.wanted()
         # [LAW:single-enforcer] PortAudio is started by the one factory, here and at every reopen. LocalAudioTransport's
         # own init would start an instance of its own, and while two are alive, ending one lists no devices again.
@@ -866,10 +948,9 @@ class GatedAudioTransport(LocalAudioTransport):
         self._params = params
         self._pyaudio = cast(pyaudio.PyAudio, portaudio())
         # [LAW:one-source-of-truth] one canceller for the streams opened together: what the speaker plays is what it
-        # takes out of what the microphone hears. The first pair's is made before the transport, with its model's load
-        # (`hands.voice.pipeline.build_voice`); a reopen opens the next pair with a new one, which learns the new
-        # devices' room from nothing and holds none of the old one's sound.
-        self._next_echo = next_echo
+        # takes out of what the microphone hears. The same factory starts each room from silence.
+        self._make_echo = make_echo
+        echo = make_echo()
         self._speaker = Speaker(
             self._pyaudio, params, floor_control, phone, echo, record, clock, choices.output, lambda: self.deaf
         )
@@ -887,12 +968,6 @@ class GatedAudioTransport(LocalAudioTransport):
     def wanted(self) -> Placement:
         """Where config.toml puts the streams on the devices there are now. Blocking: CoreAudio is asked."""
         return placed(self._choices, self._hardware())
-
-    def built_in(self) -> bool:
-        """Whether the streams are open on the Mac's own microphone and speakers, which hear each other through the room.
-        Blocking: CoreAudio is asked."""
-        # [LAW:one-source-of-truth] the devices the streams opened on, by CoreAudio's ids for them, as the follower reads them.
-        return built_in(self.opened_on, self._built_ins)
 
     async def reopen(self) -> Devices:
         """Close both streams and PortAudio itself, and open them again where config.toml puts them on the devices as they are now."""
@@ -958,7 +1033,7 @@ class GatedAudioTransport(LocalAudioTransport):
     def _start_again(self, ending: PortAudio) -> "_Started":
         # [LAW:no-silent-failure] the canceller is made first, its model's parts built: one that fails fails the reopen
         # before PortAudio is ended, with nothing started to be let go of.
-        cancelling = self._next_echo()
+        cancelling = self._make_echo()
         ending.terminate()
         placement = self.wanted()
         portaudio = self._portaudio()

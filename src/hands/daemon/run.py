@@ -118,7 +118,7 @@ from hands.sessions.upkeep import keeping
 from hands.spotify import Catalogue, credentials
 from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
-from hands.voice import dtln, memory, voicechoice, voices
+from hands.voice import memory, voicechoice, voices
 from hands.voice.atphone import drive as follow_the_phone
 from hands.voice.brain_instruction import brain_instruction
 from hands.voice.braindoor import BrainDoor, brain_door
@@ -384,11 +384,6 @@ async def mind(
 async def outlived(brain: Brain) -> None:
     # [LAW:no-silent-failure] a brain that ends while hands runs leaves every question unanswered, so it stops the run.
     raise RuntimeError(f"{brain_ended(await brain.exited())} while hands was running")
-
-
-def echo_cache(home: Home) -> Path:
-    """[LAW:effects-at-boundaries] keep the checkout's existing model even under a custom XDG cache."""
-    return home.root / "cache" / dtln.MODEL_DIRECTORY if home.application else dtln.CACHE
 
 
 async def run(
@@ -669,7 +664,7 @@ async def run(
                     return await off_loop(
                         lambda: build_voice(
                             clock, config, minded.llm, floor_control, player, floor, vocabulary,
-                            home.clips, record, partial(dtln.pretrained, echo_cache(home)),
+                            home.clips, record,
                             observer_failed=observer_failed, session_opened=client_views.opened,
                         ),
                         "the voice load",
@@ -995,8 +990,6 @@ async def converse(
             ready=pipeline.hearing.set,
             microphone=desk.input(),
             speaker=desk.output,
-            over_hands=voice.stt.holds_hands,
-            built_in=desk.built_in,
             models=wake_models,
             word=wake_word,
             taken=taken_at_desk,

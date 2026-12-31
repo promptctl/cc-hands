@@ -238,6 +238,9 @@ class RoutedSpeaker(BaseOutputTransport):
                 tail = self._tail
                 if tail is not None and tail.due is not None and tail.due <= self._clock.now():
                     self.played_through(tail, tail.due)
+                cut = self._cut_desk(self._writing)
+                if cut and tail is not None and tail.due is None and not tail.played.done():
+                    self.desk_detached()
             case BotStartedSpeakingFrame():
                 self._speaking.add("hands")
             case BotStoppedSpeakingFrame():
@@ -267,6 +270,10 @@ class RoutedSpeaker(BaseOutputTransport):
             case _:
                 pass
         await super().push_frame(frame, direction)
+
+    def _cut_desk(self, _writing: Synthesis | None, /) -> bool:
+        """Whether an unplayed speech tail was discarded. The hub has no local output."""
+        return False
 
     def desk_chunk(self, synthesis: Synthesis) -> _DeskTail:
         """A chunk of `synthesis` heard at the desk. A later chunk supersedes a queued stop, including a pause between

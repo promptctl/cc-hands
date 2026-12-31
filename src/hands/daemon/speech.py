@@ -42,7 +42,6 @@ class Component(IntEnum):
     TRANSCRIPTION = 10
     STREAMING = 11
     TURN = 12
-    ECHO = 13
     WAKE = 14
     SENTENCES = 15
     SPEAKER = 16
@@ -52,7 +51,6 @@ NAMES = {
     Component.TRANSCRIPTION: "English transcription",
     Component.STREAMING: "Live speech and speaker detection",
     Component.TURN: "End of turn",
-    Component.ECHO: "Echo cancellation",
     Component.WAKE: "Wake word",
     Component.SENTENCES: "English sentences",
     Component.SPEAKER: "Spoken replies",
@@ -442,7 +440,7 @@ class Setup:
                 return DownloadOffer(
                     "Download speech for this Mac",
                     f"{amount(required)} left. First up is {missing[0].component}. "
-                    "Hands uses these files to hear English, speak, reduce echo and detect “Hey Hands”. "
+                    "Hands uses these files to hear English, speak and detect “Hey Hands”. "
                     "Other voices are optional.\n\nHands downloads each file once and keeps it here. "
                     "Transcription runs on this Mac. Claude needs an internet connection to answer.",
                     missing=tuple(missing),

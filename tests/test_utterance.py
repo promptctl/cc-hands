@@ -255,8 +255,7 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
         lambda _: None,
         portaudio=lambda: speakers,
         hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
-        echo=Room(),
-        next_echo=Room,
+        make_echo=Room,
     ).output()
     recorded: list[Entry] = []
     utterances = Utterances(SYSTEM, recorded.append)
@@ -280,7 +279,8 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
 async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_stopped_speaking_at_the_desk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clock, device, portaudio = VirtualClock(), Device(), FreshPortAudio([])
+    clock = VirtualClock()
+    device, portaudio = Device(clock), FreshPortAudio([])
     loop = asyncio.get_running_loop()
     sender_wait: asyncio.Future[float | None] = loop.create_future()
     wrote_synthesis: asyncio.Future[None] = loop.create_future()
@@ -349,8 +349,7 @@ async def test_a_barge_in_while_the_output_transport_still_holds_an_utterance_s_
         lambda _: None,
         portaudio=lambda: speakers,
         hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
-        echo=Room(),
-        next_echo=Room,
+        make_echo=Room,
     ).output()
     recorded: list[Entry] = []
     utterances = Utterances(SYSTEM, recorded.append)
@@ -389,8 +388,7 @@ async def test_what_a_turn_says_after_a_barge_in_it_went_on_through_is_still_its
         lambda _: None,
         portaudio=lambda: speakers,
         hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
-        echo=Room(),
-        next_echo=Room,
+        make_echo=Room,
     ).output()
     recorded: list[Entry] = []
     utterances = Utterances(SYSTEM, recorded.append)
@@ -426,8 +424,7 @@ def _speaker(speakers: PortAudio, recorded: list[Entry], *, clock: Clock = SYSTE
         recorded.append,
         portaudio=lambda: speakers,
         hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
-        echo=Room(),
-        next_echo=Room,
+        make_echo=Room,
     )
 
 
@@ -471,13 +468,30 @@ async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_syn
     hands said is uninterruptible. The TTS had made all of alba's sentence, so the barge-in is in what of it played."""
     speakers, recorded = Speakers(), list[Entry]()
     alba, mary = _synthesis("alba"), _synthesis("mary")
+    speaker = _speaker(speakers, recorded).output()
+    written = asyncio.Event()
+    cut_seen: asyncio.Future[None] = asyncio.Future()
+
+    class Observe(BaseObserver):
+        @override
+        async def on_push_frame(self, data: FramePushed) -> None:
+            if data.source is speaker:
+                if isinstance(data.frame, OutputAudioRawFrame) and any(data.frame.audio):
+                    written.set()
+                if isinstance(data.frame, InterruptionFrame) and not cut_seen.done():
+                    cut_seen.set_result(None)
+
     try:
-        async with running([_speaker(speakers, recorded).output()]) as run:
-            speakers.speaker.holding = True
+        speakers.speaker.holding = True
+        async with running([speaker], observers=[Observe()]) as run:
             await run.worker.queue_frames([*_synthesized(alba, 20, 3200), Uttered(())])
-            await asyncio.sleep(0.1)
+            await written.wait()
+            # Advance the device by one callback. Everything still queued is inaudible.
+            take = speakers.speaker.pull
+            assert take is not None
+            assert take(None, 320, {"current_time": 1.0, "output_buffer_dac_time": 1.0}, 0)[0] == b"\x01\x00" * 320
             await run.worker.queue_frame(InterruptionFrame())
-            await asyncio.sleep(0.1)
+            await cut_seen
             speakers.speaker.holding = False
             await run.worker.queue_frames(_synthesized(mary, 1, 3200))
             speeches = await _events(recorded, 2)
@@ -491,4 +505,4 @@ async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_syn
         "mary",
         pytest.approx(0.12),
     )
-    assert 0 < cast(float, cut["played_s"]) < 2.0
+    assert cut["played_s"] == pytest.approx(0.020)

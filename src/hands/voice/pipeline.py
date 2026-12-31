@@ -24,7 +24,7 @@ from hands.core.place import ClientCall
 from hands.sessions.audit import Record
 from hands.sessions.overview import SessionRef
 from hands.sessions.wide import annotate
-from hands.voice import conversation, dtln, loads, pinnedfile, voicechoice, voices
+from hands.voice import conversation, loads, voicechoice, voices
 from hands.voice.backends import ClaudeCodeBackend
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Transcriber
@@ -122,15 +122,13 @@ def build_voice(
     prompt: Callable[[], Awaitable[str | None]],
     clips: Path,
     record: Record,
-    echo_model: Callable[[], dtln.Model],
     *,
     observer_failed: Callable[[Exception], None],
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
 ) -> Voice:
     """Wire mic, push-to-talk, the clip owner with Whisper transcribing and the streaming recognizer and the recorder
     listening, the model's stage, pocket-tts, speakers, and the phone beside the mic and speakers; each clip the recorder
-    hears is kept under `clips`, in a directory of this build's own. The echo canceller runs the model `echo_model` loads
-    (`hands.voice.dtln.pretrained` at the desk)."""
+    hears is kept under `clips`, in a directory of this build's own."""
     from pipecat.transports.local.audio import LocalAudioTransportParams
 
     from hands.voice import streaming
@@ -138,22 +136,13 @@ def build_voice(
     from hands.voice.whisper import Whisper
 
     def desk(phone: Phone) -> GatedAudioTransport:
-        # [LAW:nothing-unseen] the echo canceller's model is loaded here, fetched the first time, and the first canceller's
-        # parts are built from it, not as the microphone opens, where 41 MB over the network would hold the audio device up:
-        # its event times both, says what they grew the process by, and says which files were fetched or written over. A
-        # reopen's canceller builds parts of its own from the same model.
-        with loads.loading(clock, "echo.loaded", record):
-            model = echo_model()
-            annotate(**pinnedfile.facts(model.how))
-            echo = EchoCanceller(model.stages())
         return GatedAudioTransport(
             clock,
             LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
             floor_control,
             phone,
             record,
-            echo,
-            lambda: EchoCanceller(model.stages()),
+            EchoCanceller,
             choices=config.devices,
         )
 

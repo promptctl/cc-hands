@@ -602,6 +602,42 @@ def framed(captured: Framed | None) -> Framed:
     return captured
 
 
+def test_delayed_capture_respects_the_press_time_even_when_arming_runs_later() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    clock.advance_to(2.02)
+    floor.move("arm", "push-to-talk", captured_at=2)
+    assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=1.99) is None
+    assert framed(floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=2)).frame.audio == LOUD
+
+
+def test_a_hold_ending_a_voice_opened_clip_does_not_retrigger_on_its_delayed_tail() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    floor.move("listen", "conversation mode")
+    floor.move("arm", "conversation mode")
+    floor.move("start", "conversation mode")
+    clock.advance_to(3)
+    assert floor.end(floor.gate.turn, "stop", "conversation mode") == ("stop",)
+    assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=2.945) is None
+    assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=3) is not None
+
+
+async def test_audio_from_while_muted_cannot_open_a_turn_or_enter_the_next_pre_roll() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    floor.move("listen", "conversation mode")
+    clock.advance_to(1)
+    floor.move("deafen", "conversation mode")
+    clock.advance_to(2)
+    floor.move("listen", "conversation mode")
+    assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=1.9) is None
+    current = framed(floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=2))
+    assert current.frame.audio == current.frame.capture == LOUD
+    listening = Gate(listening=frozenset({"desk"}))
+    assert await frames(floor, 4) == [listening, Gate(), listening, current.frame]
+
+
 async def test_the_pipeline_receives_each_gate_write_ahead_of_every_frame_captured_under_it_and_only_where_hands_is() -> (
     None
 ):

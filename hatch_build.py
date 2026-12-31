@@ -1,4 +1,4 @@
-"""The build hook: hands' package carries the fritter binary, built from fritter/ for the wheel platform."""
+"""Build the native helpers for the platform of the Hands wheel."""
 
 import os
 import platform
@@ -23,7 +23,7 @@ def wheel_target(system: str, machine: str) -> tuple[str, str, str]:
             raise ValueError(f"Hands cannot build a wheel for {system} on {machine}")
 
 
-class FritterHook(BuildHookInterface[Any]):
+class NativeHook(BuildHookInterface[Any]):
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
         root = Path(self.root)
         goos, goarch, tag = wheel_target(platform.system(), platform.machine())
@@ -54,8 +54,12 @@ class FritterHook(BuildHookInterface[Any]):
                  "-o", str(executable), str(root / "mac-client" / "launcher.m"), str(root / "mac-client" / "menu.m")],
                 check=True,
             )
+            subprocess.run([root / "scripts/build-audio.sh"], check=True)
             if version != "editable":
                 build_data["force_include"][str(executable)] = str(launcher)
+                for name in ("liblocalvqe.dylib", "localvqe.gguf", "adaptive.gguf", "LICENSE-audio.txt"):
+                    packaged_audio = PurePosixPath("hands/bin") / name
+                    build_data["force_include"][str(root / "src" / packaged_audio)] = str(packaged_audio)
         if version == "editable":
             return
         # The binary is ignored by git, which the wheel's file selection follows, so it is taken in by name.

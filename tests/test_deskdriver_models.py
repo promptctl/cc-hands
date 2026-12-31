@@ -12,7 +12,6 @@ from test_deskdriver import Rig, stopped
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
-from hands.voice.dtln import pretrained
 
 pytestmark = pytest.mark.outside
 
@@ -84,13 +83,8 @@ async def test_a_pause_between_words_is_inside_the_turn_heard_by_the_real_models
     assert verdicts.count(True) + desk.counts["ended_on_silence"] == 1
 
 
-async def test_hands_alone_at_the_desk_through_the_canceller_arms_no_turn_though_its_opening_is_heard_uncancelled() -> (
-    None
-):
-    # A canceller's first reply at the desk's speaker, up to where a person cuts into the next: heard as captured until
-    # the canceller reads its echo path (hands.voice.echo.EchoPath), 0.28 s in, longer than after a pause, too short a
-    # stretch of hands for Silero to start on. Heard all as captured, it arms a turn.
-    heard = replayed(pretrained().stages(), *take(OPENING)).cancelled[: 2 * int(double_talk_onset(OPENING) * 16000)]
+async def test_hands_alone_at_the_desk_arms_no_turn() -> None:
+    heard = replayed(*take(OPENING)).cancelled[: 2 * int(double_talk_onset(OPENING) * 16000)]
     rig = Rig(verdicts=[])
     async with loaded(rig.clock, 16000, rig.events.append, "desk.loaded") as models:
         driving = rig.start(models)

@@ -120,7 +120,7 @@ async def test_the_wake_word_opens_turns_with_no_push_to_talk_and_off_stops_the_
         yield buffers()
 
     async def woken(heard: bytes, begun: bool) -> Woken | None:
-        return Woken(SYSTEM.now(), over_hands=False, built_in=False) if heard == b"w" else None
+        return Woken(SYSTEM.now()) if heard == b"w" else None
 
     modes = await wake_word_mode()
     driving = asyncio.create_task(
@@ -161,56 +161,33 @@ async def test_the_wake_word_opens_turns_with_no_push_to_talk_and_off_stops_the_
 
 
 class FakeWord(WakeWord):
-    """The wake word's model as a script: it is sure of the wake word in any buffer that is not silence."""
+    """A detection stays above threshold until the detector forgets its previous audio."""
 
     def __init__(self) -> None:
-        self.heard: list[bytes] = []
-        self.resets = 0
+        self.active = True
 
     @override
     def score(self, audio: bytes) -> float:
-        self.heard.append(audio)
-        return 0.0 if audio.count(0) == len(audio) else 0.9
+        self.active = self.active or any(audio)
+        return 0.9 if self.active else 0.0
 
     @override
     def reset(self) -> None:
-        self.resets += 1
+        self.active = False
 
 
-def test_the_detector_hears_the_room_while_hands_speaks_and_each_wake_says_whether_it_was_over_hands_on_the_macs_own_pair() -> (
-    None
-):
-    word = FakeWord()
-    # Whether hands' voice may be in the second the turn would keep, and whether the desk is on the Mac's own pair.
-    now = [(True, False)]
+async def test_only_speech_since_listening_began_or_the_last_wake_can_trigger_a_wake() -> None:
     events: list[WideEvent] = []
-    woken = listening(SYSTEM, word, lambda: now[0][0], lambda: now[0][1], events.append)
-
-    async def heard() -> list[tuple[bool, bool] | None]:
-        with unit("desk", events.append, begun(SYSTEM), ("wake_words",)):
-            echoes: list[tuple[bool, bool] | None] = []
-            for facts, audio in [
-                ((True, False), b"\x01\x02" * 160),
-                ((False, True), b"\x01\x02" * 160),
-                ((True, True), b"\x01\x02" * 160),
-                ((True, True), bytes(320)),
-            ]:
-                now[0] = facts
-                wake = await woken(audio, False)
-                echoes.append(None if wake is None else (wake.over_hands, wake.built_in))
-            return echoes
-
-    # Each wake says what the two facts were as it was heard, for the desk to take it by; silence is no wake at all.
-    assert asyncio.run(heard()) == [(True, False), (False, True), (True, True), None]
-    assert word.resets == 3
-    hearings = [event for event in events if event.event == "desk.wake_word_heard"]
-    assert [(event.facts["over_hands"], event.facts["built_in"]) for event in hearings] == [
-        (True, False),
-        (False, True),
-        (True, True),
-    ]
-    assert dict(events[-1].counts) == {"wake_words": 3}
-    assert {event.parent_id for event in hearings} == {events[-1].span_id}
+    woken = listening(SYSTEM, FakeWord(), events.append)
+    with unit("desk", events.append, begun(SYSTEM), ("wake_words",)):
+        assert await woken(bytes(320), True) is None
+        assert await woken(b"\x01\x02" * 160, False) is not None
+        assert await woken(bytes(320), False) is None
+    hearing, desk = events
+    assert hearing.event == "desk.wake_word_heard"
+    assert (hearing.facts["score"], hearing.facts["threshold"]) == (0.9, THRESHOLD)
+    assert dict(desk.counts) == {"wake_words": 1}
+    assert hearing.parent_id == desk.span_id
 
 
 async def files_of(models: Path, word: Word) -> Files:
@@ -320,7 +297,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
         models_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as turn_detector,
         loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append) as word,
     ):
-        detect = listening(SYSTEM, word, lambda: False, lambda: False, events.append)
+        detect = listening(SYSTEM, word, events.append)
 
         def capture(samples: bytes, begun: bool) -> Awaitable[Woken | None]:
             nonlocal remaining

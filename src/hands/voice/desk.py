@@ -61,12 +61,9 @@ FOLLOW_UP_WINDOW_SECONDS = 5.0
 
 @dataclass(frozen=True)
 class Woken:
-    """The wake word was heard, at `at`: `over_hands` where hands' voice may be in what the turn would keep from before
-    it, and `built_in` where the desk is on the Mac's own microphone and speakers, which hear each other."""
+    """When the detector heard the wake word on the desk's microphone."""
 
     at: Instant
-    over_hands: bool
-    built_in: bool
 
 
 @dataclass(frozen=True)
@@ -762,10 +759,6 @@ def _closes(window: FollowUpWindow, heard: VoiceEvent) -> bool:
 def _heard(phase: Phase, heard: Heard, next_turn: TurnId) -> tuple[Phase, tuple[Act, ...]]:
     """The phase after `heard`, and what the desk does: a turn it opens is named `next_turn`."""
     match phase, heard:
-        case _, Woken(over_hands=True, built_in=True):
-            # Hands' own voice, heard back through the room, may have said it: a turn opened on it would cut the reply off
-            # on hands' own word and send the brain hands' voice as the user's.
-            return phase, ()
         # Between turns, and in the window or what started in it, which is the wake word's turn once it is said.
         case Resting() | InWindow() | Starting(by=FollowUpWindow() | FollowUp()) as over, Woken(at=at) if (
             mode_of(over) == "wake word"
