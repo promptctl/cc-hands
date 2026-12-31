@@ -50,7 +50,7 @@ def apply_move(floor_control: FloorControl, made: Made) -> tuple[Move, ...]:
     """Commit a desk move before yielding the loop to another input or a device change."""
     match made.move:
         case "stop" | "drop" | "timeout" as how:
-            return floor_control.end(floor_control.gate.turn, how, made.by)
+            return floor_control.end(floor_control.gate.turn, how, made.by, released_at=made.captured_at)
         case move:
             return floor_control.move(move, made.by, captured_at=made.captured_at)
 

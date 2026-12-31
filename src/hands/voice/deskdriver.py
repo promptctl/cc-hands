@@ -41,7 +41,7 @@ from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, annotate, count, unit
 from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
-from hands.voice.clips import PRE_ROLL_SECONDS, RATE, Trigger
+from hands.voice.clips import PRE_ROLL_SECONDS, RATE, Trigger, samples_before
 from hands.voice.desk import (
     Act,
     ByHand,
@@ -72,7 +72,7 @@ from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import Arming, KeyEvent, Talking, TapInterrupted
+from hands.voice.pushtotalk import Arming, KeyEvent, Released, Talking, TapInterrupted
 from hands.voice.speechfiles import TURN
 from hands.voice.turnlife import Detected, Life, TurnDetector, TurnEvents, TurnMetrics, Verdict, model_deadline
 from hands.voice.voiceturn import Judging, TurnEnded
@@ -455,9 +455,7 @@ class Overheard:
         """Keep samples from opposite sides of a deadline in separate detector inputs."""
         # Find the first sample at or after the deadline, even when the nearest
         # sample is still inside it. Compare timestamps to preserve exact boundaries.
-        index = round((until - self.sample.at) * RATE)
-        if self.sample.at + index / RATE < until:
-            index += 1
+        index = samples_before(self.sample.at, until, RATE)
         cut = index * 2
         if 0 < cut < len(self.sample.audio):
             return (
@@ -548,6 +546,8 @@ async def drive(
                     if isinstance(press, Arming | Talking):
                         at = press.since if at is None else min(at, press.since)
                     act = replace(act, captured_at=at)
+                elif isinstance(event, Released) and act.move == "stop":
+                    act = replace(act, captured_at=event.at)
                 effects.extend(Made(move, act.by) for move in commit(act))
             else:
                 effects.append(act)

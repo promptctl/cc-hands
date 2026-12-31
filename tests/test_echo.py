@@ -2,6 +2,9 @@
 
 import math
 from array import array
+from collections import deque
+
+import pytest
 
 from echoes import LONG_AND_SLOW, NO_ECHO_OPENING, double_talk_onset, replayed, take
 
@@ -54,6 +57,52 @@ def test_the_opening_of_the_second_voice_survives_and_stays_on_the_microphone_cl
     assert sum(sample**2 for sample in heard) > energy / 10
 
 
+class DelayedMic:
+    """The native processor's frame delay with the microphone samples unchanged."""
+
+    delay_slots = 3
+
+    def __init__(self) -> None:
+        self.pending: deque[bytes] = deque()
+        self.reset()
+
+    def reset(self) -> None:
+        self.pending = deque([bytes(2 * SLOT)] * self.delay_slots)
+
+    def process(self, mic: bytes, _speaker: bytes) -> bytes:
+        self.pending.append(mic)
+        return self.pending.popleft()
+
+
+@pytest.mark.parametrize(
+    ("mic_ppm", "speaker_ppm", "missed_render"),
+    [(50, 0, None), (-50, 0, None), (0, 50, None), (0, -50, None), (0, 0, 2)],
+)
+def test_drift_and_speaker_gaps_preserve_captured_audio(
+    mic_ppm: int, speaker_ppm: int, missed_render: int | None
+) -> None:
+    room = EchoCanceller(DelayedMic)
+    pcm = bytearray()
+    heard = bytearray()
+    raw = bytearray()
+    # 102 seconds crosses the former 5 ms discontinuity threshold at 50 ppm.
+    for index in range(5100 if missed_render is None else 6):
+        at = index * 0.020
+        if index != missed_render:
+            room.add_reference(bytes(4 * SLOT), RATE, 1, (), at * (1 + speaker_ppm / 1e6))
+        block = array("h", [index * 2 + 1] * SLOT + [index * 2 + 2] * SLOT).tobytes()
+        pcm.extend(block)
+        result = room.cancel(block, RATE, 1, at * (1 + mic_ppm / 1e6))
+        assert result is not None
+        raw.extend(result.capture)
+        heard.extend(result.audio)
+    delay = 3 * 2 * SLOT
+    assert heard == raw == bytes(delay) + pcm[:-delay]
+    assert room.counts()["resets"] == 0
+    if missed_render is not None:
+        assert room.counts()["reference_underruns"] == 2
+
+
 class Probe:
     delay_slots = 0
 
@@ -104,7 +153,7 @@ def test_a_gap_discards_the_pending_partial_input_and_the_old_render() -> None:
     assert result is not None
     assert (result.at, result.audio, result.capture, result.reference) == (3.0, fresh, fresh, (None,))
     assert probe.frames == [(fresh, bytes(320))]
-    assert room.counts() == {"frames": 1, "reference_underruns": 1, "dropped": 1}
+    assert room.counts() == {"frames": 1, "reference_underruns": 1, "dropped": 1, "resets": 1}
 
 
 def test_stereo_speaker_and_mono_microphone_keep_independent_rates() -> None:
@@ -142,8 +191,8 @@ def test_a_render_break_survives_a_partial_callback_and_an_expired_first_slot() 
     fresh = b"\x03\x00" * SLOT
     room.add_reference(bytes(160) + fresh, RATE, 1, (), 1.004)
     _ = room.cancel(bytes(960), 48000, 1, 1.01)
-    assert after.resets == 1
-    assert after.frames == [(bytes(320), fresh)]
+    assert after.resets == 0
+    assert after.frames[-1] == (bytes(320), fresh)
 
 
 def test_jitter_across_a_half_slot_does_not_skip_or_repeat_audio() -> None:
@@ -168,5 +217,5 @@ def test_a_future_playback_gap_keeps_the_reference_already_playing() -> None:
     assert [ref[0] for _, ref in probe.frames] == [1, 1, 2, 2, 0, 0]
     assert probe.resets == 0
     _ = room.cancel(bytes(640), RATE, 1, 1.06)
-    assert probe.resets == 1
-    assert [ref[0] for _, ref in probe.frames] == [3, 3]
+    assert probe.resets == 0
+    assert [ref[0] for _, ref in probe.frames] == [1, 1, 2, 2, 0, 0, 3, 3]

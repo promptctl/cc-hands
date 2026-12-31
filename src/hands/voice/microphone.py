@@ -171,8 +171,9 @@ class CaptureStream:
 class Playback(Stream, Protocol):
     """A stream the speaker writes to."""
 
-    def write(self, audio: bytes, synthesis: Synthesis | None) -> None: ...
-    def when_played(self, played: Callable[[Instant], None], /) -> None: ...
+    def write(
+        self, audio: bytes, synthesis: Synthesis | None, played: Callable[[Instant], None] | None = None, /
+    ) -> None: ...
     def cut(self, writing: Synthesis | None, /) -> bool: ...
     def end(self, end: Ended) -> None: ...
     def counts(self) -> dict[str, int]: ...
@@ -213,7 +214,6 @@ class Playout:
         self._samples = SampleClock(clock)
         # Bytes through the last audible frame in the queue, including whatever precedes it.
         self._remaining = 0
-        self._speech_at: Instant | None = None
         self._played: Callable[[Instant], None] | None = None
         # Called on the device's thread with what each callback took of hands' speech.
         self._report = report
@@ -236,9 +236,15 @@ class Playout:
         self._counts: dict[str, int] = dict.fromkeys(PLAYOUT_COUNTS, 0)
         self._stream = opening(self._pull)
 
-    def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
+    def write(
+        self, audio: bytes, synthesis: Synthesis | None, played: Callable[[Instant], None] | None = None
+    ) -> None:
         """Queue sound behind what is waiting, as there is room for it, of `synthesis` or of none. A stopped stream refuses
         it, as PortAudio's does."""
+        # The callback belongs to the last audible sample of this write, even if
+        # the writer still has to wait for room for trailing padding.
+        width = self._channels * SAMPLE_BYTES
+        audible = (len(audio.rstrip(b"\x00")) + width - 1) // width * width if synthesis is not None else 0
         with self._room:
             while audio:
                 self._room.wait_for(
@@ -253,30 +259,21 @@ class Playout:
                 portion = audio[:room]
                 # The chunker's trailing silence still goes to the device and echo reference.
                 # Only sound in a synthesis can extend the follow-up clock.
-                if synthesis is not None and (sound := portion.rstrip(b"\x00")):
-                    width = self._channels * SAMPLE_BYTES
-                    self._remaining = len(self._waiting) + (len(sound) + width - 1) // width * width
-                    self._played = None
+                if audible > 0:
+                    self._remaining = len(self._waiting) + min(audible, len(portion))
+                    audible -= len(portion)
+                    self._played = played if audible <= 0 else None
                 self._waiting += portion
                 self._voiced.append((len(portion), synthesis))
                 audio = audio[room:]
-
-    def when_played(self, played: Callable[[Instant], None]) -> None:
-        """Report the last speech byte's device time, even when the callback beat the writer."""
-        with self._room:
-            at = self._speech_at
-            if self._remaining:
-                self._played = played
-                return
-        if at is not None:
-            played(at)
 
     def cut(self, writing: Synthesis | None, /) -> bool:
         """Discard only unplayed speech. Keep cue bytes and every accounting marker in order."""
         with self._room:
             # A sender cancelled on the loop can still have a write queued or asleep here.
             # The corresponding end marker follows it on the same serial writer.
-            self._cut = writing
+            if writing is not None:
+                self._cut = writing
             dropped = self._remaining > 0 or writing is not None
             waiting = bytearray()
             kept: deque[tuple[int, Synthesis | None] | Ended] = deque()
@@ -335,22 +332,21 @@ class Playout:
         size = frame_count * self._channels * SAMPLE_BYTES
         timing = cast(dict[str, float], time_info)
         render_at = self._samples.at(timing["current_time"], timing["output_buffer_dac_time"])
-        played = None
         with self._room:
             taken = bytes(self._waiting[:size])
             del self._waiting[:size]
             pieces, ends = self._taken(len(taken))
             if 0 < self._remaining <= size:
-                self._speech_at = render_at + seconds(self._remaining, self._rate, self._channels)
                 played, self._played = self._played, None
+                if played is not None:
+                    # [LAW:no-ambient-temporal-coupling] Publish the position while
+                    # holding the same lock that an interruption takes to cut the queue.
+                    played(render_at + seconds(self._remaining, self._rate, self._channels))
             self._remaining = max(0, self._remaining - size)
-            at = self._speech_at
             self._room.notify_all()
         output = taken + bytes(size - len(taken))
         try:
             self._echo.add_reference(output, self._rate, self._channels, self._playheads(pieces, ends), render_at)
-            if played is not None and at is not None:
-                played(at)
             # [LAW:dataflow-not-control-flow] an underrun is before the sound it delays: the underrun and underflowed callbacks
             # since the device last took any of hands' speech are reported with the next of it taken, and a callback that takes
             # none of it, and lets out no end, reports nothing.
@@ -436,7 +432,9 @@ class NoOutput:
         self._stopped = False
         self._stopping = threading.Condition()
 
-    def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
+    def write(
+        self, audio: bytes, _synthesis: Synthesis | None, _played: Callable[[Instant], None] | None = None
+    ) -> None:
         """Take `audio`; a stopped stream refuses it, as PortAudio's does, and releases every write waiting out its time."""
         with self._stopping:
             now = self._clock.now()
@@ -445,9 +443,6 @@ class NoOutput:
                 self._stopping, lambda: self._stopped, max(0.0, self._plays_until - WRITE_AHEAD_SECS - now)
             ):
                 raise OSError("the speaker stream is stopped")
-
-    def when_played(self, _played: Callable[[Instant], None]) -> None:
-        raise RuntimeError("disabled output cannot play a reply")
 
     def cut(self, _writing: Synthesis | None, /) -> bool:
         return False
@@ -683,17 +678,18 @@ class Speaker(RoutedSpeaker):
         enabled = not isinstance(opened.device, Off)
         tail = self.desk_chunk(synthesis) if audible and synthesis is not None and enabled else None
 
+        played: Callable[[Instant], None] | None = None
+        if tail is not None:
+            def reached(at: Instant) -> None:
+                tail.due = at
+                _ = tell(loop, self.played_through, tail, at)
+
+            played = reached
+
         def write() -> None:
-            # [LAW:no-ambient-temporal-coupling] a barge-in can cancel the await while this
-            # write still plays. Register its device callback on the same writer.
             if audible:
                 self.sounded_at = self._clock.now()
-            opened.stream.write(frame.audio, synthesis)
-            if tail is not None:
-                def played(at: Instant) -> None:
-                    _ = tell(loop, self.played_through, tail, at)
-
-                opened.stream.when_played(played)
+            opened.stream.write(frame.audio, synthesis, played)
 
         await opened.writes.settles(write)
         if synthesis is not None and (not enabled or opened is not self._held()):
@@ -806,7 +802,7 @@ class GatedMicrophone(GateInput):
             if self._current(echo):
                 _ended(self, "the microphone stopped: its capture failed", error)
 
-        return CaptureStream(connect, self._clock, lambda data, at: self._captured(echo, data, at), failed)
+        return CaptureStream(connect, self._clock, lambda data, at: self._captured(echo, data, at, source=echo), failed)
 
     def _current(self, echo: Echo) -> bool:
         return self.opened is None or (not self.detached and self.opened.echo is echo)
@@ -815,6 +811,7 @@ class GatedMicrophone(GateInput):
         self._py_audio = cast(pyaudio.PyAudio, py_audio)
         self.opened = opened
         self._in_stream = opened.stream
+        self._floor_control.desk_source(opened.echo if isinstance(opened.stream, CaptureStream) else None)
         if self._changed is not None:
             self._changed(True)
 
@@ -822,6 +819,7 @@ class GatedMicrophone(GateInput):
         opened = self._held()
         assert opened is not None, "the microphone stream opens in setup"
         self._in_stream = None
+        self._floor_control.desk_source(None)
         self.input_lost()
         return opened
 
@@ -877,7 +875,7 @@ class GatedMicrophone(GateInput):
         await super().cleanup()
         await _let_go_at_cleanup(self._clock, self._held(), self.let_go, lambda: None)
 
-    def _captured(self, echo: Echo, in_data: bytes, at: float) -> None:
+    def _captured(self, echo: Echo, in_data: bytes, at: float, *, source: object | None = None) -> None:
         if not self._current(echo):
             return
         cancelled = echo.cancel(in_data, self._sample_rate, self._params.audio_in_channels, at)
@@ -888,14 +886,16 @@ class GatedMicrophone(GateInput):
         # the trigger receives silence of the same length, so sound in the room opens nothing.
         match self._floor_control.captured(
             "desk", cancelled.audio, cancelled.capture, cancelled.reference, self._sample_rate, self._params.audio_in_channels,
-            at=cancelled.at,
+            at=cancelled.at, source=source,
         ):
             case Framed(gate=Gate(position=Arming(by="push-to-talk") | Open(by="push-to-talk"))) | None:
                 # [LAW:no-ambient-temporal-coupling] while held, speech belongs to the key's clip. If the
                 # trigger reads it only after release, it still cannot start another turn on the same words.
                 overheard = bytes(len(cancelled.audio))
-            case Framed():
-                overheard = cancelled.audio
+            case Framed(offset=offset):
+                # The prefix belonged to the released clip. Keep time for the detector
+                # while giving it only the samples on the new side of the release.
+                overheard = bytes(offset) + cancelled.audio[offset:]
         # What the room said once the loop has closed is let go of with the run.
         _ = tell(self.get_event_loop(), self._overheard.publish, (echo, RoomAudio(overheard, cancelled.at)))
 

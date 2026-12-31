@@ -3,7 +3,7 @@
 import itertools
 import threading
 from contextlib import aclosing
-from typing import cast, get_args
+from typing import Literal, cast, get_args
 
 import pytest
 from conftest import Contended, events
@@ -15,6 +15,7 @@ from hands.voice.clips import Fate
 from hands.voice.clips import Trigger as TriggerType
 from hands.voice.floorcontrol import (
     Arming,
+    DESK_RELEASE_LIMIT,
     Beginning,
     Ending,
     FloorControl,
@@ -621,6 +622,46 @@ def test_a_hold_ending_a_voice_opened_clip_does_not_retrigger_on_its_delayed_tai
     assert floor.end(floor.gate.turn, "stop", "conversation mode") == ("stop",)
     assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=2.945) is None
     assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=3) is not None
+
+
+async def test_a_released_clip_precedes_the_phone_even_if_the_desk_cannot_finish() -> None:
+    for retire in ("next sample", "detach", "stalled"):
+        await released_before_phone(retire)
+
+
+async def released_before_phone(retire: Literal["next sample", "detach", "stalled"]) -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    source = object()
+    floor.desk_source(source)
+    floor.move("arm", "push-to-talk", captured_at=0.02)
+    floor.move("start", "push-to-talk")
+    clock.advance_to(0.10)
+    assert floor.end(floor.gate.turn, "stop", "push-to-talk", released_at=0.10) == ("stop",)
+    floor.go("phone", ClientCall("device", "call"))
+    floor.move("start", "phone push-to-talk")
+    phone = framed(floor.captured("phone", LOUD, LOUD, None, 16000, 1)).frame
+    # A pre-press desk buffer that was still queued must never be assigned to the old clip.
+    assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=0, source=source) is None
+    marker = b"\x02\x00" * 160
+    assert floor.captured("desk", marker, marker, None, 16000, 1, at=0.08, source=source) is None
+    match retire:
+        case "next sample":
+            assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=0.10, source=source) is None
+        case "detach":
+            floor.desk_source(None)
+            assert floor.captured("desk", LOUD, LOUD, None, 16000, 1, at=0.09, source=source) is None
+        case "stalled":
+            clock.advance_to(0.10 + DESK_RELEASE_LIMIT)
+
+    arm, start, tail, release, routed, opened, received = await frames(floor, 7)
+    assert isinstance(arm, Gate) and arm.state == "arming"
+    assert isinstance(start, Gate) and start.turn_open
+    assert isinstance(tail, GatedAudio) and tail.capture == marker
+    assert isinstance(release, Gate) and release.state == "up" and release.turn != start.turn
+    assert isinstance(routed, Gate) and routed.place == "phone"
+    assert isinstance(opened, Gate) and opened.place == "phone" and opened.turn_open
+    assert received is phone
 
 
 async def test_audio_from_while_muted_cannot_open_a_turn_or_enter_the_next_pre_roll() -> None:

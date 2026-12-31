@@ -22,7 +22,7 @@ is told by the gate as it opens and ends one.
 import asyncio
 import threading
 from collections.abc import AsyncGenerator, Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, aclosing
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -33,7 +33,7 @@ from hands.core.place import ClientCall, Modality, Place, ReplyTo, modality_at
 from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
-from hands.voice.clips import Fate, ReferenceFrames
+from hands.voice.clips import Fate, ReferenceFrames, samples_before, slot
 from hands.voice.pushtotalk import Instant
 from hands.voice.trigger import PhoneListeningMode, Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
@@ -337,6 +337,23 @@ class Framed:
 
     gate: Gate
     frame: GatedAudio
+    offset: int = 0
+
+
+# A live callback normally reaches release within the hardware and processor delay.
+# A stalled stream must still send the turn. Half a second also covers the worker's 200 ms queue.
+DESK_RELEASE_LIMIT = 0.5
+
+
+@dataclass(frozen=True)
+class _DeskRelease:
+    """The previously open turn and the gate writes awaiting its last samples."""
+
+    at: Instant
+    before: Gate
+    since: Instant | None
+    end: GateWritten
+    audio: ThreadsafeQueue[GatedAudio | None]
 
 
 class FloorControl:
@@ -354,6 +371,8 @@ class FloorControl:
         self._clock = clock
         self._gate = Gate()
         self._desk_since: Instant | None = None
+        self._desk_source: object | None = None
+        self._desk_release: _DeskRelease | None = None
         self._call_end: asyncio.Future[None] | None = None
         self._modality: Modality = modality_at(self._gate.place)
         self._record = record
@@ -364,7 +383,7 @@ class FloorControl:
         # [LAW:no-ambient-temporal-coupling] the pipeline's input, in the order the gate was written and read: each
         # write as it is made, and each frame behind every write made before its gate was read, on whichever thread.
         self._lock = lock()
-        self._frames: ThreadsafeQueue[GateWritten | GatedAudio] = ThreadsafeQueue()
+        self._frames: ThreadsafeQueue[GateWritten | GatedAudio | _DeskRelease] = ThreadsafeQueue()
 
     def captured(
         self,
@@ -376,6 +395,7 @@ class FloorControl:
         num_channels: int,
         *,
         at: Instant | None = None,
+        source: object | None = None,
     ) -> Framed | None:
         """Report that `place`'s microphone captured a buffer. Where hands is at `place`, the buffer is framed under the
         current gate and enqueued behind every gate write before it, and the frame comes back with that gate; elsewhere,
@@ -383,26 +403,93 @@ class FloorControl:
 
         [LAW:single-enforcer] the one place that decides which input the pipeline receives."""
         with self._lock:
+            if source is not None and source is not self._desk_source:
+                return None
             gate = self._gate
+            offset = 0
+            if place == "desk" and at is not None and (release := self._desk_release) is not None:
+                if at < release.at:
+                    offset = self._released_audio(release, audio, capture, reference, sample_rate, num_channels, at)
+                    if offset == len(audio):
+                        return None
+                    width = 2 * num_channels
+                    at += offset / (width * sample_rate)
+                    audio, capture = audio[offset:], capture[offset:]
+                    if reference is not None:
+                        reference = reference[offset // (width * slot(sample_rate)):]
+                else:
+                    self._finish_release()
             # The device may deliver an old buffer after the user switched listening back on.
             # Exclude it from both the pre-roll and the detector at their shared handoff.
             if place == "desk" and at is not None and self._desk_since is not None and at < self._desk_since:
                 return None
             match gate.hears(place):
                 case True:
-                    framed = Framed(gate, gate.framed(audio, capture, reference, sample_rate, num_channels))
+                    framed = Framed(gate, gate.framed(audio, capture, reference, sample_rate, num_channels), offset)
                     self._frames.put(framed.frame)
                     return framed
                 case False:
                     return None
 
-    def frames(self) -> AsyncGenerator[GateWritten | GatedAudio]:
-        """The pipeline's input, in order: each gate write, followed by the frames captured under it, from the first
-        write and the first frame on. Consumed once."""
-        return self._frames.consume()
+    def _released_audio(
+        self, release: _DeskRelease, audio: bytes, capture: bytes, reference: ReferenceFrames,
+        rate: int, channels: int, at: Instant,
+    ) -> int:
+        """Write the released end of the clip before exposing the later gate writes."""
+        width = 2 * channels
+        slot_bytes = width * slot(rate)
+        before = min(len(audio), width * samples_before(at, release.at, rate))
+        slots = (before + slot_bytes - 1) // slot_bytes
+        padded = slots * slot_bytes
+        if release.since is None or at >= release.since:
+            release.audio.put(release.before.framed(
+                audio[:before].ljust(padded, b"\x00"), capture[:before].ljust(padded, b"\x00"),
+                None if reference is None else reference[:slots], rate, channels,
+            ))
+        if at + len(audio) / (width * rate) >= release.at:
+            self._finish_release()
+        return padded
+
+    def _finish_release(self) -> None:
+        """Under the floor lock, deliver the end once and resume the pipeline's gate writes."""
+        if (release := self._desk_release) is not None:
+            self._desk_release = None
+            release.audio.put(None)
+
+    def _release_expired(self, turn: TurnId) -> None:
+        with self._lock:
+            release = self._desk_release
+            if release is None or release.before.turn != turn:
+                return
+            self._finish_release()
+        # [LAW:nothing-unseen] A stalled input cannot prevent the user's turn from being submitted.
+        ended("microphone.release_expired", self._record, begun(self._clock), None, turn=turn)
+
+    def desk_source(self, source: object | None) -> None:
+        """Retire a release when its device can no longer deliver the rest of it."""
+        with self._lock:
+            self._finish_release()
+            self._desk_source = source
+
+    async def frames(self) -> AsyncGenerator[GateWritten | GatedAudio]:
+        """The pipeline's gate writes and audio in capture order. Consumed once."""
+        async with aclosing(self._frames.consume()) as frames:
+            async for frame in frames:
+                if isinstance(frame, _DeskRelease):
+                    # Later gate writes and phone audio have their usual place in the
+                    # main queue while the previous clip gets its final desk samples.
+                    async with aclosing(frame.audio.consume()) as tail:
+                        async for samples in tail:
+                            if samples is None:
+                                break
+                            yield samples
+                    yield frame.end
+                else:
+                    yield frame
 
     def close_frames(self) -> None:
         """Release audio once pipeline input has stopped, even if it never began reading."""
+        self.desk_source(None)
         self._frames.close()
 
     def on_departure(self, departing: Callable[[ReplyTo], None]) -> None:
@@ -433,11 +520,15 @@ class FloorControl:
             self._desk_capture(self._gate.turn, captured_at)
         return moves
 
-    def end(self, turn: TurnId, how: Ending, by: Trigger) -> tuple[Move, ...]:
+    def end(
+        self, turn: TurnId, how: Ending, by: Trigger, *, released_at: Instant | None = None
+    ) -> tuple[Move, ...]:
         """Report that `by` ended turn `turn`, `how`, and get back the moves the gate made. A verdict, a limit or an ask is
         decided while the gate moves on, and one that comes after the turn is over ends nothing of the turn after it. What
         also ends a clip is the gate's own move: a hand's start over another's, a place going deaf, a call."""
-        return self._become(lambda gate: gate.step(how, by) if gate.turn == turn else ((), gate), by)
+        return self._become(
+            lambda gate: gate.step(how, by) if gate.turn == turn else ((), gate), by, released_at=released_at
+        )
 
     def go(self, to: Place, call: ClientCall | None = None) -> None:
         """Report that a call has come, `to` the phone, or gone, `to` the desk. A clip it sends is told to the watchers; no
@@ -463,7 +554,8 @@ class FloorControl:
         self._modality = to
 
     def _become(
-        self, step: Callable[[Gate], tuple[tuple[Move, ...], Gate]], by: Cause, at: Instant | None = None
+        self, step: Callable[[Gate], tuple[tuple[Move, ...], Gate]], by: Cause, at: Instant | None = None,
+        *, released_at: Instant | None = None,
     ) -> tuple[Move, ...]:
         """Write the gate `step` produces from the current one, and return the moves it made."""
         # [LAW:no-ambient-temporal-coupling] reading the gate, stepping it, storing the result and enqueuing its
@@ -477,10 +569,24 @@ class FloorControl:
             # In either case, delayed audio from that turn is not the next turn's pre-roll.
             released = isinstance(before.position, Arming | Open) and isinstance(gate.position, Resting)
             opened = before.state == "up" and gate.state != "up"
+            desk_since = self._desk_since
             if gate.place == "desk" and (before.place != "desk" or opened or released):
-                self._desk_since = self._clock.now() if at is None else at
+                boundary = released_at if released_at is not None else at
+                self._desk_since = self._clock.now() if boundary is None else boundary
             self._gate = gate
-            self._frames.put(GateWritten(gate=gate))
+            written = GateWritten(gate=gate)
+            if released_at is not None and released and before.place == gate.place == "desk" and self._desk_source is not None:
+                # [LAW:no-ambient-temporal-coupling] The floor changes now. The pipeline
+                # receives the final in-flight samples ahead of the end of the clip.
+                self._finish_release()
+                release = _DeskRelease(released_at, before, desk_since, written, ThreadsafeQueue())
+                self._desk_release = release
+                self._frames.put(release)
+                _ = self._clock.call_at(
+                    self._clock.now() + DESK_RELEASE_LIMIT, lambda: self._release_expired(before.turn)
+                )
+            else:
+                self._frames.put(written)
         # A call can connect while a desk press still owns the floor. Only relinquishing it
         # ends that listener's review, before announcing a turn on the other device.
         if self._departing and before.listener is not None and before.listener != gate.listener:
