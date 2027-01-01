@@ -633,7 +633,7 @@ def test_an_event_for_a_session_that_never_joined_changes_nothing_and_is_audited
 def let_go(event: SessionEvent) -> list[Effect]:
     # A permission or Stop hook the registry cannot block on is released at once instead of hanging.
     match event:
-        case PermissionRequested(request=request) | Stopped(request=request):
+        case PermissionRequested(request=request) | Stopped(request=request) if request is not None:
             return [Reply(ONE.id, request, Withdraw())]
         case _:
             return []
@@ -1861,10 +1861,10 @@ def test_a_held_stop_and_the_stop_again_after_it_each_tell_their_part_once_the_r
     assert effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("First."), ids=frozenset({TURN, NEXT})),
-        Reply(ONE.id, first.request, Withdraw()),
+        Reply(ONE.id, RequestId("first"), Withdraw()),
         Compare(ONE.id, again=True),
         Summarise(ONE.id, NEXT, ToldByStop("Second."), ids=frozenset({NEXT})),
-        Reply(ONE.id, again.request, Withdraw()),
+        Reply(ONE.id, RequestId("again"), Withdraw()),
     ]
     assert live(after).stops == ()
 

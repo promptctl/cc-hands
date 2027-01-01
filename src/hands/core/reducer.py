@@ -882,7 +882,7 @@ def _unwaited(event: SessionEvent) -> list[Effect]:
     # A permission or Stop hook from a session this registry cannot block, such as one that started before the
     # daemon did, is let go at once rather than left to hang until Claude Code kills it.
     match event:
-        case PermissionRequested(session=session, request=request) | Stopped(session=session, request=request):
+        case PermissionRequested(session=session, request=request) | Stopped(session=session, request=request) if request is not None:
             return [Reply(session, request, Withdraw())]
         case _:
             return []

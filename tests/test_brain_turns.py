@@ -411,7 +411,7 @@ class _UnhearingReader(Reader):
     """Its model hears no hook it is given."""
 
     @override
-    async def hooked(self, hook: Hook) -> StopHeld | None:
+    async def hooked(self, hook: Hook, *, after_stop: Callable[[], Awaitable[None]] | None = None) -> StopHeld | None:
         raise RuntimeError("the model broke")
 
 
@@ -421,9 +421,9 @@ def _heard_late(clock: VirtualClock) -> type[Reader]:
 
     class Late(Reader):
         @override
-        async def hooked(self, hook: Hook) -> StopHeld | None:
+        async def hooked(self, hook: Hook, *, after_stop: Callable[[], Awaitable[None]] | None = None) -> StopHeld | None:
             arrived = clock.at
-            held = await super().hooked(hook)
+            held = await super().hooked(hook, after_stop=after_stop)
             clock.advance_to(max(clock.at, arrived + TAKE_SECONDS + 1))
             return held
 
@@ -1584,10 +1584,79 @@ async def test_a_brain_stop_let_go_undecided_fails_every_turn_open_and_the_turn_
     [turn] = events(recorded, "brain.turn")
     assert (turn.outcome, turn.facts["order_lost"], turn.facts["ids"]) == (
         "failed",
-        "the Stop of q was let go before it was decided",
+        "the Stop of q was let go before its processing finished",
         ("p1",),
     )
-    assert taken(errors) == ["the brain lost the order of its turns: the Stop of q was let go before it was decided"]
+    assert taken(errors) == ["the brain lost the order of its turns: the Stop of q was let go before its processing finished"]
+
+
+@pytest.mark.parametrize("ending", ["comparison", "drain", "terminal exit"])
+async def test_the_brain_releases_a_stop_while_ordered_effects_are_held(errors: list[str], ending: str) -> None:
+    hold_final_drain = ending != "comparison"
+    shutting_down = ending == "terminal exit"
+    clock = VirtualClock()
+    loop = asyncio.get_running_loop()
+    comparing, baseline = loop.create_future(), loop.create_future()
+    compare_done, baseline_done = loop.create_future(), loop.create_future()
+    hold_baseline = False
+
+    class GatedChanges(NoChanges):
+        @override
+        async def compare(self, session: SessionId, again: bool) -> None:
+            comparing.set_result(None)
+            await compare_done
+
+        @override
+        async def snapshot(self, session: SessionId, cwd: Path) -> None:
+            if hold_baseline:
+                baseline.set_result(None)
+                await baseline_done
+
+    recorded: list[Entry] = []
+    brain, keys = _built(clock, recorded.append, changes=GatedChanges())
+    turn = await _typed_turn(brain, "hello")
+    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="hello"))
+    _took(brain, "n1", NOTICE)
+    (notified,) = brain._claude_turns.opened_itself
+    deadline = clock.now() + TAKE_SECONDS
+    stopping = asyncio.ensure_future(
+        brain.posted("Stop", _hooked("Stop", "p1", last_assistant_message="Hi.", stop_hook_active=False))
+    )
+    try:
+        await comparing
+        if hold_final_drain:
+            # Put a new baseline behind the Stop's Reply so only the final drain is still holding the hook.
+            hold_baseline = True
+            _ = brain._sessions.apply(Prompted(SessionId(SESSION), clock.now(), None, PromptId("p2"), "after stop"))
+            compare_done.set_result(None)
+            await baseline
+            assert turn.answered.result() == BrainAnswered(PromptId("p1"), None)
+        await clock.scheduled(deadline)
+        if shutting_down:
+            keys.exit.set_result(StoppedByHands(Exited(0)))
+        else:
+            clock.advance_to(deadline)
+        assert await stopping == {}
+        assert not (baseline_done if hold_final_drain else compare_done).done()
+        assert (clock.now() < deadline) if shutting_down else clock.now() == deadline
+        with pytest.raises(BrainGone if shutting_down else process.OrderLost):
+            await notified.ended
+        if not hold_final_drain:
+            with pytest.raises(process.OrderLost):
+                await turn.answered
+    finally:
+        if not compare_done.done():
+            compare_done.set_result(None)
+        if not baseline_done.done():
+            baseline_done.set_result(None)
+    await brain._sessions.drained(SessionId(SESSION))
+    await until(lambda: any(isinstance(each.facts.get("applied"), Stopped) for each in events(recorded, "applied")))
+    if shutting_down:
+        assert taken(errors) == []
+    else:
+        [said] = taken(errors)
+        assert "the Stop of p1 was let go" in said
+    assert sum(isinstance(each.facts.get("applied"), Stopped) for each in events(recorded, "applied")) == 1
 
 
 async def test_a_brain_prompt_hook_answered_past_its_timeout_fails_every_turn_open(errors: list[str]) -> None:

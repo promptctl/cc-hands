@@ -9,23 +9,24 @@ alone, as it has since, so its hook is let go.
 import asyncio
 import fcntl
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from hands.clock import Clock
 from hands.core.effects import HookReply
 from hands.core.events import Abandoned, Prompted, Stopped
-from hands.core.session import Membership, RequestId
+from hands.core.session import Membership, RequestId, SessionId
 from hands.sessions.appended import Position
 from hands.sessions.audit import Record
 from hands.sessions.home import Home
-from hands.sessions.hooks import PermissionHook, hook_output, parse_display, parse_hook
+from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_display, parse_hook
 from hands.sessions.membership import record_hook
 from hands.sessions.names import Finished, Naming
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
-from hands.sessions.reader import Reader
+from hands.sessions.reader import HookReader, Reader
 from hands.sessions.registry import Sessions
 from hands.sessions.spool import ASKING, HEARING, REPLIES, Heard, Unheard, answer, withdraw_titles
 from hands.sessions.spoolreader import DirectoryChanges, Read, Torn, catch_up, follow
@@ -44,6 +45,20 @@ class _Held:
 
     replying: "asyncio.Future[HookReply]"
     answering: "asyncio.Task[bool]"
+
+
+@dataclass(frozen=True)
+class _QueuedHook:
+    previous: asyncio.Future[None] | None
+    prepared: asyncio.Future[None]
+
+    def ready(self) -> Awaitable[None]:
+        self.prepared.set_result(None)
+        return self.prepared if self.previous is None else asyncio.shield(self.previous)
+
+
+class _LiveHooks(Protocol):
+    def live(self, read: Read, written_at: float) -> Awaitable[None]: ...
 
 
 class Hearing:
@@ -76,6 +91,7 @@ class Hearing:
         # reaches the hook or the hook is gone: added as the request is heard (`_heard`), and taken out by the task
         # answering it as it ends, only while it is still that task's (`_answered`).
         self._held: dict[Path, _Held] = {}
+        self._ordered: dict[SessionId, asyncio.Future[None]] = {}
 
     def past(self, read: Read, written_at: float) -> None:
         """A line spooled before hands started: the session's file kept as it says, and a dialog it put up let stand.
@@ -97,8 +113,53 @@ class Hearing:
                     fail(f"a spooled hook from before hands started names no session hands can keep: {error}")
                 # A hook still waiting on it is let go as catching up ends (`_let_go_earlier`).
 
-    async def live(self, read: Read, written_at: float) -> None:
-        """A line spooled as its hook ran, heard to the end before the session's next."""
+    async def receive(self, read: Read, written_at: float) -> asyncio.Future[None] | None:
+        """Hear a record now, or return the ordered receipt the spool must keep behind its checkpoint."""
+        session_id = read.hook.fields.get("session_id") if isinstance(read, Heard) else None
+        name = read.hook.fields.get("hook_event_name") if isinstance(read, Heard) else None
+        is_stop = name in ("Stop", "StopFailure")
+        if isinstance(session_id, str) and name != "PermissionRequest":
+            session = SessionId(session_id)
+            previous = self._ordered.get(session)
+            if previous is not None or self._reader.pending_stops(session):
+                queued = _QueuedHook(previous, asyncio.get_running_loop().create_future())
+
+                async def deliver() -> None:
+                    try:
+                        await self.live(read, written_at, queued=queued)
+                        if is_stop and (receipt := self._reader.stop_receipt(session)) is not None:
+                            await receipt
+                    finally:
+                        if not queued.prepared.done():
+                            queued.prepared.set_result(None)
+
+                delivery: Awaitable[None] = deliver()
+                ordering = asyncio.ensure_future(delivery)
+                self._ordered[session] = ordering
+
+                def remove(done: asyncio.Future[None]) -> None:
+                    if self._ordered.get(session) is done:
+                        del self._ordered[session]
+
+                ordering.add_done_callback(remove)
+                try:
+                    # Membership and the parsed hook are captured in file order before a later
+                    # permission request can pass the queued hook's model admission.
+                    await asyncio.shield(queued.prepared)
+                except asyncio.CancelledError:
+                    _ = ordering.cancel()
+                    await asyncio.gather(ordering, return_exceptions=True)
+                    raise
+                return ordering
+
+        listening: _LiveHooks = self
+        await listening.live(read, written_at)
+        if is_stop and isinstance(session_id, str):
+            return self._reader.stop_receipt(SessionId(session_id))
+        return None
+
+    async def live(self, read: Read, written_at: float, *, queued: _QueuedHook | None = None) -> None:
+        """Apply a spooled hook and record how it was heard."""
         # [LAW:nothing-unseen] one event for each line heard.
         with unit("hook", self._record, begun(self._sessions.clock)):
             match read:
@@ -121,7 +182,7 @@ class Hearing:
                             _ = held.replying.cancel()
                 case Heard() as heard:
                     try:
-                        await self._heard(heard, written_at)
+                        await self._heard(heard, written_at, queued)
                     except Rejected as error:
                         fail(f"rejected hook: {error}")
                         # A request hands will not hold is let go, its dialog standing: [LAW:single-enforcer] `_let_go`
@@ -154,14 +215,17 @@ class Hearing:
         record_hook(self._processes, self._home, event, named, written_at)
         return named
 
-    async def _heard(self, heard: Heard, written_at: float) -> None:
+    async def _heard(self, heard: Heard, written_at: float, queued: _QueuedHook | None) -> None:
         event = heard.hook.text("hook_event_name")
         annotate(hook=event, session=heard.hook.session_id())
         # [LAW:effects-at-boundaries] the membership files are read and written off the event loop.
         named = await asyncio.to_thread(self._record_membership, heard, written_at)
         match event:
             case "MessageDisplay":
-                await self._sessions.apply(parse_display(heard.hook, at=self._sessions.now()))
+                displayed = parse_display(heard.hook, at=self._sessions.now())
+                if queued is not None:
+                    await queued.ready()
+                await self._reader.hooked(Hook(event, displayed.session, None, displayed))
                 return
             case _:
                 pass
@@ -172,6 +236,8 @@ class Hearing:
             heard=self._sessions.stamp(),
             request=RequestId(self._sessions.clock.uuid()),
         )
+        if queued is not None:
+            await queued.ready()
         match said:
             case PermissionHook():
                 match heard.reply:
@@ -204,17 +270,35 @@ class Hearing:
                     and current.membership.pid == named.pid
                 ):
                     self._submitted(said.happened, heard.start)
-                held = await self._reader.hooked(said)
                 match said.happened:
                     case Stopped() as stopped:
-                        annotate(stop=held)
-                        live = self._sessions.live_session(stopped.session)
-                        if stopped.closing is not None and live is not None and live.membership == named:
-                            self._names.finished(Finished(named, stopped.closing, heard.incarnation, live.generation, heard.at_stop))
+                        deferred = False
+
+                        async def name_finished_turn() -> None:
+                            live = self._sessions.live_session(stopped.session)
+                            if stopped.closing is None or live is None or live.membership != named:
+                                return
+                            turn = Finished(named, stopped.closing, heard.incarnation, live.generation, heard.at_stop)
+                            if deferred:
+                                # The hook event was emitted at its deadline. Late naming has its own event.
+                                with unit("hook.stop.naming", self._record, begun(self._sessions.clock)):
+                                    annotate(session=stopped.session)
+                                    self._names.finished(turn)
+                            else:
+                                self._names.finished(turn)
+
+                        finishing: Callable[[], Awaitable[None]] = name_finished_turn
+                        reader: HookReader = self._reader
+                        try:
+                            held = await reader.hooked(said, after_stop=finishing)
+                            annotate(stop=held)
+                        finally:
+                            deferred = True
                     case Prompted() as prompted if heard.title is not None:
+                        await self._reader.hooked(said)
                         await self._names.taken(prompted.session, named.transcript, heard.title)
                     case _:
-                        pass
+                        await self._reader.hooked(said)
 
     async def _asked(
         self, said: PermissionHook, reply: Path, replying: "asyncio.Future[HookReply]", began: Begun
@@ -404,7 +488,7 @@ async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.E
             # Past ends here: a hook that asks from now on finds this hands, and its request is heard live.
             os.close(asking)
         caught_up.set()
-        await follow(home.spool, changes, positions, hearing.live, hearing.ended)
+        await follow(home.spool, changes, positions, hearing.receive, hearing.ended)
     finally:
         changes.close()
         await hearing.release()

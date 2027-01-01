@@ -1,8 +1,9 @@
 """The one owner of the session registry."""
 
 import asyncio
+from asyncio import wait
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -212,11 +213,10 @@ class Sessions:
         self._waiting: dict[RequestId, asyncio.Future[HookReply]] = {}
         # A spooled hook has a separate writer between deciding a reply and handing it to Claude.
         self._deliveries: dict[RequestId, asyncio.Future[bool]] = {}
-        # Set once, at shutdown: from then on a permission hook is let go as soon as it asks.
         self._released = False
-        # The waiting hooks shutdown let go, each marked as its future is resolved: a Stop decided by the reducer just
-        # before shutdown began was decided, though shutdown has since released everything.
-        self._let_go: set[RequestId] = set()
+        self._stops_released = False
+        # Stop responses outlive a reducer Reply when their caller also needs an ordered drain.
+        self._stop_releases: dict[RequestId, Callable[[], None]] = {}
         self._heard: asyncio.Queue[Heard] = asyncio.Queue()
         # Apart from what is heard: a summary takes seconds of model time, which must not hold up a permission request.
         self.watches = Watches()
@@ -359,34 +359,106 @@ class Sessions:
             await asyncio.wait({after})
         await self._perform_all(performed, indices)
 
-    async def stop(self, event: Stopped) -> StopHeld:
-        """Apply a Stop, and return once the reducer has decided whose it is, or once the hold has passed without that,
-        saying which.
+    def stop(
+        self,
+        event: Stopped,
+        *,
+        prepare: Callable[[], Awaitable[None]] | None = None,
+        admitted: Callable[[], None] = lambda: None,
+        started: Callable[[asyncio.Future[None]], None] | None = None,
+        after: Callable[[], Awaitable[None]] | None = None,
+    ) -> Coroutine[object, object, StopHeld]:
+        """Bound the hook from dispatch while the session keeps the work in effect order."""
 
-        The brain's Claude Code waits on its hook meanwhile, so what deciding it calls for, a comparison and the baseline
-        of a turn queued behind it, is done before it goes on [LAW:no-ambient-temporal-coupling]; a working session's
-        spooled Stop holds only the hearing of that session's next record (hands.sessions.spoolreader). The hold is the
-        one bound on that wait, whatever the transcript's reading costs: past it, the hook is let go.
-        """
-        waiting = asyncio.get_running_loop().create_future()
-        self._waiting[event.request] = waiting
-        try:
-            await self.apply(event)
-            async with self._clock.timeout(self._stop_hold):
-                await asyncio.shield(waiting)
-            # [LAW:no-ambient-temporal-coupling] which resolved this hold is read off the hold, not off whether
-            # shutdown has begun by the time this resumes.
-            return "released" if event.request in self._let_go else "decided"
-        except TimeoutError:
-            # Claude Code goes on before the Stop is decided.
-            await self.apply(Abandoned(event.session, event.request, self._clock.now()))
-            return "let go"
-        except asyncio.CancelledError:
-            await self.apply(Abandoned(event.session, event.request, self._clock.now()))
-            raise
-        finally:
-            del self._waiting[event.request]
-            self._let_go.discard(event.request)
+        async def stopping() -> StopHeld:
+            request = event.request
+            assert request is not None  # The Reader gives the wait the request from the parsed hook.
+            deadline = self._clock.now() + self._stop_hold
+            loop = asyncio.get_running_loop()
+            waiting: asyncio.Future[HookReply] = loop.create_future()
+            released: asyncio.Future[None] = loop.create_future()
+            self._waiting[request] = waiting
+            if self._stops_released:
+                released.set_result(None)
+                waiting.set_result(Withdraw())
+
+            in_model = False
+            left = False
+
+            def abandon() -> None:
+                self.hear(Abandoned(event.session, request, self._clock.now()))
+
+            def apply_stop() -> asyncio.Future[None]:
+                nonlocal in_model
+                holding = not left and not released.done() and self._clock.now() < deadline
+                applying = self.apply(event if holding else replace(event, request=None))
+                in_model = holding
+                return applying
+
+            def let_go() -> None:
+                nonlocal left
+                left = True
+                if in_model:
+                    abandon()
+                if not waiting.done():
+                    waiting.set_result(Withdraw())
+
+            # The no-preparation entry point can decide synchronously, as apply always does.
+            initial = apply_stop() if prepare is None else None
+
+            async def process() -> None:
+                try:
+                    if prepare is not None:
+                        await prepare()
+                    applying = initial if initial is not None else apply_stop()
+                finally:
+                    admitted()
+                # [LAW:no-ambient-temporal-coupling] the response timeout does not cancel these ordered effects or their drain.
+                await applying
+                await waiting
+                if after is not None:
+                    await after()
+
+            work = asyncio.ensure_future(process())
+            self._hearing.add(work)
+
+            def release_response() -> None:
+                if not work.done() and not released.done() and (after is not None or not waiting.done()):
+                    released.set_result(None)
+                    logger.info(f"shutting down: Stop request {request} is let go")
+                if not waiting.done():
+                    waiting.set_result(Withdraw())
+
+            self._stop_releases[request] = release_response
+            if started is not None:
+                started(work)
+            try:
+                try:
+                    async with self._clock.timeout(max(0, deadline - self._clock.now())):
+                        await wait({work, released}, return_when=asyncio.FIRST_COMPLETED)
+                except TimeoutError:
+                    let_go()
+                    return "released" if released.done() else "let go"
+                if released.done():
+                    let_go()
+                    return "released"
+                work.result()
+                if self._clock.now() >= deadline:
+                    let_go()
+                    return "let go"
+                return "decided"
+            except asyncio.CancelledError:
+                let_go()
+                raise
+            finally:
+                if left:
+                    work.add_done_callback(self._performed)
+                else:
+                    self._hearing.discard(work)
+                del self._waiting[request]
+                del self._stop_releases[request]
+
+        return stopping()
 
     def hold(
         self, event: PermissionRequested, *, delivered: asyncio.Future[bool] | None = None
@@ -420,7 +492,6 @@ class Sessions:
         if self._waiting.get(request) is waiting:
             del self._waiting[request]
             _ = self._deliveries.pop(request, None)
-        self._let_go.discard(request)
 
     async def waited(self, event: PermissionRequested, replying: "asyncio.Future[HookReply]") -> HookReply:
         """The reply a held request's hook is answered with, waited on by what answers its hook."""
@@ -442,14 +513,20 @@ class Sessions:
             await self.apply(Abandoned(event.session, event.request, self._clock.now()))
             raise
 
+    def release_stops(self) -> None:
+        """Release open Stop responses when their terminal or listener shuts down."""
+        self._stops_released = True
+        for release in self._stop_releases.values():
+            release()
+
     def release_waiting(self) -> None:
-        """At shutdown, let every waiting hook go undecided, and every later one as it asks: its session's own dialog stands, and the daemon can exit."""
+        """At listener shutdown, leave dialogs to their sessions and release open Stop responses."""
         self._released = True
+        self.release_stops()
         for request, waiting in self._waiting.items():
             if not waiting.done():
                 logger.info(f"shutting down: request {request} is left to its session's dialog")
                 waiting.set_result(Withdraw())
-                self._let_go.add(request)
 
     def deliver(self, request: RequestId, decision: Decision) -> Awaitable[Delivery]:
         """Decide synchronously and confirm the handoff to the waiting hook before telling the listener."""
