@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast, override
 
 import pytest
-from faketerminals import FakeFritters, FakePane, FakeServer, FakeTerminals, keyed
+from faketerminals import EMPTY_CLAUDE_PROMPT, FakeFritters, FakePane, FakeServer, FakeTerminals, keyed
 from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -397,7 +397,7 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
     typed: list[Type[Input]] = []
     clock = VirtualClock()
     written: asyncio.Future[None] = asyncio.Future()
-    terminal = FakePane(pane.id, 101, pane.session, screen=EMPTY_PROMPT)
+    terminal = FakePane(pane.id, 101, pane.session, screen=EMPTY_CLAUDE_PROMPT)
     terminals = FakeTerminals({pane.socket: FakeServer([terminal])})
 
     async def type_recorded(effect: Type[Input]) -> None:
@@ -436,7 +436,6 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
     assert id not in sessions.pending_drafts
 
 
-EMPTY_PROMPT = "───────\n❯\u00a0\x1b[2mAsk Claude\x1b[0m\n───────"
 OCCUPIED_PROMPT = "───────\n❯\u00a0unfinished prompt\n───────"
 
 
@@ -456,20 +455,22 @@ async def test_a_tmux_draft_refuses_before_typing_for_local_and_directed_sends(t
 
     assert "Your draft is still staged" in await reviewed(sessions, id)
     request = Action("test connection", 1, id, SendPrompt(original.words.text), str(original.generation))
-    assert (await apply_directed(sessions, request)).status == "unwritten"
+    with unit("host.action", unrecorded, begun(clock)):
+        assert (await apply_directed(sessions, request)).status == "unwritten"
     assert terminal.read == ""
     assert terminal.screen == prompt
     assert sessions.pending_drafts[id] is original
 
-    terminal.screen = EMPTY_PROMPT
-    assert (await apply_directed(sessions, request)).status == "written"
+    terminal.screen = EMPTY_CLAUDE_PROMPT
+    with unit("host.action", unrecorded, begun(clock)):
+        assert (await apply_directed(sessions, replace(request, number=2))).status == "written"
     assert terminal.read == keyed(Text(original.words.text))
     assert sessions.pending_drafts[id] is original
 
 
 async def test_tmux_checks_the_latest_prompt_and_preserves_a_newer_draft_on_refusal(tmp_path: Path) -> None:
     pane = Pane(tmp_path / "default", "%3", "work", 0)
-    terminal = FakePane(pane.id, 101, pane.session, screen=EMPTY_PROMPT)
+    terminal = FakePane(pane.id, 101, pane.session, screen=EMPTY_CLAUDE_PROMPT)
     reading: asyncio.Future[None] = asyncio.Future()
     captured: asyncio.Future[None] = asyncio.Future()
 
@@ -860,6 +861,7 @@ async def test_a_reviewed_app_draft_needs_new_evidence_from_that_conversation(tm
     clock.advance(5 if source == "timeout" else 0.05)
     if source in {"resume", "timeout"}:
         assert "Check that terminal" in await sending
+        assert sid not in sessions.pending_drafts
     else:
         assert await sending == "Sent the draft to shop."
     assert typed == [Submission(sid, Fritter(socket, member.pid) if source == "plugin" else pane,
