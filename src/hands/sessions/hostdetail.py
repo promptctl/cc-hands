@@ -3,7 +3,7 @@
 import json
 import re
 from asyncio import to_thread
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -103,8 +103,15 @@ def answer_from(fields: Payload) -> tuple[ReadRequest, Detail | HostBusy]:
     )
 
 
-async def read_detail(find: Callable[[SessionId], Session | None], session_id: SessionId) -> Detail:
+async def read_detail(
+    find: Callable[[SessionId], Session | None],
+    session_id: SessionId,
+    *,
+    refresh: Callable[[SessionId], Awaitable[None]] | None = None,
+) -> Detail:
     """Only local membership can name the transcript. A dialog that arrived during the read takes precedence."""
+    if refresh is not None:
+        await refresh(session_id)
     session = find(session_id)
     if session is None:
         return Detail("gone", "This session is no longer on this host.")
@@ -128,6 +135,8 @@ async def read_detail(find: Callable[[SessionId], Session | None], session_id: S
             latest = step.text if isinstance(step, Said) else describe(step, _DETAIL)
             break
 
+    if refresh is not None:
+        await refresh(session_id)
     now = find(session_id)
     if now is None or now.generation != session.generation or now.membership != session.membership:
         return Detail("gone", "The session that was asked about is no longer on this host.")

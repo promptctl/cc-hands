@@ -98,7 +98,7 @@ from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
 from hands.sessions.overlays import Watches
 from hands.sessions.terminals import PreparePrompt, SubmitPrompt, Unconfirmed, Untyped
-from hands.sessions.transcript import Titles
+from hands.sessions.transcript import NameRead
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
 
 # How late a settled burst of a session's progress can be heard: the period `Sessions.keep_time` is run at.
@@ -110,6 +110,13 @@ StopHeld = Literal["decided", "let go", "released"]
 
 # Every kind of effect the core decides, each counted on the event of what called for it, 0 for one it did not.
 EFFECT_KINDS = tuple(kind.__name__ for kind in get_args(Effect))
+
+
+@dataclass(frozen=True)
+class _SessionName:
+    membership: Membership
+    generation: int
+    read: NameRead
 
 
 @dataclass(frozen=True)
@@ -198,11 +205,9 @@ class Sessions:
         # The names hands decided and has not yet given, which every listing names its session by. A daemon given none
         # has decided none.
         self._names = names
-        # The name each session's transcript holds, read on from where it was last read, so a listing reads no transcript
-        # whole but the first time.
-        self._titles = Titles()
-        # What each session's last read of its name could not read, as it was said: said again only as it changes.
-        self._unread: dict[SessionId, tuple[str, ...]] = {}
+        # The last title observation for each membership, brought by the Reader.
+        self._titles: dict[SessionId, _SessionName] = {}
+        self._read_title: Callable[[SessionId], Awaitable[None]] | None = None
         # A blocking hook's connection waits on its future; only a Reply effect resolves one, until shutdown lets them all go.
         self._waiting: dict[RequestId, asyncio.Future[HookReply]] = {}
         # A spooled hook has a separate writer between deciding a reply and handing it to Claude.
@@ -758,20 +763,47 @@ class Sessions:
         known = self._registry.sessions.get(session)
         return None if known is None else self._listing(known)
 
-    def _listing[S: Known](self, session: S) -> Listing[S]:
-        id = session.membership.id
-        read = self._titles.name(session.membership.transcript, identify=True)
-        if read.unread != self._unread.get(id, ()):
+    def attach_title_reader(self, read: Callable[[SessionId], Awaitable[None]]) -> None:
+        """Connect the Reader that owns the transcript cursor for this registry."""
+        self._read_title = read
+
+    def refresh_title(self, session: SessionId) -> Awaitable[None]:
+        """Check the title of one selected session at a guarded action boundary."""
+        if self._read_title is not None:
+            return self._read_title(session)
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+    def title_read(self, observed: Session, read: NameRead) -> None:
+        """Publish a transcript title only for the membership the Reader observed."""
+        id = observed.membership.id
+        current = self.live_session(id)
+        if current is None or current.membership != observed.membership or current.generation != observed.generation:
+            return
+        before = self._name_read(current)
+        if read.file_id is None:
+            read = replace(read, name=before.name)
+        if read.file_id is not None or read.unread != before.unread:
             for fault in read.unread:
-                # [LAW:no-silent-failure] the name read before stands, so the session is listed, spoken and answered by
-                # it, or under its project before it has one, and the log says what kept it from a newer one: as it
-                # begins or changes, not at every listing, which a host's agent makes every few seconds.
-                logger.error(f"cannot read the name of session {id} from {session.membership.transcript}: {fault}")
-        if read.unread:
-            self._unread[id] = read.unread
-        else:
-            _ = self._unread.pop(id, None)
-        return Listing(session, self._names.listed(id, read))
+                # [LAW:no-silent-failure] a title failure is said as it begins or changes, independently of listings.
+                logger.error(f"cannot read the name of session {id} from {current.membership.transcript}: {fault}")
+        self._titles[id] = _SessionName(current.membership, current.generation, read)
+        if (read.name, read.file_id) != (before.name, before.file_id):
+            self._changed()
+
+    def _name_read(self, session: Known) -> NameRead:
+        observed = self._titles.get(session.membership.id)
+        if observed is None or observed.generation != session.generation:
+            return NameRead(None)
+        if observed.membership != session.membership:
+            # EnterWorktree can move a transcript without restarting the session. Keep its last title,
+            # but do not use the old path's file identity to validate a pending name for the new path.
+            return NameRead(observed.read.name)
+        return observed.read
+
+    def _listing[S: Known](self, session: S) -> Listing[S]:
+        return Listing(session, self._names.listed(session.membership.id, self._name_read(session)))
 
     async def _perform_all(self, performed: list[Performed], indices: list[int]) -> None:
         """Perform the effects at `indices` in order, each written back into `performed` as it ends; the first to fail

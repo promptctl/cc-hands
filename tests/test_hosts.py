@@ -23,7 +23,7 @@ from conftest import FILED_AT
 from fakeparties import main_on_fakes
 from fakeprocesses import Running, processes
 from faketerminals import FakeFritters, FakeTerminals
-from fixtures.sessionregistry import new_sessions
+from fixtures.sessionregistry import ReadsSessions, new_sessions
 from hosthub import HUB, PERIOD, Heard, Hub
 from spooled import Waiting
 
@@ -369,6 +369,7 @@ class Peer:
     home: Home
     sessions: Sessions
     hearing: Hearing
+    reader: ReadsSessions
     recorded: list[Entry]
     reporter: Reporter
     delivering: Delivering
@@ -453,7 +454,7 @@ def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING, *, na
         reader,
         lambda: undelivered(delivering.now),
     )
-    return Peer(home, sessions, hearing, recorded, Reporter(sessions, changed, clock, PERIOD, names=names), delivering, changed, names)
+    return Peer(home, sessions, hearing, reader, recorded, Reporter(sessions, changed, clock, PERIOD, names=names), delivering, changed, names)
 
 
 @asynccontextmanager
@@ -546,6 +547,7 @@ async def test_naming_and_reporting_agree_after_transcript_replacement(tmp_path:
         replacement = tmp_path / "replacement.jsonl"
         _ = replacement.write_text("")
         _ = replacement.replace(member.transcript)
+        await host.reader.read()
         assert host.reporter.standing()[FIRST].name is None
         _ = await host.hooked(member, "Stop", last_assistant_message="Replacement", stop_hook_active=False,
                               prompt_id="replacement", permission_mode="default")
@@ -662,6 +664,7 @@ async def test_a_queued_stop_cannot_adopt_a_user_rename_as_its_original_baseline
         resume.set_result("First work")
         await finished
         assert "User chose this" not in contexts[-1]
+        await host.reader.read()
         assert host.reporter.standing()[SECOND].name == "User chose this"
         assert not list(host.home.spool.glob(f"{SECOND}.*.title"))
 
@@ -1022,7 +1025,7 @@ async def test_a_hook_held_at_a_dialog_reaches_the_hub_as_held_and_answering_it_
         assert hub.heard.standing(A) == a.reporter.standing()
 
 
-async def test_a_session_renamed_reaches_the_hub_with_its_new_name_alone_within_a_period(tmp_path: Path) -> None:
+async def test_a_reader_observes_a_rename_and_wakes_the_reporter(tmp_path: Path) -> None:
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
     a = peer(tmp_path / "a", clock)
@@ -1030,7 +1033,7 @@ async def test_a_session_renamed_reaches_the_hub_with_its_new_name_alone_within_
     async with running(hub, reporting(hub, a, A, hub.enroll(A))):
         await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
         before = hub.heard.standing(A)[FIRST]
-        # `/rename`, which changes nothing the registry holds: the Reporter reads it at its next period.
+        # A /rename has no hook. The Reader observes the title on its next pass.
         # Written compact, as Claude Code writes its records: a title is found by its bytes before it is parsed.
         _ = membership.transcript.write_text(
             json.dumps(
@@ -1038,9 +1041,9 @@ async def test_a_session_renamed_reaches_the_hub_with_its_new_name_alone_within_
             )
             + "\n"
         )
-        await clock.scheduled(clock.at + PERIOD)
-        clock.advance(PERIOD)
+        await a.reader.read()
         await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name is not None)
+        assert clock.now() == 0
         assert hub.heard.standing(A)[FIRST] == replace(before, name="fix the build")
         assert isinstance(hub.heard.reports[-1].message, SessionUpdate)
 
@@ -2283,6 +2286,9 @@ async def test_spoken_title_is_checked_on_the_host_before_its_next_report(tmp_pa
         desk.sessions.hear(SessionJoined(member, "resume"))
         await hub.heard.until(lambda: hub.heard.standing(HUB)[FIRST] != previous)
         assert (await follow.body(which="selected"))["kind"] == "absent"
+        await desk.reader.read()
+        await hub.heard.until(lambda: hub.heard.standing(HUB)[FIRST].name == "cart")
+        assert "Shop, cart" in str((await show.body(include_quiet=True))["says"])
         assert (await follow.body(which="listed", name="Shop cart"))["project"] == "Shop"
         assert clock.now() == 0
 

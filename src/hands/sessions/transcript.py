@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -89,6 +89,21 @@ class NameRead:
     file_id: str | None = None
 
 
+def names_in(lines: Iterable[bytes], before: str | None, file_id: str | None) -> NameRead:
+    """Read title records among complete transcript lines, keeping the last readable title."""
+    name = before
+    unread: list[str] = []
+    for line in lines:
+        if CUSTOM_TITLE_RECORD in line:
+            try:
+                record = Payload.parse(line)
+                if record.text("type") == "custom-title":
+                    name = record.text(CUSTOM_TITLE_FIELD)
+            except Rejected as fault:
+                unread.append(str(fault))
+    return NameRead(name, tuple(unread), file_id)
+
+
 class Titles:
     """The newest name of each transcript, each read on from where it was last read: a transcript of tens of megabytes
     is read once, and after that only what was appended to it since.
@@ -131,19 +146,10 @@ class Titles:
         # a record is whole only once its newline is written, so the tail after the
         # last newline is never parsed: it is read again, whole, the next time.
         *complete, unfinished = raw.split(b"\n")
-        name = titled.name
-        unread: list[str] = []
-        for line in complete:
-            if CUSTOM_TITLE_RECORD in line:
-                try:
-                    record = Payload.parse(line)
-                    if record.text("type") == "custom-title":
-                        name = record.text(CUSTOM_TITLE_FIELD)
-                except Rejected as fault:
-                    unread.append(str(fault))
+        read = names_in(complete, titled.name, file_id if require_file or end is not None or identify else None)
         # [LAW:no-silent-failure] read past, so what is wrong with a record is said once, not at every read after it.
-        self._titled[transcript] = _Titled(titled.read + len(raw) - len(unfinished), name, file_id)
-        return NameRead(name, tuple(unread), file_id if require_file or end is not None or identify else None)
+        self._titled[transcript] = _Titled(titled.read + len(raw) - len(unfinished), read.name, file_id)
+        return read
 
 
 # Only these record types carry a turn; the rest (modes, titles, snapshots, every other attachment) are skipped unparsed.

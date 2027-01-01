@@ -3,9 +3,12 @@ of its own that cannot import conftest, imports it as sessionregistry."""
 
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
+from typing import Protocol
 
 from hands.core.effects import Input, Type
 from hands.core.tmux import Keyboard
+from hands.sessions.reader import Reader
+from hands.sessions.tail import Tails
 from hands.sessions.registry import Sessions, unread, untyped
 
 # The registry's own stand-ins for a typist and a keyboard reader, typed as its constructor takes them: an async
@@ -18,3 +21,12 @@ _keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = unread
 # its typist or sinks. The clock has no default: a test on the machine's clock names SYSTEM, where the clock boundary
 # sees it. Left unannotated on purpose: `partial[Sessions]` would stop pyrefly checking those names and types.
 new_sessions = partial(Sessions, record=lambda _: None, typist=_typist, keyboards=_keyboards)
+
+
+
+class ReadsSessions(Protocol):
+    def read(self) -> Awaitable[None]: ...
+
+
+def reader_for(sessions: Sessions) -> ReadsSessions:
+    return Reader(sessions, Tails(sessions), sessions.apply)

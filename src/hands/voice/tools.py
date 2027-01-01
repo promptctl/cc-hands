@@ -170,6 +170,7 @@ def acts(
             return await _codex_reply(
                 sessions, session, answer_id=answer_id, part="test results" if question == "tests" else ""
             )
+        await sessions.refresh_title(session)
         if not choice.matches_local(sessions.listing(session)):
             return None
         answer = CompletedAnswer.read(sessions, held_summaries, session)
@@ -182,6 +183,9 @@ def acts(
     launch: list[Tool[Answer]] = []
     if local_sessions:
         overlays = Overlays(home)
+        choose_local: Callable[[str], Awaitable[Choice | Result | None]] = (
+            lambda name: local_choice(name, sessions, local_host, hosts, current_selection())
+        )
         local.extend([
             list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
             *session_tools(sessions, store),
@@ -191,9 +195,7 @@ def acts(
             *draft_tools(sessions, local_host, hosts, current_selection, directed.offer_draft if directed else None),
             *keyboard_tools(sessions),
             read_screen_tool(sessions, terminals, processes, environment),
-            set_overlay_tool(
-                sessions, overlays, lambda name: local_choice(name, sessions, local_host, hosts, current_selection())
-            ),
+            set_overlay_tool(sessions, overlays, choose_local),
             *permission_tools(sessions, directed),
             catch_up_tool(sessions, home),
         ])
@@ -1274,7 +1276,7 @@ def close_session_tool(processes: Processes, home: Home, record: Record, session
 
 
 def set_overlay_tool(
-    sessions: Sessions, overlays: Overlays, resolve: Callable[[str], Choice | Result | None] = lambda _: None
+    sessions: Sessions, overlays: Overlays, resolve: Callable[[str], Awaitable[Choice | Result | None]] | None = None
 ) -> Tool[Result]:
     async def set_overlay(session: str, overlay: Overlay) -> Result:
         """Choose which results the listener hears from one local session.
@@ -1287,7 +1289,7 @@ def set_overlay_tool(
             session: The spoken name from the last overview, or a local session ID from the briefing.
             overlay: watched, normal, or muted.
         """
-        choice = resolve(session)
+        choice = await resolve(session) if resolve is not None else None
         if choice is None:
             id = SessionId(session)
             label = spoken_name(sessions, id)

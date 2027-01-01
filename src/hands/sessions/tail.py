@@ -7,8 +7,9 @@ about where the turn started or what of it was heard.
 
 import asyncio
 import os
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from asyncio import to_thread
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -44,10 +45,20 @@ from hands.core.turn import (
     SubagentDispatched,
     Turn,
 )
-from hands.sessions.appended import Position, appended
+from hands.sessions.appended import Appended, Position, appended
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.subagents import meta_of, started_from, subagents_of, transcript_of
-from hands.sessions.transcript import Printed, launched_of, notified_of, prompt_of, turn_record, unqueuing, written_of
+from hands.sessions.transcript import (
+    NameRead,
+    Printed,
+    launched_of,
+    names_in,
+    notified_of,
+    prompt_of,
+    turn_record,
+    unqueuing,
+    written_of,
+)
 from hands.sessions.turning import Turning
 
 
@@ -151,6 +162,8 @@ class Following:
     """
 
     at: Position = field(default_factory=Position)
+    title_at: Position = field(default_factory=Position)
+    title: NameRead = field(default_factory=lambda: NameRead(None))
     reading: Reading = field(default_factory=lambda: Reading(0))
     # [LAW:no-ambient-temporal-coupling] turns that ended, kept past the next prompt's record: the narrator can be
     # seconds behind, and a turn is told as itself however much has been read since it ended. Oldest first; let go of
@@ -260,6 +273,33 @@ class Following:
         self.printed = False
         self.subagents = {}
 
+    def take_title(self) -> NameRead:
+        read = self.title
+        self.title = NameRead(read.name, file_id=read.file_id)
+        return read
+
+
+def _title_in(read: Appended, start: int, before: Position, previous: NameRead) -> NameRead:
+    """Fold only lines beyond the title cursor, even when turns are catching up from byte zero."""
+    same = before.file == read.at.file and before.offset <= read.at.offset
+    already = before.offset if same else 0
+
+    def unread_lines() -> Iterator[bytes]:
+        offset = start
+        for line in read.lines:
+            offset += len(line) + 1
+            if offset > already:
+                yield line
+
+    file_id = None if read.at.file is None else f"{read.at.file[0]}:{read.at.file[1]}"
+    title = names_in(unread_lines(), previous.name if same else None, file_id)
+    return NameRead(title.name, (*previous.unread, *title.unread) if same else title.unread, file_id)
+
+
+def _title_since(path: Path, before: Position, previous: NameRead) -> tuple[Position, NameRead]:
+    read = appended(path, before)
+    return read.at, _title_in(read, before.offset if read.restarted is None else 0, before, previous)
+
 
 class Known(Protocol):
     """What the tail needs of the registry: who is live, and where any session it has heard of keeps its transcript."""
@@ -293,7 +333,9 @@ class Tails:
         # reading found it: a Stop's reading can be the one that reads it. Touched only under the lock.
         self._transcribed: list[Transcribed] = []
 
-    async def catch_up(self) -> list[Transcribed]:
+    async def catch_up(
+        self, *, title_read: Callable[[Membership, NameRead], None] | None = None,
+    ) -> list[Transcribed]:
         """Read what has been appended to every live session's transcript, and forget the sessions that are gone.
 
         Returns what was read of each turn since the last catch-up that no hook says — where its prompt was taken, where
@@ -305,25 +347,59 @@ class Tails:
             members = self._known.live_members()
             live = {member.id for member in members}
             self._following = {session: following for session, following in self._following.items() if session in live}
-            # [LAW:no-ambient-temporal-coupling] a session is read once Claude Code has said whether it runs, so the
-            # turn its transcript is in when hands begins following it lands on a status that decides whether it runs.
-            for member in [member for member in members if self._known.status_read(member.id)]:
-                following = self._following.setdefault(member.id, Following())
-                try:
-                    await asyncio.to_thread(
-                        self._read, member.id, following, member.transcript, through, self._known.followed(member.id)
-                    )
-                except FileNotFoundError:
-                    # Claude Code creates the transcript with its first record, which a session may not have written yet,
-                    # and renames it as the session enters a worktree, which the hook after says, landing in moments.
-                    logger.debug(
-                        f"session {member.id} has no transcript at {member.transcript}: not written yet, or moved where its next hook will say"
-                    )
-                except OSError as error:
-                    # [LAW:no-silent-failure] the offset does not move, so the same bytes are read again at the next catch-up.
-                    logger.error(f"cannot read the transcript of session {member.id} from {member.transcript}: {error}")
+            ready = {member.id for member in members if self._known.status_read(member.id)}
+            # Turns wait for status. Titles can be observed as soon as Claude Code joins.
+            for member in members:
+                if member.id in ready:
+                    following = self._following.setdefault(member.id, Following())
+                    try:
+                        await to_thread(
+                            self._read, member.id, following, member.transcript, through, self._known.followed(member.id)
+                        )
+                    except FileNotFoundError:
+                        logger.debug(
+                            f"session {member.id} has no transcript at {member.transcript}: not written yet, or moved where its next hook will say"
+                        )
+                        read = NameRead(None)
+                    except OSError as error:
+                        if title_read is None:
+                            logger.error(f"cannot read the transcript of session {member.id} from {member.transcript}: {error}")
+                        read = _unread_title(error)
+                    else:
+                        read = following.take_title()
+                    if title_read is not None:
+                        title_read(member, read)
+            if title_read is not None:
+                for member in members:
+                    if member.id not in ready:
+                        title_read(member, await self._read_title(member))
             transcribed, self._transcribed = self._transcribed, []
             return transcribed
+
+    def title_now(self, member: Membership, current: Callable[[], bool]) -> Awaitable[NameRead | None]:
+        """Read the selected transcript without catching up the turns of other sessions."""
+        async def observing() -> NameRead | None:
+            async with self._reading:
+                if not current():
+                    return None
+                return await self._read_title(member)
+
+        return observing()
+
+    def _read_title(self, member: Membership) -> Awaitable[NameRead]:
+        async def observing() -> NameRead:
+            following = self._following.setdefault(member.id, Following())
+            try:
+                # The worker owns immutable inputs. Cancellation cannot leave it mutating Following.
+                at, title = await to_thread(_title_since, member.transcript, following.title_at, following.title)
+            except FileNotFoundError:
+                return NameRead(None)
+            except OSError as error:
+                return _unread_title(error)
+            following.title_at, following.title = at, title
+            return following.take_title()
+
+        return observing()
 
     async def tell(
         self, session: SessionId, turn: PromptId | None, closing: str | None, *, current: Callable[[], bool] = lambda: True
@@ -347,7 +423,7 @@ class Tails:
             transcript, following = followed
             # The turn stopped a moment ago, so the last records of it may not have been read by the loop yet.
             # A transcript that cannot be read raises here, where the narrator says so rather than saying nothing.
-            await asyncio.to_thread(self._read, session, following, transcript, through, self._known.followed(session))
+            await to_thread(self._read, session, following, transcript, through, self._known.followed(session))
             reading = following.find(turn)
             if reading is None:
                 # [LAW:no-silent-failure] the whole transcript was just read, so its turn is not in it: read again from
@@ -442,7 +518,20 @@ class Tails:
         where it went.
         """
         try:
+            title_at, title = following.title_at, following.title
             read = appended(transcript, following.at)
+            if read.restarted is None:
+                if read.at.file == title_at.file and read.at.offset < title_at.offset:
+                    # The title was read beyond what the transcript now holds.
+                    read = replace(appended(transcript, Position()), restarted="is shorter than what was read of it")
+                    title_at, title = Position(), NameRead(None)
+                elif following.at.offset > 0:
+                    # A selected read already saw changed history. Later regrowth or a file put back
+                    # at the same path cannot make the old turn position valid again.
+                    if title_at.file != following.at.file:
+                        read = replace(appended(transcript, Position()), restarted="is not the file read so far")
+                    elif title_at.offset < following.at.offset:
+                        read = replace(appended(transcript, Position()), restarted="is shorter than what was read of it")
         except FileNotFoundError:
             # [LAW:types-are-the-program] whether a file was read here says which absence this is, not when hooks land.
             match following.at.file:
@@ -467,7 +556,8 @@ class Tails:
             following.restart()
         # Read from its start: every turn before the one the file ends in is over by now.
         history = following.at.offset == 0
-        following.at = read.at
+        following.title = _title_in(read, following.at.offset, title_at, title)
+        following.at = following.title_at = read.at
         # What each record says that no hook does, by the turn it was read into.
         heard: list[tuple[int, Transcribed]] = []
         went_on, carried = False, following.printed
@@ -812,3 +902,7 @@ def _said_at(steps: list[Step], index: int) -> str | None:
 def _spoken(text: str | None) -> str | None:
     """A reply as it is compared and told: what Claude wrote without the whitespace around it, and nothing for an empty one."""
     return None if text is None or not text.strip() else text.strip()
+
+
+def _unread_title(error: OSError) -> NameRead:
+    return NameRead(None, (f"the transcript could not be read: {type(error).__name__}: {error}",))
