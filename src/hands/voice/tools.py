@@ -918,7 +918,10 @@ def listening_tools(
             case None:
                 if modes is None:
                     return {"readback": "There is no desk microphone on this hub."}
-                return {"mode": modes.mode, "readback": described(modes.mode, wake, side)}
+                return {
+                    "mode": modes.mode,
+                    "readback": described(modes.mode, wake, side, unavailable=modes.wake_unavailable),
+                }
             case phone:
                 return {"mode": phone, "readback": described_at_phone(phone)}
 
@@ -942,12 +945,14 @@ def listening_tools(
                 return {"mode": phone, "readback": described_at_phone(phone)}
         if modes is None:
             return {"readback": "There is no desk microphone on this hub."}
-        was = await modes.choose(mode, "tool")
+        choice = await modes.choose(mode, "tool")
         # [LAW:nothing-unseen] the mode asked from lands on the call's event, so a change and a no-op read apart.
+        detail = described(choice.active, wake, side, unavailable=modes.wake_unavailable)
+        prefix = choice.note or ("Already." if choice.was == choice.active else "Okay.")
         return {
-            "mode": mode,
-            "was": was,
-            "readback": f"{'Already' if was == mode else 'Okay'}. {described(mode, wake, side)}",
+            "mode": choice.active,
+            "was": choice.was,
+            "readback": f"{prefix} {detail}",
         }
 
     return [tool(listening_mode), tool(set_listening_mode)]

@@ -5,8 +5,8 @@ import asyncio
 import threading
 import weakref
 from array import array
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,10 +26,11 @@ from test_draft_review import start as start_conversation
 
 from hands.clock import Clock
 from hands.fanout import Fanout
+from hands.sessions.audit import Played as CuePlayed
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
-from hands.voice import deskdriver, turnlife, voiceturn
-from hands.voice.atdesk import apply_move
+from hands.voice import atdesk, deskdriver, turnlife, voiceturn
+from hands.voice.atdesk import apply_move, serve_desk
 from hands.voice.clips import Trigger, buffer
 from hands.voice.desk import (
     FOLLOW_UP_WINDOW_SECONDS,
@@ -50,10 +51,12 @@ from hands.voice.deskdriver import (
     WakeWordDetector,
     drive,
 )
+from hands.voice.cues import Cue
 from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, RoomAudio
-from hands.voice.listening import ListeningMode, ListeningModes
+from hands.voice.listening import ListeningMode, ListeningModes, ModeChoice, WakeUnavailable
 from hands.voice.mlxthread import OnMLX
+from hands.voice.pinnedfile import Unserved
 from hands.voice.pushtotalk import (
     CommandPressed,
     CommandReleased,
@@ -65,6 +68,8 @@ from hands.voice.pushtotalk import (
 )
 from hands.voice.turnlife import TurnDetector
 from hands.voice.wake import WakeWord, listening
+from hands.voice.wakemodels import Ensured, Files
+from hands.voice.wakeword import Unheard, Word
 
 # Right Shift's triple tap: what turns conversation mode on, and what turns it off.
 TAP: tuple[KeyEvent, ...] = tuple(e for i in range(3) for e in (Pressed(1.0 + i / 10), Released()))
@@ -210,7 +215,8 @@ class Rig:
 
     async def choose(self, mode: ListeningMode) -> ListeningMode:
         """Choose `mode` as the tool does, and get back the mode the driver stepped it from."""
-        return await self.owner.choose(mode, "tool")
+        choice: ModeChoice = await self.owner.choose(mode, "tool")
+        return choice.was
 
     async def hear(self, *audio: bytes) -> None:
         for each in audio:
@@ -233,6 +239,139 @@ async def stopped(driving: asyncio.Task[None]) -> None:
     driving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await driving
+
+
+@pytest.mark.parametrize(("start", "missing"), [("off", True), ("wake word", False)])
+async def test_wake_load_failure_leaves_the_desk_usable_and_a_restart_can_recover(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start: ListeningMode, missing: bool,
+) -> None:
+    word = Word("Hey Computer", tmp_path / "custom.onnx")
+    restored = False
+    shortcut_refusal: asyncio.Future[WakeUnavailable] = asyncio.get_running_loop().create_future()
+
+    class FilesAtDesk:
+        async def ensured(self, word: Word) -> Ensured:
+            if missing and not restored:
+                raise Unserved(f"no wake word model at {word.model}", transient=False)
+            return Ensured(Files(word.model, word.model, word.model), {})
+
+    class Detector:
+        def score(self, audio: bytes) -> float:
+            return 1.0 if audio == b"q" else 0.0
+
+        def reset(self) -> None:
+            pass
+
+    def load_wake(files: Files) -> Detector:
+        if not restored:
+            raise Unheard(f"the wake word model at {files.word} cannot be loaded")
+        return Detector()
+
+    async def start_desk(rig: Rig, floor: FloorControl) -> asyncio.Task[None]:
+        ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        class Devices:
+            sample_rate = RATE
+
+            def watching(self, _changed: Callable[[bool], None]) -> nullcontext[None]:
+                return nullcontext()
+
+            def overheard(self) -> AbstractAsyncContextManager[AsyncIterator[RoomAudio]]:
+                return rig.overheard()
+
+            def spoken(self) -> AbstractAsyncContextManager[AsyncIterator[HandsVoice]]:
+                return rig.spoken()
+
+            def cue(self, cue: Cue) -> CuePlayed:
+                _ = cue
+                return "desk"
+
+        @asynccontextmanager
+        async def load_turn_models(
+            _clock: Clock, _rate: int, _record: Callable[[WideEvent], None], _name: str,
+        ) -> AsyncGenerator[TurnDetector]:
+            yield rig.turn_detector
+
+        def tapping(_clock: Clock, into: Callable[[KeyEvent], None]) -> AbstractAsyncContextManager[None]:
+            def heard(event: KeyEvent | InputChanged) -> None:
+                if not isinstance(event, InputChanged):
+                    into(event)
+
+            return rig.tapped(heard)
+
+        def took(move: Move) -> Awaitable[None]:
+            rig.made.append(move)
+            done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            done.set_result(None)
+            return done
+
+        async def wake_refused(unavailable: WakeUnavailable) -> None:
+            shortcut_refusal.set_result(unavailable)
+
+        monkeypatch.setattr(atdesk, "loaded", load_turn_models)
+
+        async def serving() -> None:
+            await serve_desk(
+                floor_control=floor, modes=rig.owner, tapped=tapping,
+                microphone=Devices(), speaker=Devices, models=FilesAtDesk(), word=word, taken=took,
+                wake_refused=wake_refused,
+                beat=lambda: None, record=rig.events.append, clock=rig.clock, ready=lambda: ready.set_result(None),
+            )
+
+        run: Coroutine[object, object, None] = serving()
+        driving = asyncio.create_task(run)
+        await asyncio.wait((ready, driving), return_when=asyncio.FIRST_COMPLETED)
+        if driving.done():
+            driving.result()
+            raise AssertionError("the desk stopped before it was ready")
+        return driving
+
+    monkeypatch.setattr(atdesk.wake, "WakeWord", load_wake)
+    rig = Rig([True], start)
+    floor = FloorControl(rig.clock, lambda _: None)
+    driving = await start_desk(rig, floor)
+    try:
+        assert (rig.owner.mode, rig.owner.last_chosen) == ("off", "off")
+        selected: ModeChoice = await rig.owner.choose("wake word", "tool")
+        assert selected.active == "off"
+        assert selected.unavailable is not None and "custom.onnx" in selected.unavailable.readback
+        rig.tap_command(rig.clock.now())
+        # The driver handles the key transition before this queued choice.
+        await rig.choose("off")
+        assert shortcut_refusal.done() and shortcut_refusal.result() == selected.unavailable
+        assert rig.owner.mode == "off"
+        key = rig.keys[0]
+        pressed = rig.clock.now()
+        key(Pressed(pressed))
+        key(LongPressed(pressed))
+        audio = b"\x00\x10" * 320
+        captured = floor.captured("desk", audio, audio, None, RATE, 1)
+        assert captured is not None and captured.frame.audio == audio
+        key(Released())
+        assert floor.gate.ended == ("sent",)
+
+        changed: ModeChoice = await rig.owner.choose("conversation", "page")
+        assert changed.active == "conversation"
+        declined: ModeChoice = await rig.owner.choose("wake word", "page")
+        assert declined.active == "conversation" and declined.unavailable == selected.unavailable
+        await rig.hear(b"s", b"S", b"q")
+        await rig.turn_detector.judging.wait()
+        await rig.choose("conversation")
+        assert floor.gate.ended == ("sent", "sent")
+    finally:
+        await stopped(driving)
+
+    restored = True
+    restarted = Rig([], rig.owner.last_chosen)
+    floor = FloorControl(restarted.clock, lambda _: None)
+    driving = await start_desk(restarted, floor)
+    try:
+        changed: ModeChoice = await restarted.owner.choose("wake word", "page")
+        assert changed.active == "wake word"
+        await restarted.hear(b"q")
+        await restarted.clock.scheduled(voiceturn.NO_INPUT_SECONDS)
+        assert floor.gate.opened == "wake word"
+    finally:
+        await stopped(driving)
 
 
 async def test_three_turns_with_no_push_to_talk_between_them_then_conversation_mode_turned_off() -> None:
@@ -376,7 +515,8 @@ async def test_a_start_at_off_moves_nothing_and_says_no_change() -> None:
 async def test_a_mode_a_page_chose_is_said_to_be_the_pages() -> None:
     rig = Rig(verdicts=[])
     driving = rig.start()
-    assert await rig.owner.choose("wake word", "page") == "off"
+    chosen: ModeChoice = await rig.owner.choose("wake word", "page")
+    assert (chosen.was, chosen.active) == ("off", "wake word")
     await stopped(driving)
     assert [(changed.was, changed.now, changed.by) for changed in rig.modes] == [("off", "wake word", "page")]
 

@@ -35,6 +35,7 @@ from hands.sessions.model_facts import (
 from hands.sessions.wide import begun, ended
 from hands.voice.devicechoice import Devices, HeardOn, Instead, Missing, Off, PlayedOn
 from hands.voice.floorcontrol import Move
+from hands.voice.listening import WakeUnavailable
 from hands.voice.pipeline import BuiltVoice, Voice
 from hands.voice.player import Lines, line_frame
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
@@ -82,7 +83,7 @@ class AudioMoved:
 
 
 # [LAW:one-source-of-truth] every fact of the model's, and those of hands' own voice.
-SystemFact = ModelFact | Started | TranscriptionFailed | NoMicrophone | MicrophoneOff | TurnTimedOut | AudioMoved
+SystemFact = ModelFact | Started | TranscriptionFailed | NoMicrophone | MicrophoneOff | TurnTimedOut | AudioMoved | WakeUnavailable
 
 
 def system_text(fact: SystemFact, *, guided: bool = False) -> str:
@@ -125,6 +126,8 @@ def system_text(fact: SystemFact, *, guided: bool = False) -> str:
             return f"That turn ran {MAX_SPEECH_SECONDS / 60:.0f} minutes, so hands sent it and stopped recording."
         case AudioMoved(devices=Devices(input=heard, output=played)):
             return _moved(heard, played)
+        case WakeUnavailable() as unavailable:
+            return unavailable.readback
 
 
 def _moved(heard: HeardOn, played: PlayedOn) -> str:

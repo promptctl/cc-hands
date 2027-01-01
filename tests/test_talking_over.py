@@ -257,7 +257,7 @@ async def test_talking_over_hands_barges_in_at_the_first_words_heard_and_a_cough
 
         frames = pcm(TIMELINE)
         modes = ListeningModes("off")
-        choosing_conversation = asyncio.create_task(modes.choose("conversation", "tool"))
+        choosing_conversation = modes.choose("conversation", "tool")
 
         @asynccontextmanager
         async def overheard() -> AsyncGenerator[AsyncIterator[RoomAudio]]:

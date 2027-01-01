@@ -24,7 +24,7 @@ from hands.sessions.wide import annotate, fail
 from hands.voice.answered import answered_then
 from hands.voice.bearerroute import bearer_only
 from hands.voice.library import Found
-from hands.voice.listening import LISTENING_MODES, Listening, ListeningMode, parse_listening_mode
+from hands.voice.listening import LISTENING_MODES, Listening, ListeningMode, ModeChoice, parse_listening_mode
 from hands.voice.longpoll import page_left, version_of, waited
 from hands.voice.modelswitch import OwnModel, Switches, chosen
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel, parse_model
@@ -244,9 +244,14 @@ def gallery_routes(clock: Clock, gallery: Gallery, token: str, record: Record) -
             reason = "This hub has no desk microphone. Choose how this browser listens on the call page."
             fail(reason)
             return web.Response(status=409, text=reason)
-        was = await gallery.modes.choose(mode, "page")
-        annotate(listening_mode=mode, was=was)
-        return web.json_response({"listening_mode": mode, "was": was, "readback": described(mode, gallery.wake)})
+        choice: ModeChoice = await gallery.modes.choose(mode, "page")
+        annotate(listening_mode=choice.active, was=choice.was, requested_mode=mode)
+        if choice.unavailable is not None:
+            fail(choice.unavailable.readback)
+        return web.json_response({
+            "listening_mode": choice.active, "was": choice.was,
+            "readback": choice.note or described(choice.active, gallery.wake, unavailable=gallery.modes.wake_unavailable),
+        })
 
     @bearer_only(clock, "gallery.modality", record, token)
     async def choose_modality(request: web.Request) -> web.Response:

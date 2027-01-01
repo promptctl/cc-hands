@@ -19,7 +19,7 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.gallerypage import Gallery, gallery_routes
 from hands.voice.library import Found
-from hands.voice.listening import Asker, ListeningMode
+from hands.voice.listening import Asker, ListeningMode, ModeChoice, WakeUnavailable
 from hands.voice.longpoll import POLL_SECONDS, WAIT_SECONDS
 from hands.voice.modelswitch import Switches
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
@@ -75,12 +75,13 @@ class Voicing:
 @dataclass
 class Listening:
     mode: ListeningMode = "off"
+    wake_unavailable: WakeUnavailable | None = None
     chosen: list[tuple[ListeningMode, Asker]] = field(default_factory=list[tuple[ListeningMode, Asker]])
 
-    async def choose(self, mode: ListeningMode, by: Asker) -> ListeningMode:
+    async def choose(self, mode: ListeningMode, by: Asker) -> ModeChoice:
         was, self.mode = self.mode, mode
         self.chosen.append((mode, by))
-        return was
+        return ModeChoice(was, mode)
 
 
 @dataclass

@@ -15,7 +15,7 @@ from hands.voice.desk import FollowUpWindowOpened, InputChanged, Made, ModeChang
 from hands.voice.deskdriver import WakeWordDetector, drive, loaded
 from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsVoice, RoomAudio
-from hands.voice.listening import Driving
+from hands.voice.listening import Driving, WakeUnavailable
 from hands.voice.pinnedfile import Unserved
 from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector
@@ -65,6 +65,7 @@ async def serve_desk(
     models: WakeFiles,
     word: Word,
     taken: Callable[[Move], Awaitable[None]],
+    wake_refused: Callable[[WakeUnavailable], Awaitable[None]],
     beat: Callable[[], None],
     record: Callable[[WideEvent], None],
     clock: Clock,
@@ -101,28 +102,25 @@ async def serve_desk(
                 cued(FOLLOW_UP_WINDOW)
 
     @asynccontextmanager
-    async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:
+    async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector | WakeUnavailable]]:
         rate = microphone.sample_rate
-        # [LAW:no-silent-failure] the models every listening mode hears with are fetched and loaded once, beside push-to-talk as
-        # the desk starts: one that cannot be is the run's failure, said with what could not be loaded, never a mode
-        # that fails as it is chosen.
-        # [LAW:nothing-unseen] the fetch is its own unit of work, naming the files the wake word is heard with, those it
-        # fetched, none once they are kept, and those it wrote over for bytes that were not the pinned ones.
-        with unit("desk.fetched", record, begun(clock)):
+        async with loaded(clock, rate, record, "desk.loaded") as turn_detector:
+            wake_input: WakeWordDetector | WakeUnavailable
             try:
-                ensured = await models.ensured(word)
-            except Unserved as error:
-                raise wake.Unheard(str(error)) from error
-            files = ensured.files
-            annotate(**ensured.facts())
-        async with (
-            loaded(clock, rate, record, "desk.loaded") as turn_detector,
-            wake.loaded(clock, rate, files, word, record) as heard,
-        ):
-            ready()
-            yield turn_detector, wake.listening(clock, heard, record)
+                # [LAW:nothing-unseen] the wake fetch names the files and how each was obtained.
+                with unit("desk.fetched", record, begun(clock)):
+                    ensured = await models.ensured(word)
+                    annotate(**ensured.facts())
+                heard = await wake.loaded(clock, rate, ensured.files, word, record)
+            except (Unserved, wake.Unheard) as error:
+                wake_input = WakeUnavailable(str(error))
+                logger.warning(wake_input.readback)
+            else:
+                wake_input = wake.listening(clock, heard, record)
+            yield turn_detector, wake_input
 
     notify: Callable[[Served], Awaitable[None]] = served
     await drive(
-        clock, inputs, microphone.overheard, hearing, lambda: speaker().spoken(), modes, notify, record, commit=at_desk
+        clock, inputs, microphone.overheard, hearing, lambda: speaker().spoken(), modes, notify, record,
+        commit=at_desk, ready_to_hear=ready, wake_refused=wake_refused,
     )

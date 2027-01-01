@@ -29,7 +29,7 @@ from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnMetrics, Verdict
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import Files, WakeModels
-from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
+from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Unheard, Word
 
 
 class InputQueue(Protocol):
@@ -141,10 +141,10 @@ async def test_the_wake_word_opens_turns_with_no_push_to_talk_and_off_stops_the_
         audio.put_nowait(each)
     async with asyncio.timeout(1.0):
         await patiently(lambda: len(served.made) >= 7, lambda: len(served.made))
-    deafening = asyncio.create_task(modes.choose("off", "tool"))
+    deafening = modes.choose("off", "tool")
     async with asyncio.timeout(1.0):
         await patiently(lambda: len(served.made) >= 8, lambda: len(served.made))
-    assert await deafening == "wake word"
+    assert (await deafening).was == "wake word"
     driving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await driving
@@ -215,11 +215,11 @@ async def test_the_model_hands_ships_wakes_on_hey_hands_and_not_on_hands_said_in
     models: Path,
 ) -> None:
     events: list[WideEvent] = []
-    async with loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append) as word:
-        assert wakes(word, said("Hey Hands. What is the status of the build?"))
-        assert not wakes(word, said(IN_PASSING))
-        # The near miss its training was given most: its last word after another lead-in.
-        assert not wakes(word, said("Okay Hands, what is the status of the build?"))
+    word = await loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append)
+    assert wakes(word, said("Hey Hands. What is the status of the build?"))
+    assert not wakes(word, said(IN_PASSING))
+    # The near miss its training was given most: its last word after another lead-in.
+    assert not wakes(word, said("Okay Hands, what is the status of the build?"))
     assert [(event.event, event.outcome, model_facts(event)["phrase"]) for event in events] == [
         ("desk.wake_word_loaded", "ok", "Hey Hands")
     ]
@@ -235,18 +235,15 @@ async def test_a_wake_word_the_user_trained_is_heard_with_their_model_wherever_t
     trained.write_bytes(HEY_HANDS.model.read_bytes())
     events: list[WideEvent] = []
     word_trained = Word("Hey Computer", trained)
-    async with loaded(SYSTEM, SAMPLE_RATE, await files_of(models, word_trained), word_trained, events.append) as word:
-        assert wakes(word, said("Hey Hands. What is the status of the build?"))
+    word = await loaded(SYSTEM, SAMPLE_RATE, await files_of(models, word_trained), word_trained, events.append)
+    assert wakes(word, said("Hey Hands. What is the status of the build?"))
     assert [(event.facts["phrase"], event.facts["model"]) for event in events] == [("Hey Computer", str(trained))]
 
 
 async def test_a_microphone_at_another_rate_is_refused_out_loud() -> None:
     events: list[WideEvent] = []
-    with pytest.raises(ValueError, match="16000 Hz"):
-        async with loaded(
-            SYSTEM, 48_000, Files(Path("unread"), Path("unread"), Path("unread")), HEY_HANDS, events.append
-        ):
-            pass
+    with pytest.raises(Unheard, match="16000 Hz"):
+        await loaded(SYSTEM, 48_000, Files(Path("unread"), Path("unread"), Path("unread")), HEY_HANDS, events.append)
     assert [(event.event, event.outcome) for event in events] == [("desk.wake_word_loaded", "failed")]
 
 
@@ -295,8 +292,8 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
         rigged(transcriber) as rig,
         consuming(floor, enqueue(rig.run.worker)),
         models_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as turn_detector,
-        loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append) as word,
     ):
+        word = await loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append)
         detect = listening(SYSTEM, word, events.append)
 
         def capture(samples: bytes, begun: bool) -> Awaitable[Woken | None]:

@@ -9,7 +9,7 @@ import pytest
 
 from hands.voice.clips import Trigger
 from hands.voice.desk import Desk, Loaded, Resting
-from hands.voice.listening import LISTENING_MODES, ListeningMode, ListeningModes
+from hands.voice.listening import LISTENING_MODES, ListeningMode, ListeningModes, ModeChoice
 from hands.voice.tools import listening_tools
 from hands.voice.trigger import PHONE_WAKE_BUTTON, PhoneListeningMode, by_hand, described, place_of, turn_start
 from hands.voice.wake import Unheard, WakeWord
@@ -58,12 +58,13 @@ async def test_a_listening_mode_chosen_goes_to_the_desk_and_is_said_once_the_des
     asked: list[str] = []
 
     async def driver() -> None:
-        # As the desk's driver does: answers each choice with the mode it found, then reports the mode it went to.
+        # The driver reports the transition's previous and active modes.
         while True:
             choice = await modes.taken()
             asked.append(f"{choice.mode} by {choice.by}")
-            modes.answer(choice)
+            was = modes.mode
             modes.stepped(listening_at(choice.mode))
+            modes.answer(choice, ModeChoice(was, modes.mode))
 
     driving = asyncio.create_task(driver())
     chosen = await choose.body(mode="wake word")
@@ -113,6 +114,14 @@ def test_a_trained_wake_word_it_cannot_hear_with_is_refused_naming_the_model(
     with pytest.raises(Unheard) as refused:
         WakeWord(Files(models / MELSPECTROGRAM.name, models / EMBEDDING.name, trained))
     assert str(refused.value).startswith(said.format(model=trained))
+
+
+@pytest.mark.outside
+@pytest.mark.parametrize("name", ["wake_score_vector.onnx", "wake_input_matrix.onnx"])
+def test_a_loadable_onnx_model_that_cannot_score_wake_audio_is_refused(models: Path, name: str) -> None:
+    trained = TWO_WORDS.parent / name
+    with pytest.raises(Unheard, match="cannot be loaded"):
+        WakeWord(Files(models / MELSPECTROGRAM.name, models / EMBEDDING.name, trained))
 
 
 def test_a_wake_heard_on_the_phone_is_a_trigger_of_the_phone_made_by_no_hand_that_cuts_hands_off_once_a_person_is_heard() -> (

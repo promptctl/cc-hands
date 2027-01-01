@@ -3,6 +3,7 @@
 with nothing of the desk's audio loaded."""
 
 import asyncio
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import Literal, Protocol, get_args
 
@@ -28,12 +29,37 @@ def parse_listening_mode(text: str) -> ListeningMode:
 
 
 @dataclass(frozen=True)
+class WakeUnavailable:
+    reason: str
+
+    @property
+    def readback(self) -> str:
+        return f"Wake word is unavailable. {self.reason.rstrip('.')}. Restore the wake model and restart Hands."
+
+
+@dataclass(frozen=True)
+class ModeChoice:
+    was: ListeningMode
+    active: ListeningMode
+    loading: bool = False
+    unavailable: WakeUnavailable | None = None
+
+    @property
+    def note(self) -> str | None:
+        if self.unavailable is not None:
+            return self.unavailable.readback
+        if self.loading:
+            return "The desk is still loading its listening models."
+        return None
+
+
+@dataclass(frozen=True)
 class Choice:
-    """A listening mode `by` asked for, and the mode the desk was in as the choice was stepped, answered once it is."""
+    """A listening mode `by` asked for, answered from the transition that handled it."""
 
     mode: ListeningMode
     by: Asker
-    was: asyncio.Future[ListeningMode]
+    outcome: asyncio.Future[ModeChoice]
 
 
 class Listening(Protocol):
@@ -42,7 +68,10 @@ class Listening(Protocol):
     @property
     def mode(self) -> ListeningMode: ...
 
-    async def choose(self, mode: ListeningMode, by: Asker) -> ListeningMode: ...
+    @property
+    def wake_unavailable(self) -> WakeUnavailable | None: ...
+
+    def choose(self, mode: ListeningMode, by: Asker) -> Awaitable[ModeChoice]: ...
 
 
 class Listened(Protocol):
@@ -69,6 +98,9 @@ class Stepped(Protocol):
     @property
     def chosen(self) -> ListeningMode: ...
 
+    @property
+    def wake_unavailable(self) -> WakeUnavailable | None: ...
+
 
 class Driving(Protocol):
     """The listening mode as the desk's driver holds it, the one that steps it: the mode the run starts in,
@@ -80,9 +112,12 @@ class Driving(Protocol):
     @property
     def mode(self) -> ListeningMode: ...
 
+    @property
+    def wake_unavailable(self) -> WakeUnavailable | None: ...
+
     async def taken(self) -> Choice: ...
 
-    def answer(self, choice: Choice) -> None: ...
+    def answer(self, choice: Choice, outcome: ModeChoice) -> None: ...
 
     def stepped(self, desk: Stepped) -> None: ...
 
@@ -101,32 +136,38 @@ class ListeningModes:
         # Off, as the desk listens before its models are loaded, holding the start's choice.
         self._mode: ListeningMode = "off"
         self._chosen: ListeningMode = start
+        self._wake_unavailable: WakeUnavailable | None = None
         self._asked_for: asyncio.Queue[Choice] = asyncio.Queue()
         self._asked = 0
         self._answered = 0
 
-    async def choose(self, mode: ListeningMode, by: Asker) -> ListeningMode:
-        """Ask the desk for `mode`, and get back the mode it was in as the driver took the choice."""
-        was: asyncio.Future[ListeningMode] = asyncio.get_running_loop().create_future()
+    def choose(self, mode: ListeningMode, by: Asker) -> asyncio.Future[ModeChoice]:
+        """Ask the desk for `mode` and get back the outcome of that choice."""
+        outcome: asyncio.Future[ModeChoice] = asyncio.get_running_loop().create_future()
         self._asked += 1
-        self._asked_for.put_nowait(Choice(mode, by, was))
-        return await was
+        self._asked_for.put_nowait(Choice(mode, by, outcome))
+        return outcome
 
     async def taken(self) -> Choice:
         """The next choice asked for, in the order they were asked."""
         return await self._asked_for.get()
 
-    def answer(self, choice: Choice) -> None:
-        """The driver's answer to `choice`, as it takes it to step: the listening mode it found."""
+    def answer(self, choice: Choice, outcome: ModeChoice) -> None:
+        """The driver's answer to a choice it has stepped."""
         self._answered += 1
         # A tool call cancelled while it waited, the user cutting the brain off, is answered by no one; its choice is the
         # user's all the same.
-        if not choice.was.cancelled():
-            choice.was.set_result(self._mode)
+        if not choice.outcome.cancelled():
+            choice.outcome.set_result(outcome)
 
     def stepped(self, desk: Stepped) -> None:
         """The driver's report of the desk as it stepped it."""
         self._mode, self._chosen = desk.mode, desk.chosen
+        self._wake_unavailable = desk.wake_unavailable
+
+    @property
+    def wake_unavailable(self) -> WakeUnavailable | None:
+        return self._wake_unavailable
 
     @property
     def mode(self) -> ListeningMode:
