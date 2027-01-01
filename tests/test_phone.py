@@ -31,7 +31,8 @@ from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.local.audio import LocalAudioTransportParams
 from served import no_session_detail
-from test_clipowner import Scripted
+from test_clipowner import Scripted, rigged
+from test_wake import enqueue
 
 from hands.clock import SYSTEM, Clock
 from hands.core.bearer import bearer
@@ -589,6 +590,82 @@ async def memory_call(
     )
     await phone.connect_channel(call, channel)
     return call
+
+
+@pytest.mark.parametrize(
+    ("released", "wake"),
+    [
+        pytest.param(True, False, id="release then disconnect"),
+        pytest.param(False, False, id="replacement sends the clip"),
+        pytest.param(False, True, id="wake uses hub even with client recognition"),
+    ],
+)
+async def test_a_phone_clip_reaches_hub_transcription_after_its_call_is_gone(released: bool, wake: bool) -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    hub = Scripted(["the recorded words"])
+    recognizer = phone.recognizer(hub)
+    entering: asyncio.Future[tuple[Clip, Sound]] = asyncio.get_running_loop().create_future()
+    proceed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    class Delayed:
+        async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
+            entering.set_result((clip, sound))
+            await proceed
+            return await recognizer.transcribed(clip, sound)
+
+    async with rigged(Delayed(), clock=clock) as rig:
+        async with consuming(floor, enqueue(rig.run.worker)):
+            first = await memory_call(phone, clock, "first phone", lambda _: None, recognizes=wake)
+            original = first.asked.on_call(first.began)
+            audio = b"\x00\x1f" * 320
+            try:
+                if wake:
+                    phone.hear(first, phone_module.ModeSet("wake word"))
+                    phone.hear(first, phone_module.Wake(0.9))
+                else:
+                    phone.hear(first, "start")
+                phone.hear(first, phone_module.Pcm(audio))
+                if released:
+                    phone.hear(first, "stop")
+                    _ = await entering
+                    await phone.hang_up("disconnected")
+                else:
+                    _ = await memory_call(phone, clock, "second phone", lambda _: None, recognizes=True)
+                clip, captured = await entering
+                assert clip.opener == ("phone wake word" if wake else "phone push-to-talk")
+                assert clip.reply_to == original
+                assert captured.cancelled == audio
+                assert floor.gate.phone_call != original
+                proceed.set_result(None)
+                await rig.until(lambda: ("resolved", clip.number) in rig.seen.seen)
+                assert hub.given == [captured]
+            finally:
+                await phone.stop()
+
+
+async def test_a_replacement_call_cannot_supply_words_for_an_old_client_recognition_clip() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    hub = Scripted([])
+    recognizer = phone.recognizer(hub)
+    first = await memory_call(phone, clock, "one phone", lambda _: None, recognizes=True)
+    previous = Clip(5, "phone push-to-talk", first.asked.on_call(first.began), client_recognizes=True)
+    try:
+        current = await memory_call(phone, clock, "one phone", lambda _: None, recognizes=True)
+        owned = Clip(5, "phone push-to-talk", current.asked.on_call(current.began), client_recognizes=True)
+        phone.hear(current, "start")
+        phone.tell(ClipOpened(owned, floor.gate.turn), owned.reply_to)
+        phone.hear(current, "stop")
+        phone.hear(current, phone_module.ClientWords(1, 5, "the replacement's words"))
+        sound = Sound(b"", b"", None)
+        assert await recognizer.transcribed(previous, sound) is None
+        assert await recognizer.transcribed(owned, sound) == "the replacement's words"
+        assert hub.given == []
+    finally:
+        await phone.stop()
 
 
 @pytest.mark.parametrize("next_device", ["other Mac", "first Mac"])
@@ -2100,7 +2177,7 @@ async def test_a_phone_press_times_out_while_audio_keeps_its_call_alive(recogniz
         send("release")
         send("press")
         turn, deadline = floor.gate.turn, clock.now() + MAX_SPEECH_SECONDS
-        clip = Clip(2, "phone push-to-talk", destination)
+        clip = Clip(2, "phone push-to-talk", destination, client_recognizes=recognizes)
         phone.tell(ClipOpened(clip, turn), clip.reply_to)
 
         # The first press's deadline passes while the second press is open.

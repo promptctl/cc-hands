@@ -110,7 +110,7 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
                 gate = captured.gate
             elif isinstance(captured, GatedAudio) and gate.state == "down" and not clip_open.done():
                 assert not any(captured.audio)
-                opened = Clip(71, gate.opened, gate.phone_call)
+                opened = Clip(71, gate.opened, gate.phone_call, client_recognizes=gate.phone_client_recognizes)
                 phone.tell(ClipOpened(opened, gate.turn), opened.reply_to)
                 clip_open.set_result(opened)
 

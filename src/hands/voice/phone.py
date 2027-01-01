@@ -124,6 +124,10 @@ class CallRefused:
     why: str
 
 
+class _ClientTranscript(Protocol):
+    def words(self, clip: int) -> Awaitable[str | None]: ...
+
+
 @dataclass(frozen=True)
 class CallUnreached:
     """The call was answered and let go before it connected: hands never moved to it."""
@@ -733,12 +737,12 @@ class Phone:
 
         class CallTranscriber:
             async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
-                if clip.call is not None and clip.opener == "phone push-to-talk":
+                if clip.client_recognizes:
                     call = phone._call
                     if call is None or clip.call != call.asked.on_call(call.began):
                         return None
-                    if call.asked.recognizes:
-                        return await call.recognition.words(clip.number)
+                    transcript: _ClientTranscript = call.recognition
+                    return await transcript.words(clip.number)
                 decode: Callable[[Clip, Sound], Awaitable[str | None]] = hub.transcribed
                 return await decode(clip, sound)
 
@@ -834,7 +838,7 @@ class Phone:
         self._call, call.channel, call.arrived_ms = call, channel, since(call.began.clock, call.began.began)
         # [LAW:nothing-unseen] the move a call makes is part of that call, in its trace, wherever the call's end is noticed.
         with continuing(call.began.span):
-            self._floor_control.go("phone", call.asked.on_call(call.began))
+            self._floor_control.go("phone", call.asked.on_call(call.began), client_recognizes=call.asked.recognizes)
         # Watched from the channel's opening: the page sends nothing before it.
         call.watch = asyncio.create_task(self._watch(call), name="the phone's call watch")
         match gone:
