@@ -164,17 +164,18 @@ class Downloads:
         current = self.current
         if not current:
             return None
-        cancel = Button("Cancel download", self.cancel)
+        cancel = Button(("cancel-transfer", current.staging), "Cancel download", self.cancel)
         match current.phase:
             case Phase.PAUSED:
                 return Panel("Paused", current.message + "\nResume continues this file if the host supports it.",
-                             (Button("Resume", self.resume), cancel))
+                             (Button(("resume-transfer", current.staging), "Resume", self.resume), cancel))
             case Phase.PAUSING:
                 return Panel("Pausing…", current.message, (cancel,))
             case Phase.CANCELLING:
                 return Panel("Cancelling…", current.message)
             case Phase.RUNNING:
-                return Panel("Installing speech", current.message, (Button("Pause", self.pause), cancel))
+                return Panel("Installing speech", current.message,
+                             (Button(("pause-transfer", current.staging), "Pause", self.pause), cancel))
 
 
 def extra(name: Voice, remove: bool, setup: speech.Setup) -> speech.Result:
@@ -262,16 +263,16 @@ class Library:
 
     def panel(self, active: bool) -> Panel:
         lane = self.optional if self.extras else self.required
-        switch = Button("Speech downloads" if self.extras else "Additional voices…", self.toggle)
+        switch = Button(("show-extras", not self.extras), "Speech downloads" if self.extras else "Additional voices…", self.toggle)
         if progress := lane.progress():
             return replace(progress, buttons=(*progress.buttons, switch))
         if self.files.problem:
-            return Panel("Can’t read speech files", self.files.problem, (Button("Check again", self.refresh),))
+            return Panel("Can’t read speech files", self.files.problem, (Button("refresh-files", "Check again", self.refresh),))
         summary = lane.result if self.extras else self.issue or lane.result
         note = f"{summary.title} · {summary.detail}\n\n" if summary else ""
         if self.extras:
             voices = tuple(
-                Button(("Remove " if kept else "Install ") + spoken(name),
+                Button(("extra-voice", name, kept), ("Remove " if kept else "Install ") + spoken(name),
                        partial(lane.begin, partial(extra, name, kept)), speech.amount(file.size))
                 for name, file, kept in self.files.extras
             )
@@ -281,9 +282,11 @@ class Library:
         total = f"{speech.amount(self.files.installed)} installed · {space}"
         buttons = [switch]
         if isinstance(summary, speech.DownloadOffer):
-            buttons.insert(0, Button(f"Repair · {speech.amount(summary.required)}", partial(self.download, summary.required)))
+            buttons.insert(0, Button(("download", summary.required), f"Repair · {speech.amount(summary.required)}",
+                                     partial(self.download, summary.required)))
         elif remaining:
-            buttons.insert(0, Button(f"Download {speech.amount(remaining)}", partial(self.download, remaining)))
+            buttons.insert(0, Button(("download", remaining), f"Download {speech.amount(remaining)}",
+                                     partial(self.download, remaining)))
         elif not active:
-            buttons.insert(0, Button("Check and repair", partial(self.download, 0)))
+            buttons.insert(0, Button(("download", 0), "Check and repair", partial(self.download, 0)))
         return Panel("Speech for this Mac", note + total + "\n\n" + self.files.details, tuple(buttons))

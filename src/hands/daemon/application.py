@@ -30,6 +30,7 @@ class Action(IntEnum):
     PHONE = 8
     SAVE_KEY = 9
     DISMISS = 10
+    CHOOSE = 11
 
 
 @dataclass(frozen=True)

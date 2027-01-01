@@ -1,12 +1,13 @@
 """Use the real controller with a disposable Mac, fake devices and no application process."""
 
 import asyncio
+import json
 import threading
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import override
+from typing import cast, override
 
 import pytest
 from fakeprocesses import Running
@@ -20,11 +21,16 @@ from hands.core.session import Membership, SessionId
 from hands.daemon.application import Action
 from hands.daemon.audiosetup import ITermAutomation
 from hands.daemon.operations import Operation
-from hands.daemon.panels import FIRST_BUTTON, Pane, Panel
+from hands.daemon.panels import Pane, Panel
 from hands.daemon.settings import Settings
 from hands.daemon.speech import Sink
 from hands.sessions.membership import record_hook
 from hands.sessions.processes import ControllingTerminal
+
+
+def action_id(window: Settings, panel: Panel, label: str) -> str:
+    buttons = cast(list[dict[str, str]], json.loads(panel.render(window.pane, window.buttons))["buttons"])
+    return next(button["id"] for button in buttons if button["label"].startswith(label))
 
 
 def test_returning_to_settings_after_an_incomplete_setup_keeps_the_chosen_pane(tmp_path: Path) -> None:
@@ -39,8 +45,7 @@ def test_returning_to_settings_after_an_incomplete_setup_keeps_the_chosen_pane(t
         assert not mac.started
         assert not mac.mac.requests
         assert not mac.desk.permissions
-        key = next(i for i, item in enumerate(home.buttons) if item.label == "Talk key")
-        _ = window.visit(FIRST_BUTTON + key)
+        _ = window.visit(Action.CHOOSE, action_id(window, home, "Talk key"))
         mac.desk.keyboard = True
         _ = window.visit(Action.SHOW)
         assert window.pane == Pane.KEY
@@ -74,6 +79,41 @@ class Manual(Executor):
         self.queue.pop(index)()
 
 
+def test_a_published_downloads_link_survives_new_progress_text(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    window = Settings(mac.app, Mac(tmp_path).guide(), Manual())
+    library = window.resident.library
+    library.files = replace(library.files, remaining=14_000_000)
+    before = window.visit(Action.POLL)
+    open_downloads = action_id(window, before, "Downloads")
+    assert next(button.note for button in before.buttons if button.label == "Downloads") == "14 MB needed for speech"
+
+    library.files = replace(library.files, remaining=6_000_000)
+    after = window.visit(Action.POLL)
+    assert next(button.note for button in after.buttons if button.label == "Downloads") == "6 MB needed for speech"
+    assert window.visit(Action.CHOOSE, open_downloads).title == "Speech for this Mac"
+    assert window.pane == Pane.DOWNLOADS
+
+
+def test_an_old_download_click_cannot_accept_a_new_amount_with_the_same_label(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    window = Settings(mac.app, Mac(tmp_path).guide(), Manual())
+    library = window.resident.library
+    _ = window.visit(Pane.DOWNLOADS)
+    library.files = replace(library.files, remaining=1_100_000)
+    original = window.visit(Action.POLL)
+    consent = action_id(window, original, "Download 2 MB")
+
+    library.files = replace(library.files, remaining=1_200_000)
+    updated = window.visit(Action.POLL)
+    revised = action_id(window, updated, "Download 2 MB")
+    assert revised != consent
+    _ = window.visit(Action.CHOOSE, consent)
+    assert library.required.current is None
+    _ = window.visit(Action.CHOOSE, revised)
+    assert library.required.current is not None
+
+
 def finish[T](work: Operation[T]) -> None:
     assert work.pending
     _ = work.pending.result()
@@ -105,8 +145,7 @@ def test_settings_shows_projects_before_connection_and_rechecks_iterm2_access(tm
         return panel
 
     def click(panel: Panel, label: str) -> Panel:
-        index = next(i for i, button in enumerate(panel.buttons) if button.label == label)
-        return window.visit(FIRST_BUTTON + index)
+        return window.visit(Action.CHOOSE, action_id(window, panel, label))
 
     pending = window.visit(Action.TERMINAL)
     assert "Checking for open Claude Code projects" in pending.results
@@ -270,7 +309,7 @@ def test_paste_replace_and_remove_a_key_leave_the_browser_login_selected(tmp_pat
             finish(window.resident.accounts.work)
             saved = window.visit(Action.POLL)
             assert saved.title == "API key"
-            assert key.encode() not in saved.render(Pane.ACCOUNT)
+            assert key.encode() not in saved.render(Pane.ACCOUNT, window.buttons)
             state = Payload.parse((brain / configdir.SETTINGS).read_bytes())
             assert state.mapping("env")[apikey.SOURCE] == key
             assert not configdir.unanswered(configdir.read(brain, setup.release, setup.parties.machine))
@@ -605,8 +644,7 @@ async def project_reply(tmp_path: Path, *, help_first: bool) -> None:
         window = Settings(mac.app, files.guide(), work, lambda _: auth)
 
         def choose(panel: Panel, label: str) -> Panel:
-            index = next(i for i, item in enumerate(panel.buttons) if item.label.startswith(label))
-            return window.visit(FIRST_BUTTON + index)
+            return window.visit(Action.CHOOSE, action_id(window, panel, label))
 
         first = window.visit(Action.OPEN)
         home = first if help_first else choose(first, "Home")
@@ -781,7 +819,7 @@ def test_restore_a_missing_preferred_voice_during_a_conversation(tmp_path: Path)
         voicechoice.keep(files.home, voice)
         window.resident.sound.refresh()
         window.resident.sound.pick("Voice")
-        link = Button("Downloads", lambda: None)
+        link = Button("open-downloads", "Downloads", lambda: None)
         access = Panel("Allowed", "")
         missing = window.resident.sound.panel(access, True, window.resident.library.files, True, link)
         assert "unavailable" in missing.detail

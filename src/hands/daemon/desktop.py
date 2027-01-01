@@ -228,7 +228,8 @@ def guide(settings: "Settings") -> int:
                 return True
             if command == Action.QUIT:
                 return settings.resident.shutdown()
-            view = settings.visit(command, value.decode() if value else "").render(settings.pane)
+            panel = settings.visit(command, value.decode() if value else "")
+            view = panel.render(settings.pane, settings.buttons)
             if settings.restart:
                 settings.restart = False
                 native.HandsRestart(context, int(settings.pane))
@@ -240,8 +241,8 @@ def guide(settings: "Settings") -> int:
                 wide.fail(type(error).__name__)
             if command == Action.QUIT:
                 return False
-            settings.buttons = ()
-            view = Panel("Couldn’t update Settings", str(error)).render(settings.pane)
+            settings.buttons.clear()
+            view = Panel("Couldn’t update Settings", str(error)).render(settings.pane, ())
         if previous != view or command == Action.SHOW:
             native.HandsScreen(context, view)
             previous = view

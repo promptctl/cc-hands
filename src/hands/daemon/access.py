@@ -112,19 +112,20 @@ class Access:
                        "If it’s missing, click + and choose Hands in Applications." if not mic else
                        f"\n\nSystem Settings → Privacy & Security → {name}. Enable Hands.")
             if not permission.requested and (not mic or self.mic == audiosetup.Authorization.UNDETERMINED):
-                actions.append(Button(f"Request {name}", partial(self.request, permission)))
+                actions.append(Button(("request-permission", permission.section), f"Request {name}", partial(self.request, permission)))
             if not permission.work.busy:
-                actions.append(Button("Open System Settings", permission.open))
+                actions.append(Button(("open-permission", permission.section), "Open System Settings", permission.open))
             if permission.requested or permission.message or (mic and self.mic == audiosetup.Authorization.DENIED):
                 detail += "\n\nIf Hands is already enabled, restart Hands so macOS can apply the change."
-                actions.append(Button("Restart Hands", relaunch, "Stops voice and returns here"))
+                actions.append(Button("relaunch", "Restart Hands", relaunch, "Stops voice and returns here"))
             if permission.message:
                 detail += f"\n\n{permission.message}"
         if not mic and self.issue:
             detail = self.issue + "\n\n" + detail
-            actions.extend(Button(f"Use {side} keys", partial(self.choose_side, side)) for side in talkkey.Side)
+            actions.extend(Button(("choose-side", side), f"Use {side} keys", partial(self.choose_side, side))
+                           for side in talkkey.Side)
         elif not mic:
             other = talkkey.Side.LEFT if self.app.side == talkkey.Side.RIGHT else talkkey.Side.RIGHT
-            actions.append(Button(f"Use {other} keys", partial(self.choose_side, other),
+            actions.append(Button(("choose-side", other), f"Use {other} keys", partial(self.choose_side, other),
                                   "Restarts voice and clears drafts" if self.app.voice.active else "Shift and Command"))
         return Panel(f"{name} · " + ("Allowed" if granted else "No access"), detail, tuple(actions))

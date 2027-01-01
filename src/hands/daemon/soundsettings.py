@@ -267,15 +267,15 @@ class Controls:
     def panel(self, access: Panel, mic: bool, files: Inventory, running: bool, downloads: Button) -> Panel:
         hardware = self.devices
         if self.check:
-            return Panel(self.check.title, self.check.detail, (Button("Stop", self.stop),))
+            return Panel(self.check.title, self.check.detail, (Button(("stop-audio-check", self.check), "Stop", self.stop),))
         if self.choosing:
             return Panel("Changing voice", "The next reply will use your choice.")
-        back = Button("Audio", partial(self.pick, ""))
+        back = Button("close-audio-picker", "Audio", partial(self.pick, ""))
         if hardware and self.picker in ("Output", "Microphone"):
             output = self.picker == "Output"
             endpoint = hardware.speaker if output else hardware.microphone
-            choices = (Button("System default", partial(self.change, output, None)), *(
-                Button(name, partial(self.change, output, name)) for name in endpoint.available
+            choices = (Button(("select-device", output, None), "System default", partial(self.change, output, None)), *(
+                Button(("select-device", output, name), name, partial(self.change, output, name)) for name in endpoint.available
             ))
             return Panel(self.picker, f"Using {endpoint.description}. Changing a device restarts voice.", (back, *choices))
         available = (DEFAULT, *(name for name, _, kept in files.extras if kept))
@@ -292,10 +292,11 @@ class Controls:
             for name in available:
                 label = spoken(name) + (" (default)" if name == DEFAULT else "")
                 if speaker and files.can_speak:
-                    choices.append(Button(f"Preview {label}", partial(self.listen, speaker, True, name)))
+                    choices.append(Button(("preview-voice", speaker, name), f"Preview {label}",
+                                          partial(self.listen, speaker, True, name)))
                 # Reinstalling an optional voice restores its files while the live service keeps its fallback.
                 if running or name != chosen:
-                    choices.append(Button(f"Use {label}", partial(self.use, running, name)))
+                    choices.append(Button(("select-voice", running, name), f"Use {label}", partial(self.use, running, name)))
             return Panel("Speaking voice", f"Preference · {voice}\n{self.message}", tuple(choices))
         details = [self.message, f"Speaking voice · {voice}", access.title, access.detail]
         buttons = list(access.buttons)
@@ -304,14 +305,16 @@ class Controls:
             if hardware.muted:
                 details.insert(0, "Your output is muted. Raise the volume to hear replies.")
             if hardware.microphone.name and mic:
-                buttons.append(Button("Show input level", partial(self.listen, hardware.microphone.name, False),
+                buttons.append(Button(("input-level", hardware.microphone.name), "Show input level",
+                                      partial(self.listen, hardware.microphone.name, False),
                                       "No recording is saved"))
             if speaker:
-                buttons.append(Button("Play test sound", partial(self.listen, speaker, True)))
-            buttons.extend(Button(f"Choose {name.lower()}…", partial(self.pick, name)) for name in ("Microphone", "Output"))
+                buttons.append(Button(("test-sound", speaker), "Play test sound", partial(self.listen, speaker, True)))
+            buttons.extend(Button(("audio-picker", name), f"Choose {name.lower()}…", partial(self.pick, name))
+                           for name in ("Microphone", "Output"))
         else:
-            buttons.append(Button("Refresh devices", self.inspect))
-        buttons.append(Button("Choose voice…", partial(self.pick, "Voice"), voice))
+            buttons.append(Button("refresh-devices", "Refresh devices", self.inspect))
+        buttons.append(Button(("audio-picker", "Voice"), "Choose voice…", partial(self.pick, "Voice"), voice))
         if not files.can_speak:
             buttons.append(downloads)
         return Panel("Audio", "\n".join(filter(None, details)), tuple(buttons))

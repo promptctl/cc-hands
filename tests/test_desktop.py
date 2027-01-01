@@ -15,10 +15,11 @@ def test_help_is_offered_once_and_every_destination_is_permanent(tmp_path: Path)
     from concurrent.futures import ThreadPoolExecutor
 
     from test_application import MacApp
+    from test_mac_settings import action_id
     from test_speech_setup import Mac
 
     from hands.daemon.application import Action
-    from hands.daemon.panels import FIRST_BUTTON, Pane
+    from hands.daemon.panels import Pane
     from hands.daemon.settings import Settings
 
     mac = MacApp(tmp_path)
@@ -42,12 +43,11 @@ def test_help_is_offered_once_and_every_destination_is_permanent(tmp_path: Path)
         assert reopened.pane == Pane.HOME
         help_panel = reopened.visit(Action.HELP)
         for label, pane in [("Downloads", Pane.DOWNLOADS), ("Talk key", Pane.KEY), ("Account", Pane.ACCOUNT)]:
-            button = next(i for i, item in enumerate(help_panel.buttons) if item.label == label)
-            shown = reopened.visit(FIRST_BUTTON + button)
+            shown = reopened.visit(Action.CHOOSE, action_id(reopened, help_panel, label))
             assert reopened.pane == pane
             assert reopened.visit(pane).title == shown.title
             help_panel = reopened.visit(Pane.HELP)
-        _ = reopened.visit(FIRST_BUTTON)
+        _ = reopened.visit(Action.CHOOSE, action_id(reopened, help_panel, "Home"))
         assert reopened.pane == Pane.HOME
         _ = reopened.visit(Pane.KEY)
         mac.desk.keyboard = True
