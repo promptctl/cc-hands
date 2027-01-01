@@ -183,11 +183,11 @@ def test_a_run_resumes_the_recipe_and_prints_an_absolute_installed_model(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     work = tmp_path.resolve() / "train"
-    model = tmp_path.resolve() / "models" / "phrases" / "hey_hands.onnx"
+    model = tmp_path.resolve() / "models" / "phrase-hey_hands.onnx"
     trainer = FixtureTrainer(work, cached_corpus(work), "Hey Hands", interrupt_augmentation=True)
     tools = cli.Training(dict, trainer.launch, trainer.peaks, trainer.scores, lambda: 0, lambda: AT)
     arguments = ["Hey Hands", "--work", "train", "--to", "models"]
-    log = work / "runs" / "phrases" / "hey_hands.jsonl"
+    log = work / "runs" / "phrase-hey_hands.jsonl"
     first_stages = [*["corpus"] * len(ASSETS), "feature_models", "recipe", "generate_clips"]
 
     with pytest.raises(subprocess.CalledProcessError):
@@ -231,6 +231,9 @@ def test_training_wake_phrases_with_the_same_old_name_preserves_each_model_and_t
     destination.mkdir()
     legacy = destination / "hey_its.onnx"
     legacy.write_bytes(b"previous model of unknown phrase")
+    other_legacy = destination / "phrases" / "hey_its.onnx"
+    other_legacy.parent.mkdir()
+    other_legacy.write_bytes(b"previous model from a custom destination")
     legacy_log = work / "runs" / "hey_its.jsonl"
     legacy_log.parent.mkdir()
     legacy_log.write_text("previous run\n")
@@ -249,10 +252,12 @@ def test_training_wake_phrases_with_the_same_old_name_preserves_each_model_and_t
     plain = FixtureTrainer(work, validation, "Hey Its")
     first = train(apostrophe, "Hey It's", b"apostrophe model")
     second = train(plain, "Hey Its", b"plain model")
-    assert len({legacy, first, second}) == 3
+    assert first == destination / "phrase-hey_it-s.onnx"
+    assert second == destination / "phrase-hey_its.onnx"
     assert train(plain, "  HEY   ITS  ", b"refreshed plain model") == second
     assert first.read_bytes() == b"apostrophe model"
     assert legacy.read_bytes() == b"previous model of unknown phrase"
+    assert other_legacy.read_bytes() == b"previous model from a custom destination"
     assert legacy_log.read_text() == "previous run\n"
     for model, phrases in ((first, {"Hey It's"}), (second, {"Hey Its", "HEY ITS"})):
         log = work / "runs" / model.relative_to(destination).with_suffix(".jsonl")

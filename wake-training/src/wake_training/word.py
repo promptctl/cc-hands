@@ -2,7 +2,6 @@
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 # Words said before another, in speech and in other wake words: "okay hands" and "my hands" are not "hey hands".
 LEADS = ("hey", "okay", "my", "the", "your", "these")
@@ -48,13 +47,15 @@ class Word:
         return self.spoken.replace("'", "").replace(" ", "_")
 
     @property
-    def artifact_stem(self) -> Path:
-        """The relative stem of the published model and run log."""
+    def artifact_stem(self) -> str:
+        """The filename stem of the published model and run log."""
         # [LAW:one-source-of-truth] The legacy name could have lost an apostrophe in any
-        # word with two or more letters. Leave that path to the user's existing settings.
-        if any(len(part) > 1 for part in self.name.split("_")):
-            return Path("phrases", self.spoken.replace("'", "-").replace(" ", "_"))
-        return Path(self.name)
+        # word with two or more letters. Old basenames never contained a hyphen, regardless of destination.
+        legacy = self.name
+        if any(len(part) > 1 for part in legacy.split("_")):
+            phrase = self.spoken.replace("'", "-").replace(" ", "_")
+            return f"phrase-{phrase}"
+        return legacy
 
 
 def word(said: str) -> Word:

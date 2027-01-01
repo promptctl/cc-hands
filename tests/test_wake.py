@@ -228,12 +228,13 @@ async def test_the_model_hands_ships_wakes_on_hey_hands_and_not_on_hands_said_in
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize(("phrase", "path"), [("Hey It's", "hey_its.onnx"), ("Hey Its", "phrases/hey_its.onnx")])
+@pytest.mark.parametrize("filename", ["hey_its.onnx", "phrase-hey_it-s.onnx"])
 async def test_a_wake_word_the_user_trained_is_heard_with_their_model_wherever_they_keep_it(
-    tmp_path: Path, models: Path, phrase: str, path: str,
+    tmp_path: Path, models: Path, filename: str,
 ) -> None:
     # The shipped Hey Hands model stands in for one the user trained, under a name of their own.
-    trained = tmp_path / "mine" / path
+    phrase = "Hey It's"
+    trained = tmp_path / "mine" / filename
     trained.parent.mkdir(parents=True)
     trained.write_bytes(HEY_HANDS.model.read_bytes())
     events: list[WideEvent] = []

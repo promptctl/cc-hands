@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 from wake_training.word import Rejected, Word, word
 
@@ -12,7 +10,7 @@ def test_a_phrase_names_its_model_and_what_is_said() -> None:
 
 
 def test_the_old_stem_can_still_identify_a_phrase_of_single_letter_words() -> None:
-    assert word("A B").artifact_stem == Path("a_b")
+    assert word("A B").artifact_stem == "a_b"
 
 
 @pytest.mark.parametrize("said", ["", "   ", "hey_hands", "hey hands!", "hey 2 hands", "'hey", "hey/../hands"])

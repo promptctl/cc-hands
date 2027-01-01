@@ -72,8 +72,8 @@ def main(argv: list[str] | None = None, *, training: Training | None = None) -> 
     )
     corpus = Corpus(work / "corpus")
     run = work / "words" / recipe.made(chosen, corpus)
-    artifacts = chosen.artifact_stem
-    log = work / "runs" / artifacts.with_suffix(".jsonl")
+    stem = chosen.artifact_stem
+    log = work / "runs" / f"{stem}.jsonl"
 
     def stage(name: str, done: Callable[[], dict[str, Fact]]) -> None:
         print(f"train-wake-word: {chosen.phrase}: {name}", file=sys.stderr, flush=True)
@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None, *, training: Training | None = None) -> 
     )
     stage("train_model", lambda: _trained(run, chosen, tools.run_trainer))
     stage("evaluate", lambda: _evaluate(chosen, corpus, run, tools))
-    model = to / artifacts.with_suffix(".onnx")
+    model = to / f"{stem}.onnx"
     stage("install", lambda: _install(chosen, run, model))
     # A JSON string is a TOML basic string, escaped as TOML escapes.
     print(f"[talk]\nwake_word = {json.dumps(chosen.phrase)}\nwake_word_model = {json.dumps(str(model))}")

@@ -21,12 +21,12 @@ The run ends by printing two lines for the `[talk]` table of `~/.hands/config.to
 
 ```toml
 wake_word = "Hey Hands"
-wake_word_model = "/Users/<you>/wake/phrases/hey_hands.onnx"
+wake_word_model = "/Users/<you>/wake/phrase-hey_hands.onnx"
 ```
 
 The pipeline never writes `config.toml` itself. Add the lines, then restart hands to take up the model. New models use
-a phrase-specific path where the old filename could refer to more than one phrase. For example, “Hey Its” installs at
-`phrases/hey_its.onnx` and “Hey It's” at `phrases/hey_it-s.onnx`. You can keep using any model path already in your config.
+a phrase-specific filename where the old filename could refer to more than one phrase. For example, “Hey Its” installs
+as `phrase-hey_its.onnx` and “Hey It's” as `phrase-hey_it-s.onnx`. You can keep using any model path already in your config.
 
 ## What a run does
 
@@ -45,7 +45,7 @@ The stages run in this order:
 8. `install` puts the ONNX model under `--to`. Retraining a phrase replaces its own model.
 
 Each stage writes one JSON line, with its seconds and what it made, under `<work>/runs`, and prints the same line as it
-ends. The log uses the same relative path as the model with a `.jsonl` extension. Every time below is read from those logs.
+ends. The log uses the same filename stem as the model with a `.jsonl` extension. Every time below is read from those logs.
 
 A rerun resumes. Fetched assets are kept, and so are the clips or features of a trainer step that finished. A step
 that was cut short starts over, and training and evaluation run again.
