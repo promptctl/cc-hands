@@ -117,17 +117,26 @@ function drawn(read) {
   unsay("reading");
 }
 
+// [LAW:no-ambient-temporal-coupling] A send can clear only the edit it submitted, including when the next edit uses the same words.
+let edit = 0;
+text.addEventListener("input", () => { edit += 1; });
+
 async function sending(event) {
   event.preventDefault();
+  if (send.disabled) return;
   const words = text.value.trim();
   if (!words) return;
+  const submitted = edit;
   send.disabled = true;
   try {
     const outcome = await asked(PAGE_OPEN, "POST", "/conversation/typed", call === null ? {text: words} : {text: words, call});
     // Words whose answer was lost may have reached hands all the same: the conversation says whether they did, before
     // they are sent again.
     switch (outcome.kind) {
-      case "answered": text.value = ""; unsay("sending"); break;
+      case "answered":
+        if (edit === submitted) text.value = "";
+        unsay("sending");
+        break;
       case "refused": say("sending", `Not sent: ${outcome.text}`, true); break;
       case "lost": say("sending", `Whether hands has it is not known: ${outcome.why}. If it is not in the conversation, send it again.`, true); break;
     }
