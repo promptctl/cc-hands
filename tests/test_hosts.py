@@ -14,12 +14,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, TypedDict, override
+from typing import Literal, Protocol, TypedDict, override
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from conftest import FILED_AT
+from conftest import FILED_AT, settled
 from fakeparties import main_on_fakes
 from fakeprocesses import Running, processes
 from faketerminals import FakeFritters, FakeTerminals
@@ -97,6 +97,7 @@ from hands.sessions.hostreport import (
     Closed,
     Closing,
     HeldDialog,
+    HostMessage,
     HostName,
     HostSession,
     HostSnapshot,
@@ -113,12 +114,12 @@ from hands.sessions.hostreport import (
 )
 from hands.sessions.membership import write_membership
 from hands.sessions.names import Unnamed
-from hands.sessions.overview import selected_reader, session_ref
+from hands.sessions.overview import DetailHost, selected_reader, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.reporter import RETRY_SECONDS, Delivering, Reporter, keep_reporting, listening
+from hands.sessions.reporter import RETRY_SECONDS, Delivering, Reported, Reporter, keep_reporting, listening
 from hands.sessions.tail import Tails
 from hands.sessions.transcript import TranscriptEnd
 from hands.sessions.wide import Fact, WideEvent, begun, unit
@@ -892,6 +893,95 @@ async def test_a_missing_action_receipt_is_uncertain_and_never_replayed_on_recon
             assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "unwritten"
             legacy_epoch = hub.heard.orders(A)[-1].epoch
             assert (await route.act_at(A, FIRST, legacy_epoch, operation, member)).status == "unwritten"
+
+
+class DeliveredReport:
+    """Deliver the real frame to the hub, then hold the return from its host's send."""
+
+    def __init__(self, host: HostEnd, hold: Callable[[HostMessage], bool]) -> None:
+        self._host = host
+        self._hold = hold
+        self.delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self.release: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._requests: asyncio.Queue[ReadRequest] = asyncio.Queue()
+        self.requests: Incoming[ReadRequest] = self._requests
+
+    async def send(self, frame: str) -> None:
+        await self._host.send(frame)
+        if self.delivered.done() or Payload.parse(frame.encode()).text("kind") == "detail":
+            return
+        if self._hold(decoded(frame)):
+            self.delivered.set_result(None)
+            await self.release
+
+    async def ended(self, heard: Callable[[str], str | None] | None = None, /) -> Closed:
+        if heard is None:
+            return await self._host.ended()
+
+        def accepted(frame: str) -> str | None:
+            reply = heard(frame)
+            self._requests.put_nowait(request_from(frame))
+            return reply
+
+        return await self._host.ended(accepted)
+
+    async def close(self, closing: Closing) -> None:
+        await self._host.close(closing)
+
+
+class Reports(Protocol):
+    def report(self, channel: HostEnd) -> Awaitable[Reported]: ...
+
+
+@pytest.mark.parametrize("in_snapshot", [True, False], ids=["snapshot", "delta"])
+async def test_first_detail_reads_the_report_already_delivered_to_the_hub(tmp_path: Path, in_snapshot: bool) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    peer_on_link = peer(tmp_path / "host", clock)
+    await peer_on_link.started(FIRST, 1)
+    if in_snapshot:
+        await peer_on_link.started(SECOND, 2)
+    host = await hub.connect(A, hub.enroll(A))(CONNECTION)
+    assert not isinstance(host, (NoAnswer, NotAdmitted))
+
+    def held(report: HostMessage) -> bool:
+        if in_snapshot:
+            return isinstance(report, HostSnapshot)
+        return isinstance(report, SessionUpdate) and report.session.id == SECOND
+
+    gated = DeliveredReport(host, held)
+    read_at: DetailHost = hub.listener
+    reports: Reports = peer_on_link.reporter
+    async with running(hub, reports.report(gated)):
+        try:
+            if not in_snapshot:
+                await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+                await peer_on_link.started(SECOND, 2)
+            await gated.delivered
+            await hub.heard.until(lambda: SECOND in hub.heard.standing(A))
+            epoch = hub.heard.orders(A)[-1].epoch
+            detail = asyncio.ensure_future(read_at.read_at(A, SECOND, epoch))
+            noticed = await gated.requests.get()
+            assert noticed.session == SECOND
+            # The request has entered the host's listener and its detail worker can run while the send is still held.
+            await settled()
+            assert not detail.done()
+            if not in_snapshot:
+                unaffected = await read_at.read_at(A, FIRST, epoch)
+                assert isinstance(unaffected, Detail) and unaffected.kind == "standing"
+                assert not detail.done()
+        finally:
+            gated.release.set_result(None)
+        first = await detail
+        assert isinstance(first, Detail) and first.kind == "standing"
+        assert first.membership == hub.heard.standing(A)[SECOND].generation
+
+        ended = peer_on_link.sessions.membership(SECOND)
+        assert ended is not None
+        await peer_on_link.hooked(ended, "SessionEnd", reason="exit")
+        await hub.heard.until(lambda: SECOND not in hub.heard.standing(A))
+        gone = await read_at.read_at(A, SECOND, epoch)
+        assert isinstance(gone, Detail) and gone.kind == "gone"
 
 
 async def test_a_link_lost_sending_a_rename_before_a_detail_answer_ends_normally() -> None:

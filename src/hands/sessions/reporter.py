@@ -34,6 +34,7 @@ from hands.sessions.hostreport import (
     CloseCode,
     Closed,
     Closing,
+    HostMessage,
     HostSession,
     HostSnapshot,
     SessionEnded,
@@ -60,9 +61,58 @@ class Reported:
     behind: int
 
 
+class _Publication:
+    """The choices on one connection and the report that can change them."""
+
+    def __init__(self, channel: HostEnd) -> None:
+        self._channel = channel
+        self.sent: dict[SessionId, HostSession] = {}
+        self._sending: tuple[set[SessionId], asyncio.Future[None]] | None = None
+
+    def send(self, report: HostMessage) -> Awaitable[None]:
+        async def sending() -> None:
+            removed: SessionId | None = None
+            updates: dict[SessionId, HostSession]
+            match report:
+                case HostSnapshot(sessions):
+                    updates = {session.id: session for session in sessions}
+                case SessionUpdate(session):
+                    updates = {session.id: session}
+                case SessionEnded(removed):
+                    updates = {}
+            affected = {
+                sid for sid, session in updates.items()
+                if (previous := self.sent.get(sid)) is None or not previous.same_choice(session)
+            }
+            if removed is not None:
+                affected.add(removed)
+
+            # [LAW:no-ambient-temporal-coupling] The hub can receive a frame while the transport's send still waits.
+            settled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._sending = (affected, settled)
+            try:
+                await self._channel.send(encoded(report))
+                self.sent.update(updates)
+                if removed is not None:
+                    del self.sent[removed]
+            finally:
+                self._sending = None
+                settled.set_result(None)
+
+        return sending()
+
+    def offered(self, session: SessionId) -> Awaitable[HostSession | None]:
+        async def readable() -> HostSession | None:
+            while (sending := self._sending) is not None and session in sending[0]:
+                await asyncio.shield(sending[1])
+            return self.sent.get(session)
+
+        return readable()
+
+
 class Updates(Protocol):
-    def publish(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> Awaitable[None]: ...
-    def updates(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> Awaitable[None]: ...
+    def publish(self, publication: _Publication) -> Awaitable[None]: ...
+    def updates(self, publication: _Publication) -> Awaitable[None]: ...
 
 
 class Reporter:
@@ -95,11 +145,11 @@ class Reporter:
 
     async def report(self, channel: HostEnd) -> Reported:
         """Report on `channel` until it ends."""
-        sent: dict[SessionId, HostSession] = {}
+        publication = _Publication(channel)
         ongoing: Updates = self
 
         async def read(session: SessionId) -> Detail:
-            offered = sent.get(session)
+            offered = await publication.offered(session)
 
             def current(sid: SessionId) -> Session | None:
                 # The selected transcript is refreshed on both sides of the awaited detail read.
@@ -116,10 +166,10 @@ class Reporter:
                 detail = await read_detail(current, session, refresh=self._sessions.refresh_title)
             if detail.kind == "gone":
                 # The hub must hear the replacement choices before it receives this refusal.
-                await ongoing.publish(channel, sent)
+                await ongoing.publish(publication)
             return detail
 
-        sending = asyncio.ensure_future(self._send(channel, sent))
+        sending = asyncio.ensure_future(self._send(channel, publication))
         reader: Callable[[SessionId], Awaitable[Detail]] = read
         ending = asyncio.ensure_future(listening(channel, reader, self._act, self._starter, self._names))
         try:
@@ -130,41 +180,36 @@ class Reporter:
             closed = await ending
         finally:
             await cancel_and_wait(sending, ending)
-        now = self.standing()
+        now, sent = self.standing(), publication.sent
         return Reported(closed, sum(1 for session in now.keys() | sent.keys() if now.get(session) != sent.get(session)))
 
     def _act(self, action: hostaction.Action) -> Coroutine[object, object, hostaction.Outcome]:
         return self._sessions.directed(action)
 
-    async def _send(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
+    async def _send(self, channel: HostEnd, publication: _Publication) -> None:
         async with self._publishing:
-            snapshot = self.standing()
-            await channel.send(encoded(HostSnapshot(tuple(snapshot.values()))))
-            sent.update(snapshot)
+            await publication.send(HostSnapshot(tuple(self.standing().values())))
         ongoing: Updates = self
         if self._names is not None and isinstance(channel, NamesSessions) and channel.naming_scope:
             async with self._names.connected(channel.naming_scope, channel):
-                await ongoing.updates(channel, sent)
+                await ongoing.updates(publication)
         else:
-            await ongoing.updates(channel, sent)
+            await ongoing.updates(publication)
 
-    async def updates(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
+    async def updates(self, publication: _Publication) -> None:
         while True:
             await self._woken()
-            await self.publish(channel, sent)
+            await self.publish(publication)
 
-    async def publish(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
-        # [LAW:no-ambient-temporal-coupling] serialize the comparison and its delta with
-        # any refresh a read requested. No earlier observation can overwrite a new one.
+    async def publish(self, publication: _Publication) -> None:
+        # Serialize the comparison and its delta with any refresh a read requested.
         async with self._publishing:
             now = self.standing()
             for session, stands in now.items():
-                if sent.get(session) != stands:
-                    await channel.send(encoded(SessionUpdate(stands)))
-                    sent[session] = stands
-            for session in [session for session in sent if session not in now]:
-                await channel.send(encoded(SessionEnded(session)))
-                del sent[session]
+                if publication.sent.get(session) != stands:
+                    await publication.send(SessionUpdate(stands))
+            for session in [session for session in publication.sent if session not in now]:
+                await publication.send(SessionEnded(session))
 
     async def _woken(self) -> None:
         try:
