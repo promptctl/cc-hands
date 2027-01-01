@@ -155,7 +155,9 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
             assert await decode.transcribed(clip, Sound(b"", b"", None)) == "read my session"
             assert clip.call is not None
             output: ClientVoice = phone
-            reply = asyncio.ensure_future(output.speak_on_client(clip.call, "Your session is waiting.", None))
+            playback = output.speech_on_client(clip.call, "Your session is waiting.", None)
+            assert playback is not None
+            reply = asyncio.ensure_future(playback())
             assert (await hardware.heard).pcm == raw
             assert not reply.done()
             hardware.drained.set_result(0.02)

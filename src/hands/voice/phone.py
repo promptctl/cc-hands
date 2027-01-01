@@ -46,7 +46,7 @@ from av import AudioFrame, AudioResampler
 from loguru import logger
 
 from hands.clock import Clock, Scheduled
-from hands.core.place import ClientCall, ClientPlayback, Place, ReplyTo
+from hands.core.place import ClientCall, ClientPlayback, ClientSpeech, Place, ReplyTo
 from hands.sessions.audit import Record
 from hands.sessions.overview import SessionRef, session_ref
 from hands.sessions.payload import Payload, Rejected
@@ -1137,20 +1137,22 @@ class Phone:
             case _:
                 pass
 
-    async def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientPlayback:
-        """Acknowledge what played on this call, or request synthesis on the hub."""
-        began = begun(self._clock)
+    def speech_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientSpeech | None:
+        """Prepare text playback for its original call. A browser call needs hub audio."""
         call = self._call
-        current = call is not None and call.asked.on_call(call.began) == destination
-        if current and call is not None and not call.asked.synthesizes:
-            return "hub"
+        if call is not None and call.asked.on_call(call.began) == destination and not call.asked.synthesizes:
+            return None
+
         def request(channel: RTCDataChannel, utterance: str) -> bool:
             channel.send(json.dumps({"kind": "speak", "text": text, "utterance": utterance, "turn": turn_id}))
             return True
 
-        playback: Playback = self
-        played = playback.await_playback(destination, turn_id, began, request, max(15.0, len(text) / 4.0))
-        return await played
+        async def play() -> ClientPlayback:
+            playback: Playback = self
+            return await playback.await_playback(destination, turn_id, begun(self._clock), request,
+                                                 max(15.0, len(text) / 4.0))
+
+        return play
 
     def stop_playback(self, destination: ClientCall) -> None:
         if self._call is not None and self._call.asked.on_call(self._call.began) == destination:

@@ -23,11 +23,12 @@ from pipecat.processors.frame_processor import FrameCallback, FrameDirection, Fr
 from pipecat.services.pocket_tts.tts import PocketTTSService, PocketTTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
+from pipecat.transports.base_transport import TransportParams
 from pipecat.utils.text.base_text_aggregator import AggregationType
 
 from hands.brain.mcp import CallSpans
 from hands.clock import SYSTEM
-from hands.core.place import ClientCall, ClientPlayback, ReplyTo
+from hands.core.place import ClientCall, ClientPlayback, ClientSpeech, ReplyTo
 from hands.core.playback import (
     BOOKMARKS,
     Bookmark,
@@ -59,10 +60,14 @@ from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import playback_tools
 from hands.voice.clips import ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText
+from hands.voice.floorcontrol import FloorControl
+from hands.voice.phone import Phone
 from hands.voice.player import LineFrame, LineText, Player, RoutedText, SkippedLine, line_frame, said
+from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.spoken import SpokenForm
 from hands.voice.synthesis import SpeakingIn
 from hands.voice.tool import audited
+from hands.voice.voicechoice import DEFAULT
 from hands.voice.voices import ClientVoice, SaidInTTS
 
 # What happens at the speaker, as the taps report it: a line handed to it (a sentence's text is a sentence of the brain's),
@@ -545,7 +550,9 @@ class Stubbed(SaidInTTS):
     a single sample unless the client handles it."""
 
     def __init__(self, client: ClientVoice | None = None, *, voice: str = "alba") -> None:
+        self._clock = VirtualClock()
         self._client = client
+        self._local_audio_expected = {}
         TTSService.__init__(
             self,
             settings=PocketTTSSettings(model=None, voice=voice, language=Language.EN),
@@ -564,17 +571,28 @@ class Stubbed(SaidInTTS):
 
 async def test_a_native_sentence_without_a_playback_receipt_stays_at_the_resume_point() -> None:
     call = ClientCall("phone", "first")
+    sent: list[str] = []
 
     class Native:
-        async def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientPlayback:
+        def speech_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientSpeech:
             assert (destination, text, turn_id) == (call, "Timed out.", "turn")
-            return "undelivered"
 
+            async def play() -> ClientPlayback:
+                sent.append(text)
+                return "undelivered"
+
+            return play
+
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = Phone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
     player = Player(lambda _: None, lambda: ReplyAddress(call))
-    tts, output, heard = Stubbed(Native()), IdentityFilter(), Heard()
+    output = RoutedSpeaker(TransportParams(audio_out_enabled=True), floor, phone, lambda _: None, clock)
+    tts, heard = Stubbed(Native(), voice=DEFAULT), Heard()
     async with running([player.lines, tts, output, heard], [player.watching(tts, output)]) as run:
         await run.worker.queue_frame(line_frame(Own("Timed out."), reply_to=call, turn_id="turn"))
         await heard.until(1, TTSTextFrame)
+        assert sent == ["Timed out."]
         cut = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
         assert (await wait_for(cut, 2.0))[call] == Bookmark(own("Timed out."), 0)

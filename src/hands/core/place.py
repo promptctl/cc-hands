@@ -1,6 +1,6 @@
 """Where the user talks to hands from, and whether they can see a screen there."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -19,7 +19,8 @@ class ClientCall:
 type ReplyTo = ClientCall | Literal["desk", "conversation"]
 
 
-type ClientPlayback = Literal["hub", "played", "undelivered"]
+type ClientPlayback = Literal["played", "undelivered"]
+type ClientSpeech = Callable[[], Awaitable[ClientPlayback]]
 
 # The result of asking the player to say one specific line.
 type LineDelivery = Literal["played", "interrupted", "undelivered"]

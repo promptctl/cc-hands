@@ -22,9 +22,18 @@ from typing import Literal
 
 from pipecat.frames.frames import DataFrame, Frame, TTSAudioRawFrame, UninterruptibleFrame
 
-from hands.core.place import PlaybackReceipt
+from hands.core.place import ClientCall, ClientSpeech, PlaybackReceipt
 from hands.sessions.wide import Fact, WideEvent, ended
 from hands.voice.clips import Synthesis
+
+
+@dataclass
+class SpeakOnClient(DataFrame):
+    """Text rendered on the original client, ordered at the speaker with hub audio and playback markers."""
+
+    call: ClientCall
+    play: ClientSpeech
+    receipt: PlaybackReceipt | None
 
 
 @dataclass
