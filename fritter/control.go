@@ -20,16 +20,17 @@ import (
 // kind, and the kind says which, so there is no request that names both and no reader
 // that has to guess.
 type request struct {
-	Kept    string `json:"kept,omitempty"`
-	Session string `json:"session,omitempty"`
-	Digest  string `json:"digest,omitempty"`
-	Token   string `json:"token,omitempty"`
-	Pid     int    `json:"pid"`     // the process the caller means to type into; see inject
-	Kind    string `json:"kind"`    // "text", "command", "key", or "pasting", which types nothing
-	Text    string `json:"text"`    // kinds "text" and "command": the characters to paste, already escaped by the caller
-	Command string `json:"command"` // kind "command": the command, typed as keys ahead of its text
-	Key     string `json:"key"`     // kind "key": one of the names in keystrokes
-	Submit  string `json:"submit"`  // kind "text": the name in keystrokes of the chord that sends the pasted text
+	Notification bool   `json:"notification,omitempty"`
+	Kept         string `json:"kept,omitempty"`
+	Session      string `json:"session,omitempty"`
+	Digest       string `json:"digest,omitempty"`
+	Token        string `json:"token,omitempty"`
+	Pid          int    `json:"pid"`     // the process the caller means to type into; see inject
+	Kind         string `json:"kind"`    // "text", "command", "key", or "pasting", which types nothing
+	Text         string `json:"text"`    // kinds "text" and "command": the characters to paste, already escaped by the caller
+	Command      string `json:"command"` // kind "command": the command, typed as keys ahead of its text
+	Key          string `json:"key"`     // kind "key": one of the names in keystrokes
+	Submit       string `json:"submit"`  // kind "text": the name in keystrokes of the chord that sends the pasted text
 }
 
 type response struct {

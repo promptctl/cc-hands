@@ -3,19 +3,23 @@ system's own directories alone, with nothing of hands' installed or running."""
 
 import asyncio
 import fcntl
+import hashlib
 import json
 import os
+import socket
+import subprocess
 from collections.abc import Awaitable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Protocol
+from tempfile import TemporaryDirectory
+from typing import Protocol, cast
 
 import pytest
 from conftest import PLUGIN, SYSTEM_PATH, hook_argv
 
 from hands.core.session import SessionId
 from hands.sessions.home import Home
-from hands.sessions.hookconfig import OVERVIEW
+from hands.sessions.hookconfig import OVERVIEW, installed
 from hands.sessions.payload import Rejected
 from hands.sessions.spool import (
     ASKING,
@@ -153,6 +157,43 @@ async def test_the_fritter_wrapping_the_session_is_recorded_whatever_its_path_ho
     assert [record.fritter for record in records(home) if isinstance(record, Heard)] == [
         Path("/tmp/fritter-abc/session.sock"),
         Path('/tmp/a "quoted" \\ dir/session.sock'),
+    ]
+
+
+def test_installed_hook_distinguishes_keyboard_receipts_from_task_notifications(home: Home) -> None:
+    home.root.mkdir()
+    home.application_marker.touch()
+    receipts: list[dict[str, object]] = []
+
+    notification = "<task-notification>\n<task-id>done</task-id>\n<status>completed</status>\n</task-notification>"
+    with TemporaryDirectory(prefix="hands-hook-", dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+        address = str(Path(directory) / "session.sock")
+        listener.bind(address)
+        listener.listen()
+        listener.settimeout(3)
+        payload = Path(directory) / "payload.json"
+        for prompt in (" hello ", notification):
+            _ = payload.write_text(json.dumps({**PROMPT, "prompt": prompt}, separators=COMPACT))
+            with payload.open("rb") as source, subprocess.Popen(
+                ["/bin/sh", "-c", installed(home)],
+                env=environment(home, {"FRITTER_SOCKET": address}),
+                stdin=source,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ) as process:
+                connection = listener.accept()[0]
+                with connection, connection.makefile("rb") as data:
+                    connection.settimeout(3)
+                    receipts.append(cast(dict[str, object], json.loads(data.readline())))
+                assert process.communicate(timeout=3) == (b"", b"")
+                assert process.returncode == 0
+    typed, background = receipts
+    assert typed["notification"] is False
+    assert typed["digest"] == hashlib.sha256(b" hello ").hexdigest()
+    assert typed["kept"] == hashlib.sha256(b"hello").hexdigest()
+    assert background["notification"] is True
+    assert [record.hook.fields["prompt"] for record in records(home) if isinstance(record, Heard)] == [
+        " hello ", notification,
     ]
 
 

@@ -15,8 +15,10 @@ func submitted(message string) request {
 }
 
 func TestOnlyTheLatestSubmissionReleasesTheKeyboard(t *testing.T) {
-	g := observe()
+	w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
+	g := w.guard
 	defer g.close()
+	g.resize(80, 24)
 	g.keyboard([]byte("\x1b[I\x1b[20;30R\x1b[?1;2c\x1b[O"))
 	if g.pending {
 		t.Fatal("a terminal report took the keyboard")
@@ -27,6 +29,7 @@ func TestOnlyTheLatestSubmissionReleasesTheKeyboard(t *testing.T) {
 	if g.pending {
 		t.Fatal("a completed startup menu kept the keyboard")
 	}
+	drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
 	g.keyboard([]byte("first\r"))
 	g.keyboard([]byte("second"))
 	g.acknowledge(submitted("first"))
@@ -78,18 +81,140 @@ func TestSessionChangesInvalidateTheFormerRecipient(t *testing.T) {
 	}
 }
 
+func drawGuardPrompt(t *testing.T, w *Wrapped, prompt string) {
+	t.Helper()
+	output := w.guard.output(w.paste)
+	if _, err := output.Write([]byte("\x1b[?2004h\x1b[2J\x1b[H────\r\n❯\u00a0" + prompt + "\r\n────")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEditedPromptReleasesTheKeyboard(t *testing.T) {
+	for _, hookFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hook first %v", hookFirst), func(t *testing.T) {
+			w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
+			defer w.guard.close()
+			w.guard.resize(80, 24)
+			w.guarded(request{Kind: "started", Session: "shop"})
+			screen := request{Kind: "screen", Session: "shop"}
+			drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			w.guard.keyboard([]byte("hellp"))
+			drawGuardPrompt(t, w, "hellp")
+			w.guard.keyboard([]byte("\x7fo"))
+			drawGuardPrompt(t, w, "hello")
+			w.guard.keyboard([]byte("\r"))
+			if !hookFirst {
+				drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			}
+			other := submitted("hello")
+			other.Session = "other"
+			w.guarded(other)
+			if w.guarded(screen).OK {
+				t.Fatal("a repaint or another session accepted the manual input")
+			}
+			w.guarded(submitted("hello"))
+			if hookFirst {
+				drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			}
+			if got := w.guarded(screen); !got.OK || !strings.Contains(got.Screen, "Try a question") {
+				t.Fatalf("accepted edit did not recover the empty prompt: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAnEarlierEditedSubmitCannotReleaseLaterInput(t *testing.T) {
+	for _, later := range []string{"new draft", "new draft\r", "\r"} {
+		t.Run(fmt.Sprintf("%q", later), func(t *testing.T) {
+			w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
+			defer w.guard.close()
+			w.guard.resize(80, 24)
+			w.guarded(request{Kind: "started", Session: "shop"})
+			w.guard.keyboard([]byte("hellp\x7fo"))
+			drawGuardPrompt(t, w, "hello")
+			w.guard.keyboard([]byte("\r"))
+			w.guard.keyboard([]byte(later))
+			drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			w.guarded(submitted("hello"))
+			if w.guarded(request{Kind: "screen", Session: "shop"}).OK {
+				t.Fatal("a previous hook and buffered empty screen released later input")
+			}
+		})
+	}
+}
+
+func TestRepeatedPromptWaitsForItsOwnHook(t *testing.T) {
+	for _, observed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("saw first edit %v", observed), func(t *testing.T) {
+			w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
+			defer w.guard.close()
+			w.guard.resize(80, 24)
+			w.guarded(request{Kind: "started", Session: "shop"})
+			drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			w.guard.keyboard([]byte("hellp\x7fo"))
+			if observed {
+				drawGuardPrompt(t, w, "hello")
+			}
+			w.guard.keyboard([]byte("\r"))
+			w.guard.keyboard([]byte("hello\r"))
+
+			drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			screen := request{Kind: "screen", Session: "shop"}
+			notification := submitted("<task-notification>\n<task-id>done</task-id>\n</task-notification>")
+			notification.Notification = true
+			w.guarded(notification)
+			w.guarded(submitted("hello"))
+			if w.guarded(screen).OK {
+				t.Fatal("the first hook released an identical second prompt")
+			}
+			w.guarded(submitted("hello"))
+			if got := w.guarded(screen); !got.OK {
+				t.Fatalf("the second hook did not release its prompt: %+v", got)
+			}
+		})
+	}
+}
+
+func TestReturnOutsideThePromptDoesNotWaitForASubmit(t *testing.T) {
+	for _, earlier := range []string{"modal", "paste", "empty"} {
+		t.Run(earlier, func(t *testing.T) {
+			w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
+			defer w.guard.close()
+			w.guard.resize(80, 24)
+			w.guarded(request{Kind: "started", Session: "shop"})
+			switch earlier {
+			case "modal":
+				output := w.guard.output(w.paste)
+				if _, err := output.Write([]byte("\x1b[2J\x1b[HAllow this?\r\n❯ 1. Yes")); err != nil {
+					t.Fatal(err)
+				}
+				w.guard.keyboard([]byte("hello\r"))
+			case "paste":
+				drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+				w.guard.keyboard([]byte("hello\r\x15"))
+			case "empty":
+				drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+				w.guard.keyboard([]byte("\x1b[D\r"))
+			}
+			drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			w.guard.keyboard([]byte("hello"))
+			drawGuardPrompt(t, w, "hello")
+			w.guard.keyboard([]byte("\r"))
+			w.guarded(submitted("hello"))
+			drawGuardPrompt(t, w, "\x1b[2mTry a question\x1b[0m")
+			if got := w.guarded(request{Kind: "screen", Session: "shop"}); !got.OK {
+				t.Fatalf("an earlier Return that could not submit held the keyboard: %+v", got)
+			}
+		})
+	}
+}
+
 func TestRepaintCannotAcknowledgeKeysOrReviveTheLastCapture(t *testing.T) {
 	w := &Wrapped{guard: observe(), paste: new(terminalinput.Mode)}
 	defer w.guard.close()
 	w.guard.resize(80, 24)
 	w.guarded(request{Kind: "started", Session: "shop"})
-	output := w.guard.output(w.paste)
-	draw := func(prompt string) {
-		t.Helper()
-		if _, err := output.Write([]byte("\x1b[?2004h\x1b[2J\x1b[H────\r\n❯\u00a0" + prompt + "\r\n────")); err != nil {
-			t.Fatal(err)
-		}
-	}
+	draw := func(prompt string) { drawGuardPrompt(t, w, prompt) }
 	draw("\x1b[2mTry a question\x1b[0m")
 	empty := w.guarded(request{Kind: "screen", Session: "shop"})
 	if !empty.OK || !strings.Contains(empty.Screen, "Try a question") || !strings.Contains(empty.Screen, "\x1b[2m") {
@@ -112,7 +237,7 @@ func TestRepaintCannotAcknowledgeKeysOrReviveTheLastCapture(t *testing.T) {
 	if w.guarded(send).OK {
 		t.Fatal("accepted a capture predating the keyboard submission")
 	}
-	if _, err := output.Write([]byte("\x1b[?2004l")); err != nil {
+	if _, err := w.guard.output(w.paste).Write([]byte("\x1b[?2004l")); err != nil {
 		t.Fatal(err)
 	}
 	if w.guarded(request{Kind: "screen", Session: "shop"}).OK {

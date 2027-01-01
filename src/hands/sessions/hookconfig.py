@@ -142,8 +142,9 @@ def kept(prompt: str) -> str:
 
 # Bind the guard to the current conversation, even across /clear in the same process.
 # A submission can come from Claude itself. Pass only two digests to the local keyboard
-# owner. The first matches unedited keyboard input. The second matches what Claude
-# keeps of a queued or pasted app prompt, as brain.process.kept reads it.
+# owner. The first matches literal input or an edit as the terminal drew it. The
+# second matches what Claude keeps of a queued or pasted app prompt. Background
+# notifications reach the spool as usual, but cannot confirm keyboard input.
 _ACCEPTANCE = r"""
 case $event in
     SessionStart) accepted=started ;;
@@ -153,17 +154,24 @@ case $event in
 esac
 if [ -n "$accepted" ] && [ -S "${FRITTER_SOCKET-}" ]; then
     digest=
+    notification=false
     if [ "$accepted" = submitted ]; then
         digest=$(printf '%s' "$payload" | /usr/bin/plutil -extract prompt raw -n -o - - |
             /usr/bin/perl -CS -0777 -MDigest::SHA=sha256_hex -MEncode=encode -ne '
+                print m{\A<task-notification>\s*<task-id>.*</task-notification>\s*\z}s ? "true:" : "false:";
                 print sha256_hex(encode("UTF-8", $_)), ":";
                 $_ = $2 if m{\A@paste@\z}s;
                 s/\A\s+|\s+\z//g;
                 print sha256_hex(encode("UTF-8", $_));
             ')
+        notification=${digest%%:*}
+        digest=${digest#*:}
+        if [ -z "$notification" ]; then
+            notification=false
+        fi
     fi
-    printf '{"pid":%s,"kind":"%s","session":"%s","digest":"%s","kept":"%s"}\n' \
-        "$PPID" "$accepted" "$session" "${digest%%:*}" "${digest#*:}" |
+    printf '{"pid":%s,"kind":"%s","session":"%s","digest":"%s","kept":"%s","notification":%s}\n' \
+        "$PPID" "$accepted" "$session" "${digest%%:*}" "${digest#*:}" "$notification" |
         /usr/bin/nc -w 1 -U "$FRITTER_SOCKET" >/dev/null
 fi
 """.replace("@paste@", PASTE.pattern)
