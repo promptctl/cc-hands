@@ -3,6 +3,7 @@ second is refused before it is said, and one that ends without a restart frees t
 
 import pytest
 
+from hands.core.place import LineDelivery
 from hands.core.playback import Labelled
 from hands.core.runningon import RunningOn
 from hands.core.spoken import spoken
@@ -16,13 +17,13 @@ from hands.voice.system import Started, system_text
 class Hearing:
     """The speaker as a switch reads it: each line said, heard to its end unless `heard` says otherwise."""
 
-    def __init__(self, *heard: bool) -> None:
+    def __init__(self, *heard: LineDelivery) -> None:
         self.heard_to_end = list(heard)
         self.said: list[str] = []
 
-    async def heard(self, line: Labelled) -> bool:
+    async def deliver(self, line: Labelled) -> LineDelivery:
         self.said.append(line.text)
-        return self.heard_to_end.pop(0) if self.heard_to_end else True
+        return self.heard_to_end.pop(0) if self.heard_to_end else "played"
 
 
 def switch(to: OfferedModel, kept: list[OfferedModel], refusal: str | None = None) -> Switch:
@@ -53,7 +54,7 @@ async def test_a_switch_asked_for_while_one_is_under_way_is_refused_before_it_is
 
 
 async def test_a_switch_talked_over_or_whose_keep_fails_frees_the_way_for_the_next() -> None:
-    hearing, kept = Hearing(False), list[OfferedModel]()
+    hearing, kept = Hearing("interrupted"), list[OfferedModel]()
     switches = Switches(hearing)
     with pytest.raises(BargedIn):
         await switches.announced(switch("claude-opus-5-5", kept))
@@ -70,6 +71,18 @@ async def test_a_switch_talked_over_or_whose_keep_fails_frees_the_way_for_the_ne
     ]
 
 
+async def test_an_unavailable_announcement_leaves_the_switch_unapplied_and_can_be_retried() -> None:
+    hearing, kept = Hearing("undelivered"), list[OfferedModel]()
+    switches = Switches(hearing)
+    with pytest.raises(Rejected, match="couldn’t play the announcement"):
+        await switches.announced(switch("claude-opus-5-5", kept))
+    assert not kept
+    outcome = await switches.announced(switch("claude-opus-5-5", kept))
+    assert not kept
+    await outcome.effect()
+    assert kept == ["claude-opus-5-5"]
+
+
 # The name each model hands offers is heard by, written out: a model it comes to offer fails here until it has one.
 NAMES: dict[OfferedModel, str] = {
     "claude-sonnet-5-5": "Sonnet 5.5",
@@ -84,7 +97,7 @@ async def test_a_switch_and_every_refusal_of_one_is_heard_naming_the_model_as_th
 ) -> None:
     # hands writes a model by its id as it starts and at a switch, and the brain says aloud the refusals it is handed with
     # the id in them; each crosses the one filter in front of the speaker, so each is heard here as that filter has it.
-    hearing, kept = Hearing(False), list[OfferedModel]()
+    hearing, kept = Hearing("interrupted"), list[OfferedModel]()
     switches = Switches(hearing)
     with pytest.raises(BargedIn) as talked_over:
         await switches.announced(switch(model, kept))

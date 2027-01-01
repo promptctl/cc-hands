@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from hands.core.place import LineDelivery
 from hands.core.playback import Labelled, hands_says
 from hands.sessions.payload import Rejected
 from hands.threads import off_loop
@@ -42,7 +43,7 @@ class BargedIn(Rejected):
 class Heard(Protocol):
     """The speaker as a model switch reads it: a line said, and whether the user heard it to its end."""
 
-    async def heard(self, line: Labelled) -> bool: ...
+    def deliver(self, line: Labelled) -> Awaitable[LineDelivery]: ...
 
 
 @dataclass(frozen=True)
@@ -107,10 +108,18 @@ class Switches:
         line = f"Switching to {switch.to}. I'll be back in a few seconds."
         try:
             # Kept only once heard: the keep restarts hands, which would cut the line off.
-            if not await self._player.heard(hands_says(line)):
-                raise BargedIn(
-                    f"The user spoke over hands saying it would switch to {switch.to}, so it did not switch."
-                )
+            match await self._player.deliver(hands_says(line)):
+                case "played":
+                    pass
+                case "interrupted":
+                    raise BargedIn(
+                        f"The user spoke over hands saying it would switch to {switch.to}, so it did not switch."
+                    )
+                case "undelivered":
+                    raise Rejected(
+                        f"Hands couldn’t play the announcement for switching to {switch.to}. "
+                        "Try again when audio is available."
+                    )
         except BaseException:
             self._underway = None
             raise
@@ -125,5 +134,5 @@ class Switches:
             self._underway = None
             # [LAW:no-silent-failure] a switch the user heard said, which did not happen, is heard not to have, whatever
             # stopped it; the door's event holds what it raised.
-            await self._player.heard(hands_says(f"The switch to {switch.to} did not happen: {error}"))
+            _ = await self._player.deliver(hands_says(f"The switch to {switch.to} did not happen: {error}"))
             raise

@@ -2942,7 +2942,7 @@ async def test_a_departed_calls_permission_is_declined_and_the_desk_can_ask_next
 async def test_a_permission_question_that_did_not_play_is_denied_while_the_call_remains_connected(rig: Rig) -> None:
     call = ClientCall("phone", "connected")
     rig.floor.go("phone", call)
-    rig.out.delivers_private_lines = False
+    rig.out.plays_lines = False
     await rig.worker.queue_frame(UserWords("build the project", call))
     await rig.until(lambda: bool(rig.brain.asked))
     exchange, _ = rig.request()
@@ -2950,6 +2950,44 @@ async def test_a_permission_question_that_did_not_play_is_denied_while_the_call_
     held = rig.brain.permit("Bash", {"command": "make a"})
     await rig.until(lambda: not held.open)
     assert await held.decided() == Deny("the permission question did not play on the originating call")
+    rig.brain.end()
+
+
+async def test_a_desk_permission_with_no_playback_is_denied_and_yes_starts_a_new_turn(rig: Rig) -> None:
+    rig.out.plays_lines = False
+    await rig.say("build the project")
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+    await rig.until(lambda: not held.open)
+    assert await held.decided() == Deny("the permission question did not play")
+    rig.brain.end()
+    await rig.say("yes")
+    assert rig.brain.asked[-1] == heard("yes")
+    rig.brain.end()
+
+
+async def test_a_yes_after_desk_playback_checks_the_receipt_before_the_cut_can_deny(rig: Rig) -> None:
+    rig.out.holding = True
+    await rig.say("build the project")
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+
+    def question() -> LineFrame | None:
+        return next((frame for frame in rig.out.frames if isinstance(frame, LineFrame) and "May I use Bash" in frame.text), None)
+
+    await rig.until(lambda: question() is not None)
+    frame = question()
+    assert frame is not None and frame.receipt is not None
+    end = rig.clock.now() + 0.02
+    frame.receipt.desk_played = lambda: rig.clock.now() >= end
+    rig.clock.advance_to(end)
+    # The pending marker and the ordinary confirmation callback have not run.
+    assert not frame.receipt.played
+    await rig.barge_in("yes")
+    assert await held.decided() == Allow()
+    assert len(rig.brain.asked) == 1
     rig.brain.end()
 
 
@@ -3508,7 +3546,7 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
         stage_on(connected) as rig,
     ):
         await hub.heard.until(lambda: all(FIRST in hub.heard.standing(host) for host in (A, HUB)))
-        rig.out.delivers_private_lines = True
+        rig.out.plays_lines = True
         prompt = "check the build at [site](https://example.com/a)\nthen read src/a.py"
         await rig.worker.queue_frame(UserWords("Send my build instructions to the selected studio session.", call))
         await rig.until(lambda: len(rig.brain.asked) == 1)
@@ -3597,7 +3635,7 @@ async def through_stage(tmp_path: Path, *, early: bool, opener: Trigger = "push-
             edit = result_of(
                 await desk.tools["amend_draft"].body(original="the tests", text="just the unit tests", resolutions=[])
             )
-        rig.out.delivers_private_lines = not early
+        rig.out.plays_lines = not early
         _ = rig.request(answering(name, edit))
         rig.brain.end()
         await stage.until(lambda: str(edit["says"]) in rig.out.said())
@@ -3802,7 +3840,7 @@ async def test_only_a_question_heard_before_the_first_clip_can_be_answered(
         waiting = desk.sessions.hold(PermissionRequested(SHOP, 3, RequestId("edit"), Permission("Edit", {}), None))
         request = await sessions.heard()
         assert isinstance(request, Narrate)
-        rig.out.delivers_private_lines = not early
+        rig.out.plays_lines = not early
         notification = None
         if joined:
             notification = rig.brain.opens()
@@ -3934,7 +3972,7 @@ async def test_repeat_a_live_permission_interrupted_before_its_first_reading(tmp
         rig.stream(exchange, "Billing wants")
         phone = ClientCall("phone", "first") if at_phone else None
         if phone is not None:
-            rig.out.delivers_private_lines = True
+            rig.out.plays_lines = True
             rig.floor.go("phone", phone)
             clip = Clip(1, "phone push-to-talk", phone)
             desk.actions.capture_press(phone)(1)

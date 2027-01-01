@@ -420,6 +420,8 @@ class SaidInTTS(PocketTTSService):
                 case _:
                     pass
             yield frame
+        if made > 0 and failure is None:
+            synthesis.audio_made.seconds = made
         # [LAW:nothing-unseen] how long the TTS took to make it, beside how long it plays: its real-time factor.
         yield Made(synthesis, self._clock.now() - synthesis.begun.began, made, failure)
 

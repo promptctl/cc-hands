@@ -1,7 +1,7 @@
 """Where the user talks to hands from, and whether they can see a screen there."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 # The Mac's own microphone and speakers, or the phone's page and its earbuds.
@@ -21,6 +21,9 @@ type ReplyTo = ClientCall | Literal["desk", "conversation"]
 
 type ClientPlayback = Literal["hub", "played", "undelivered"]
 
+# The result of asking the player to say one specific line.
+type LineDelivery = Literal["played", "interrupted", "undelivered"]
+
 
 @dataclass
 class PlaybackReceipt:
@@ -30,9 +33,18 @@ class PlaybackReceipt:
 
     when_played: Callable[[], None] | None = None
 
+    # The desktop output can prove playback from its device clock before the queued notification runs.
+    desk_played: Callable[[], bool] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def played_now(self) -> bool:
+        if not self.played and self.desk_played is not None and self.desk_played():
+            self.confirm()
+        return self.played
+
     def confirm(self) -> None:
         if not self.played:
             self.played = True
+            self.desk_played = None
             if self.when_played is not None:
                 self.when_played()
 

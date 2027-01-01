@@ -46,7 +46,7 @@ class Spoken(FrameProcessor):
         self.frames: list[Frame] = []
         # While set, a marker is not played, as when what is ahead of it is still being said.
         self.holding = False
-        self.delivers_private_lines = True
+        self.plays_lines = True
         # How many clip releases have passed the stage, the ones it was told to throw away included.
         self.releases = 0
         # How many of the user's turns have stopped past the stage.
@@ -98,7 +98,10 @@ class Spoken(FrameProcessor):
                     )
                     for barge_in in waiting:
                         barge_in.set_result({self.listener: self.playing or Bookmark(said, len(said))})
-                if isinstance(frame, LineFrame) and frame.receipt is not None and self.delivers_private_lines:
+                if (
+                    isinstance(frame, LineFrame) and frame.receipt is not None
+                    and self.plays_lines and not self.holding
+                ):
                     frame.receipt.confirm()
                 self.frames.append(frame)
                 if isinstance(frame, LLMTextFrame | TTSSpeakFrame):

@@ -29,6 +29,7 @@ from pipecat.frames.frames import (
     UserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
+from pipecat.services.pocket_tts.tts import PocketTTSService
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.local.audio import (
@@ -43,12 +44,14 @@ from test_clipowner import Scripted, Seen
 from test_deskdriver import Rig as DeskRig
 from test_deskdriver import stopped as stop_desk
 from test_echo import DelayedMic
-from test_playback import ended, own, spoken_line
+from test_modelswitch import switch
+from test_playback import Sampled, ended, own, spoken_line
 
 from hands.clock import SYSTEM
 from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
 from hands.core.playback import Bookmark, Line, Own, hands_says
 from hands.sessions.audit import Entry, Logged, Record
+from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent, begun
 from hands.threads import settles_off_loop
 from hands.virtualclock import VirtualClock
@@ -93,6 +96,8 @@ from hands.voice.microphone import (
     PortAudio,
     Pull,
 )
+from hands.voice.modelswitch import Switches
+from hands.voice.offeredmodels import OfferedModel
 from hands.voice.phone import Pcm, Phone
 from hands.voice.player import Player, line_frame
 from hands.voice.pushtotalk import LongPressed, Pressed, Released
@@ -1269,6 +1274,32 @@ async def test_disabled_desk_speaker_does_not_confirm_a_spoken_overview(devices:
     assert not receipt.played
 
 
+async def test_an_announcement_over_the_disabled_desk_speaker_does_not_restart_hands(
+    devices: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attached = devices.speaker.opened
+    assert attached is not None
+    devices.speaker.opened = replace(attached, device=Off())
+
+    async def setup_output(setup: FrameProcessorSetup) -> None:
+        # The rig has already attached its in-process stream instead of opening PortAudio.
+        await BaseOutputTransport.setup(devices.speaker, setup)
+
+    setup: Callable[[FrameProcessorSetup], Awaitable[None]] = setup_output
+    monkeypatch.setattr(devices.speaker, "setup", setup)
+
+    async def sample(_service: PocketTTSService, _text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        yield TTSAudioRawFrame(LOUD, 16000, 1, context_id=context_id)
+
+    monkeypatch.setattr(PocketTTSService, "run_tts", sample)
+    tts, player = Sampled(), Player(lambda _: None)
+    kept: list[OfferedModel] = []
+    async with running([player.lines, tts, devices.speaker], [player.watching(tts, devices.speaker)]):
+        with pytest.raises(Rejected, match="couldn’t play the announcement"):
+            await Switches(player).announced(switch("claude-opus-5-5", kept))
+    assert not kept
+
+
 @pytest.mark.parametrize("chunks", [(True, True), (False, True), (True, False)])
 async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_delivered(
     devices: Rig, chunks: tuple[bool, bool]
@@ -1902,6 +1933,89 @@ async def test_a_desk_readback_is_confirmable_only_after_the_last_sample_plays(d
     clock.advance_to(last_word)
     await sender
     assert receipt.played
+
+
+@pytest.mark.parametrize("detach", [False, True], ids=["playing", "device-detaches"])
+async def test_the_device_can_prove_a_finished_line_before_the_sender_handles_ended(devices: Rig, detach: bool) -> None:
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
+    await speaker.let_go(speaker.detach())
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    speaker.syntheses.opened(synthesis)
+    receipt = PlaybackReceipt()
+    synthesis.audio_made.seconds = 0.04
+    await speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1)
+    assert device.take(latency=0.125)[0] == LOUD
+    await clock.scheduled(1.145)
+    clock.advance_to(1.145)
+    assert not receipt.played_now()
+
+    await devices.tts(LOUD, at=1.145)
+    assert device.take(latency=0.125)[0] == LOUD
+    last = clock.at + 0.125 + 0.020
+    await clock.scheduled(last)
+    clock.advance_to(last)
+    assert not receipt.played
+    # Neither the sender's Ended frame nor the timer's loop callback has run.
+    if detach:
+        speaker.desk_detached()
+    assert receipt.played_now()
+    await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.04, 0.04, None)))
+
+
+async def test_detaching_keeps_a_finished_dac_receipt_while_the_final_writer_is_held(
+    devices: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
+    await speaker.let_go(speaker.detach())
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+    attached = speaker.opened
+    assert attached is not None
+
+    written: asyncio.Future[None] = asyncio.Future()
+    release: asyncio.Future[None] = asyncio.Future()
+    settles = attached.writes.settles
+
+    def held[T](work: Callable[[], T]) -> asyncio.Future[T]:
+        done = settles(work)
+
+        async def reply() -> T:
+            result = await done
+            written.set_result(None)
+            await release
+            return result
+
+        pending: Awaitable[T] = reply()
+        return asyncio.ensure_future(pending)
+
+    monkeypatch.setattr(attached.writes, "settles", held)
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    synthesis.audio_made.seconds = 0.02
+    speaker.syntheses.opened(synthesis)
+    receipt = PlaybackReceipt()
+    await speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+
+    async def send() -> None:
+        await devices.tts(LOUD, at=1)
+
+    sending: Awaitable[None] = send()
+    writer = asyncio.ensure_future(sending)
+    await written
+    assert device.take(latency=0.125)[0] == LOUD
+    last = clock.at + 0.125 + 0.020
+    await clock.scheduled(last)
+    clock.advance_to(last)
+    assert not receipt.played
+    detached = speaker.detach()
+    release.set_result(None)
+    await writer
+    assert receipt.played
+    await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02, None)))
+    await speaker.let_go(detached)
 
 
 @pytest.mark.parametrize("unfinished_chunk", [False, True])

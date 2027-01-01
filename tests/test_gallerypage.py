@@ -11,7 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import events
 
-from hands.core.place import Modality
+from hands.core.place import LineDelivery, Modality
 from hands.core.playback import Labelled
 from hands.sessions.audit import Entry
 from hands.sessions.payload import Rejected
@@ -103,10 +103,10 @@ class Speaker:
     hold: float = 0.0
     said: list[str] = field(default_factory=list[str])
 
-    async def heard(self, line: Labelled) -> bool:
+    async def deliver(self, line: Labelled) -> LineDelivery:
         self.said.append(line.text)
         await self.clock.sleep(self.hold)
-        return self.heard_in_full
+        return "played" if self.heard_in_full else "interrupted"
 
 
 @dataclass
