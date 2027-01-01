@@ -327,6 +327,9 @@ class RoutedSpeaker(BaseOutputTransport):
     def _settle_due_desk_tail(self) -> None:
         if (tail := self._tail) is not None and (due := tail.due) is not None and due <= self._clock.now():
             self.played_through(tail, due)
+        if self._receipt is not None:
+            # Latch elapsed playback before detach can make the final write report that its stream is gone.
+            _ = self._receipt.played_now()
 
     def desk_detached(self) -> None:
         """An unplayed tail on the old device cannot open the next microphone. A stop that was waiting on it comes now, as

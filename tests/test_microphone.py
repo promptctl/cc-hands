@@ -1966,6 +1966,58 @@ async def test_the_device_can_prove_a_finished_line_before_the_sender_handles_en
     await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.04, 0.04, None)))
 
 
+async def test_detaching_keeps_a_finished_dac_receipt_while_the_final_writer_is_held(
+    devices: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    speaker, clock, device = devices.speaker, devices.clock, Device(devices.clock)
+    await speaker.let_go(speaker.detach())
+    stream = Playout(device.open, devices.room, 16000, 1, unfailing, unreported, clock)
+    speaker.attach(cast(PortAudio, SimpleNamespace()), Output(stream, "speaker", devices.room))
+    attached = speaker.opened
+    assert attached is not None
+
+    written: asyncio.Future[None] = asyncio.Future()
+    release: asyncio.Future[None] = asyncio.Future()
+    settles = attached.writes.settles
+
+    def held[T](work: Callable[[], T]) -> asyncio.Future[T]:
+        done = settles(work)
+
+        async def reply() -> T:
+            result = await done
+            written.set_result(None)
+            await release
+            return result
+
+        pending: Awaitable[T] = reply()
+        return asyncio.ensure_future(pending)
+
+    monkeypatch.setattr(attached.writes, "settles", held)
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    synthesis.audio_made.seconds = 0.02
+    speaker.syntheses.opened(synthesis)
+    receipt = PlaybackReceipt()
+    await speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+
+    async def send() -> None:
+        await devices.tts(LOUD, at=1)
+
+    sending: Awaitable[None] = send()
+    writer = asyncio.ensure_future(sending)
+    await written
+    assert device.take(latency=0.125)[0] == LOUD
+    last = clock.at + 0.125 + 0.020
+    await clock.scheduled(last)
+    clock.advance_to(last)
+    assert not receipt.played
+    detached = speaker.detach()
+    release.set_result(None)
+    await writer
+    assert receipt.played
+    await speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02, None)))
+    await speaker.let_go(detached)
+
+
 @pytest.mark.parametrize("unfinished_chunk", [False, True])
 async def test_interruption_accounts_for_dac_completion_before_notification(
     devices: Rig, unfinished_chunk: bool
