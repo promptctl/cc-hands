@@ -9,6 +9,10 @@ def test_a_phrase_names_its_model_and_what_is_said() -> None:
     assert word("What's Up").name == "whats_up"
 
 
+def test_the_old_stem_can_still_identify_a_phrase_of_single_letter_words() -> None:
+    assert word("A B").artifact_stem == "a_b"
+
+
 @pytest.mark.parametrize("said", ["", "   ", "hey_hands", "hey hands!", "hey 2 hands", "'hey", "hey/../hands"])
 def test_a_phrase_that_cannot_be_said_or_named_is_rejected(said: str) -> None:
     with pytest.raises(Rejected):

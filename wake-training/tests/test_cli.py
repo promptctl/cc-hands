@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,27 +103,29 @@ FIXTURE_MODEL = b"the trained fixture model"
 AT = datetime(2026, 10, 23, 19, tzinfo=UTC)
 
 
-class InterruptedTrainer:
-    """The external trainer and evaluator for a small corpus, cut short during its first augmentation."""
+class FixtureTrainer:
+    """The external trainer and evaluator for a small corpus."""
 
-    def __init__(self, work: Path, validation: NDArray[np.float32]) -> None:
+    def __init__(self, work: Path, validation: NDArray[np.float32], phrase: str, *, interrupt_augmentation: bool = False) -> None:
+        self.word = word(phrase)
         self.corpus = Corpus(work / "corpus")
-        self.run = work / "words" / recipe.made(word("Hey Hands"), self.corpus)
+        self.run = work / "words" / recipe.made(self.word, self.corpus)
         self.validation = validation
+        self.contents = FIXTURE_MODEL
         self.steps: list[str] = []
-        self.interrupted = False
+        self.interrupt_augmentation = interrupt_augmentation
 
     def launch(self, command: list[str]) -> None:
         config = self.run / "training.yaml"
         assert command[:-1] == [sys.executable, "-m", "wake_training.trainer", "--training_config", str(config)]
         data = cast(dict[str, object], yaml.safe_load(config.read_text()))  # (untyped in PyYAML)
-        assert data["target_phrase"] == ["hey hands"]
-        assert data["model_name"] == "hey_hands"
+        assert data["target_phrase"] == [self.word.spoken]
+        assert data["model_name"] == self.word.name
         assert data["output_dir"] == str(self.run)
         assert data["piper_sample_generator_path"] == str(self.run / "piper")
         assert data["false_positive_validation_data_path"] == str(self.corpus.at(VALIDATION_FEATURES))
         assert (self.run / "piper" / "generate_samples.py").read_text() == recipe.adapter(self.corpus)
-        made = self.run / "hey_hands"
+        made = self.run / self.word.name
         self.steps.append(command[-1])
         match command[-1]:
             case "--generate_clips":
@@ -132,8 +135,8 @@ class InterruptedTrainer:
             case "--augment_clips":
                 assert all((made / group / "fixture.wav").read_bytes() == b"the generated clip" for group in CLIP_SETS)
                 assert not any((made / name).exists() for name in FEATURE_FILES)
-                if not self.interrupted:
-                    self.interrupted = True
+                if self.interrupt_augmentation:
+                    self.interrupt_augmentation = False
                     _ = (made / FEATURE_FILES[0]).write_bytes(b"unfinished features")
                     raise TRAINER_FAILED
                 for rows, name in enumerate(FEATURE_FILES, start=2):
@@ -141,30 +144,25 @@ class InterruptedTrainer:
             case "--train_model":
                 features = [cast(NDArray[np.float32], np.load(made / name)) for name in FEATURE_FILES]
                 assert [feature.shape[0] for feature in features] == [2, 3, 4, 5]
-                _ = (self.run / "hey_hands.onnx").write_bytes(FIXTURE_MODEL)
+                _ = (self.run / f"{self.word.name}.onnx").write_bytes(self.contents)
             case _:
                 raise AssertionError(command)
 
     def peaks(self, model: Path, clips: Sequence[Path]) -> list[float]:
-        assert model.read_bytes() == FIXTURE_MODEL
-        made = self.run / "hey_hands"
+        assert model.read_bytes() == self.contents
+        made = self.run / self.word.name
         if clips == [made / "positive_test" / "fixture.wav"]:
             return [0.75]
         assert clips == [made / "negative_test" / "fixture.wav"]
         return [0.25]
 
     def scores(self, model: Path, features: NDArray[np.float32]) -> list[float]:
-        assert model.read_bytes() == FIXTURE_MODEL
+        assert model.read_bytes() == self.contents
         np.testing.assert_array_equal(features, self.validation)  # (untyped in NumPy)
         return [0.8]
 
 
-def test_a_run_resumes_the_recipe_and_prints_an_absolute_installed_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    work = tmp_path.resolve() / "train"
-    model = tmp_path.resolve() / "models" / "hey_hands.onnx"
+def cached_corpus(work: Path) -> NDArray[np.float32]:
     corpus = Corpus(work / "corpus")
     validation = np.arange(900, dtype=np.float32).reshape(450, 2)
     for asset in ASSETS:
@@ -177,10 +175,19 @@ def test_a_run_resumes_the_recipe_and_prints_an_absolute_installed_model(
                 _ = path.write_bytes(b"cached corpus fixture")
         else:
             path.mkdir(parents=True)
-    trainer = InterruptedTrainer(work, validation)
+    return validation
+
+
+def test_a_run_resumes_the_recipe_and_prints_an_absolute_installed_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    work = tmp_path.resolve() / "train"
+    model = tmp_path.resolve() / "models" / "phrase-hey_hands.onnx"
+    trainer = FixtureTrainer(work, cached_corpus(work), "Hey Hands", interrupt_augmentation=True)
     tools = cli.Training(dict, trainer.launch, trainer.peaks, trainer.scores, lambda: 0, lambda: AT)
     arguments = ["Hey Hands", "--work", "train", "--to", "models"]
-    log = work / "runs" / "hey_hands.jsonl"
+    log = work / "runs" / "phrase-hey_hands.jsonl"
     first_stages = [*["corpus"] * len(ASSETS), "feature_models", "recipe", "generate_clips"]
 
     with pytest.raises(subprocess.CalledProcessError):
@@ -214,6 +221,49 @@ def test_a_run_resumes_the_recipe_and_prints_an_absolute_installed_model(
     assert records[-1]["model"] == str(model)
     # What each stage made is said as it ends, as it is logged.
     assert all(line in printed.err.splitlines() for line in logged)
+
+
+def test_training_wake_phrases_with_the_same_old_name_preserves_each_model_and_the_old_install(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    work, destination = tmp_path / "train", tmp_path / "models"
+    validation = cached_corpus(work)
+    destination.mkdir()
+    legacy = destination / "hey_its.onnx"
+    legacy.write_bytes(b"previous model of unknown phrase")
+    other_legacy = destination / "phrases" / "hey_its.onnx"
+    other_legacy.parent.mkdir()
+    other_legacy.write_bytes(b"previous model from a custom destination")
+    legacy_log = work / "runs" / "hey_its.jsonl"
+    legacy_log.parent.mkdir()
+    legacy_log.write_text("previous run\n")
+
+    def train(trainer: FixtureTrainer, phrase: str, contents: bytes) -> Path:
+        trainer.contents = contents
+        tools = cli.Training(dict, trainer.launch, trainer.peaks, trainer.scores, lambda: 0, lambda: AT)
+        assert cli.main([phrase, "--work", str(work), "--to", str(destination)], training=tools) == 0
+        settings = cast(dict[str, str], tomllib.loads(capsys.readouterr().out)["talk"])
+        assert settings["wake_word"] == word(phrase).phrase
+        model = Path(settings["wake_word_model"])
+        assert model.is_absolute() and model.read_bytes() == contents
+        return model
+
+    apostrophe = FixtureTrainer(work, validation, "Hey It's")
+    plain = FixtureTrainer(work, validation, "Hey Its")
+    first = train(apostrophe, "Hey It's", b"apostrophe model")
+    second = train(plain, "Hey Its", b"plain model")
+    assert first == destination / "phrase-hey_it-s.onnx"
+    assert second == destination / "phrase-hey_its.onnx"
+    assert train(plain, "  HEY   ITS  ", b"refreshed plain model") == second
+    assert first.read_bytes() == b"apostrophe model"
+    assert legacy.read_bytes() == b"previous model of unknown phrase"
+    assert other_legacy.read_bytes() == b"previous model from a custom destination"
+    assert legacy_log.read_text() == "previous run\n"
+    for model, phrases in ((first, {"Hey It's"}), (second, {"Hey Its", "HEY ITS"})):
+        log = work / "runs" / model.relative_to(destination).with_suffix(".jsonl")
+        records = [cast(dict[str, Fact], json.loads(line)) for line in log.read_text().splitlines()]
+        assert {entry["word"] for entry in records} == phrases
+        assert {entry["model"] for entry in records if entry["stage"] == "install"} == {str(model)}
 
 
 def test_an_asset_fetched_says_what_it_is_and_how_big(tmp_path: Path) -> None:

@@ -43,8 +43,19 @@ class Word:
 
     @property
     def name(self) -> str:
-        """The model's name, and the stem of its file: "hey_hands"."""
+        """The trainer's model and output name inside this phrase's recipe directory."""
         return self.spoken.replace("'", "").replace(" ", "_")
+
+    @property
+    def artifact_stem(self) -> str:
+        """The filename stem of the published model and run log."""
+        # [LAW:one-source-of-truth] The legacy name could have lost an apostrophe in any
+        # word with two or more letters. Old basenames never contained a hyphen, regardless of destination.
+        legacy = self.name
+        if any(len(part) > 1 for part in legacy.split("_")):
+            phrase = self.spoken.replace("'", "-").replace(" ", "_")
+            return f"phrase-{phrase}"
+        return legacy
 
 
 def word(said: str) -> Word:
