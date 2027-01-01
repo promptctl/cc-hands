@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 # Words said before another, in speech and in other wake words: "okay hands" and "my hands" are not "hey hands".
 LEADS = ("hey", "okay", "my", "the", "your", "these")
@@ -43,8 +44,17 @@ class Word:
 
     @property
     def name(self) -> str:
-        """The model's name, and the stem of its file: "hey_hands"."""
+        """The trainer's model and output name inside this phrase's recipe directory."""
         return self.spoken.replace("'", "").replace(" ", "_")
+
+    @property
+    def artifact_stem(self) -> Path:
+        """The relative stem of the published model and run log."""
+        # [LAW:one-source-of-truth] The legacy name could have lost an apostrophe in any
+        # word with two or more letters. Leave that path to the user's existing settings.
+        if any(len(part) > 1 for part in self.name.split("_")):
+            return Path("phrases", self.spoken.replace("'", "-").replace(" ", "_"))
+        return Path(self.name)
 
 
 def word(said: str) -> Word:

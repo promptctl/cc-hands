@@ -2,6 +2,7 @@
 room while hands speaks as while it is quiet."""
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ from speech import silence, spoken
 from test_clipowner import Scripted, rigged
 
 from hands.clock import SYSTEM
+from hands.daemon.config import parse as configuration
 from hands.fanout import Fanout
 from hands.sessions.channel import Incoming
 from hands.sessions.wide import WideEvent, begun, unit
@@ -226,18 +228,21 @@ async def test_the_model_hands_ships_wakes_on_hey_hands_and_not_on_hands_said_in
 
 
 @pytest.mark.outside
+@pytest.mark.parametrize(("phrase", "path"), [("Hey It's", "hey_its.onnx"), ("Hey Its", "phrases/hey_its.onnx")])
 async def test_a_wake_word_the_user_trained_is_heard_with_their_model_wherever_they_keep_it(
-    tmp_path: Path, models: Path
+    tmp_path: Path, models: Path, phrase: str, path: str,
 ) -> None:
     # The shipped Hey Hands model stands in for one the user trained, under a name of their own.
-    trained = tmp_path / "mine" / "hey_computer.onnx"
-    trained.parent.mkdir()
+    trained = tmp_path / "mine" / path
+    trained.parent.mkdir(parents=True)
     trained.write_bytes(HEY_HANDS.model.read_bytes())
     events: list[WideEvent] = []
-    word_trained = Word("Hey Computer", trained)
+    word_trained = configuration(
+        f"[talk]\nwake_word = {json.dumps(phrase)}\nwake_word_model = {json.dumps(str(trained))}\n"
+    ).wake
     word = await loaded(SYSTEM, SAMPLE_RATE, await files_of(models, word_trained), word_trained, events.append)
     assert wakes(word, said("Hey Hands. What is the status of the build?"))
-    assert [(event.facts["phrase"], event.facts["model"]) for event in events] == [("Hey Computer", str(trained))]
+    assert [(event.facts["phrase"], event.facts["model"]) for event in events] == [(phrase, str(trained))]
 
 
 async def test_a_microphone_at_another_rate_is_refused_out_loud() -> None:

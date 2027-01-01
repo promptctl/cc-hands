@@ -21,10 +21,12 @@ The run ends by printing two lines for the `[talk]` table of `~/.hands/config.to
 
 ```toml
 wake_word = "Hey Hands"
-wake_word_model = "/Users/<you>/wake/hey_hands.onnx"
+wake_word_model = "/Users/<you>/wake/phrases/hey_hands.onnx"
 ```
 
-The pipeline never writes `config.toml` itself. Add the lines, then restart hands to take up the model.
+The pipeline never writes `config.toml` itself. Add the lines, then restart hands to take up the model. New models use
+a phrase-specific path where the old filename could refer to more than one phrase. For example, “Hey Its” installs at
+`phrases/hey_its.onnx` and “Hey It's” at `phrases/hey_it-s.onnx`. You can keep using any model path already in your config.
 
 ## What a run does
 
@@ -40,10 +42,10 @@ The stages run in this order:
 6. `train_model` runs openWakeWord's own `train.py`, unchanged. What the Mac needs done differently from Linux
    is in the docstring of `wake-training/src/wake_training/trainer.py`.
 7. `evaluate` scores the model, as described under [How good the models are](#how-good-the-models-are).
-8. `install` puts the ONNX model in `--to`, in place of any model there of the same name.
+8. `install` puts the ONNX model under `--to`. Retraining a phrase replaces its own model.
 
-Each stage writes one JSON line, with its seconds and what it made, to `<work>/runs/<name>.jsonl`, and prints the
-same line as it ends. Every time below is read from those logs.
+Each stage writes one JSON line, with its seconds and what it made, under `<work>/runs`, and prints the same line as it
+ends. The log uses the same relative path as the model with a `.jsonl` extension. Every time below is read from those logs.
 
 A rerun resumes. Fetched assets are kept, and so are the clips or features of a trainer step that finished. A step
 that was cut short starts over, and training and evaluation run again.
