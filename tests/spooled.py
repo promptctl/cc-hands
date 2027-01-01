@@ -188,6 +188,7 @@ def heard_by(
     processes: Processes | None = None,
     undelivered: Callable[[], str | None] = lambda: None,
     submitted: Callable[[Prompted, Position], None] | None = None,
+    reader: type[Reader] = Reader,
 ) -> Hearing:
     """What hears the spool of `home` into `sessions`."""
     return Hearing(
@@ -196,7 +197,7 @@ def heard_by(
         sessions,
         names if names is not None else Unnamed(),
         record,
-        Reader(sessions, Tails(sessions), sessions.apply),
+        reader(sessions, Tails(sessions), sessions.apply),
         undelivered,
         submitted,
     )
@@ -211,6 +212,7 @@ async def listening(
     record: Record = lambda _entry: None,
     processes: Processes | None = None,
     undelivered: Callable[[], str | None] = lambda: None,
+    reader: type[Reader] = Reader,
 ) -> AsyncGenerator[Listening]:
     """hands hearing the spool of `home` into `sessions`, from what it already holds, until the block ends."""
     recorded: list[Entry] = []
@@ -222,7 +224,7 @@ async def listening(
         recording.set()
 
     following = hear(
-        home, heard_by(home, sessions, names=names, record=both, processes=processes, undelivered=undelivered)
+        home, heard_by(home, sessions, names=names, record=both, processes=processes, undelivered=undelivered, reader=reader)
     )
     try:
         await following.caught_up()

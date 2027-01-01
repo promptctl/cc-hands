@@ -71,7 +71,7 @@ class Hook:
     # end, whose file is removed; and for a hook whose session has no file, which ended or whose process has moved on to
     # another session.
     joining: Located | None
-    happened: Joined | Ended | Hooked
+    happened: Joined | Ended | Hooked | Displayed
 
 
 @dataclass(frozen=True)

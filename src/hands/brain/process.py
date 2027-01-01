@@ -2375,6 +2375,7 @@ class Brain:
         # [LAW:nothing-unseen] the shutdown is one event: whether it stopped a turn, and how much of the brain's own work it
         # waited on, while the brain ran and after its exit; and, failed, what failed it, for whoever no longer waits.
         with continuing(self._launched), unit("brain.shutdown", self._record, begun(self._clock)):
+            self._sessions.release_stops()
             # Each let go however the steps went: last held, first let go.
             async with contextlib.AsyncExitStack() as held:
                 held.push_async_callback(self._taken.aclose)
@@ -2408,6 +2409,7 @@ class Brain:
                 # [LAW:no-silent-failure] hands' own bug: the run fails saying so, and every turn is still ended.
                 fail(brain_ended(how))
             # Nothing is left to interrupt, and every dialog it held is answered all the same.
+            self._sessions.release_stops()
             self._sessions.hear(Ending(self._session.id(), DenyAndInterrupt(brain_ended(how))))
             # [LAW:no-silent-failure] a turn that can never end is said to have failed, not left waiting.
             gone = f"{brain_ended(how)} before it answered"
@@ -2455,13 +2457,15 @@ class Brain:
                 # goes on only once the model has it, so nothing it writes after is read before it.
                 arrived = self._clock.now()
                 try:
-                    try:
-                        held = await self._reader.hooked(hook)
-                    finally:
-                        # [LAW:no-ambient-temporal-coupling] once the model is done with it, with nothing awaited
-                        # between; and whatever the model did with it, since Claude Code moved all the same.
-                        self._moved_by(hook)
-                    await self._heard()
+                    if isinstance(hook.happened, Stopped):
+                        held = await self._reader.hooked(hook, after_stop=self._heard)
+                    else:
+                        try:
+                            held = await self._reader.hooked(hook)
+                        finally:
+                            # A start or end moves Claude's session even if the model could not hear its hook.
+                            self._moved_by(hook)
+                        await self._heard()
                 except Exception as error:
                     # [LAW:no-silent-failure] a hook the model may not have heard, as one that did not parse (`_unread`):
                     # which turn a telling ends is no longer known, and is not guessed.
@@ -2535,7 +2539,9 @@ class Brain:
         (`ClaudeTurns`): a prompt's and an end's answered within its declared timeout, a Stop's decided within its hold."""
         match hook.happened:
             case Stopped(prompt=prompt) if held == "let go":
-                self._lost(f"the Stop of {prompt} was let go before it was decided")
+                self._lost(f"the Stop of {prompt} was let go before its processing finished")
+            case Stopped() if held == "released":
+                pass
             case Prompted(prompt=prompt) | Stopped(prompt=prompt) if took > TAKE_SECONDS:
                 self._lost(
                     f"the {hook.name} hook of {prompt} was answered in {took:.1f}s, past the {TAKE_SECONDS:g}s hands has to answer it in"
@@ -2778,15 +2784,18 @@ class Brain:
             turn.running = behind
         self._claude_turns.end(running, told)
 
-    async def _heard(self) -> None:
+    def _heard(self) -> Awaitable[None]:
         """What the model applied has been heard: every telling it decided has reached `_told`, and a clear waiting on
         Claude Code to hold nothing of what it stopped reads the model again (`_told_out`).
 
         [LAW:one-source-of-truth] the registry is read once it is drained, so the model and the summaries the brain heard
         are one clock."""
-        await self._sessions.drained(self._session.id())
-        moved, self._moved = self._moved, asyncio.Event()
-        moved.set()
+        async def heard() -> None:
+            await self._sessions.drained(self._session.id())
+            moved, self._moved = self._moved, asyncio.Event()
+            moved.set()
+
+        return heard()
 
     def _modelled(self) -> Session | None:
         """The brain's session as the model holds it now, or None before its first hook."""

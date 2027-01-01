@@ -6,30 +6,37 @@ import asyncio
 import fcntl
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, cast, override
 
 import pytest
+from conftest import settled
 from fakeprocesses import Running, processes
 from fixtures.sessionregistry import new_sessions
-from spooled import CLAUDE, heard_by, listening, running, spool
+from spooled import CLAUDE, Waiting, heard_by, listening, running, spool
 
 from hands.core.effects import Summarise, ToldByStop
-from hands.core.events import Located, StatusReported
-from hands.core.session import Membership, Opened, PromptId, Session, SessionId, Told, Unreported
+from hands.core.events import Joined, Located, Prompted, StatusReported, Stopped, Taken
+from hands.core.session import Membership, Opened, PromptId, RequestId, Session, SessionId, Told, Unreported
 from hands.core.status import Busy, Report, Stamp
 from hands.sessions import hearing as hearing_module
+from hands.sessions import spoolreader as spool_reader
 from hands.sessions.appended import Position
 from hands.sessions.audit import Entry
+from hands.sessions.delta import NoChanges
 from hands.sessions.hearing import SpoolHeard, hear
 from hands.sessions.home import Home
+from hands.sessions.hooks import Hook
 from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
 from hands.sessions.names import Due, NameGiven, Names, NameUnread, NameWithheld
-from hands.sessions.registry import Sessions
-from hands.sessions.spool import ASKING, HEARING, title, write_position
+from hands.sessions.reader import HookReader, Reader
+from hands.sessions.registry import Sessions, StopHeld
+from hands.sessions.spool import ASKING, HEARING, read_position, title, write_position
 from hands.sessions.spoolreader import Read
+from hands.sessions.tail import Tails
 from hands.sessions.transcript import Held
 from hands.sessions.wide import Fact, WideEvent
 from hands.virtualclock import VirtualClock
@@ -333,6 +340,167 @@ async def test_each_hook_heard_is_one_event_saying_how_it_was_taken(tmp_path: Pa
     # The event lasts as long as the Stop was held: the whole hold.
     assert let_go.duration_ms == hold * 1000
     assert let_go.facts["session"] == SID
+
+
+class _ListeningPermission(Protocol):
+    def ask(self, payload: Mapping[str, object]) -> Awaitable[Waiting]: ...
+
+    def kill(self, waiting: Waiting) -> Awaitable[None]: ...
+
+
+@pytest.mark.parametrize("hold_before_admission", [True, False], ids=["before admission", "ordered comparison"])
+async def test_a_spooled_stop_can_time_out_before_reading_without_the_next_prompt_overtaking_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold_before_admission: bool,
+) -> None:
+    clock = VirtualClock()
+    loop = asyncio.get_running_loop()
+    started: asyncio.Future[None] = loop.create_future()
+    unblock: asyncio.Future[None] = loop.create_future()
+    next_hook: asyncio.Future[None] = loop.create_future()
+    checkpoint: asyncio.Future[None] = loop.create_future()
+    final_offset = None
+    hold = False
+    record: list[Entry] = []
+
+    def saved(spool: Path, session: str, position: Position) -> None:
+        write_position(spool, session, position)
+        if session == SID and position.offset == final_offset:
+            _ = loop.call_soon_threadsafe(checkpoint.set_result, None)
+
+    monkeypatch.setattr(spool_reader, "write_position", saved)
+
+    class HeldReader(Reader):
+        @override
+        async def hooked(
+            self, hook: Hook, *, after_stop: Callable[[], Awaitable[None]] | None = None,
+        ) -> StopHeld | None:
+            if hook.name == ("MessageDisplay" if hold_before_admission else "UserPromptSubmit") and hold:
+                next_hook.set_result(None)
+            reader = cast(HookReader, super())
+            return await reader.hooked(hook, after_stop=after_stop)
+
+        @override
+        async def read(self) -> None:
+            if hold and hold_before_admission and not started.done():
+                started.set_result(None)
+                await unblock
+            await super().read()
+
+    class HeldChanges(NoChanges):
+        @override
+        async def compare(self, session: SessionId, again: bool) -> None:
+            if not hold_before_admission:
+                started.set_result(None)
+                await unblock
+
+    sessions = new_sessions(clock=clock, stop_hold=0.2, record=record.append, changes=HeldChanges())
+    async with listening(Home(tmp_path), sessions, reader=HeldReader, record=record.append) as heard:
+        await heard.hook(START)
+        await heard.hook({**PROMPT, "permission_mode": "default"})
+        spool_file = heard.home.spool / f"{SID}.jsonl"
+        before_stop = spool_file.stat().st_size
+        hold = True
+        stop = asyncio.create_task(heard.hook({**STOP, "permission_mode": "default"}))
+        try:
+            await started
+            await clock.scheduled(0.2)
+            clock.advance(0.2)
+            await stop
+            assert not unblock.done()
+            assert hooks(record)[-1][2] == {"hook": "Stop", "stop": "let go"}
+
+            permissions: _ListeningPermission = heard
+            before_next = await permissions.ask({**ASK, "prompt_id": "p1", "permission_mode": "default"})
+            assert read_position(heard.home.spool, SID).offset <= before_stop
+            await permissions.kill(before_next)
+
+            display = {**COMMON, "hook_event_name": "MessageDisplay", "prompt_id": "next", "delta": "now"}
+            prompt = {**PROMPT, "prompt_id": "next", "prompt": "next", "permission_mode": "default"}
+            for record_to_spool in ((display, prompt) if hold_before_admission else (prompt, display)):
+                _ = spool(heard.home, record_to_spool)
+            await next_hook
+            permission = await permissions.ask({**ASK, "prompt_id": "next", "permission_mode": "default"})
+            await settled()
+            assert not unblock.done()
+            assert [facts["hook"] for _, _, facts in hooks(record)] == [
+                "SessionStart", "UserPromptSubmit", "Stop", "PermissionRequest", "unheard", "PermissionRequest",
+            ]
+            live = sessions.live_session(SID)
+            assert live is not None and live.dialogs
+            if hold_before_admission:
+                assert live.turn == Opened(PromptId("p1"))
+            await permissions.kill(permission)
+            assert read_position(heard.home.spool, SID).offset <= before_stop
+            final_offset = spool_file.stat().st_size
+        finally:
+            unblock.set_result(None)
+        await heard.until(lambda: len(hooks(record)) == 9 and any(
+            isinstance(entry, WideEvent) and entry.event == "hook.stop.naming" for entry in record
+        ))
+        consecutive = ["MessageDisplay", "UserPromptSubmit"] if hold_before_admission else ["UserPromptSubmit", "MessageDisplay"]
+        assert [facts["hook"] for _, _, facts in hooks(record)] == [
+            "SessionStart", "UserPromptSubmit", "Stop", "PermissionRequest", "unheard", "PermissionRequest", "unheard",
+            *consecutive,
+        ]
+        await checkpoint
+        assert read_position(heard.home.spool, SID).offset == final_offset
+        applied = [
+            entry.facts["applied"] for entry in record
+            if isinstance(entry, WideEvent) and isinstance(entry.facts.get("applied"), (Stopped, Prompted))
+        ]
+        before, ended, after = applied
+        assert isinstance(before, Prompted) and before.prompt == "p1"
+        assert isinstance(ended, Stopped) and (ended.request is None) == hold_before_admission
+        assert isinstance(after, Prompted) and after.prompt == "next"
+        [named] = [entry for entry in record if isinstance(entry, WideEvent) and entry.event == "hook.stop.naming"]
+        assert named.facts["unnamed"] == SID
+        story = await sessions.story()
+        assert story == Summarise(SID, PromptId("p1"), ToldByStop("done"), ids=frozenset({PromptId("p1")}))
+
+
+async def test_a_later_stop_finishing_does_not_erase_an_earlier_still_pending_receipt() -> None:
+    clock = VirtualClock()
+    loop = asyncio.get_running_loop()
+    entered: asyncio.Future[None] = loop.create_future()
+    unblock: asyncio.Future[None] = loop.create_future()
+
+    class HeldComparison(NoChanges):
+        @override
+        async def compare(self, session: SessionId, again: bool) -> None:
+            if not entered.done():
+                entered.set_result(None)
+            await unblock
+
+    sessions = new_sessions(clock=clock, stop_hold=0.2, changes=HeldComparison())
+    reader = Reader(sessions, Tails(sessions), sessions.apply)
+    hooks_reader: HookReader = reader
+    await sessions.apply(Joined(MEMBER, "startup"))
+    await sessions.apply(Prompted(SID, clock.now(), None, PromptId("p1"), "first"))
+
+    def stop(prompt: str) -> Awaitable[StopHeld | None]:
+        return hooks_reader.hooked(Hook(
+            "Stop", SID, None, Stopped(SID, "done", None, PromptId(prompt), False, sessions.stamp(), RequestId(prompt)),
+        ))
+
+    first = asyncio.ensure_future(stop("p1"))
+    try:
+        await entered
+        clock.advance(0.2)
+        assert await first == "let go"
+        [earlier] = reader.pending_stops(SID)
+
+        # A queued turn starts. The next Stop names a different, not-yet-read prompt, so its only effect is an audit.
+        _ = sessions.apply(StatusReported(SID, Report(Busy(), Stamp(1000)), clock.now()))
+        _ = sessions.apply(Taken(SID, PromptId("p2"), Stamp(1001), clock.now()))
+        later = asyncio.ensure_future(stop("unread"))
+        await clock.scheduled(clock.now() + 0.2)
+        clock.advance(0.2)
+        assert await later == "let go"
+        await settled()
+        assert reader.pending_stops(SID) == (earlier,)
+    finally:
+        unblock.set_result(None)
+    await earlier
 
 
 async def test_a_line_a_killed_hook_left_torn_is_said_and_passed_and_every_record_after_it_heard(

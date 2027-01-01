@@ -4,6 +4,7 @@ had said by then on every channel."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import Protocol
 
 from loguru import logger
 
@@ -23,6 +24,14 @@ from hands.sessions.transcript import NameRead
 READ_SECONDS = 0.1
 
 
+class _Reads(Protocol):
+    def read(self) -> Awaitable[None]: ...
+
+
+class HookReader(Protocol):
+    def hooked(self, hook: Hook, *, after_stop: Callable[[], Awaitable[None]] | None = None) -> Awaitable[StopHeld | None]: ...
+
+
 class Reader:
     """[LAW:single-enforcer] the one reader of Claude Code's statuses and transcripts for a registry: every read of them,
     on the period or through now, is this one's, so no two are under way at once and each is decided in the order read.
@@ -36,6 +45,8 @@ class Reader:
         self._apply = apply
         self._statuses = Statuses(sessions.now)
         self._reading = asyncio.Lock()
+        self._admitting: dict[SessionId, asyncio.Future[None]] = {}
+        self._stop_work: dict[SessionId, set[asyncio.Future[None]]] = {}
         sessions.attach_title_reader(self.refresh_title)
 
     def refresh_title(self, session: SessionId) -> Awaitable[None]:
@@ -85,31 +96,71 @@ class Reader:
             performing += [self._apply(transcribed) for transcribed in await self._tails.catch_up(title_read=title_read)]
         return performing
 
-    async def hooked(self, hook: Hook) -> StopHeld | None:
-        """A session's hook applied: where its transcript is, then what it says, a turn's prompt or Stop once Claude Code
-        is read through now; how a Stop was held. [LAW:single-enforcer] the one way a hook reaches the model, a working
-        session's and the brain's alike.
+    async def hooked(self, hook: Hook, *, after_stop: Callable[[], Awaitable[None]] | None = None) -> StopHeld | None:
+        """Read a prompt or Stop through its transcript edge before applying it."""
+        reading: _Reads = self
+        previous = self._admitting.get(hook.session)
+        if isinstance(hook.happened, Stopped):
+            admitted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._admitting[hook.session] = admitted
 
-        [LAW:no-ambient-temporal-coupling] with only the period, a Stop that comes before any status was read is held for
-        no record (reducer `_stopping`) and ends nothing, and a Stop naming an id only the transcript says yet is decided
-        before it is read: any turn Claude Code writes faster than a period would be. What the read decided is performed
-        before the hook's own effects, in its session's order.
-        """
-        match hook.joining:
-            case None:
-                pass
-            case joining:
-                await self._apply(joining)
-        match hook.happened:
-            case Stopped() as stopped:
-                await self.read()
-                return await self._sessions.stop(stopped)
-            case Prompted() as prompted:
-                await self.read()
-                await self._apply(prompted)
-            case happened:
-                await self._apply(happened)
+            async def prepare() -> None:
+                await self._joined_after(hook, previous)
+                await reading.read()
+
+            def admitted_stop() -> None:
+                if self._admitting.get(hook.session) is admitted:
+                    del self._admitting[hook.session]
+                admitted.set_result(None)
+
+            def started(work: asyncio.Future[None]) -> None:
+                pending = self._stop_work.setdefault(hook.session, set())
+                pending.add(work)
+
+                def finished(done: asyncio.Future[None]) -> None:
+                    pending.remove(done)
+                    if not pending:
+                        del self._stop_work[hook.session]
+
+                work.add_done_callback(finished)
+
+            prepare_stop: Callable[[], Awaitable[None]] = prepare
+            return await self._sessions.stop(
+                hook.happened, prepare=prepare_stop, admitted=admitted_stop, started=started, after=after_stop,
+            )
+
+        await self._joined_after(hook, previous)
+        if isinstance(hook.happened, Prompted):
+            await reading.read()
+        await self._apply(hook.happened)
         return None
+
+    def _joined_after(self, hook: Hook, previous: asyncio.Future[None] | None) -> Awaitable[None]:
+        async def joined() -> None:
+            # A Stop's hook may have returned before its Reader work finished. Keep admission order without waiting
+            # on that Stop's effects here: once the reducer has it, Sessions already owns their ordering.
+            if previous is not None:
+                await asyncio.shield(previous)
+            if hook.joining is not None:
+                await self._apply(hook.joining)
+
+        return joined()
+
+    def pending_stops(self, session: SessionId) -> tuple[asyncio.Future[None], ...]:
+        """All Stops that still own admission or effects. A later one can finish first."""
+        return tuple(work for work in self._stop_work.get(session, ()) if not work.done())
+
+    def stop_receipt(self, session: SessionId) -> asyncio.Future[None] | None:
+        pending = self.pending_stops(session)
+        if not pending:
+            return None
+
+        async def finished() -> None:
+            # Losing a spool reader's wait never cancels a Stop's owned processing.
+            _ = await asyncio.gather(*(asyncio.shield(work) for work in pending))
+
+        waiting: Awaitable[None] = finished()
+        return asyncio.ensure_future(waiting)
 
     def asked(self, hook: PermissionHook, *, delivered: asyncio.Future[bool] | None = None) -> "asyncio.Future[HookReply]":
         """A permission request held in the model now, in this call, with the session it is of joined first: the future

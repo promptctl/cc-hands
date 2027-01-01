@@ -2,8 +2,9 @@
 hooks ran, as soon as each is whole.
 
 What a file held as hands started is past: hands was not there to hear it, and it is folded into what hands keeps of
-the session (`catch_up`), never told as news. What is appended after is live, and each session's is handed on in its own
-order, one record done before the next begins (`follow`), while sessions go on beside each other.
+the session (`catch_up`), never told as news. Each file's live records are handed on in order. The listener can defer
+ordered admission behind a Stop while it continues to receive permission hooks. The checkpoint stays behind unfinished
+records.
 """
 
 import asyncio
@@ -11,6 +12,7 @@ import contextlib
 import os
 import select
 import sys
+from asyncio import to_thread, wait
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,8 +36,8 @@ class Torn:
 
 # What one line of a session's file is read as.
 type Read = Spooled | Torn
-# A line heard as its hook ran, and when its file was last written as it was read: each is applied before the next.
-type Live = Callable[[Read, float], Awaitable[None]]
+# Hear a line and return a receipt when its admission is deferred.
+type Live = Callable[[Read, float], Awaitable[asyncio.Future[None] | None]]
 # A line spooled before hands started, and when its file was last written as it was read. Called off the event loop.
 type Past = Callable[[Read, float], None]
 # A session's file gone while it was read: pruned by the script, a week unwritten.
@@ -220,28 +222,58 @@ def _sizes(spool: Path) -> dict[Path, int]:
     return sizes
 
 
-async def _read(spool: Path, path: Path, at: Position, grown: asyncio.Event, live: Live) -> None:
-    """Hand each line of the file to `live` as the file grows, one done before the next."""
-    while True:
-        await grown.wait()
-        grown.clear()
-        try:
-            read = await asyncio.to_thread(_read_on, path, at)
-        except FileNotFoundError:
-            # Pruned before its reader got to it; the follower ends this reader as it sees it gone.
-            continue
-        for record in _records(spool, path, read, at):
-            await live(record, read.written_at)
-        if read.at != at:
-            at = read.at
-            # Once the hooks have been delivered, a restart must see their position.
-            # Cancelling a to_thread wait alone leaves its write racing the next reader.
-            saved = asyncio.get_running_loop().run_in_executor(None, write_position, spool, _session(path), at)
-            try:
-                await asyncio.shield(saved)
-            except asyncio.CancelledError:
-                await saved
-                raise
+class _Growth(Protocol):
+    def wait(self) -> Awaitable[bool]: ...
+    def is_set(self) -> bool: ...
+    def clear(self) -> None: ...
+
+
+async def _read(spool: Path, path: Path, at: Position, grown: _Growth, live: Live) -> None:
+    """Read on when a file grows or a deferred record has finished."""
+    committed = at
+    pending: set[asyncio.Future[None]] = set()
+    try:
+        while True:
+            if not grown.is_set():
+                if pending:
+                    growing = asyncio.ensure_future(grown.wait())
+                    try:
+                        await wait({growing, *pending}, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        _ = growing.cancel()
+                else:
+                    await grown.wait()
+
+            done = {each for each in pending if each.done()}
+            for receipt in done:
+                receipt.result()
+            pending -= done
+            if grown.is_set():
+                grown.clear()
+                try:
+                    read = await to_thread(_read_on, path, at)
+                except FileNotFoundError:
+                    continue  # The follower will retire the pruned file's reader.
+                for record in _records(spool, path, read, at):
+                    receipt = await live(record, read.written_at)
+                    if receipt is not None:
+                        pending.add(receipt)
+                at = read.at
+
+            if at != committed and not pending:
+                # Cancelling a to_thread wait alone leaves its write racing the next reader.
+                saved = asyncio.get_running_loop().run_in_executor(None, write_position, spool, _session(path), at)
+                try:
+                    await asyncio.shield(saved)
+                except asyncio.CancelledError:
+                    await saved
+                    raise
+                committed = at
+    finally:
+        for receipt in pending:
+            _ = receipt.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _session(path: Path) -> str:

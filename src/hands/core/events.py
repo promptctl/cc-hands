@@ -102,8 +102,8 @@ class Stopped:
     # When hands heard it, on the clock Claude Code stamps a status and a record with: every record of the turn it ends
     # was written before it fired, so a transcript read through a moment past this holds them.
     heard: Stamp
-    # The hook's connection, which Claude Code waits on until the reducer has decided whose Stop it is (see Reply).
-    request: RequestId
+    # The hook's connection, if it was still waiting when the Reader admitted the Stop.
+    request: RequestId | None
     # What failed the turn, when the API did: Claude Code fires StopFailure in place of Stop, and the turn is over as at
     # a Stop. None for a Stop.
     failure: StopFailed | None = None

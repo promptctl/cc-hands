@@ -718,7 +718,7 @@ async def test_an_applied_event_whose_effects_all_succeed_is_one_event_with_each
     assert event.facts["applied"] == stop
     assert performed(event) == [
         (Audit(Unmatched(stop.session, stop.prompt)), "ok"),
-        (Reply(stop.session, stop.request, Withdraw()), "ok"),
+        (Reply(stop.session, STOP_REQUEST, Withdraw()), "ok"),
     ]
     # Every kind is counted, 0 for each it did not call for.
     assert event.counts == dict.fromkeys(EFFECT_KINDS, 0) | {"Audit": 1, "Reply": 1}
@@ -950,7 +950,7 @@ async def test_a_stop_held_for_its_record_is_a_line_as_it_is_heard_and_again_onc
     # Its hook is let go only once it is decided.
     assert performed(applied(recorded)[-1]) == [
         (Audit(Unmatched(stop.session, stop.prompt)), "ok"),
-        (Reply(stop.session, stop.request, Withdraw()), "ok"),
+        (Reply(stop.session, STOP_REQUEST, Withdraw()), "ok"),
     ]
 
 
@@ -1026,16 +1026,23 @@ async def test_a_stop_hook_says_whether_it_was_decided_or_let_go_by_shutdown_whi
 async def test_a_stop_hook_is_let_go_once_the_hold_passes_and_the_stop_decided_later_answers_no_hook() -> None:
     """The hold bounds how long Claude Code waits, however slowly the transcript is read."""
     recorded: list[Entry] = []
-    # A hold of no time, on a clock that stands at 0: the Stop is let go as its hold is entered.
-    sessions = new_sessions(clock=VirtualClock(), record=recorded.append, stop_hold=0.0)
+    clock = VirtualClock()
+    sessions = new_sessions(clock=clock, record=recorded.append, stop_hold=0.2)
     await sessions.apply(Joined(member(), "startup"))
     await sessions.apply(Prompted(member().id, at=1.0, mode=None, prompt=PromptId("p1"), text=""))
     await sessions.apply(StatusReported(member().id, Report(Busy(), Stamp(1000)), at=1.0))
     stop = Stopped(
         member().id, "done", mode=None, prompt=PromptId("p2"), again=False, heard=STOP_HEARD, request=STOP_REQUEST
     )
-    await asyncio.wait_for(sessions.stop(stop), 1.0)
-    assert applied(recorded)[-1].facts["applied"] == Abandoned(stop.session, stop.request, 0.0)
+    holding = asyncio.ensure_future(sessions.stop(stop))
+    await clock.scheduled(0.2)
+    clock.advance(0.2)
+    assert await holding == "let go"
+    abandoned = Abandoned(stop.session, STOP_REQUEST, 0.2)
+    await patiently(
+        lambda: any(entry.facts["applied"] == abandoned for entry in applied(recorded)),
+        lambda: applied(recorded),
+    )
     await sessions.apply(Read(member().id, Stamp(STOP_HEARD + 1000)))
     assert performed(applied(recorded)[-1]) == [(Audit(Unmatched(stop.session, stop.prompt)), "ok")]
 
