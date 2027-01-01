@@ -16,10 +16,10 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import annotate, fail
 from hands.voice.bearerroute import Handler, bearer_only
 from hands.voice.pairing import RESCAN, Grant, Invitation, Paired, Pairing
+from hands.voice.pairing import REDEEM as REDEEM
 from hands.voice.phoneaddress import Tailnet, lan_addresses, page_addresses
 
 PREPARE = "/phone/wifi"
-REDEEM = "/phone/join"
 STALE = "The phone connection changed. Choose Connect phone again."
 SAME_WIFI = "Keep the Mac awake and put both devices on the same Wi-Fi or use Tailscale on both."
 

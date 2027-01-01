@@ -9,6 +9,9 @@ from hands.voice.phoneaddress import address_with_token
 
 VALID_FOR = timedelta(minutes=5)
 RESCAN = "This code is no longer available. On your Mac, choose Connect phone for a fresh code."
+REDEEM = "/phone/join"
+JOIN_PREFIX = "join."
+GRANT_PREFIX = "phone."
 
 
 @dataclass(frozen=True)
@@ -57,7 +60,7 @@ class Pairing:
             self.current = replace(current, address=address, alternatives=alternatives)
             return self.current
         self.current = Invitation(
-            self.clock.token(12), address, now + VALID_FOR, "join." + self.clock.token(24), alternatives,
+            self.clock.token(12), address, now + VALID_FOR, JOIN_PREFIX + self.clock.token(24), alternatives,
         )
         return self.current
 
@@ -70,7 +73,7 @@ class Pairing:
         # [LAW:no-ambient-temporal-coupling] The reference follows the scan. A button pressed as the
         # phone joins can withdraw that invitation and the access it just gave, never a later one.
         self.current = Paired(invitation.reference)
-        self.grant = Grant("phone." + self.clock.token(24))
+        self.grant = Grant(GRANT_PREFIX + self.clock.token(24))
         return self.grant
 
     def revoke(self, reference: str) -> Grant | None:
