@@ -24,7 +24,7 @@ from hands.voice.cues import CONVERSATION, FOLLOW_UP_WINDOW, OFF, WAKE_WORD, Cue
 from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
 from hands.voice.keys import tapped
-from hands.voice.listening import ListeningModes
+from hands.voice.listening import ListeningModes, ModeChoice, WakeUnavailable
 from hands.voice.pushtotalk import (
     LONG_PRESS_SECONDS,
     CommandPressed,
@@ -37,7 +37,7 @@ from hands.voice.pushtotalk import (
 from hands.voice.tools import listening_tools
 from hands.voice.wake import SAMPLE_RATE
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import HEY_HANDS, Unheard, Word
+from hands.voice.wakeword import HEY_HANDS
 
 pytestmark = pytest.mark.outside
 
@@ -143,6 +143,9 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     async def took(move: Move) -> None:
         taken.append(move)
 
+    async def wake_refused(unavailable: WakeUnavailable) -> None:
+        raise AssertionError(unavailable)
+
     # Once each of the desk's loads is in, it hears with them; one that failed ends the desk, which ends any wait.
     ready = asyncio.Event()
 
@@ -165,6 +168,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
             models=WakeModels(models, SYSTEM),
             word=HEY_HANDS,
             taken=took,
+            wake_refused=wake_refused,
             beat=partial(beats.append, None),
             record=record,
             clock=SYSTEM,
@@ -190,7 +194,8 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
         # The desk steps a choice only once everything queued before it is stepped, so a choice of the listening mode it is in
         # returns once every buffer and key heard so far has been stepped.
         await until(lambda: microphone.audio.empty())
-        assert await modes.choose(modes.mode, "tool") == modes.mode
+        choice: ModeChoice = await modes.choose(modes.mode, "tool")
+        assert choice.active == modes.mode
 
     # The desk loads its models as it starts, which moves nothing `until` can watch, the first MLX load in the process
     # longest: so the first wait is for them, bounded by the run's timeout alone.
@@ -287,26 +292,3 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
         ("wake word", "conversation", "tool"),
         ("conversation", "off", "tap"),
     ]
-
-
-async def test_a_missing_word_stops_before_readiness_and_names_the_model(tmp_path: Path) -> None:
-    modes = ListeningModes("wake word")
-    ready = asyncio.Event()
-    floor = FloorControl(SYSTEM, lambda _: None)
-
-    def taken(move: Move) -> Awaitable[None]:
-        raise AssertionError(move)
-
-    with pytest.raises(ExceptionGroup) as failed:
-        await serve_desk(
-            floor_control=floor, modes=modes, tapped=Keyboard().tapped, microphone=Microphone(), speaker=Speaker,
-            models=WakeModels(tmp_path, SYSTEM),
-            word=Word("Hey Computer", tmp_path / "missing.onnx"), taken=taken, beat=ready.set, record=lambda _: None,
-            ready=ready.set, clock=SYSTEM,
-        )
-    [error] = failed.value.exceptions
-    assert isinstance(error, Unheard)
-    assert "missing.onnx" in str(error)
-    assert not ready.is_set()
-    assert modes.mode == "off"
-    assert not floor.gate.turn_open

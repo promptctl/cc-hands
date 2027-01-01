@@ -1260,6 +1260,7 @@ def play_out[S, E](
                     case (
                         voiceturn.Judging()
                         | desk.ModeChanged()
+                        | desk.WakeRefused()
                         | desk.FollowUpWindowOpened()
                         | desk.FollowUpWindowClosed()
                         | desk.NoFollowUpWindow()

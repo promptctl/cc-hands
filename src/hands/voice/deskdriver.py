@@ -54,6 +54,7 @@ from hands.voice.desk import (
     FollowUpWindowOver,
     HeldAnswer,
     InputChanged,
+    Loading,
     Made,
     ModeChanged,
     ModelReset,
@@ -62,6 +63,7 @@ from hands.voice.desk import (
     Resting,
     Served,
     Unopened,
+    WakeRefused,
     Woken,
     changes_source,
     model_reset,
@@ -70,7 +72,7 @@ from hands.voice.desk import (
 )
 from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice, RoomAudio
-from hands.voice.listening import LISTENING_MODES, Choice, Driving
+from hands.voice.listening import LISTENING_MODES, Choice, Driving, ModeChoice, WakeUnavailable
 from hands.voice.mlxthread import OnMLX
 from hands.voice.pushtotalk import (
     MAX_SPEECH_SECONDS,
@@ -495,13 +497,15 @@ async def drive(
     clock: Clock,
     tapped: Callable[[Callable[[KeyEvent | InputChanged], None]], AbstractAsyncContextManager[None]],
     overheard: Callable[[], AbstractAsyncContextManager[AsyncIterator[RoomAudio]]],
-    hearing: Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector]]],
+    hearing: Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector | WakeUnavailable]]],
     spoken: Callable[[], AbstractAsyncContextManager[AsyncIterator[HandsVoice]]],
     modes: Driving,
     served: Callable[[Served], Awaitable[None]],
     emit: Callable[[WideEvent], None],
     *,
     commit: Callable[[Made], tuple[Move, ...]] = lambda made: (made.move,),
+    ready_to_hear: Callable[[], None] = lambda: None,
+    wake_refused: Callable[[WakeUnavailable], Awaitable[None]] | None = None,
 ) -> None:
     """Hand everything the desk does to `served`, in the order it does it, until cancelled, the desk made in the listening
     mode `modes` says the run starts in, and `modes` told the desk after every step. `spoken` says each time hands starts
@@ -510,8 +514,8 @@ async def drive(
     Key and device edges step the desk immediately on the loop, even during a verdict. One task owns the models,
     including every reset. A verdict is stepped as it is given, before any
     audio heard while the model thought, so it ends the turn it judged and no other. Push-to-talk is read from the start;
-    the room is heard once `hearing` has loaded the models it is heard with, and one that cannot be loaded fails the
-    drive. A listening mode chosen before then, by the start or anyone, is listened in, with its cue, from then.
+    the room is heard once `hearing` has loaded the shared turn models. A listening mode chosen before then is
+    listened in, with its cue, once its models are ready.
     """
     events = TurnEvents[Event | Overheard | Choice | Transition]("desk")
     pending: Incoming[Event | Overheard | Choice | Transition] = events
@@ -573,9 +577,11 @@ async def drive(
     async def overhearing() -> None:
         # [LAW:no-ambient-temporal-coupling] each buffer carries the life of the models it is heard with, so none is heard
         # before they are loaded, and push-to-talk never waits on them.
-        async with hearing() as (turn_detector, woken), overheard() as room:
+        async with hearing() as (turn_detector, wake), overheard() as room:
             # Ahead of the first buffer, so the listening mode chosen while the models loaded is heard from it on.
-            events.put_nowait(ModelsLoaded())
+            unavailable = wake if isinstance(wake, WakeUnavailable) else None
+            woken = None if isinstance(wake, WakeUnavailable) else wake
+            events.put_nowait(ModelsLoaded(unavailable))
             life = Life(clock, turn_detector, events.put_nowait, heard.appendleft, emit, "desk")
             async for sample in room:
                 events.put_nowait(Overheard(sample, life, woken, source))
@@ -686,11 +692,16 @@ async def drive(
                                     heard.extend(detected.told(() if wake is None else (wake,)))
                                 continue
                             case Choice(mode=chose, by=asker) as choice:
-                                modes.answer(choice)
                                 change = advance(Chosen(chose, asker))
+                                modes.answer(choice, ModeChoice(
+                                    change.was.mode, change.now.mode, isinstance(change.now.models, Loading),
+                                    change.now.unavailable_for(chose),
+                                ))
                             case event:
                                 change = advance(event)
                     was, each, acts = change.was, change.event, change.acts
+                    if isinstance(each, ModelsLoaded):
+                        ready_to_hear()
                     was_turn, turn = turn_of(was.phase), turn_of(change.now.phase)
                     if was_turn != turn:
                         _models(life).moved(was_turn, turn)
@@ -741,6 +752,9 @@ async def drive(
                                 with unit("desk.mode_changed", emit, wide.begun(clock)):
                                     annotate(was=was_mode, now=now, by=chooser)
                                 await served(act)
+                            case WakeRefused(unavailable=unavailable):
+                                if wake_refused is not None:
+                                    await wake_refused(unavailable)
                     if change.now.mode != mode:
                         mode = change.now.mode
                         break

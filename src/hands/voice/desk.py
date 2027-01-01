@@ -29,7 +29,7 @@ from hands.voice import voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, Spoken
-from hands.voice.listening import Asker, ListeningMode, Listens
+from hands.voice.listening import Asker, ListeningMode, Listens, WakeUnavailable
 from hands.voice.pushtotalk import Arming, Idle, Instant, KeyEvent, Pressed, PushToTalk, Talking, TapInterrupted, Typing
 from hands.voice.pushtotalk import (
     step as push_to_talk_step,
@@ -76,7 +76,9 @@ class Chosen:
 
 @dataclass(frozen=True)
 class ModelsLoaded:
-    """The models every mode hears with are loaded, and the room is overheard from now."""
+    """The shared turn models are loaded. Wake may still be unavailable."""
+
+    wake_unavailable: WakeUnavailable | None = None
 
 
 @dataclass(frozen=True)
@@ -233,6 +235,10 @@ class Desk:
     taps: Taps = field(default_factory=Taps)
     turns: TurnId = field(default_factory=lambda: TurnId(0))
     attached: bool = True
+    wake_unavailable: WakeUnavailable | None = None
+
+    def unavailable_for(self, mode: ListeningMode) -> WakeUnavailable | None:
+        return self.wake_unavailable if mode == "wake word" else None
 
     @property
     def listening(self) -> VoiceOpener | None:
@@ -342,6 +348,13 @@ class ModeChanged:
 
 
 @dataclass(frozen=True)
+class WakeRefused:
+    """A physical shortcut requested wake while the model is unavailable."""
+
+    unavailable: WakeUnavailable
+
+
+@dataclass(frozen=True)
 class FollowUpWindowOpened:
     """The follow-up window opened for an answer to what hands' words `asked`: its cue plays, and `end` is to be told as
     it is due."""
@@ -381,7 +394,7 @@ class NoFollowUpWindow:
 Served = Made | ModeChanged | FollowUpWindowOpened
 # What the desk does: what its server carries out, asking Smart Turn whether the speech that just stopped ends the turn,
 # and what became of each time hands stopped speaking.
-Act = Served | Judging | FollowUpWindowClosed | NoFollowUpWindow
+Act = Served | Judging | FollowUpWindowClosed | NoFollowUpWindow | WakeRefused
 
 
 def step(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
@@ -500,11 +513,11 @@ def _stepped(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
     match event, desk.models:
         case Chosen(mode=mode, by=by), _:
             return _chosen(desk, mode, by)
-        case ModelsLoaded(), Loading(chosen=chosen, by=by):
+        case ModelsLoaded(wake_unavailable=unavailable), Loading(chosen=chosen, by=by):
             # [LAW:no-ambient-temporal-coupling] the mode chosen while they loaded is the desk's from now, its change
             # said, as any choice's is once they are loaded.
-            phase, acts = _change_mode(desk.phase, chosen, by)
-            return replace(desk, models=Loaded(phase)), acts
+            loaded = replace(desk, models=Loaded(desk.phase), wake_unavailable=unavailable)
+            return _chosen(loaded, chosen, by)
         case ModelsLoaded(), Loaded():
             # [LAW:no-silent-failure] the models load once a run: told so twice, the desk was stepped wrongly.
             raise RuntimeError("the desk was told its models were loaded once they already were")
@@ -693,6 +706,8 @@ def _rest(
 def _chosen(desk: Desk, now: ListeningMode, by: Chooser) -> tuple[Desk, tuple[Act, ...]]:
     """The desk once `by` chose `now`, and what it does: while its models load, nothing, the choice held until they are
     loaded, since nothing hears the room before then."""
+    if (unavailable := desk.unavailable_for(now)) is not None:
+        return desk, (WakeRefused(unavailable),) if by == "tap" else ()
     match desk.models:
         case Loading() as loading:
             return replace(desk, models=replace(loading, chosen=now, by=by)), ()

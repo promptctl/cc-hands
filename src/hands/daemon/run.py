@@ -869,6 +869,11 @@ async def converse(
         gate = voice.floor_control.gate
         deaf = desk is not None and desk.deaf and gate.place == "desk"
         # [LAW:no-silent-failure] a microphone config.toml turned off is the user's choice, not a degradation.
+        audio_problems = []
+        if desk is not None and desk.microphone_lost:
+            audio_problems.append(heartbeat.NO_MICROPHONE)
+        if modes.wake_unavailable is not None:
+            audio_problems.append(heartbeat.Degradation(None, "wake word unavailable", modes.wake_unavailable.readback))
         heart.beat(
             pipeline.state,
             _wall(clock, voice.audio.output().sounded_at),
@@ -877,7 +882,7 @@ async def converse(
             at_phone=gate.at_phone,
             mode=modes.mode,
             desk_turn=minded.llm.desk_turn,
-            degraded=(*((heartbeat.NO_MICROPHONE,) if desk is not None and desk.microphone_lost else ()), *degraded()),
+            degraded=(*audio_problems, *degraded()),
         )
 
     # [LAW:no-silent-failure] without the ticker no settled burst of progress is heard, without the sweep a dead
@@ -982,17 +987,23 @@ async def converse(
         from hands.voice.atdesk import serve_desk
         from hands.voice.keys import desk_tapped, tapped
 
+        def ready_at_desk() -> None:
+            pipeline.hearing.set()
+            if modes.wake_unavailable is not None:
+                beat()
+
         assert desk is not None
         await serve_desk(
             floor_control=voice.floor_control,
             modes=modes,
             tapped=partial(tapped, tap=partial(eventtap.tap, side=talkkey.side(home.root))) if home.application else desk_tapped,
-            ready=pipeline.hearing.set,
+            ready=ready_at_desk,
             microphone=desk.input(),
             speaker=desk.output,
             models=wake_models,
             word=wake_word,
             taken=taken_at_desk,
+            wake_refused=partial(channel.say, reply_to="desk"),
             moved=after_move,
             beat=beat,
             record=record,

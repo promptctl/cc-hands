@@ -8,7 +8,7 @@ turns in every mode, and the wake word or the voice alone in their own.
 from hands.core.place import Place
 from hands.sessions.audit import TurnStart
 from hands.voice.clips import Opener, Trigger
-from hands.voice.listening import ListeningMode
+from hands.voice.listening import ListeningMode, WakeUnavailable
 from hands.voice.listening import PhoneListeningMode as PhoneListeningMode
 from hands.voice.talkkey import Side
 from hands.voice.wakeword import Word
@@ -49,13 +49,17 @@ def turn_start(opener: Opener) -> TurnStart:
             return "on the clip" if by_hand(trigger) else "on a person"
 
 
-def described(mode: ListeningMode, word: Word, side: Side = Side.RIGHT) -> str:
+def described(
+    mode: ListeningMode, word: Word, side: Side = Side.RIGHT, *, unavailable: WakeUnavailable | None = None
+) -> str:
     """What hands says of a listening mode: its name, and how to talk in it, `word` being the wake word."""
     held = f"Hold {side} Shift to talk and release it to send."
     # Conversation mode has no follow-up window: speech opens every turn there (`hands.voice.desk`).
     follow_up = "After I ask you something, you can just answer for five seconds."
     match mode:
         case "off":
+            if unavailable is not None:
+                return f"Push-to-talk. {held} {follow_up} Triple-tap {side} Shift for conversation."
             return f"Push-to-talk. {held} {follow_up} Triple-tap {side} Command for the wake word or {side} Shift for conversation."
         case "wake word":
             return f"Say {word.phrase}, then your question. {follow_up} Triple-tap {side} Command to return to push-to-talk."
