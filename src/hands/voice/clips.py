@@ -126,6 +126,13 @@ def decoded(audio: bytes) -> Samples:
     return np.frombuffer(audio, dtype=np.int16).astype(np.float32) / np.float32(32768)
 
 
+@dataclass
+class MadeAudio:
+    """The amount of audio in a completed synthesis, known as soon as the generator finishes."""
+
+    seconds: float | None = None
+
+
 @dataclass(frozen=True, eq=False)
 class Synthesis:
     """One sentence hands' TTS made into speech: its `text` as the TTS was handed it, in `voice`, `begun` as it was
@@ -139,6 +146,8 @@ class Synthesis:
     turn_id: str | None = None
     clip: Clip | None = None
     line: Line = field(kw_only=True)
+    # Scoped to this synthesis. A replay may use the same readback receipt with new audio.
+    audio_made: MadeAudio = field(default_factory=MadeAudio, init=False, repr=False)
 
 
 @dataclass(frozen=True)

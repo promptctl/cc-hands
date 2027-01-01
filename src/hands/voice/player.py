@@ -33,7 +33,7 @@ from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.core import playback
-from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
+from hands.core.place import ClientCall, LineDelivery, PlaybackReceipt, ReplyTo
 from hands.core.playback import (
     Bookmark,
     InterruptedReadings,
@@ -135,6 +135,20 @@ def _as_heard(histories: tuple[_Reading, ...]) -> Playback:
     return replace(current, interrupted=tuple(mark for mark, _ in earlier[-playback.BOOKMARKS :]))
 
 
+@dataclass
+class _Hearing:
+    """One asked-for line and the cut, if any, that passed it on its way to the speaker."""
+
+    receipt: PlaybackReceipt
+    result: asyncio.Future[LineDelivery]
+    cut: InterruptionFrame | None = None
+
+    def settle(self, without_audio: LineDelivery) -> None:
+        # [LAW:one-source-of-truth] Both a completion marker and a cut read the same destination receipt.
+        if not self.result.done():
+            self.result.set_result("played" if self.receipt.played_now() else without_audio)
+
+
 class Player:
     """Where playback is, and the lines to say again, which `lines` hands the TTS service the moment they are asked for.
 
@@ -163,9 +177,8 @@ class Player:
         self._on_output: ReplyTo | None = None
         self._receipt: PlaybackReceipt | None = None
         self.lines = Lines(self)
-        # [LAW:no-shared-mutable-globals] each `heard` waiting on its line, by the marker behind it: settled by the output
-        # passing the marker on, or by the next barge-in, whichever the output pushes first.
-        self._hearing: dict[asyncio.Future[bool], Marker] = {}
+        # The output settles each asked-for line at its marker or the cut that passed it upstream.
+        self._hearing: dict[int, _Hearing] = {}
         # [LAW:no-shared-mutable-globals] each `next_barge_in` waiting on the next barge-in to reach the output, which settles it.
         self._barge_ins_waiting: set[asyncio.Future[InterruptedReadings]] = set()
 
@@ -225,7 +238,7 @@ class Player:
     def _finished(self) -> None:
         for reading in self._audience(self._on_output):
             # A bookmark names a continuous prefix. Resume from the first undelivered sentence.
-            reading.missed |= self._receipt is not None and not self._receipt.played
+            reading.missed |= self._receipt is not None and not self._receipt.played_now()
             if not reading.missed:
                 reading.playback = playback.finished(reading.playback)
         self._on_output, self._receipt = None, None
@@ -240,16 +253,16 @@ class Player:
             case Marker():
                 # [LAW:no-ambient-temporal-coupling] read off the output's push, in order with its barge-ins: a marker
                 # waiting in Markers' queue is one a barge-in empties out, though its line played to the end.
-                for hearing, marker in self._hearing.items():
-                    if marker is frame:
-                        _settle(hearing, True)
+                if (hearing := self._hearing.get(frame.id)) is not None:
+                    hearing.settle("undelivered")
             case InterruptionFrame():
                 # [LAW:no-ambient-temporal-coupling] The device may have finished just before the cut,
                 # while the output's trailing TTSTextFrame is still in the queue.
-                if self._receipt is not None and self._receipt.played:
+                if self._receipt is not None and self._receipt.played_now():
                     self._finished()
-                for hearing in self._hearing:
-                    _settle(hearing, False)
+                for hearing in self._hearing.values():
+                    if hearing.cut is frame:
+                        hearing.settle("interrupted")
                 waiting, self._barge_ins_waiting = self._barge_ins_waiting, set()
                 if waiting:
                     # The output knows what was cut, even after the originating brain turn has finished.
@@ -291,7 +304,13 @@ class Player:
             match frame:
                 case ReplyStarted(reply_to=destination):
                     self._reply_to, self._continuing = destination, False
-                case LLMFullResponseEndFrame() | InterruptionFrame():
+                case InterruptionFrame():
+                    self._reply_to, self._continuing = None, False
+                    # [LAW:no-ambient-temporal-coupling] A line entering behind this cut must not be settled by it.
+                    for hearing in self._hearing.values():
+                        if hearing.cut is None:
+                            hearing.cut = frame
+                case LLMFullResponseEndFrame():
                     self._reply_to, self._continuing = None, False
                 case LineFrame(line=line, reply_to=destination):
                     for reading in self._writing(destination):
@@ -338,35 +357,27 @@ class Player:
         return lines
 
     async def heard(self, line: Labelled) -> bool:
-        """Says `line`, and returns once the speaker has played it to its end, True, or a barge-in has cut it off, False.
+        """Whether the addressed output finished playing this line."""
+        return await self.deliver(line) == "played"
 
-        [LAW:no-ambient-temporal-coupling] what follows a line only once the user has heard it waits on this, never on how
-        long the line takes to say.
-        """
-        hearing = asyncio.get_running_loop().create_future()
-        # Settled as the output passes it on, which the observer sees (`played`); Markers only takes it out of the pipeline.
+    async def deliver(self, line: Labelled) -> LineDelivery:
+        """Says one line and reports what its addressed output could deliver."""
+        address = self._address()
+        frame = line_frame(
+            line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id, clip=address.clip
+        )
+        receipt = frame.receipt or PlaybackReceipt()
+        frame.receipt = receipt
+        hearing = _Hearing(receipt, asyncio.get_running_loop().create_future())
         marker = Marker(lambda: None)
-        self._hearing[hearing] = marker
+        self._hearing[marker.id] = hearing
         try:
-            address = self._address()
-            frame = line_frame(
-                line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id, clip=address.clip
-            )
             if address.on_speech is not None:
                 address.on_speech()
-            if frame.sample_voice is not None or isinstance(address.destination, ClientCall):
-                frame.receipt = PlaybackReceipt()
-            await self.lines.push_frame(frame)
-            await self.lines.push_frame(marker)
-            return await hearing and (frame.receipt is None or frame.receipt.played)
+            await self.lines.push_frames((frame, marker))
+            return await hearing.result
         finally:
-            del self._hearing[hearing]
-
-
-def _settle(hearing: "asyncio.Future[bool]", played: bool) -> None:
-    # The first of a line's marker and a barge-in says how it went; the output passes a marker on only if no barge-in cut it off.
-    if not hearing.done():
-        hearing.set_result(played)
+            del self._hearing[marker.id]
 
 
 def said(played: Played) -> tuple[Line, ...]:

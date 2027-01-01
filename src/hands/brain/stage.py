@@ -339,6 +339,7 @@ class _Turn:
     # The permission whose question the user has heard to its end: what they say next answers it while it is open. Only a
     # question heard can be answered, so a yes said over the brain's words, or over a question cut off, allows nothing.
     heard: Asked | None = None
+    question_audio: PlaybackReceipt | None = None
     # The permissions the user heard asked and that were refused with no word of the turn's said since, each once, which
     # hands says at its end: a refusal met with silence would pass for the work done.
     unacknowledged: list[Permission] = field(default_factory=list[Permission])
@@ -390,16 +391,16 @@ class _Turn:
         self.marked += 1
         self.said.put_nowait(point)
 
+    def heard_question(self, question: Asked) -> None:
+        if question.open:
+            self.heard = question
+
     def reach(self, point: _Point, receipt: PlaybackReceipt | None = None) -> None:
-        """The speaker has played everything up to `point`: a question so played is heard to its end."""
+        """Advance the stream marker, releasing a question whose audio never played."""
         self.reached += 1
-        match point:
-            case Asked() as asked if receipt is not None and not receipt.played:
-                asked.settle(Deny("the permission question did not play on the originating call"))
-            case Asked() as asked:
-                self.heard = asked
-            case _Close():
-                pass
+        if isinstance(point, Asked) and (receipt is None or not receipt.played_now()):
+            destination = " on the originating call" if isinstance(self.reply_to, ClientCall) else ""
+            point.settle(Deny(f"the permission question did not play{destination}"))
 
     def close(self) -> None:
         """Ends the text block streaming now, if one is: its words are all handed on, and the lines waiting behind it follow."""
@@ -468,6 +469,8 @@ class _Turn:
 
     def asking(self) -> Asked | None:
         """The permission the user's next words answer: the one they heard asked, while it is still open."""
+        if self.question_audio is not None:
+            _ = self.question_audio.played_now()
         return self.heard if self.heard is not None and self.heard.open else None
 
 
@@ -1286,22 +1289,23 @@ class BrainStage(FrameProcessor):
         question = point if isinstance(point, Asked) and point.open else None
         # The reply so far ends first, so what TTS holds of it is said ahead of the Marker: a text block's last sentence as
         # the block closes, never held back for words that come after a call.
-        receipt = PlaybackReceipt() if question is not None and isinstance(turn.reply_to, ClientCall) else None
+        receipt = PlaybackReceipt(when_played=partial(turn.heard_question, question)) if question is not None else None
         match question:
             case Asked(permission=permission):
                 line = line_frame(hands_says(brain_asks(permission)), reply_to=turn.reply_to, clip=turn.clip)
-                line.receipt = receipt
+                line.receipt = turn.question_audio = receipt
                 await self._aside(turn, line)
             case None:
                 await self._reply(turn, False)
 
-        # [LAW:single-enforcer] each point's one Marker. [LAW:no-ambient-temporal-coupling] a question is answerable once
-        # the speaker has played it to its end, which the marker is told of, and never if a barge-in cut it off.
+        # [LAW:no-ambient-temporal-coupling] The receipt makes a question answerable as its last sample plays.
+        # The marker releases one whose audio never arrived.
         await self.push_frame(Marker(partial(turn.reach, point, receipt)))
         match question:
             case Asked(permission=permission) as asked:
                 # One question at a time, so what the user answers is the question they heard last.
                 decision = await asked.decided()
+                turn.question_audio = None
                 # Owed only for a question the user heard to its end: one cut off or never reached they cannot take
                 # for the work done. Said once, however often the brain asked it again in silence. A refusal that ends
                 # the turn, because hands stopped it or broke, is a refusal they heard asked all the same.

@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +20,7 @@ from served import served_tools
 from test_playback import Heard
 
 from hands.clock import SYSTEM
+from hands.core.place import LineDelivery
 from hands.core.playback import hands_says
 from hands.daemon import config
 from hands.daemon.config import Claude, Config
@@ -28,9 +29,10 @@ from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
 from hands.voice.braindoor import ServedTool, brain_door, silent
+from hands.voice.modelswitch import Heard as Delivers
 from hands.voice.modelswitch import Switches
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
-from hands.voice.player import Marker, Markers, Player
+from hands.voice.player import LineFrame, Marker, Markers, Player
 from hands.voice.refocus import Refocus
 from hands.voice.tool import After, Answer, Called, Effect, Tool, audited, result_of
 from hands.voice.tools import model_tools
@@ -280,11 +282,21 @@ class FakeOwn:
         return FakeChoice(model, self)
 
 
+class PlayedOutput(IdentityFilter):
+    """The fake speaker finishes each line as it takes the frame."""
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, LineFrame) and frame.receipt is not None:
+            frame.receipt.confirm()
+        await super().process_frame(frame, direction)
+
+
 @asynccontextmanager
 async def spoken(player: Player, speaker: FrameProcessor | None = None) -> AsyncGenerator[tuple[Running, Heard]]:
     """The player's lines through a speaker and output transport, each reduced to a processor that lets frames through,
     with the markers played behind the output as the daemon stands them."""
-    speaker, output, heard = speaker or IdentityFilter(), IdentityFilter(), Heard()
+    speaker, output, heard = speaker or IdentityFilter(), PlayedOutput(), Heard()
     async with running([player.lines, speaker, output, Markers(), heard], [player.watching(speaker, output)]) as run:
         yield run, heard
 
@@ -331,7 +343,7 @@ class Unfinished(FrameProcessor):
 async def test_a_line_is_heard_once_the_output_passes_its_marker_on_whatever_takes_it_after() -> None:
     player = Player(lambda _entry: None)
     # No Markers behind the output: a barge-in empties its queue, so what counts is the output's push, seen in order.
-    speaker, output, heard = IdentityFilter(), IdentityFilter(), Heard()
+    speaker, output, heard = IdentityFilter(), PlayedOutput(), Heard()
     async with running([player.lines, speaker, output, heard], [player.watching(speaker, output)]) as run:
         hearing = asyncio.create_task(player.heard(hands_says("Switching.")))
         await heard.until(1, Marker)
@@ -348,6 +360,65 @@ async def test_a_line_cut_off_by_a_barge_in_is_said_so() -> None:
         await heard.until(1, TTSSpeakFrame)
         await run.worker.queue_frame(InterruptionFrame())
         assert await asyncio.wait_for(hearing, 2.0) is False
+
+
+class SeenLine(FrameProcessor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.line: asyncio.Future[LineFrame] = asyncio.Future()
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, LineFrame) and not self.line.done():
+            self.line.set_result(frame)
+        await self.push_frame(frame, direction)
+
+
+async def test_a_cut_after_the_device_receipt_preserves_the_played_line() -> None:
+    player = Player(lambda _entry: None)
+    delivery: Delivers = player
+    speaker, output = SeenLine(), Unfinished()
+    async with running([player.lines, speaker, output], [player.watching(speaker, output)]) as run:
+        result: Awaitable[LineDelivery] = delivery.deliver(hands_says("Switching."))
+        delivering = asyncio.ensure_future(result)
+        frame = await speaker.line
+        assert frame.receipt is not None and not delivering.done()
+        frame.receipt.confirm()
+        await run.worker.queue_frame(InterruptionFrame())
+        assert await delivering == "played"
+
+
+class HeldCut(FrameProcessor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cutting: asyncio.Future[None] = asyncio.Future()
+        self.release: asyncio.Future[None] = asyncio.Future()
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InterruptionFrame):
+            self.cutting.set_result(None)
+            await self.release
+        if isinstance(frame, LineFrame) and frame.receipt is not None:
+            frame.receipt.confirm()
+        await self.push_frame(frame, direction)
+
+
+async def test_a_cut_in_flight_does_not_mark_a_later_line_interrupted() -> None:
+    player = Player(lambda _entry: None)
+    delivery: Delivers = player
+    speaker, output = SeenLine(), HeldCut()
+    async with running([player.lines, speaker, output], [player.watching(speaker, output)]) as run:
+        await run.worker.queue_frame(InterruptionFrame())
+        await output.cutting
+        # Register the ask while the earlier cut has reached the output but has not passed it on.
+        result: Awaitable[LineDelivery] = delivery.deliver(hands_says("Switching."))
+        delivering = asyncio.ensure_future(result)
+        await speaker.line
+        output.release.set_result(None)
+        assert await delivering == "played"
 
 
 async def test_use_model_says_it_is_switching_and_keeps_the_model_once_answered_and_is_the_whole_reply() -> None:

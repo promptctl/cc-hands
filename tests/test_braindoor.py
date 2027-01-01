@@ -7,6 +7,7 @@ from fixtures.sessionregistry import new_sessions
 from served import every_act, served_tools
 
 from hands.brain.usage import Usage
+from hands.core.place import LineDelivery
 from hands.core.playback import Labelled
 from hands.core.session import SessionId
 from hands.sessions.home import Home
@@ -110,9 +111,9 @@ class Hearing:
     def __init__(self) -> None:
         self.said: list[str] = []
 
-    async def heard(self, line: Labelled) -> bool:
+    async def deliver(self, line: Labelled) -> LineDelivery:
         self.said.append(line.text)
-        return True
+        return "played"
 
 
 async def test_a_switch_of_model_any_act_answers_is_said_before_it_is_answered_and_any_other_effect_is_served_as_it_was(
