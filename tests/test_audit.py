@@ -1179,6 +1179,12 @@ def test_a_brain_turn_is_written_with_what_was_in_front_as_the_user_asked_it_and
         "front": {"type": "SessionInFront", "app": "iTerm2", "session": "s1", "name": "hands, docs"},
         "read_ms": 4.2,
         "reply_to": "desk",
-        "clip": {"type": "Clip", "number": 17, "opener": "push-to-talk", "call": None},
+        "clip": {
+            "type": "Clip",
+            "number": 17,
+            "opener": "push-to-talk",
+            "call": None,
+            "client_recognizes": False,
+        },
     }
     assert hands["facts"]["asker"] == {"type": "HandsAsked"}
