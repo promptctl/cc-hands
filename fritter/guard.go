@@ -7,11 +7,13 @@ import (
 	"hash"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
 	"charm.land/cvt"
 	"github.com/bmf/cc-hands/fritter/internal/terminalinput"
+	uv "github.com/charmbracelet/ultraviolet"
 	"golang.org/x/sys/unix"
 )
 
@@ -21,6 +23,7 @@ type guard struct {
 	view     sync.Mutex
 	emulator *cvt.Emulator
 	sized    bool
+	frame    uint64
 
 	// Held under Wrapped.writing. A screen repaint cannot acknowledge a key.
 	generation  uint64
@@ -29,10 +32,16 @@ type guard struct {
 	started     bool
 	choice      bool
 	startupText bool
-	line        hash.Hash
+	line        hash.Hash // nil once the prompt was edited
+	afterKeys   uint64
+	manual      []manualReceipt
 	expected    string
-	injected    bool
 	submitted   chan struct{}
+}
+
+type manualReceipt struct {
+	digest     string
+	generation uint64
 }
 
 func observe() *guard {
@@ -71,6 +80,7 @@ func (d display) Write(output []byte) (int, error) {
 	d.view.Lock()
 	defer d.view.Unlock()
 	_, _ = d.paste.Write(output)
+	d.frame++
 	return d.emulator.Write(output)
 }
 
@@ -78,7 +88,11 @@ func (d display) Write(output []byte) (int, error) {
 // not a draft. Treat an ambiguous or incomplete sequence as keyboard input.
 var reports = regexp.MustCompile("^(?:\\x1b(?:\\[(?:[IO]|[0-9]+;[0-9]+R|[?>][0-9;]*c|\\?[0-9]+;[0-9]+\\$y)|\\](?:10|11);rgb:[0-9a-fA-F/]+(?:\\x07|\\x1b\\\\)))+$")
 
-var arrows = regexp.MustCompile("^(?:\\x1b\\[[ABCD])*$")
+var (
+	arrows     = regexp.MustCompile("^(?:\\x1b\\[[ABCD])*$")
+	horizontal = regexp.MustCompile("^(?:\\x1b\\[[CD])+$")
+	emptyLine  = sha256.Sum256(nil)
+)
 
 func (g *guard) keyboard(input []byte) {
 	if len(input) == 0 || reports.Match(input) {
@@ -87,7 +101,6 @@ func (g *guard) keyboard(input []byte) {
 	g.generation++
 	g.pending = true
 	g.expected = ""
-	g.injected = false
 	g.submitted = nil
 	if !g.started {
 		// Sign-in and the trust menu precede the first session. Never hash a
@@ -103,21 +116,91 @@ func (g *guard) keyboard(input []byte) {
 		}
 		return
 	}
-	// [LAW:parse-dont-validate] Only an accepted prompt with the actual
-	// submitted words can release the keyboard. Repaints and background
-	// prompts say nothing about edits still in the terminal. Discard the
-	// digest on every subsequent key, even if the display has yet to move.
 	for len(input) > 0 {
 		part, rest, enter := bytes.Cut(input, []byte{'\r'})
-		_, _ = g.line.Write(part)
-		if enter {
-			if len(rest) == 0 {
-				g.expected = fmt.Sprintf("%x", g.line.Sum(nil))
+		if len(part) != 0 {
+			g.view.Lock()
+			g.afterKeys = g.frame
+			g.view.Unlock()
+			// Literal text can still provide exact evidence when its repaint
+			// is batched with Return. Editing keys are the editor's business.
+			// A cursor move within an empty line leaves it empty.
+			if g.line != nil && horizontal.Match(part) && bytes.Equal(g.line.Sum(nil), emptyLine[:]) {
+				part = nil
 			}
-			g.line.Reset()
+			if bytes.IndexFunc(part, func(r rune) bool { return r < ' ' || r == '\x7f' }) >= 0 {
+				g.line = nil
+			}
+			if g.line != nil {
+				_, _ = g.line.Write(part)
+			}
+		}
+		if enter {
+			// Claude treats Return with trailing bytes in a paste as a
+			// newline. It cannot acknowledge the input behind that Return.
+			if len(rest) == 0 {
+				g.manualReturn()
+			}
+			if g.line == nil {
+				g.line = sha256.New()
+			} else {
+				g.line.Reset()
+			}
 		}
 		input = rest
 	}
+}
+
+// [LAW:one-source-of-truth] The editor owns the words it drew. This recovers
+// an identity for a rendered one-row edit, not an opinion about where keys
+// go. The caller still checks the fresh screen for an empty input box.
+func (g *guard) manualReturn() {
+	g.view.Lock()
+	defer g.view.Unlock()
+	if !g.sized || g.emulator.Width() < 2 {
+		return
+	}
+	for row := g.emulator.Height() - 1; row > 0; row-- {
+		column := 0
+		for column < g.emulator.Width()-2 && g.emulator.CellAt(column, row).Content == " " {
+			column++
+		}
+		if g.emulator.CellAt(column, row).Content != "❯" ||
+			g.emulator.CellAt(column+1, row).Content != "\u00a0" {
+			continue
+		}
+		if g.emulator.CellAt(column, row-1).Content != "─" {
+			return
+		}
+		digest := ""
+		if g.line != nil {
+			literal := g.line.Sum(nil)
+			if bytes.Equal(literal, emptyLine[:]) {
+				return
+			}
+			digest = fmt.Sprintf("%x", literal)
+		} else if g.frame > g.afterKeys && row+1 < g.emulator.Height() &&
+			g.emulator.CellAt(column, row+1).Content == "─" {
+			digest = g.drawnWords(column+2, row)
+		}
+		g.manual = append(g.manual, manualReceipt{digest: digest, generation: g.generation})
+		return
+	}
+}
+
+func (g *guard) drawnWords(column, row int) string {
+	var words strings.Builder
+	for x := column; x < g.emulator.Width(); x++ {
+		cell := g.emulator.CellAt(x, row)
+		if cell.Style.Attrs&uv.AttrFaint != 0 {
+			return ""
+		}
+		words.WriteString(cell.Content)
+	}
+	if text := strings.TrimRight(words.String(), " "); text != "" {
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	}
+	return ""
 }
 
 func (g *guard) acknowledge(asked request) {
@@ -127,6 +210,10 @@ func (g *guard) acknowledge(asked request) {
 			g.pending = false
 		}
 		g.submitted = nil
+		if g.session != asked.Session {
+			g.manual = nil
+			g.expected = ""
+		}
 		g.started = true
 		g.session = asked.Session
 		g.generation++
@@ -134,14 +221,27 @@ func (g *guard) acknowledge(asked request) {
 		if asked.Session == g.session {
 			g.submitted = nil
 			g.session = ""
+			g.manual = nil
+			g.expected = ""
 			g.generation++
 		}
 	case "submitted":
-		digest := asked.Digest
-		if g.injected {
-			digest = asked.Kept
+		if g.session != asked.Session || asked.Notification {
+			return
 		}
-		if g.session == asked.Session && g.expected != "" && digest == g.expected {
+		for i, receipt := range g.manual {
+			if receipt.digest != "" && receipt.digest != asked.Digest {
+				continue
+			}
+			// [LAW:no-ambient-temporal-coupling] A hook that could be
+			// for an earlier Return cannot confirm the latest one.
+			g.manual = slices.Delete(g.manual, i, i+1)
+			if receipt.digest != "" && receipt.generation == g.generation {
+				g.pending = false
+			}
+			return
+		}
+		if g.expected != "" && g.expected == asked.Kept {
 			g.pending = false
 			g.expected = ""
 			if g.submitted != nil {
@@ -222,7 +322,6 @@ func (g *guard) wrote(text string, draft bool, result response) response {
 		return result
 	}
 	g.pending = true
-	g.injected = true
 	g.expected = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(text))))
 	if draft && result.OK {
 		g.submitted = make(chan struct{})
