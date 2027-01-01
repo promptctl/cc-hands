@@ -2493,35 +2493,36 @@ at a login where Tailscale is still starting, it is asked again a minute on, the
 with exponential backoff on each refusal, up to a day. The page is open to anyone who reaches the port; a call is not: an
 offer must carry the phone's token, a secret in the home that travels in the page
 address's fragment, which a browser never sends with the page request. `hands phone`
-prints the addresses with the token, the first as a QR code. aiortc never notices a
-browser closed outright, so a page that sends nothing for `IDLE_TIMEOUT_SECONDS` is hung up:
-it sends a message every 20 ms for as long as it is open. Those messages are the pipeline's clock, each one a frame, and
-what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `silence`,
-`{"kind": "silence", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
-hears as that much silence at the call's rate, through the path audio takes. No microphone sample leaves the phone outside
-a turn: a press and a release each wait for the tap's mark to come back, which ends the message being gathered, so what
-was gathered before a press goes as a count and what was gathered before a release goes as audio, ahead of `release`. A
-message that hands cannot read (audio or a count of more than 100 ms, which is five of the page's messages, a count of
-no samples, audio that is not whole samples, anything else) is rejected, logged, and counted on the call's event, and does
-not count as the page being alive: a page that sends only those is hung up as one that sends nothing. The page does the same the
-other way: hands sends its voice every 20 ms, silence and all, so a page that has received
-none for 3 s, or whose channel closes or connection fails, takes its call as dropped and
-calls again on its own, after 1 s, then with exponential backoff to every 8 s, at once when the page is
-brought back to the front. A press whose call never opens is said and not made again: the
-user is there to press once more. It keeps the microphone open between calls, because a
-browser opens one for a press, not for a page calling on its own, and ends when the
-microphone is taken away, since no call over it would be heard. Every offer names
-the page, by a name it makes itself as it opens, and what it asks: a press of Connect
-`take`s the phone from any page, and a page calling again `resume`s it, which hands
-declines with a 409 while another page has the call or an offer in. Then that page
-keeps the phone and this one stops calling until Connect is pressed. So two pages left
-open never take the phone back and forth, and a page whose old call hands has not yet
-hung up replaces it. Each call is one
-`phone.call` event, the root of a trace of its own, from its offer to its end, written
-as it ends: refused at the page, for no token or no offer; declined, as a resume; let go
-before it connected; or left after hands was at it, with how long after its offer it
-arrived; and why. Each one read names the page and what it asked (`asked`). One whose
-body could not be read, or that hands could not answer, is failed with what raised.
+prints the addresses with the token, the first as a QR code. The page sends microphone
+frames about every 20 ms while it has audio to deliver. Inside a turn, those frames carry
+16-bit audio. Outside one, a `silence` message counts the samples the page held back.
+Hands feeds the corresponding silence into the pipeline. A press or release ends the
+frame being gathered, so frames reach hands in the same order as the button edges.
+Unreadable messages are logged and counted in the call's audit event.
+
+A call can be silent on either side indefinitely. Hands ends it when WebRTC reports a
+channel close or transport loss, when a newer call opens, or when hands stops or
+disconnects a paired client. A channel close with DTLS still connected is the
+orderly hangup signal. A vanished page eventually stops answering ICE consent checks.
+With the pinned aioice and aiortc versions, this expires consent and reports ICE
+failure even if the data channel never sent a close. A peer that closes without an
+observed orderly channel close is recorded as a transport loss with the evidence hands
+received. Once hands has recorded how the call ended, later cleanup does not change
+the reason. The audit includes when hands last received a message from the page,
+including a rejected one. Playback receipts and speech turns retain their own deadlines.
+
+A browser on a call retries after a channel close or connection failure, starting at
+one second and backing off to eight seconds. It retries immediately when brought to the
+front. Each offer identifies its page. An eligible offer becomes the pending call
+before its WebRTC answer is made, and takes the floor only when its channel opens.
+A page retrying its own call gives way to another page's active or pending call.
+A browser retry identifies its previous call. Once a different page opens a replacement,
+the older browser cannot reclaim the phone even after its successor leaves. Hands returns
+a conflict and the page offers Connect again. A fresh paired native app can still connect
+automatically when the hub is idle.
+Connect still requests a deliberate new call under the listener's existing pairing
+rules. Each offer has one `phone.call` audit event with its outcome and when its channel opened.
+
 
 **One audio owner.** Pipecat's output transport is the only thing that plays sound.
 When two sessions finish at once, their utterances line up behind it instead of

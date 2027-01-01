@@ -43,7 +43,6 @@ class Page(Phone):
             "test",
             Asked("test page", "take"),
             begun(clock),
-            asyncio.Event(),
         )
         self._cued: list[Move] = []
 

@@ -31,9 +31,6 @@ export function activeCall() {
   return call?.channel.readyState === "open" ? call.id : null;
 }
 
-// hands sends its voice every 20 ms, silence and all, for as long as the call is up: a call it has sent nothing over
-// for this long is gone, as hands takes a page gone that sends nothing for its IDLE_TIMEOUT_SECONDS.
-const IDLE_TIMEOUT_MS = 3000;
 // The exponential backoff between calls made again, from the first wait to the last, which repeats while hands stays out of reach.
 const FIRST_RETRY_MS = 1000, LAST_RETRY_MS = 8000;
 // hands answers an offer within a second or two: one unanswered for this long went to an address the phone can no longer
@@ -58,6 +55,7 @@ let opening = null;
 // press whose call never opens is said, for the user there to press again.
 let wanted = false;
 let retry = null, tries = 0;
+let resumeFrom = null;
 // Each call's own number for what it sends through the tap to come back, so what a dropped call sent is never taken
 // for the next call's.
 let tags = 0;
@@ -235,8 +233,9 @@ function turnTold(made, message) {
 // Everything hands tells the page over `made`'s channel, by its kind: a clip opened, a milestone of the clip shown, or a line
 // of the transcript.
 function told(made, message) {
+  if (made !== call || made.ended) return;
   if (message.kind === "disconnected") {
-    if (made === call) retirePairing();
+    retirePairing();
     return;
   }
   if (message.kind === "pcm" || message.kind === "play" || message.kind === "retire") {
@@ -484,8 +483,7 @@ async function connect(claim, signal) {
   const per = Math.round(audio.sampleRate / 50);
   let pending = [], count = 0, marked = null;
   // No sample leaves the phone outside a turn. Inside one, what is gathered goes as audio; outside one, only how many
-  // samples were gathered goes, as a `silence`, which hands hears as that much silence: a message every 20 ms either way is
-  // what hands' clock and its watch on this call run on (hands.voice.phone). The turn's edges end the message being
+  // samples were gathered goes, as a `silence`, which hands hears as that much silence. The turn's edges end the message being
   // gathered, in the order the button's messages go out, so no sample of one side rides in a message of the other.
   const tag = ++tags;
   tap.port.onmessage = ({data}) => {
@@ -630,15 +628,20 @@ async function connect(claim, signal) {
     if (call !== made) return;
     for (const track of media.stream.getAudioTracks()) track.enabled = true;
     dispatchEvent(new Event("hands-call-changed"));
-    wanted = true; tries = 0;
+    wanted = true; tries = 0; resumeFrom = made.id;
     talk.disabled = false; talk.textContent = "Hold to talk"; sayIdle();
-    watch(made);
     syncLock();
     if (wakeOn) made.listen();
   };
   channel.onmessage = ({data}) => told(made, JSON.parse(data));
-  channel.onclose = () => dropped(made, "hands hung up.");
-  pc.onconnectionstatechange = () => { if (pc.connectionState === "failed") dropped(made, "The connection to hands failed."); };
+  channel.onclose = () => dropped(made, "The call with hands ended.");
+  channel.onerror = () => dropped(made, "The connection to hands failed.");
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") dropped(made, "The connection to hands ended.");
+  };
+  pc.oniceconnectionstatechange = () => {
+    if (pc.iceConnectionState === "failed") dropped(made, "The connection to hands failed.");
+  };
 
   // From here on, what fails is this call, settled against it: never another call made since, as this one ended.
   try {
@@ -650,7 +653,10 @@ async function connect(claim, signal) {
     });
     const device = await deviceId();
     signal.throwIfAborted();
-    const outcome = await offerCall(signal, {sdp: pc.localDescription.sdp, rate: audio.sampleRate, page: PAGE, claim, device}, OFFER_MS);
+    const outcome = await offerCall(signal, {
+      sdp: pc.localDescription.sdp, rate: audio.sampleRate, page: PAGE, claim, device,
+      resumeFrom: claim === "resume" ? resumeFrom : undefined,
+    }, OFFER_MS);
     if (made.ended) return;
     // hands declines a call made again while another page has the phone: that page is the one in the user's hand. What may
     // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's token or its offer never passes.
@@ -660,8 +666,7 @@ async function connect(claim, signal) {
         await pc.setRemoteDescription(outcome.body);
         break;
       case "refused":
-        if (paired && outcome.status === 409) end(outcome.text);
-        else if (outcome.status === 409) end("Another page has hands' phone. Press Connect to take it here.");
+        if (outcome.status === 409) end(outcome.text);
         else if (outcome.transient) dropped(made, `hands could not answer: ${outcome.text}.`);
         else end(`Could not connect: ${outcome.text}`);
         break;
@@ -672,22 +677,6 @@ async function connect(claim, signal) {
     }
   } catch (error) {
     dropped(made, `Could not reach hands: ${error.message}.`);
-  }
-}
-
-// A call is gone once hands has sent nothing over it for IDLE_TIMEOUT_MS: a page woken from sleep finds its call still
-// "connected", hands having hung it up while the phone could not hear it say so.
-async function watch(made) {
-  let received = null, heard = performance.now();
-  while (!made.ended) {
-    await new Promise((done) => setTimeout(done, 1000));
-    if (made.ended) return;
-    let now = 0, stats;
-    // Closed while the wait ran: the call is over, and so is its watch.
-    try { stats = await made.pc.getStats(); } catch { return; }
-    stats.forEach((report) => { if (report.type === "inbound-rtp" && report.kind === "audio") now = report.packetsReceived; });
-    if (now !== received) { received = now; heard = performance.now(); }
-    else if (performance.now() - heard > IDLE_TIMEOUT_MS) dropped(made, "hands stopped answering.");
   }
 }
 
@@ -722,7 +711,7 @@ function dropped(made, why) {
 
 // The page is done calling until Connect is pressed again: the microphone let go, and why said.
 function end(why) {
-  wanted = false; tries = 0;
+  wanted = false; tries = 0; resumeFrom = null;
   hangUp();
   if (media) { releaseMicrophone(media); media = null; }
   talk.disabled = Boolean(pairingProblem); talk.textContent = "Connect";

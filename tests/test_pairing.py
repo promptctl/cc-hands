@@ -129,7 +129,7 @@ async def test_revoked_while_answering_cannot_take_the_phone_from_a_legacy_clien
     await desk.withdraw()
     assert isinstance(await desk.answer("native", None), RTCSessionDescription)
     desk.answering.released.set_result(None)
-    assert await old == CallDeclined()
+    assert await old == CallDeclined("unavailable")
     assert not desk.desk.gate.at_phone
     first, native = desk.closures
     first.assert_awaited_once()
@@ -141,9 +141,8 @@ async def test_competing_page_cannot_take_an_offer_and_revoke_retires_it_before_
     desk.answering.released.set_result(None)
     assert isinstance(await desk.answer("paired", desk.grant), RTCSessionDescription)
     assert await desk.answer("second", desk.grant) == CallDeclined()
-    original, other = desk.closures
+    [original] = desk.closures
     original.assert_not_awaited()
-    other.assert_awaited_once()
     await desk.withdraw()
     original.assert_awaited_once()
     assert not desk.desk.gate.at_phone

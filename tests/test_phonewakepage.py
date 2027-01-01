@@ -331,7 +331,7 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         await hands.until(lambda: len(opened(heard.heeding)) == 2)
         # The call's own event names the client it was, as it ends: every clip its wakes opened carries it, so their replies
         # go back to it.
-        await hands.phone.hang_up("hung up")
+        await hands.phone.stop()
         [up] = events(hands.recorded, "phone.call")
         assert [(clip.number, clip.opener, clip.call) for clip, _ in opened(heard.heeding)] == [
             (1, PHONE_WAKE, up.facts["client"]),
@@ -656,7 +656,7 @@ async def test_a_call_that_drops_and_is_made_again_by_the_page_listens_for_the_w
 ) -> None:
     page = await listening(browser, hands)
     await hands.until(lambda: hands.gate.gate.phone_mode == "wake word")
-    await hands.phone.hang_up("hung up")
+    await hands.phone.stop()
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LISTENING)
     await hands.until(lambda: hands.gate.gate.phone_mode == "wake word")
@@ -676,7 +676,7 @@ async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_de
     await browser.context.route("**/detector.js", hold_the_script)
     page = await connected(browser, hands)
     await arrived.wait()
-    await hands.phone.hang_up("hung up")
+    await hands.phone.stop()
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LOADING)
     held.set()
@@ -712,7 +712,7 @@ async def test_the_page_holds_a_screen_wake_lock_while_the_wake_word_is_on_and_t
     await switch.click()
     await page.wait_for_function("locks === 1")
     # The call drops: no lock while it is down, and one again when the page has called again.
-    await hands.phone.hang_up("hung up")
+    await hands.phone.stop()
     await page.wait_for_function("locks === 0")
     await page.wait_for_function("locks === 1")
     # Each lock the page got is in hands' record.
@@ -754,6 +754,13 @@ async def test_a_browser_with_no_screen_wake_lock_says_the_screen_may_sleep_and_
 
 async def test_paired_call_resumes_with_wake_off_without_replaying_the_first_clip(browser: Opened, hands: Hands) -> None:
     await browser.context.add_init_script(SPEECH)
+    await browser.context.add_init_script("""
+        if (window.isSecureContext) {
+          window.RTCPeerConnection = class extends RTCPeerConnection {
+            createDataChannel(...args) { return window.currentTestChannel = super.createDataChannel(...args); }
+          };
+        }
+    """)
     page = await paired_button(browser, hands)
     await page.locator("#talk").click()
     await expect(page.locator("#talk")).to_have_text("Hold to talk")
@@ -762,7 +769,7 @@ async def test_paired_call_resumes_with_wake_off_without_replaying_the_first_cli
     await button_down(page)
     await hands.until(lambda: hands.gate.gate.turn_open)
     await speak(page, spoken(IN_PASSING))
-    await hands.phone.hang_up("failed")
+    await page.evaluate("window.currentTestChannel.close()")
     await page.mouse.up()
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")

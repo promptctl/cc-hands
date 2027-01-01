@@ -120,9 +120,13 @@ def parse_offer(body: object) -> Offer:
             if recognition not in ("client", "hub"):
                 raise Rejected("an offer's recognition must be client or hub")
             retires = body.get("playback") == "retirable"
+            resume_from = body.get("resume_from")
+            if resume_from is not None and (not isinstance(resume_from, str) or not resume_from.strip()):
+                raise Rejected("an offer's resume_from must name its previous call")
             return Offer(
                 sdp, "offer", rate, Asked(page, claim, device if "device" in body else None,
-                    synthesis == "client" or retires, recognition == "client", retires, body.get("gesture") == "arm", body.get("readback") == "pcm")
+                    synthesis == "client" or retires, recognition == "client", retires, body.get("gesture") == "arm", body.get("readback") == "pcm"),
+                resume_from,
             )
         case _:
             raise Rejected(
@@ -181,10 +185,14 @@ def phone_routes(clock: Clock, phone: Calls, token: str, record: Record) -> list
         if (denied := refusal(request, token)) is not None:
             return denied
         match result:
+            case CallDeclined(reason="replaced"):
+                return web.Response(status=409, text="A newer call took the phone. Press Connect to call from this page.")
+            case CallDeclined(reason="unavailable"):
+                return web.Response(status=503, text="The call ended before it could connect.")
             case CallDeclined() if grant:
                 return web.Response(status=409, text="Close the call on the other page before connecting here.")
             case CallDeclined():
-                return web.Response(status=409, text="another page has hands' phone; press Connect to take it")
+                return web.Response(status=409, text="Another page has hands' phone. Press Connect to take it here.")
             case answer:
                 return web.json_response(
                     {"sdp": answer.sdp, "type": answer.type, "call": offer.asked.on_call(began).call,
