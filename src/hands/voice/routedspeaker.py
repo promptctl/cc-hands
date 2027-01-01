@@ -31,7 +31,7 @@ from hands.voice.echo import seconds
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.handsvoice import DeskQuiet, HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken, asks
 from hands.voice.phone import Phone, ReadbackPlayer
-from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses
+from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakOnClient, SpeakingIn, Syntheses
 from hands.voice.turnstop import TurnOpened
 
 
@@ -154,6 +154,9 @@ class RoutedSpeaker(BaseOutputTransport):
         # [LAW:no-ambient-temporal-coupling] the egress: the sender's audio task hands this each frame queued among the
         # audio, in order, after what is ahead of it has been written.
         match frame:
+            case SpeakOnClient(play=play, receipt=receipt):
+                if await play() == "played" and receipt is not None:
+                    receipt.confirm()
             case SpeakingIn(synthesis=synthesis, receipt=receipt):
                 self._writing, self._receipt = synthesis, receipt
                 self._written_seconds = 0.0

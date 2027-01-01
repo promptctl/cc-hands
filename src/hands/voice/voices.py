@@ -33,19 +33,19 @@ from pocket_tts.utils.config import load_config
 from pocket_tts.utils.utils import download_if_necessary, get_predefined_voice
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, ClientPlayback, PlaybackReceipt, ReplyTo
+from hands.core.place import ClientCall, ClientSpeech, PlaybackReceipt, ReplyTo
 from hands.core.playback import InterruptedReadings, Labelled, Own, hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
-from hands.voice.clips import Clip
+from hands.voice.clips import Clip, Synthesis
 from hands.voice.conversation import ReplyStarted
 from hands.voice.echo import seconds
 from hands.voice.library import Found, Library, address
 from hands.voice.player import LineFrame, LineText, SkippedLine, line_frame
 from hands.voice.spoken import SpokenForm
-from hands.voice.synthesis import Made, SpeakingIn, Synthesis
-from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken, voice_files
+from hands.voice.synthesis import Made, SpeakOnClient, SpeakingIn
+from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken, voice_files
 
 # The language the TTS service speaks, which picks the set of embeddings a voice's name resolves to.
 LANGUAGE = Language.EN
@@ -286,7 +286,7 @@ class Voices:
 
 
 class ClientVoice(Protocol):
-    def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> Awaitable[ClientPlayback]: ...
+    def speech_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientSpeech | None: ...
 
 
 class SaidInTTS(PocketTTSService):
@@ -376,6 +376,24 @@ class SaidInTTS(PocketTTSService):
         super().__init__(settings=settings, text_filters=text_filters)
         self._clock = clock
         self._client = client
+        self._local_audio_expected: dict[str, bool] = {}
+
+    @override
+    async def flush_audio(self, context_id: str | None = None) -> None:
+        # This generator has finished putting frames in order even when there was no local PCM.
+        if context_id is not None:
+            await self.remove_audio_context(context_id)  # pyrefly: ignore [partially-unknown-type]
+
+    @override
+    async def _record_context_audio_outcome(self, context_id: str, received_audio: bool) -> None:
+        # [LAW:single-enforcer] A delegated sentence has a client.playback outcome.
+        # Only a context that asked Pocket TTS to render here can count as local synthesis going silent.
+        if self._local_audio_expected.pop(context_id, True):
+            await super()._record_context_audio_outcome(context_id, received_audio)
+
+    @override
+    async def on_audio_context_interrupted(self, context_id: str) -> None:
+        self._local_audio_expected.pop(context_id, None)
 
     @override
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
@@ -386,19 +404,18 @@ class SaidInTTS(PocketTTSService):
             # [LAW:no-silent-failure] a synthesis must say whose words it is; Pipecat calls this only from `_push_tts_frames`.
             raise RuntimeError(f"{text!r} reached run_tts outside _push_tts_frames, with no sentence saying whose it is")
         receipt = sentence.receipt
+        voice = require_given(self._settings.voice, "Pocket TTS voice")
         preview = self._making is not None and self._making.sample_voice is not None
-        if isinstance(self._reply_to, ClientCall) and self._client is not None and not preview:
-            match await self._client.speak_on_client(self._reply_to, text, self._turn_id):
-                case "played":
-                    if receipt is not None:
-                        receipt.confirm()
-                    return
-                case "undelivered":
-                    return
-                case "hub":
-                    pass
+        # The client's text playback has a default-only renderer. Other voices travel as hub audio.
+        if isinstance(self._reply_to, ClientCall) and self._client is not None and voice == source(DEFAULT) and not preview:
+            play = self._client.speech_on_client(self._reply_to, text, self._turn_id)
+            if play is not None:
+                self._local_audio_expected.setdefault(context_id, False)
+                yield SpeakOnClient(play, receipt)
+                return
+        self._local_audio_expected[context_id] = True
         synthesis = Synthesis(
-            require_given(self._settings.voice, "Pocket TTS voice"),
+            voice,
             text,
             begun(self._clock),
             self._reply_to,

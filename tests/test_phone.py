@@ -6,7 +6,7 @@ import datetime
 import itertools
 import json
 import ssl
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -17,12 +17,13 @@ from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
+import torch
 from aiohttp import ClientSession, web
 from aioice import ice
 from aiohttp.test_utils import TestClient, TestServer
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSctpTransport, RTCSessionDescription
 from av import AudioFrame, AudioResampler
-from conftest import captured_under, consuming, events, patiently, settled
+from conftest import captured_under, consuming, events, patiently, running, settled
 from cryptography import x509
 from doorbell import Doorbell
 from fakechildren import FakeChildren
@@ -31,6 +32,7 @@ from phonehearing import hearing
 from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.local.audio import LocalAudioTransportParams
+from pocket_tts import TTSModel
 from pyee.asyncio import AsyncIOEventEmitter
 from served import no_session_detail
 from test_clipowner import Scripted, rigged
@@ -40,8 +42,10 @@ from hands.clock import SYSTEM, Clock
 from hands.core.bearer import bearer
 from hands.core.brainwork import BrainWork, Idle, NotWorking, StopOutcome
 from hands.core.front import ClientSessionOpened, FrontUnread
-from hands.core.place import ClientCall
+from hands.core.place import ClientCall, LineDelivery
+from hands.core.playback import Labelled, hands_says
 from hands.core.session import SessionId
+from hands.daemon.config import Config, SampleLines, Settings
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.hostlistener import HostOrder, HostReport
@@ -56,7 +60,7 @@ from hands.voice import phonepage
 from hands.voice.bearerroute import NO_TOKEN, REFUSED
 from hands.voice.callprotocol import silence_message
 from hands.voice.clientfront import ClientViews
-from hands.voice.clips import Clip, Sound
+from hands.voice.clips import Clip, ReplyAddress, Sound
 from hands.voice.cues import OPENED, SENT
 from hands.voice.echo import EchoCanceller
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
@@ -98,13 +102,15 @@ from hands.voice.phoneaddress import (
 )
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, Calls, InApp, app_page, phone_pages
 from hands.voice.pinnedfile import PinnedCache
+from hands.voice.player import Player
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.summaries import SummaryStore
 from hands.voice.synthesis import Ended, Synthesis
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
 from hands.voice.turnstop import Typed
-from hands.voice.voices import ClientVoice
+from hands.voice.voicechoice import DEFAULT, Chosen, Voice
+from hands.voice.voices import ClientVoice, Voices, hands_tts
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
 
@@ -1070,7 +1076,9 @@ async def test_only_the_call_that_spoke_the_sentence_can_acknowledge_its_playbac
     first = await memory_call(phone, clock, "first", messages.put_nowait, synthesizes=True)
     destination = first.asked.on_call(first.began)
     try:
-        task = asyncio.ensure_future(client.speak_on_client(destination, "ready", "turn one"))
+        ready = client.speech_on_client(destination, "ready", "turn one")
+        assert ready is not None
+        task = asyncio.ensure_future(ready())
         message = await messages.get()
         said = Payload.parse(message.encode())
         assert (said.text("kind"), said.text("text"), said.text("turn")) == ("speak", "ready", "turn one")
@@ -1079,16 +1087,132 @@ async def test_only_the_call_that_spoke_the_sentence_can_acknowledge_its_playbac
         )
         phone.hear(first, played)
         assert await task == "played"
-        task = asyncio.ensure_future(client.speak_on_client(destination, "one more", "turn one"))
+        one_more = client.speech_on_client(destination, "one more", "turn one")
+        assert one_more is not None
+        task = asyncio.ensure_future(one_more())
         await messages.get()
+        late = client.speech_on_client(destination, "late", "turn one")
+        assert late is not None
         second = await memory_call(phone, clock, "second", messages.put_nowait, synthesizes=True)
         phone.hear(second, played)
         assert await task == "undelivered"
-        assert await phone.speak_on_client(destination, "late", "turn one") == "undelivered"
+        assert await late() == "undelivered"
         assert messages.empty()
         playback = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "client.playback"]
         assert [(e.outcome, e.facts["played_s"]) for e in playback] == [("ok", 0.8), ("failed", None), ("failed", None)]
         assert all(e.facts["client"] == destination and e.facts["turn"] == "turn one" for e in playback)
+    finally:
+        await phone.stop()
+
+
+async def test_a_native_client_hears_the_selected_voice_in_ordinary_playback_and_after_reconnecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class HubModel:
+        sample_rate = 24000
+
+        def get_state_for_audio_prompt(self, voice: str) -> str:
+            return voice
+
+        def generate_audio_stream(self, voice: str, _text: str, **_: object) -> Iterator[torch.Tensor]:
+            level = {DEFAULT: 1.0, "mary": -1.0}[voice]
+            yield torch.full((480,), level)
+
+    class Delivery(Protocol):
+        def deliver(self, line: Labelled) -> Awaitable[LineDelivery]: ...
+
+    class VoiceSelection(Protocol):
+        def use(self, voice: Chosen, *, confirm: bool = False) -> Awaitable[None]: ...
+        def preview(self, voice: Chosen, line: str) -> Awaitable[Chosen]: ...
+
+    class Messages(Protocol):
+        def get(self) -> Awaitable[str]: ...
+
+    def load_model(**_: object) -> HubModel:
+        return HubModel()
+
+    def cached(_voice: Chosen) -> asyncio.Future[None]:
+        ready = asyncio.get_running_loop().create_future()
+        ready.set_result(None)
+        return ready
+
+    async def message(queue: Messages, kind: str) -> Payload:
+        received = Payload.parse((await queue.get()).encode())
+        assert received.text("kind") == kind
+        return received
+
+    async def pcm(queue: Messages, sample: bytes) -> Payload:
+        chunk = await message(queue, "pcm")
+        play = await message(queue, "play")
+        assert chunk.text("utterance") == play.text("utterance")
+        sent = base64.b64decode(chunk.text("samples"))
+        # The speaker pads the last chunk to its output frame size.
+        assert len(sent) >= 960
+        assert sent[:960] == sample * 480
+        assert not any(sent[960:])
+        return play
+
+    def acknowledge(call: phone_module.Call, playback: Payload) -> None:
+        phone.hear(call, phone_module.ClientPlayed(playback.text("utterance"), 0.02))
+
+    monkeypatch.setattr(TTSModel, "load_model", load_model)
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    initial, reconnected = asyncio.Queue[str](), asyncio.Queue[str]()
+    first = await memory_call(phone, clock, "native", initial.put_nowait, synthesizes=True, drains=True)
+    address = ReplyAddress(first.asked.on_call(first.began), "turn")
+    player = Player(lambda _: None, lambda: address)
+    delivery: Delivery = player
+    tts = hands_tts(clock, DEFAULT, phone)
+    output = RoutedSpeaker(
+        TransportParams(audio_out_enabled=True, audio_out_sample_rate=24000), floor, phone, lambda _: None, clock
+    )
+    home = Home(tmp_path)
+    voices: VoiceSelection = Voices(home, player, cached, None, DEFAULT, SampleLines(home, Settings(None, Config())))
+    try:
+        async with running([player.lines, tts, output], [player.watching(tts, output)]) as run:
+            for text in ("First on the client.", "Second on the client.", "Third on the client."):
+                ordinary = asyncio.ensure_future(delivery.deliver(hands_says(text)))
+                speak = await message(initial, "speak")
+                assert speak.text("text") == text
+                assert not ordinary.done()
+                acknowledge(first, speak)
+                assert await ordinary == "played"
+            assert not run.errors
+
+            choice = asyncio.ensure_future(voices.use(Voice("mary"), confirm=True))
+            confirmation = await pcm(initial, b"\x01\x80")
+            assert not choice.done()
+            acknowledge(first, confirmation)
+            await choice
+
+            preview = asyncio.ensure_future(voices.preview(DEFAULT, "The default voice."))
+            acknowledge(first, await pcm(initial, b"\xff\x7f"))
+            assert await preview == "mary"
+
+            ordinary = asyncio.ensure_future(delivery.deliver(hands_says("In the voice you chose.")))
+            pending = await pcm(initial, b"\x01\x80")
+            assert not ordinary.done()
+            second = await memory_call(phone, clock, "native", reconnected.put_nowait, synthesizes=True, drains=True)
+            acknowledge(second, pending)
+            assert await ordinary == "undelivered"
+            assert reconnected.empty()
+
+            address = ReplyAddress(second.asked.on_call(second.began), "new turn")
+            ordinary = asyncio.ensure_future(delivery.deliver(hands_says("Still your voice.")))
+            current = await pcm(reconnected, b"\x01\x80")
+            assert not ordinary.done()
+            acknowledge(second, current)
+            assert await ordinary == "played"
+
+            await voices.use(DEFAULT)
+            ordinary = asyncio.ensure_future(delivery.deliver(hands_says("Back to the default.")))
+            speak = await message(reconnected, "speak")
+            assert speak.text("text") == "Back to the default."
+            assert not ordinary.done()
+            acknowledge(second, speak)
+            assert await ordinary == "played"
     finally:
         await phone.stop()
 
@@ -1110,7 +1234,9 @@ async def test_a_live_native_call_that_never_acknowledges_playback_releases_the_
     destination = call.asked.on_call(call.began)
     client: ClientVoice = phone
     try:
-        speaking = asyncio.ensure_future(client.speak_on_client(destination, "May I proceed?", "turn"))
+        play = client.speech_on_client(destination, "May I proceed?", "turn")
+        assert play is not None
+        speaking = asyncio.ensure_future(play())
         message = await messages.get()
         assert Payload.parse(message.encode()).text("kind") == "speak"
         clock.advance(60)
