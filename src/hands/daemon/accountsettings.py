@@ -19,6 +19,7 @@ from hands.voice.backends import Account
 @dataclass
 class Editing:
     error: str = ""
+    intent: object = field(default_factory=object, init=False, repr=False, compare=False)
 
 
 @dataclass
@@ -40,6 +41,7 @@ class Change:
 class Browser(Change):
     method: process.Method = field(kw_only=True)
     reopen: bool = False
+    intent: object = field(default_factory=object, init=False, repr=False, compare=False)
 
 
 class Accounts:
@@ -198,12 +200,13 @@ class Accounts:
         if isinstance(phase, Browser):
             if phase.login.stop.stopped:
                 return Panel("Cancelling sign-in", "You can keep using Settings.")
+            cancel = Button(("cancel-browser", phase.intent), "Cancel", phase.cancel)
             if not phase.login.browser.is_set():
                 return Panel("Preparing Claude Code", "Checking and downloading Claude Code for Hands before "
-                             "opening your browser.", (Button("Cancel", phase.cancel),))
+                             "opening your browser.", (cancel,))
             destination = "Claude" if phase.method == "claudeai" else "Anthropic Console"
             return Panel(f"Connecting to {destination}", "Finish sign-in in your browser. You can continue using Settings.", (
-                Button("Open browser again", self.reopen, "Restarts this sign-in"), Button("Cancel", phase.cancel),
+                Button(("reopen-browser", phase.intent), "Open browser again", self.reopen, "Restarts this sign-in"), cancel,
             ))
         if self.work.busy:
             if isinstance(phase, Change) and not self.installed:
@@ -213,11 +216,11 @@ class Accounts:
             path = self.setup.home.brain / configdir.SETTINGS
             return Panel("Can’t read Claude settings", f"Check the settings saved for Hands at {path}. "
                          "After correcting the file, refresh your account.",
-                         (Button("Refresh account", self.inspect),))
+                         (Button("refresh-account", "Refresh account", self.inspect),))
         if isinstance(phase, Editing):
             return Panel("API key", phase.error or "Paste your Anthropic API key. Saving it selects the key for Hands and "
                          "trusts the empty voice workspace. Your browser login stays available when you remove the key.",
-                         (Button("Cancel", self.dismiss),), key_field=True)
+                         (Button(("cancel-edit", phase.intent), "Cancel", self.dismiss),), key_field=True)
         who = self.current
         user = who.user if who else None
         text = ["Hands uses its own account. Your Claude Code login in the terminal stays the same."]
@@ -229,26 +232,29 @@ class Accounts:
             text.append("Signing in downloads Claude Code for Hands from Anthropic.")
         if not self.has_key:
             text.append("Sign-in opens your browser and trusts only the empty workspace Hands uses for voice.")
-        if self.app.voice.active:
+        running = self.app.voice.active
+        if running:
             text.append("Changing accounts stops the current conversation and clears unsent drafts.")
         actions = [
-            Button("Switch account" if user and user.method == "claude.ai" else "Sign in to Claude",
+            Button(("browser", "claudeai", running),
+                   "Switch account" if user and user.method == "claude.ai" else "Sign in to Claude",
                    partial(self.browser, "claudeai"), "Claude plan"),
-            Button("Switch Console account" if user and user.method == "api_key" else "Sign in to Console",
+            Button(("browser", "console", running),
+                   "Switch Console account" if user and user.method == "api_key" else "Sign in to Console",
                    partial(self.browser, "console"), "Anthropic Console in your browser"),
         ]
         if self.has_key:
-            actions = [Button("Replace API key…", self.edit_key),
-                       Button("Remove API key", partial(self.key, None), "Return to browser sign-in")]
+            actions = [Button(("edit-key", True), "Replace API key…", self.edit_key),
+                       Button(("remove-key", running), "Remove API key", partial(self.key, None), "Return to browser sign-in")]
         else:
-            actions.append(Button("API key…", self.edit_key, "Paste a key from Anthropic"))
+            actions.append(Button(("edit-key", False), "API key…", self.edit_key, "Paste a key from Anthropic"))
         if not user and self.configured:
-            actions.append(Button("Repair Claude Code", self.repair, "Keep your saved login"))
+            actions.append(Button(("repair-claude", running), "Repair Claude Code", self.repair, "Keep your saved login"))
         if user:
             if not self.has_key:
-                actions.append(Button("Sign out", partial(self.browser, None)))
-            if not self.app.voice.active:
-                actions.append(Button("Test connection", partial(self.test, user), "Sends one short prompt"))
-        if self.installed and not self.app.voice.active:
-            actions.append(Button("Refresh account", self.inspect))
+                actions.append(Button(("sign-out", user, running), "Sign out", partial(self.browser, None)))
+            if not running:
+                actions.append(Button(("test-account", user), "Test connection", partial(self.test, user), "Sends one short prompt"))
+        if self.installed and not running:
+            actions.append(Button("refresh-account", "Refresh account", self.inspect))
         return Panel(who.title if who else "Account", "\n\n".join(text), tuple(actions))

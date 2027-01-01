@@ -17,10 +17,10 @@ from hands.daemon.panels import Button, Panel
 def actions(page: Page, follow: Callable[[Callable[[], Page]], None]) -> Panel:
     choices: list[Button] = []
     if page.advance:
-        choices.append(Button(page.action, partial(follow, page.advance)))
+        choices.append(Button(("advance", page.intent), page.action, partial(follow, page.advance)))
     if page.alternative:
         label, run = page.alternative
-        choices.append(Button(label, partial(follow, run)))
+        choices.append(Button(("alternative", page.intent), label, partial(follow, run)))
     return Panel(page.title, page.detail, tuple(choices), page.image if isinstance(page, Code) else None)
 
 
@@ -58,7 +58,8 @@ class Phone:
             return actions(self.current, self.follow)
         if not self.app.voice.active:
             return Panel("Phone", "Start voice on this Mac to connect a phone.", (home,))
-        return Panel("Phone", "Use your phone to talk while Hands is running.", (Button("Connect phone", self.connect),))
+        return Panel("Phone", "Use your phone to talk while Hands is running.",
+                     (Button("connect-phone", "Connect phone", self.connect),))
 
 
 class Projects:
@@ -187,13 +188,14 @@ class Projects:
             text.append(permission)
         if self.iterm == audiosetup.ITermAutomation.DENIED:
             if not self.automation_settings.busy:
-                buttons.append(Button("Open Automation settings", self.open_automation_settings))
+                buttons.append(Button("open-automation", "Open Automation settings", self.open_automation_settings))
             if self.automation_message:
                 text.append(self.automation_message)
         elif self.iterm == audiosetup.ITermAutomation.NEEDS_CONSENT:
-            buttons.append(Button("Request iTerm2 access", self.app.audio.access.request_iterm_automation))
-        buttons.extend((Button("Refresh projects", self.rescan_projects),
-                        Button("Hide details" if self.show_components else "What’s included?", self.toggle_components)))
+            buttons.append(Button("request-iterm", "Request iTerm2 access", self.app.audio.access.request_iterm_automation))
+        buttons.extend((Button("refresh-projects", "Refresh projects", self.rescan_projects),
+                        Button(("show-components", not self.show_components),
+                               "Hide details" if self.show_components else "What’s included?", self.toggle_components)))
         if self.show_components:
             if self.commands:
                 command = self.app.signed.home.commands / "hands"

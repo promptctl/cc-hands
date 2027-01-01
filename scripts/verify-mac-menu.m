@@ -4,13 +4,14 @@
 #include <fcntl.h>
 #include <sys/file.h>
 
-typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnected, Setup, Phone, Dismiss, SaveAndClose, Quitting };
+typedef NS_ENUM(int, Scenario) { Refreshed, Replaced, StillConnected, Disconnected, Setup, Phone, Dismiss, SaveAndClose, Quitting };
 
 @interface MenuCheck : HandsSetupWindow
 @property Scenario scenario;
 @property BOOL admitted;
 @property NSInteger clicks;
 @property NSInteger quits;
+@property NSInteger choices;
 @end
 
 @implementation MenuCheck
@@ -22,7 +23,8 @@ typedef NS_ENUM(int, Scenario) { Unchanged, Replaced, StillConnected, Disconnect
 - (void)settle {
     [super settle];
     if (!self.busy && self.scenario != Quitting) {
-        assert(self.clicks == (self.scenario == SaveAndClose || self.scenario == Unchanged || self.scenario == StillConnected || self.scenario == Disconnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
+        assert(self.clicks == (self.scenario == SaveAndClose || self.scenario == Refreshed || self.scenario == StillConnected || self.scenario == Disconnected || self.scenario == Setup || self.scenario == Phone ? 1 : 0));
+        assert(self.choices == (self.scenario == Refreshed || self.scenario == Replaced ? 1 : 0));
         CFRunLoopStop(CFRunLoopGetMain());
     }
 }
@@ -72,7 +74,7 @@ static void checkLayout(void) {
 }
 
 static bool check(void *context, HandsAction action, const char *input) {
-    assert(!input || action == HandsSaveKey);
+    assert(!input || action == HandsSaveKey || action == HandsChoose);
     MenuCheck *guide = (__bridge MenuCheck *)context;
     // The poll is still inside the worker callback while the user acts.
     switch ((int)action) {
@@ -97,11 +99,25 @@ static bool check(void *context, HandsAction action, const char *input) {
                     [guide perform:HandsTerminal];
                     if (guide.scenario == Disconnected) [guide showMenu:nil detail:nil terminal:NO];
                 } else {
-                    [guide perform:(HandsAction)100];
+                    [guide buildWindow];
+                    [guide render:@{@"title": @"Hands", @"pane": @20, @"detail": @"", @"image": @"",
+                        @"buttons": @[@{@"id": @"downloads", @"label": @"Downloads", @"note": @"20 MB left"}]}];
+                    NSStackView *row = (NSStackView *)guide.buttons.arrangedSubviews.firstObject;
+                    NSButton *button = (NSButton *)row.arrangedSubviews.firstObject;
+                    [guide selected:button];
                 }
                 if (guide.scenario == Quitting) [guide quit:nil];
             });
-            if (guide.scenario != Unchanged && guide.scenario != SaveAndClose) HandsScreen(context, "{\"title\":\"New choice\",\"image\":\"\"}");
+            if (guide.scenario == Refreshed) {
+                HandsScreen(context, "{\"title\":\"Hands\",\"pane\":20,\"detail\":\"\",\"image\":\"\",\"buttons\":["
+                    "{\"id\":\"start\",\"label\":\"Start voice\"},"
+                    "{\"id\":\"downloads\",\"label\":\"Downloads\",\"note\":\"10 MB left\"}]}");
+            } else if (guide.scenario == Replaced) {
+                HandsScreen(context, "{\"title\":\"Hands\",\"pane\":20,\"detail\":\"\",\"image\":\"\",\"buttons\":["
+                    "{\"id\":\"start\",\"label\":\"Start voice\"}]}");
+            } else if (guide.scenario != SaveAndClose) {
+                HandsScreen(context, "{\"title\":\"New choice\",\"image\":\"\"}");
+            }
             if (guide.scenario == Quitting) guide.admitted = YES;
             break;
         }
@@ -117,9 +133,12 @@ static bool check(void *context, HandsAction action, const char *input) {
             assert(guide.scenario == StillConnected || guide.scenario == Disconnected);
             guide.clicks += 1;
             break;
-        case 100:
-            assert(guide.scenario == Unchanged);
-            guide.clicks += 1;
+        case HandsChoose:
+            assert(guide.scenario == Refreshed || guide.scenario == Replaced);
+            assert(input && strcmp(input, "downloads") == 0);
+            guide.choices += 1;
+            // The daemon owns the accepted choices. An old token never activates the new first row.
+            if (guide.scenario == Refreshed) guide.clicks += 1;
             break;
         case HandsSaveKey:
             assert(guide.scenario == SaveAndClose && input && strcmp(input, "fixture") == 0);
@@ -227,7 +246,7 @@ int main(int argc, const char *argv[]) {
         handoff('P');
         puts("Early exit and stalled setup released the version lock. Only accepted setup continued.");
         [NSApplication sharedApplication];
-        for (Scenario scenario = Unchanged; scenario <= Quitting; scenario++) {
+        for (Scenario scenario = Refreshed; scenario <= Quitting; scenario++) {
             MenuCheck *guide = [[MenuCheck alloc] init];
             guide.scenario = scenario;
             guide.check = check;

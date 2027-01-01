@@ -3,12 +3,13 @@
 from collections.abc import Callable
 from concurrent.futures import Executor
 from functools import partial
+from itertools import count
 
 from hands.daemon import soundsettings, speech
 from hands.daemon.application import Action, Application
 from hands.daemon.connections import Phone
 from hands.daemon.guidance import Page
-from hands.daemon.panels import FIRST_BUTTON, NAMES, Button, Pane, Panel
+from hands.daemon.panels import NAMES, Button, Pane, Panel
 from hands.daemon.resident import Resident
 from hands.sessions.child import Children, Probes
 
@@ -24,7 +25,9 @@ class Settings:
         self.pane = Pane.HOME
         self.visible = True
         self.restart = False
-        self.buttons: tuple[Button, ...] = ()
+        self.buttons: dict[str, Button] = {}
+        self._button_ids = count()
+        self._published_pane = self.pane
 
     def select(self, pane: Pane) -> None:
         app = self.resident
@@ -56,6 +59,7 @@ class Settings:
 
     def dismiss(self) -> None:
         self.visible = False
+        self.buttons.clear()
         self.resident.sound.stop()
         self.resident.accounts.dismiss()
         self.phone.dismiss()
@@ -66,7 +70,7 @@ class Settings:
         self.restart = True
 
     def link(self, pane: Pane, note: str) -> Button:
-        return Button(NAMES[pane], partial(self.select, pane), note)
+        return Button(("open-pane", pane), NAMES[pane], partial(self.select, pane), note)
 
     def help(self) -> Panel:
         app = self.resident
@@ -119,7 +123,7 @@ class Settings:
             self.link(Pane.PROJECTS, "Couldn’t check projects" if projects.failed else projects.projects.summary),
         )
         if app.ready and not app.controller.voice.active:
-            actions = (Button("Start voice", app.start), *actions)
+            actions = (Button("start-voice", "Start voice", app.start), *actions)
         if app.controller.voice.active and (not f.microphone or not f.keyboard):
             missing = "Audio" if not f.microphone else "Talk key"
             return Panel("Access needed", f"Open {missing} to restore access.", actions)
@@ -182,9 +186,16 @@ class Settings:
             app.accounts.save(value)
         elif command in Pane:
             self.select(Pane(command))
-        elif FIRST_BUTTON <= command < FIRST_BUTTON + len(self.buttons):
-            self.buttons[command - FIRST_BUTTON].run()
+        elif command == Action.CHOOSE and (picked := self.buttons.get(value)) is not None:
+            picked.run()
         app.menu()
         panel = self.panel()
-        self.buttons = panel.buttons
+        # [LAW:single-enforcer] Only actions still present on the published pane retain their identifiers.
+        previous = (
+            {button.intent: token for token, button in self.buttons.items()} if self._published_pane == self.pane else {}
+        )
+        self.buttons = {
+            previous.pop(button.intent, None) or str(next(self._button_ids)): button for button in panel.buttons
+        }
+        self._published_pane = self.pane
         return panel

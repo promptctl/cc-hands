@@ -140,7 +140,8 @@ void HandsAskAutomation(const char *bundle) {
 
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
-    HandsOpen, HandsPoll = 3, HandsShow, HandsTerminal, HandsQuit, HandsHelp, HandsConnectPhone, HandsSaveKey, HandsDismiss
+    HandsOpen, HandsPoll = 3, HandsShow, HandsTerminal, HandsQuit, HandsHelp, HandsConnectPhone, HandsSaveKey, HandsDismiss,
+    HandsChoose
 };
 typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
@@ -154,14 +155,13 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 @property (strong) NSStackView *buttons;
 @property (strong) NSScrollView *scroll;
 @property NSInteger pane;
-@property (strong) NSArray *choices;
 @property (strong) NSSecureTextField *keyField;
 @property HandsCheck check;
 @property (strong) dispatch_queue_t callbacks;
 @property BOOL busy;
 @property (strong) NSNumber *afterStatus;
 @property (strong) NSNumber *choice;
-@property (copy) NSString *savedInput;
+@property (copy) NSString *choiceInput;
 @property BOOL closing;
 @property BOOL quitting;
 @property BOOL terminating;
@@ -311,22 +311,25 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
 - (void)selected:(NSButton *)sender {
     if (sender.tag == self.pane && sender.tag >= 20) sender.state = NSControlStateValueOn;
-    [self perform:(HandsAction)sender.tag];
+    if (sender.tag == HandsChoose) [self perform:HandsChoose input:sender.identifier];
+    else [self perform:(HandsAction)sender.tag];
 }
 
 - (void)perform:(HandsAction)action {
+    [self perform:action input:action == HandsSaveKey ? self.keyField.stringValue : nil];
+}
+
+- (void)perform:(HandsAction)action input:(NSString *)input {
     if (self.quitting) return;
     if (self.busy) {
         if (action == HandsDismiss) {
             self.dismissPending = YES;
             return;
         }
-        if (action >= 100 || action == HandsSaveKey) {
+        if (action == HandsChoose || action == HandsSaveKey) {
             self.choice = @(action);
-            if (action == HandsSaveKey) {
-                self.savedInput = self.keyField.stringValue;
-                self.keyField.stringValue = @"";
-            }
+            self.choiceInput = input;
+            if (action == HandsSaveKey) self.keyField.stringValue = @"";
             return;
         }
         // A poll cannot swallow a menu choice. A newer pane supersedes an earlier navigation.
@@ -334,8 +337,6 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
         return;
     }
     self.busy = YES;
-    NSString *input = action == HandsSaveKey ? (self.savedInput ?: self.keyField.stringValue) : nil;
-    self.savedInput = nil;
     if (action == HandsSaveKey) self.keyField.stringValue = @"";
     dispatch_async(self.callbacks, ^{
         @autoreleasepool {
@@ -352,8 +353,10 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
             // [LAW:no-ambient-temporal-coupling] An accepted edit precedes dismissal and navigation.
             if (self.choice && !self.quitting) {
                 NSInteger choice = self.choice.integerValue;
+                NSString *choiceInput = self.choiceInput;
                 self.choice = nil;
-                [self perform:(HandsAction)choice];
+                self.choiceInput = nil;
+                [self perform:(HandsAction)choice input:choiceInput];
                 return;
             }
             if (self.dismissPending && !self.quitting) {
@@ -436,12 +439,9 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
 - (void)render:(NSDictionary *)screen {
     if (self.quitting) return;
-    // [LAW:no-ambient-temporal-coupling] A choice in a replaced panel no longer names the same operation.
-    BOOL sameChoices = self.pane == [screen[@"pane"] integerValue] && [self.choices isEqual:screen[@"buttons"]];
-    if (!sameChoices && self.choice.integerValue >= 100) self.choice = nil;
     if (self.choice.integerValue == HandsSaveKey && ![screen[@"keyField"] boolValue]) {
         self.choice = nil;
-        self.savedInput = nil;
+        self.choiceInput = nil;
     }
     BOOL resetScroll = self.pane != [screen[@"pane"] integerValue] || ![self.title.stringValue isEqual:screen[@"title"]];
     if (!self.sidebar.arrangedSubviews.count) {
@@ -468,7 +468,6 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     NSData *png = [[NSData alloc] initWithBase64EncodedString:screen[@"image"] options:0];
     self.code.image = png.length && !self.closing ? [[NSImage alloc] initWithData:png] : nil;
     self.code.hidden = !self.code.image;
-    self.choices = screen[@"buttons"];
     for (NSView *view in self.buttons.arrangedSubviews) [view removeFromSuperview];
     if ([screen[@"keyField"] boolValue]) {
         if (!self.keyField) {
@@ -486,10 +485,10 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     } else {
         self.keyField = nil;
     }
-    NSInteger index = 100;
     for (NSDictionary *choice in screen[@"buttons"]) {
         NSButton *button = [NSButton buttonWithTitle:choice[@"label"] target:self action:@selector(selected:)];
-        button.tag = index++;
+        button.tag = HandsChoose;
+        button.identifier = choice[@"id"];
         button.controlSize = NSControlSizeLarge;
         if ([choice[@"note"] length]) {
             CGFloat width = MAX(158, button.fittingSize.width);
