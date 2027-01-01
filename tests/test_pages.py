@@ -89,17 +89,57 @@ async def test_connect_calls_hands_and_the_page_says_it_is_on_the_call(browser: 
     await expect(page.locator("#talk")).to_have_text("Hold to talk")
 
 
+async def test_an_open_browser_call_stays_connected_without_inbound_audio(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(WAKE_OFF)
+    await browser.context.add_init_script("""
+        if (window.isSecureContext) {
+          RTCPeerConnection.prototype.getStats = async () => new Map();
+        }
+    """)
+    page = await browser.open(hands.address("/"))
+    await page.clock.install()
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#state")).to_have_text(CONNECTED)
+    call = hands.gate.gate.phone_call
+    assert call is not None
+    await page.clock.run_for(12000)
+    await expect(page.locator("#state")).to_have_text(CONNECTED)
+    assert hands.gate.gate.phone_call == call
+    assert hands.requests.count("/offer") == 1
+
+
+class ContinuingRoute(Protocol):
+    def continue_(self) -> Awaitable[None]: ...
+
+
 async def test_a_second_page_takes_the_phone_and_the_first_says_so(browser: Opened, hands: Hands) -> None:
     await browser.context.add_init_script(WAKE_OFF)
     first = await browser.open(hands.address("/"))
     await first.get_by_role("button", name="Connect").click()
     await expect(first.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
+    retrying = asyncio.Event()
+    released = asyncio.Event()
+
+    async def hold_retry(route: ContinuingRoute) -> None:
+        retrying.set()
+        await released.wait()
+        await route.continue_()
+
+    await first.route("**/offer", hold_retry)
     second = await browser.open(hands.address("/"))
-    await second.get_by_role("button", name="Connect").click()
-    await expect(second.locator("#state")).to_have_text("Connected. Replies play here. Hold the button and speak.")
-    # The first calls again on its own, and hands declines it: the second is the page in the user's hand.
-    await expect(first.locator("#state")).to_have_text("Another page has hands' phone. Press Connect to take it here.")
+    button: ConnectButton = second.get_by_role("button", name="Connect")
+    observed: ObservedGate = hands
+    try:
+        await button.click()
+        await retrying.wait()
+        # The second page leaves while the first page's retry is still in flight.
+        await second.evaluate("dispatchEvent(new Event('pagehide'))")
+        await observed.until(lambda: hands.gate.gate.place == "desk")
+    finally:
+        released.set()
+    await expect(first.locator("#state")).to_have_text("A newer call took the phone. Press Connect to call from this page.")
     await expect(first.locator("#talk")).to_have_text("Connect")
+    assert hands.gate.gate.place == "desk"
 
 
 # A microphone that is never silent, and a record, in the order the page lived it, of the buttons it sent and the messages
@@ -818,7 +858,7 @@ async def test_a_conversation_tab_opened_from_a_call_cannot_submit_on_its_replac
     await text.press("Enter")
     await expect(text).to_have_value("")
     assert hands.typed == ["the first question"]
-    await hands.phone.hang_up("hung up")
+    await hands.phone.stop()
     await text.fill("late")
     await text.press("Enter")
     await expect(tab.locator("#state")).to_contain_text("the originating call has ended")

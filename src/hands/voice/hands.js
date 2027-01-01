@@ -127,8 +127,10 @@ export function checkPairing(signal, within) {
   return asked(signal, "GET", "/phone/paired", undefined, within);
 }
 
-export function offerCall(signal, {sdp, rate, page, claim, device}, within) {
-  return asked(signal, "POST", "/offer", {sdp, type: "offer", rate, page, claim, device, readback: "pcm", gesture: "arm"}, within);
+export function offerCall(signal, {sdp, rate, page, claim, device, resumeFrom}, within) {
+  return asked(signal, "POST", "/offer", {
+    sdp, type: "offer", rate, page, claim, device, resume_from: resumeFrom, readback: "pcm", gesture: "arm",
+  }, within);
 }
 
 // How many answers of a file's that do not hold to hands' sha-256 a page takes before they are what asking again would not

@@ -141,7 +141,8 @@ async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with
         # The tones follow the moves the gate made, as the button's do: the press arms, and the turn starts.
         assert [call.phone.moves.get_nowait() for _ in range(3)] == ["listen", "arm", "start"]
         # The call's own event names the client it was, as it ends.
-        await call.phone.hang_up("hung up")
+        call.page.channel.close()
+        await call.until(lambda: call.floor_control.gate.place == "desk")
         [up] = events(call.recorded, "phone.call")
         # The clip was opened with what the phone sent while it listened, the pre-roll before the wake, and carries the call
         # that woke it, which its reply goes back to.
@@ -249,7 +250,8 @@ async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event
             {"was": "off", "now": "wake word", "by": "listening mode"},
         ]
         # The call ending takes the listening with it, and a call that comes starts at off.
-        await call.phone.hang_up("hung up")
+        call.page.channel.close()
+        await call.until(lambda: call.floor_control.gate.place == "desk")
         assert call.floor_control.gate.phone_mode == "off"
 
 
@@ -264,7 +266,8 @@ async def test_the_desks_listening_mode_and_the_phones_do_not_move_each_other() 
         call.page.send(mode_message("off"))
         await call.until(lambda: call.floor_control.gate.state == "up")
         # Hands is back at the desk and the desk is listening again.
-        await call.phone.hang_up("hung up")
+        call.page.channel.close()
+        await call.until(lambda: call.floor_control.gate.place == "desk")
         assert call.floor_control.gate.state == "listening"
 
 
@@ -350,7 +353,8 @@ async def test_the_call_ending_during_a_wakes_turn_sends_it_and_tells_the_page_n
         for said in [SILENCE, wake_message(), LOUD]:
             call.page.send(said)
         await call.until(lambda: call.floor_control.gate.state == "down")
-        await call.phone.hang_up("hung up")
+        call.page.channel.close()
+        await call.until(lambda: call.floor_control.gate.place == "desk")
         assert (call.floor_control.gate.place, call.floor_control.gate.ended) == ("desk", ("sent",))
         assert told(call) == []
 

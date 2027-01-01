@@ -18,8 +18,9 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import pytest
 from aiohttp import ClientSession, web
+from aioice import ice
 from aiohttp.test_utils import TestClient, TestServer
-from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
+from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSctpTransport, RTCSessionDescription
 from av import AudioFrame, AudioResampler
 from conftest import captured_under, consuming, events, patiently, settled
 from cryptography import x509
@@ -30,6 +31,7 @@ from phonehearing import hearing
 from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.local.audio import LocalAudioTransportParams
+from pyee.asyncio import AsyncIOEventEmitter
 from served import no_session_detail
 from test_clipowner import Scripted, rigged
 from test_wake import enqueue
@@ -70,6 +72,7 @@ from hands.voice.milestone import (
     Told,
     TurnUnopened,
 )
+from hands.voice.pairing import Grant
 from hands.voice.phone import (
     Asked,
     CallDeclined,
@@ -93,7 +96,7 @@ from hands.voice.phoneaddress import (
     phone_token,
     server_context,
 )
-from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
+from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, Calls, InApp, app_page, phone_pages
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 from hands.voice.routedspeaker import RoutedSpeaker
@@ -164,9 +167,9 @@ async def a_page(asked: Asked, bell: Doorbell) -> tuple[Page, Offer]:
     return page, Offer(peer.localDescription.sdp, "offer", PAGE_RATE, asked)
 
 
-async def answered(phone: Phone, offer: Offer, remote: str) -> RTCSessionDescription:
+async def answered(phone: Phone, offer: Offer, remote: str, clock: Clock = SYSTEM) -> RTCSessionDescription:
     """hands' answer to an offer it takes."""
-    match await phone.answer(offer, remote, begun(SYSTEM)):
+    match await phone.answer(offer, remote, begun(clock)):
         case RTCSessionDescription() as answer:
             return answer
         case declined:
@@ -220,7 +223,7 @@ async def at_once() -> None:
 async def calling(
     clock: Clock = SYSTEM, handed_on: Callable[[], Awaitable[object]] = at_once
 ) -> AsyncGenerator[Call, None]:
-    """A call up, hands at the phone, ended as the block ends, its watch on `clock`; each of the pipeline's inputs
+    """A call up, hands at the phone, ended as the block ends; each of the pipeline's inputs
     handed on once `handed_on` returns, as a loaded machine's forwarding task may hand it on late."""
     bell, recorded = Doorbell(), list[Entry]()
     # [LAW:one-source-of-truth] the gate and the phone write one record, as the daemon runs them.
@@ -242,7 +245,7 @@ async def calling(
         bell.ring()
 
     async with consuming(floor_control, kept):
-        page = await connected(phone, FIRST, bell, "192.168.7.20")
+        page = await connected(phone, FIRST, bell, "192.168.7.20", clock)
         try:
             yield Call(phone, floor_control, page, recorded, received, bell)
         finally:
@@ -278,7 +281,8 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
     page, offer = await a_page(FIRST, Doorbell())
     await page.peer.setRemoteDescription(await answered(phone, offer, "192.168.7.20"))
     await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
-    await phone.hang_up("hung up")
+    page.channel.close()
+    await patiently(lambda: floor_control.gate.place == "desk", lambda: floor_control.gate.place)
     [made] = calls(recorded)
     moves = [(move.facts["after"], move.trace_id, move.parent_id) for move in events(recorded, "place.moved")]
     assert moves == [("phone", made.trace_id, made.span_id), ("desk", made.trace_id, made.span_id)]
@@ -366,7 +370,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
         {"kind": "saying", "text": "Its tests pass.", "chars_per_sec": 12.5},
         {"kind": "bargein"},
     ]
-    await call.phone.hang_up("stopped")
+    await call.phone.stop()
     [event] = calls(call.recorded)
     assert (left(event).told, left(event).lines) == (len(TOLD), len(LINES))
 
@@ -409,7 +413,7 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
     await call.until(lambda: len(call.page.told) == 2)
     # A turn that is not one of the page's presses, the desk's, is nothing of the page's.
     call.phone.tell(TurnUnopened(7))
-    await call.phone.hang_up("stopped")
+    await call.phone.stop()
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "unopened", "press": 1, "reason": "unheard", "why": UNHEARD},
         {"kind": "opened", "press": 2, "clip": 5},
@@ -552,9 +556,200 @@ async def test_an_offer_that_never_connects_moves_nothing_and_is_let_go_of_by_th
     await page.peer.close()
 
 
+class TestChannel(AsyncIOEventEmitter):
+    __test__ = False
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.readyState = "open"
+        self.transport = SimpleNamespace(transport=SimpleNamespace(state="connected"))
+        self.sent: list[str] = []
+
+    def send(self, message: str) -> None:
+        self.sent.append(message)
+
+    def close(self) -> None:
+        self.readyState = "closed"
+        _ = self.emit("close")
+
+
+class TestPeer(AsyncIOEventEmitter):
+    """The WebRTC event surface, with a gate before the remote description is ready."""
+    __test__ = False
+
+    def __init__(self, *, held: bool = False) -> None:
+        super().__init__()
+        self.entered = asyncio.Event()
+        self.released = asyncio.Event()
+        if not held:
+            self.released.set()
+        self.localDescription = RTCSessionDescription("local", "answer")
+        self.connectionState = "new"
+        self.iceConnectionState = "new"
+        self.closes = 0
+        self.channel = TestChannel()
+
+    def addTrack(self, _track: MediaStreamTrack) -> None:
+        pass
+
+    async def setRemoteDescription(self, _: RTCSessionDescription) -> None:
+        self.entered.set()
+        await self.released.wait()
+
+    async def createAnswer(self) -> RTCSessionDescription:
+        return self.localDescription
+
+    async def setLocalDescription(self, _: RTCSessionDescription) -> None:
+        pass
+
+    async def close(self) -> None:
+        self.closes += 1
+        self.connectionState = "closed"
+        self.channel.close()
+        _ = self.emit("connectionstatechange")
+
+    def opened(self) -> None:
+        self.connectionState = "connected"
+        self.iceConnectionState = "completed"
+        _ = self.emit("datachannel", self.channel)
+
+    def failed(self) -> None:
+        self.iceConnectionState = "failed"
+        _ = self.emit("iceconnectionstatechange")
+
+
+def install_peers(monkeypatch: pytest.MonkeyPatch, *peers: TestPeer) -> None:
+    remaining = iter(peers)
+
+    def new_peer(_config: RTCConfiguration) -> TestPeer:
+        return next(remaining)
+
+    monkeypatch.setattr(phone_module, "RTCPeerConnection", new_peer)
+
+
+async def test_only_the_latest_eligible_offer_can_open_after_reordered_negotiation(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, bell, record = VirtualClock(), Doorbell(), list[Entry]()
+    floor = FloorControl(clock, bell.after(record.append))
+    phone = Phone(clock, floor, 16000, 24000, bell.after(record.append), lambda: False)
+    current, older, newest = TestPeer(), TestPeer(held=True), TestPeer()
+    install_peers(monkeypatch, current, older, newest)
+    dialing: Calls = phone
+    offer = Offer("remote", "offer", PAGE_RATE, FIRST)
+    await dialing.answer(offer, "current", begun(clock))
+    current.opened()
+    await bell.until(lambda: floor.gate.place == "phone")
+    first_call = floor.gate.phone_call
+    pending = asyncio.ensure_future(dialing.answer(offer, "older", begun(clock)))
+    try:
+        await older.entered.wait()
+        assert await dialing.answer(Offer("remote", "offer", PAGE_RATE, Asked("other page", "resume")), "other", begun(clock)) == CallDeclined()
+        assert isinstance(await dialing.answer(offer, "newest", begun(clock)), RTCSessionDescription)
+        older.released.set()
+        assert await pending == CallDeclined("replaced")
+        assert older.closes == 1 and newest.closes == 0 and current.closes == 0
+        assert floor.gate.phone_call == first_call
+
+        newest.opened()
+        await bell.until(lambda: floor.gate.phone_call != first_call)
+        assert floor.gate.place == "phone"
+        assert [(event.facts["remote"], event.facts["ended"].reason) for event in calls(record)
+                if isinstance(event.facts["ended"], (CallLeft, CallUnreached))] == [
+            ("older", "replaced"), ("current", "replaced"),
+        ]
+    finally:
+        older.released.set()
+        _ = await pending
+        await phone.stop()
+
+
+async def test_a_replaced_page_cannot_resume_after_the_successor_hangs_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, bell, record = VirtualClock(), Doorbell(), list[Entry]()
+    floor = FloorControl(clock, bell.after(record.append))
+    phone = Phone(clock, floor, 16000, 24000, bell.after(record.append), lambda: False)
+    first, second, manual = TestPeer(), TestPeer(), TestPeer()
+    install_peers(monkeypatch, first, second, manual)
+    dialing: Calls = phone
+    offer = Offer("remote", "offer", PAGE_RATE, FIRST)
+    await dialing.answer(offer, "first", begun(clock))
+    first.opened()
+    await bell.until(lambda: floor.gate.place == "phone")
+    original = floor.gate.phone_call
+    assert original is not None
+    await dialing.answer(Offer("remote", "offer", PAGE_RATE, Asked("new page", "take")), "second", begun(clock))
+    second.opened()
+    await bell.until(lambda: floor.gate.phone_call != original)
+    second.channel.close()
+    assert floor.gate.place == "desk"
+    stale = Offer("remote", "offer", PAGE_RATE, Asked(FIRST.page, "resume"), resume_from=original.call)
+    assert await dialing.answer(stale, "stale", begun(clock)) == CallDeclined("replaced")
+    assert floor.gate.place == "desk"
+    assert isinstance(await dialing.answer(offer, "new take", begun(clock)), RTCSessionDescription)
+    manual.opened()
+    await bell.until(lambda: floor.gate.place == "phone")
+    await phone.stop()
+
+
+async def test_a_fresh_paired_client_can_auto_connect_again_to_an_idle_hub(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    phone = Phone(clock, floor, 16000, 24000, lambda _: None, lambda: False)
+    previous, fresh = TestPeer(), TestPeer()
+    install_peers(monkeypatch, previous, fresh)
+    dialing: Calls = phone
+    grant = Grant("paired")
+    for page, peer in (("first app process", previous), ("new app process", fresh)):
+        offer = Offer("remote", "offer", PAGE_RATE, Asked(page, "resume", "same device"))
+        assert isinstance(await dialing.answer(offer, "native client", begun(clock), grant=grant), RTCSessionDescription)
+        peer.opened()
+        assert floor.gate.place == "phone"
+        peer.channel.close()
+        assert floor.gate.place == "desk"
+    await settled()
+    assert previous.closes == fresh.closes == 1
+
+
+async def test_ice_failure_before_an_answer_retires_only_that_offer(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, record = VirtualClock(), list[Entry]()
+    floor = FloorControl(clock, record.append)
+    phone = Phone(clock, floor, 16000, 24000, record.append, lambda: False)
+    peer = TestPeer(held=True)
+    install_peers(monkeypatch, peer)
+    dialing: Calls = phone
+    pending = asyncio.ensure_future(dialing.answer(Offer("remote", "offer", PAGE_RATE, FIRST), "phone", begun(clock)))
+    await peer.entered.wait()
+    peer.failed()
+    assert peer.closes == 0
+    peer.released.set()
+    assert await pending == CallDeclined("unavailable")
+    assert peer.closes == 1
+    assert floor.gate.place == "desk"
+    [event] = calls(record)
+    assert event.facts["ended"] == CallUnreached("failed", "ICE failed")
+
+
+async def test_a_channel_already_closed_at_delivery_leaves_no_pending_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, record = VirtualClock(), list[Entry]()
+    floor = FloorControl(clock, record.append)
+    phone = Phone(clock, floor, 16000, 24000, record.append, lambda: False)
+    peer = TestPeer()
+    install_peers(monkeypatch, peer)
+    dialing: Calls = phone
+    assert isinstance(await dialing.answer(Offer("remote", "offer", PAGE_RATE, FIRST), "phone", begun(clock)),
+                      RTCSessionDescription)
+    peer.channel.close()
+    peer.opened()
+    await settled()
+    assert floor.gate.place == "desk"
+    assert peer.closes == 1
+    [event] = calls(record)
+    assert event.facts["ended"] == CallUnreached("hung up", "channel closed")
+
+
 class MemoryPhone(Phone):
     async def connect_channel(self, call: phone_module.Call, channel: RTCDataChannel) -> None:
-        await self._arrive(call, channel)
+        self._offered = call
+        if (closing := self._arrive(call, channel)) is not None:
+            await closing
 
 
 class ResponseBody(Protocol):
@@ -586,7 +781,7 @@ async def memory_call(
     channel.bufferedAmount = 0
     channel.send = messages
     call = phone_module.Call(
-        peer, phone_module.Outbound(clock, 24000), AudioResampler(), 16000, "memory", asked, began, asyncio.Event()
+        peer, phone_module.Outbound(clock, 24000), AudioResampler(), 16000, "memory", asked, began
     )
     await phone.connect_channel(call, channel)
     return call
@@ -630,7 +825,7 @@ async def test_a_phone_clip_reaches_hub_transcription_after_its_call_is_gone(rel
                 if released:
                     phone.hear(first, "stop")
                     _ = await entering
-                    await phone.hang_up("disconnected")
+                    await phone.stop()
                 else:
                     _ = await memory_call(phone, clock, "second phone", lambda _: None, recognizes=True)
                 clip, captured = await entering
@@ -736,7 +931,6 @@ async def test_cancelled_phone_audio_is_released_before_the_track_resumes(monkey
             assert interrupted.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await interrupted
-            call.heard.set()
 
         destination = call.asked.on_call(call.began)
         assert phone.call_for(destination.call) == destination
@@ -919,10 +1113,7 @@ async def test_a_live_native_call_that_never_acknowledges_playback_releases_the_
         speaking = asyncio.ensure_future(client.speak_on_client(destination, "May I proceed?", "turn"))
         message = await messages.get()
         assert Payload.parse(message.encode()).text("kind") == "speak"
-        for _ in range(8):
-            clock.advance(2.1)
-            call.heard.set()  # Ordinary data-channel traffic keeps the call alive without acknowledging speech.
-            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
+        clock.advance(60)
         assert await speaking == "undelivered"
         retired = Payload.parse((await messages.get()).encode())
         assert retired.text("kind") == "retire"
@@ -935,10 +1126,12 @@ async def test_a_live_native_call_that_never_acknowledges_playback_releases_the_
         await phone.stop()
 
 
-async def connected(phone: Phone, asked: Asked, bell: Doorbell, remote: str = "192.168.7.30") -> Page:
+async def connected(
+    phone: Phone, asked: Asked, bell: Doorbell, remote: str = "192.168.7.30", clock: Clock = SYSTEM,
+) -> Page:
     """A page `asked` called from `remote`, answered, and hands at it."""
     page, offer = await a_page(asked, bell)
-    await page.peer.setRemoteDescription(await answered(phone, offer, remote))
+    await page.peer.setRemoteDescription(await answered(phone, offer, remote, clock))
     await patiently(
         lambda: page.opened.is_set() and phone._call is not None and phone._call.asked == asked,
         lambda: phone._call,
@@ -1034,7 +1227,7 @@ async def test_a_page_resuming_with_no_call_up_is_answered() -> None:
     )
     asked = Asked("a page hands restarted under", "resume")
     page = await connected(phone, asked, Doorbell())
-    await phone.hang_up("stopped")
+    await phone.stop()
     [event] = calls(recorded)
     assert (event.facts["asked"], left(event).reason) == (asked, "stopped")
     await page.peer.close()
@@ -1132,23 +1325,21 @@ async def test_a_silence_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_
 
 
 @pytest.mark.outside
-async def test_a_call_that_sends_only_silence_messages_is_not_hung_up_for_sending_nothing() -> None:
+async def test_a_call_with_no_messages_stays_at_the_phone_until_the_channel_closes() -> None:
     clock = VirtualClock()
     async with calling(clock) as up:
-        due = phone_module.IDLE_TIMEOUT_SECONDS
-        await clock.scheduled(due)
-        # Each silence comes a little before the call would be let go, four times the span in all.
-        for _ in range(4):
-            clock.advance(phone_module.IDLE_TIMEOUT_SECONDS - 0.5)
-            up.page.send(silence_message(1024))
-            due = clock.now() + phone_module.IDLE_TIMEOUT_SECONDS
-            await clock.scheduled(due)
+        clock.advance(60)
+        await settled()
         assert up.floor_control.gate.place == "phone"
         assert calls(up.recorded) == []
-        # And the same call, sent nothing for the span, is let go: the watch above was running.
-        clock.advance(phone_module.IDLE_TIMEOUT_SECONDS)
-        await up.until(lambda: up.floor_control.gate.place == "desk")
-        assert left(calls(up.recorded)[0]).reason == "idle timeout"
+
+        up.page.channel.close()
+        await up.until(lambda: bool(calls(up.recorded)))
+        [recorded] = calls(up.recorded)
+        assert up.floor_control.gate.place == "desk"
+        assert left(recorded).reason == "hung up"
+        assert left(recorded).transport == "channel closed"
+        assert left(recorded).last_message_after_ms is None
 
 
 # What one message of the page's may hold, or count in a `silence`, at a call's rate: 100 ms.
@@ -1219,21 +1410,25 @@ async def test_what_hands_cannot_read_is_said_makes_no_silence_and_is_counted_on
 
 
 @pytest.mark.outside
-async def test_a_page_that_sends_only_what_hands_cannot_read_is_hung_up_as_one_that_sends_nothing() -> None:
+async def test_a_rejected_message_is_counted_and_stamped_without_ending_the_call() -> None:
     clock = VirtualClock()
     async with calling(clock) as up:
-        await clock.scheduled(phone_module.IDLE_TIMEOUT_SECONDS)
         errors: list[str] = []
         sink = logger.add(up.bell.after(lambda message: errors.append(str(message))), level="ERROR")
         try:
+            clock.advance(2)
             up.page.send(silence_message(0))
-            # Said as it is counted as rejected.
             await up.until(lambda: bool(errors))
         finally:
             logger.remove(sink)
-        clock.advance(phone_module.IDLE_TIMEOUT_SECONDS)
-        await up.until(lambda: up.floor_control.gate.place == "desk")
-        assert left(calls(up.recorded)[0]).rejected == 1
+        clock.advance(60)
+        await settled()
+        assert up.floor_control.gate.place == "phone"
+        up.page.channel.close()
+        await up.until(lambda: bool(calls(up.recorded)))
+        [recorded] = calls(up.recorded)
+        assert left(recorded).rejected == 1
+        assert left(recorded).last_message_after_ms == 2000
 
 
 @pytest.mark.outside
@@ -1406,7 +1601,8 @@ async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_ser
     assert taken.status == 200
     await page.peer.setRemoteDescription(await session_description(taken))
     await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
-    await phone.hang_up("hung up")
+    page.channel.close()
+    await patiently(lambda: floor_control.gate.place == "desk", lambda: floor_control.gate.place)
     [_, up] = calls(recorded)
     assert (up.facts["remote"], left(up).reason) == ("127.0.0.1", "hung up")
     await page.peer.close()
@@ -1575,16 +1771,92 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
     await call.until(lambda: any(np.abs(frame.to_ndarray()).max() > 1000 for frame in call.page.played))
 
 
+
+
 @pytest.mark.outside
-async def test_a_page_that_goes_idle_is_hung_up_and_hands_is_at_the_desk_again(
-    call: Call, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("open_channel", [True, False], ids=["active", "before channel opens"])
+async def test_pinned_consent_failure_ends_a_vanished_page(
+    monkeypatch: pytest.MonkeyPatch, open_channel: bool,
 ) -> None:
-    # A browser closed outright says nothing; its microphone simply stops arriving.
-    monkeypatch.setattr(phone_module, "IDLE_TIMEOUT_SECONDS", 0.2)
-    call.page.send(LOUD)
-    await call.until(lambda: call.floor_control.gate.place == "desk")
-    [event] = calls(call.recorded)
-    assert left(event).reason == "idle timeout"
+    bell, recorded = Doorbell(), list[Entry]()
+    floor = FloorControl(SYSTEM, bell.after(recorded.append))
+    phone = Phone(SYSTEM, floor, 16000, 24000, bell.after(recorded.append), lambda: False)
+    page, offer = await a_page(FIRST, bell)
+    browser_ice = page.channel.transport.transport.transport.iceGatherer.getLocalParameters().usernameFragment
+    nominated = asyncio.Event()
+    vanished = asyncio.Event()
+    expired = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    server_connected: asyncio.Future[None] = loop.create_future()
+    browser_connected: asyncio.Future[None] = loop.create_future()
+    consent = cast(Callable[[ice.Connection], Awaitable[None]], vars(ice.Connection)["query_consent"])
+    receive = cast(Callable[[ice.StunProtocol, bytes | str, tuple[object, ...]], None],
+                   vars(ice.StunProtocol)["datagram_received"])
+    flush = cast(Callable[[RTCSctpTransport], Awaitable[None]], vars(RTCSctpTransport)["_data_channel_flush"])
+
+    async def probe(connection: ice.Connection) -> None:
+        if connection.local_username == browser_ice:
+            # The vanished page cannot close its own ICE or send a DTLS alert.
+            await asyncio.Future[None]()
+        nominated.set()
+        await vanished.wait()
+        await consent(connection)
+        expired.set()
+
+    def packet(protocol: ice.StunProtocol, data: bytes | str, address: tuple[object, ...]) -> None:
+        if not vanished.is_set() or protocol.receiver.local_username != browser_ice:
+            receive(protocol, data, address)
+
+    async def flush_after_open(transport: RTCSctpTransport) -> None:
+        if open_channel or transport is not page.channel.transport:
+            await flush(transport)
+
+    def observe_connected(peer: RTCPeerConnection, connected: asyncio.Future[None]) -> None:
+        @peer.on("connectionstatechange")
+        def changed() -> None:
+            if peer.connectionState == "connected" and not connected.done():
+                connected.set_result(None)
+
+    def observed_peer(config: RTCConfiguration) -> RTCPeerConnection:
+        peer = RTCPeerConnection(config)
+        observe_connected(peer, server_connected)
+        return peer
+
+    observe_connected(page.peer, browser_connected)
+    monkeypatch.setattr(phone_module, "RTCPeerConnection", observed_peer)
+    watch_consent: Callable[[ice.Connection], Awaitable[None]] = probe
+    monkeypatch.setattr(ice.Connection, "query_consent", watch_consent)
+    monkeypatch.setattr(ice.StunProtocol, "datagram_received", packet)
+    monkeypatch.setattr(ice, "CONSENT_INTERVAL", 0)
+    monkeypatch.setattr(ice, "CONSENT_FAILURES", 1)
+    monkeypatch.setattr(RTCSctpTransport, "_data_channel_flush", flush_after_open)
+
+    try:
+        await page.peer.setRemoteDescription(await answered(phone, offer, "vanishing"))
+        await nominated.wait()
+        await server_connected
+        await browser_connected
+        if open_channel:
+            await bell.until(lambda: floor.gate.place == "phone")
+        else:
+            assert floor.gate.place == "desk"
+        vanished.set()
+        await expired.wait()
+        await bell.until(lambda: bool(calls(recorded)))
+        [event] = calls(recorded)
+        assert event.outcome == "failed"
+        assert floor.gate.place == "desk"
+        outcome = event.facts["ended"]
+        if open_channel:
+            assert isinstance(outcome, CallLeft)
+        else:
+            assert isinstance(outcome, CallUnreached)
+        assert outcome.reason == "failed"
+        assert outcome.transport in ("ICE failed", "peer closed")
+    finally:
+        vanished.set()
+        await phone.stop()
+        await page.peer.close()
 
 
 async def nobody_types(text: Typed) -> None:
@@ -2160,17 +2432,14 @@ async def test_a_phone_press_times_out_while_audio_keeps_its_call_alive(recogniz
 
     def send(message: str | bytes) -> None:
         parsed = parse_said(message, call.rate)
-        call.heard.set()
         phone.hear(call, parsed)
 
     async def speaking_until(when: float) -> None:
-        while clock.now() < when:
-            clock.advance_to(min(clock.now() + 2, when))
-            send(LOUD)
-            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
+        send(LOUD)
+        clock.advance_to(when)
+        await settled()
 
     try:
-        await clock.scheduled(phone_module.IDLE_TIMEOUT_SECONDS)
         first_deadline = clock.now() + MAX_SPEECH_SECONDS
         send("press")
         await speaking_until(2)
@@ -2234,12 +2503,8 @@ async def test_phone_audio_retires_on_a_cut_or_silent_speaker_without_blocking_t
         if interrupt:
             phone.stop_playback(destination)
         else:
-            # Network traffic continues while playback is stuck. Advance past the segment's
-            # deadline and stay inside the transport's write deadline.
-            clock.advance(2.0)
-            call.heard.set()
-            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
-            clock.advance(2.0)
+            # A segment at this rate lasts a second and its receipt has three seconds to arrive.
+            clock.advance(4.0)
         assert not await first
         retired = Payload.parse((await messages.get()).encode())
         assert retired.text("kind") == "retire"
