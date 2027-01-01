@@ -20,7 +20,7 @@ from hands.core.drafts import (
     StageDraft,
     decide,
 )
-from hands.core.effects import Fritter, Submission, Text, Type
+from hands.core.effects import DraftTyping, Fritter, Submission, Text
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
 from hands.core.session import (
     DraftName,
@@ -171,7 +171,7 @@ def test_a_directed_prompt_can_only_send_the_text_authorized_for_its_session() -
     pane = Pane(Path("/tmp/tmux-501/default"), "%3", "work", 1)
     requested = Sending(ONE.id, pane, FIX.text)
     for original in (registry(), staged()):
-        assert decide(original, requested) == (original, Type(ONE.id, pane, Text(FIX.text)))
+        assert decide(original, requested) == (original, DraftTyping(ONE.id, pane, Text(FIX.text)))
     amended = registry(drafts={ONE.id: BETTER})
     assert decide(amended, requested) == (amended, DifferentDraft(ONE.id))
     assert decide(registry(AT_DIALOG), requested) == (registry(AT_DIALOG), AtItsDialog(ONE.id))
@@ -187,13 +187,13 @@ def test_a_session_nobody_wrapped_is_refused_by_name_and_keeps_its_draft() -> No
 
 
 @pytest.mark.parametrize("state", [IDLE, running(), Unreported()])
-def test_a_send_to_a_session_nobody_wrapped_is_typed_into_its_tmux_pane_and_the_draft_is_gone_at_once(
+def test_a_tmux_draft_holds_its_version_until_the_writer_answers(
     state: SessionState,
 ) -> None:
     pane = Pane(Path("/tmp/tmux-501/default"), "%3", "work", 1)
     before = registry(state, {ONE.id: FIX})
     assert decide(before, sending(before, pane)) == (
-        registry(state),
+        before,
         Submission(ONE.id, pane, Text(FIX.text), "send", "a"),
     )
 

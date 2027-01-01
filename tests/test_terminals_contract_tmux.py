@@ -25,7 +25,7 @@ from faketerminals import keyed
 from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract, TmuxConf
 
 from hands.clock import SYSTEM
-from hands.core.effects import Command, Fritter, Input, Key, Text, Type, Writer
+from hands.core.effects import Command, DraftTyping, Fritter, Input, Key, Text, Type, Writer
 from hands.core.session import CommandName, PromptText, SessionId
 from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import SpawnedChildren
@@ -50,7 +50,7 @@ os.dup2(os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND), 2)
 import json, signal, tty
 recorded, read, drawn, variable, fritters, code = sys.argv[2:7] + [int(sys.argv[7])]
 signal.signal(signal.SIGUSR1, lambda *_: os._exit(code))
-os.write(1, b"\x1b[?2004h" + drawn.encode() + b"\r\n")
+os.write(1, b"\x1b[?2004h" + drawn.replace("\n", "\r\n").encode() + b"\r\n")
 tty.setraw(0)
 with open(read, "ab", buffering=0) as out:
     with open(recorded + ".part", "w") as part:
@@ -153,10 +153,12 @@ class Tmux:
     def directory(self) -> Path:
         return socket_directory(self._environment, os.getuid())
 
-    async def window(self, session: str, environment: Mapping[str, str] | None = None) -> Opened:
-        opened = await self.window_under(session, [], environment or {})
+    async def window(
+        self, session: str, environment: Mapping[str, str] | None = None, *, drawn: str = DRAWN,
+    ) -> Opened:
+        opened = await self.window_under(session, [], environment or {}, drawn=drawn)
         # Up once tmux shows what its program drew.
-        await self.until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", opened.pane))
+        await self.until(lambda: drawn.splitlines()[0] in self._ask("capture-pane", "-p", "-t", opened.pane))
         return opened
 
     async def made(self, session: str) -> Opened | Unkept | Unopened | Unanswered:
@@ -298,10 +300,12 @@ class Tmux:
         subprocess.run([self._tmux, "-S", str(self.socket), "kill-server"], capture_output=True)
         self._watch.close()
 
-    async def window_under(self, session: str, wrapper: list[str], environment: Mapping[str, str]) -> Opened:
+    async def window_under(
+        self, session: str, wrapper: list[str], environment: Mapping[str, str], *, drawn: str = DRAWN,
+    ) -> Opened:
         """A window opened in tmux session `session`, its program RECORDER under `wrapper`, in `environment` over the
         world's own, once its program has recorded itself."""
-        where, command = self._program(wrapper)
+        where, command = self._program(wrapper, drawn)
         opened = await self.terminals.open(
             session, self._root, command, {VARIABLE: VALUE}, {**self._environment, **environment}
         )
@@ -309,7 +313,7 @@ class Tmux:
         await self._recorded(opened, where)
         return opened
 
-    def _program(self, wrapper: list[str]) -> tuple[Path, list[str]]:
+    def _program(self, wrapper: list[str], drawn: str = DRAWN) -> tuple[Path, list[str]]:
         """A directory of its own for a window's program, and the command that runs it there: RECORDER under `wrapper`."""
         where = self._root / f"w{next(self._names)}"
         where.mkdir()
@@ -320,7 +324,7 @@ class Tmux:
             "-c",
             RECORDER,
             *(str(where / name) for name in ("err", "recorded", "read")),
-            DRAWN,
+            drawn,
             VARIABLE,
             # The variable fritter gives what it wraps its socket's address in.
             "FRITTER_SOCKET",
@@ -404,6 +408,20 @@ async def test_app_keyboard_reaches_both_ordinary_fritter_and_bare_tmux(world: T
             await type_into(world.terminals, app, Type(SessionId(name), destination, action))
         expected = "".join(keyed(action) for action in inputs)
         assert await world.reads(destination, expected) == expected
+
+
+async def test_a_draft_uses_the_styled_claude_prompt_before_writing(world: Tmux) -> None:
+    busy = await world.window("busy", drawn="───────\n❯\u00a0letting the user finish\n───────")
+    occupied = Pane(world.socket, busy.pane, "busy", 0)
+    draft = Text(PromptText("run the tests"))
+    with pytest.raises(Untyped, match="unfinished input"):
+        await type_into(world.terminals, world.fritters, DraftTyping(SessionId("busy"), occupied, draft))
+    assert await world.reads(occupied, "") == ""
+
+    ready = await world.window("ready", drawn="───────\n❯\u00a0\x1b[2mAsk Claude\x1b[0m\n───────")
+    empty = Pane(world.socket, ready.pane, "ready", 0)
+    await type_into(world.terminals, world.fritters, DraftTyping(SessionId("ready"), empty, draft))
+    assert await world.reads(empty, keyed(draft)) == keyed(draft)
 
 
 class TestTmuxTerminals(TerminalsContract):

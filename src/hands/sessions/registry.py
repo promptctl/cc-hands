@@ -4,6 +4,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, get_args
 
@@ -18,6 +19,7 @@ from hands.core.effects import (
     AuditRecord,
     Compare,
     Decision,
+    DraftTyping,
     Effect,
     Heard,
     Holding,
@@ -188,6 +190,8 @@ class Sessions:
         # What types a Type into its session, or raises Untyped: `untyped`, for a registry that types into none.
         self._typist = typist
         self._prepare_prompt = prepare_prompt
+        # [LAW:no-ambient-temporal-coupling] Own a pane's draft dispatch through its outcome, including capture and receipt.
+        self._sending_drafts: set[tuple[Path, str]] = set()
         # The tmux pane whose keys reach each of a list of processes, which a session's writer is chosen by: `unread`, for
         # a registry that reads none, so nothing it is not told to type into is typed into.
         self._keyboards = keyboards
@@ -578,11 +582,49 @@ class Sessions:
             if not reviewed():
                 return drafts.DifferentDraft(current.session)
         _ = self._became(after)
-        match decided:
-            case Type() as effect:
-                return await self._type(effect, submit)
-            case outcome:
-                return outcome
+        if not isinstance(decided, Type):
+            return decided
+        effect = decided
+        # tmux keeps the same socket and pane id when a pane moves to another window or session.
+        target = (
+            (effect.writer.socket, effect.writer.id)
+            if isinstance(effect, DraftTyping) and isinstance(effect.writer, Pane)
+            else None
+        )
+        version = (
+            decidable.authorization.version
+            if target is not None and isinstance(decidable, drafts.Sending)
+            and isinstance(decidable.authorization, drafts.Reviewed)
+            else None
+        )
+        if target is not None:
+            if target in self._sending_drafts:
+                reason = "Wait for the previous draft send in this tmux pane"
+                if version is not None:
+                    return drafts.DraftKept(effect.session, effect.input, reason)
+                return NotTyped(effect.session, effect.input, reason)
+            self._sending_drafts.add(target)
+        try:
+            delivery = await self._type(effect, submit)
+        except BaseException:
+            # An interrupted write may already have arrived.
+            self._consume_draft(effect.session, version)
+            raise
+        finally:
+            if target is not None:
+                self._sending_drafts.remove(target)
+
+        if isinstance(delivery, NotTyped):
+            if version is not None and self._registry.drafts.get(effect.session) is version:
+                return drafts.DraftKept(effect.session, effect.input, delivery.reason)
+        else:
+            self._consume_draft(effect.session, version)
+        return delivery
+
+    def _consume_draft(self, session: SessionId, version: PendingDraft | None) -> None:
+        # A new edit staged during the attempt belongs to a later review, even if the words match.
+        if version is not None and self._registry.drafts.get(session) is version:
+            _ = self._became(self._registry.unstage(session))
 
     async def keyboard(self, request: KeyboardRequest) -> KeyboardOutcome:
         """Apply a command or an interrupt. It is typed into its session, and the outcome is whether that was done."""

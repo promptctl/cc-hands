@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, replace
 
-from hands.core.effects import Fritter, MaybeTyped, NotTyped, Submission, Text, Type, Typed
+from hands.core.effects import DraftTyping, Fritter, MaybeTyped, NotTyped, Submission, Text, Type, Typed
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unreached, Unwrapped, writer
 from hands.core.session import DraftName, Gone, PendingDraft, PromptText, Registry, SessionId, Staged
 from hands.core.standing import AtDialog, standing_of
@@ -99,6 +99,11 @@ class Queued:
     session: SessionId
 
 
+@dataclass(frozen=True)
+class DraftKept(NotTyped[Text]):
+    """The terminal refused before typing and the reviewed version is still staged."""
+
+
 DraftOutcome = (
     Queued
     | DestinationUnavailable
@@ -177,5 +182,8 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
         case (_, Fritter() | Pane() as by):
             if isinstance(request.authorization, Reviewed):
                 reviewed = request.authorization
-                return after, Submission(id, by, Text(text), reviewed.attempt, reviewed.label)
-            return registry, Type(id, by, Text(text))
+                # A tmux attempt keeps its version available until the writer answers.
+                return (registry if isinstance(by, Pane) else after), Submission(
+                    id, by, Text(text), reviewed.attempt, reviewed.label
+                )
+            return registry, DraftTyping(id, by, Text(text))

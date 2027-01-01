@@ -454,7 +454,12 @@ class Type[I: Input]:
 
 
 @dataclass(frozen=True)
-class Submission(Type[Text]):
+class DraftTyping(Type[Text]):
+    """A confirmed draft, distinct from an ordinary keystroke or command at the terminal boundary."""
+
+
+@dataclass(frozen=True)
+class Submission(DraftTyping):
     """A reviewed prompt. Its receipt belongs to this attempt even when the same words are sent again."""
 
     attempt: str

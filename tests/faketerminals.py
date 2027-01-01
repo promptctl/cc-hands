@@ -35,6 +35,8 @@ from hands.sessions.terminals import (
 
 # How a program that asked for bracketed paste reads a paste, as tmux and fritter bracket it.
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
+# A fake Claude prompt ready for text, with the empty input's dim placeholder.
+EMPTY_CLAUDE_PROMPT = "───────\n❯\u00a0\x1b[2mAsk Claude\x1b[0m\n───────"
 # How tmux 3.8 begins the notice it writes on a dead pane's screen: "Pane is dead (signal term, <when>)".
 DEAD = "Pane is dead"
 # The program a fake terminals' `ending` names: one no real terminal runs.

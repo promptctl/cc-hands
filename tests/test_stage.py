@@ -18,7 +18,7 @@ from typing import Any, Literal, Protocol, override
 import pytest
 from conftest import running, settled
 from doorbell import Doorbell
-from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeServer, FakeTerminals
+from faketerminals import EMPTY_CLAUDE_PROMPT, PASTE_END, PASTE_START, FakeFritters, FakePane, FakeServer, FakeTerminals
 from fixtures.sessionregistry import new_sessions
 from hosthub import HUB, Hub
 from pipecat.frames.frames import (
@@ -3456,7 +3456,7 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
     desk = session_peer(tmp_path / "desk", clock)
     await desk.sessions.apply(Joined(desk.joined(FIRST, 1), "startup"))
     socket = tmp_path / "tmux"
-    pane = FakePane("%1", 17, "build", pid=4001)
+    pane = FakePane("%1", 17, "build", pid=4001, screen=EMPTY_CLAUDE_PROMPT)
     terminals = FakeTerminals({socket: FakeServer(panes=[pane])})
     fritter = tmp_path / "fritter"
     fritters = FakeFritters({fritter: 4001})
