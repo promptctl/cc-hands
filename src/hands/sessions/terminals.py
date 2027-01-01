@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from hands.core.effects import Fritter, Input, Text, Type
+from hands.core.effects import DraftTyping, Fritter, Input, Text, Type
+from hands.core.screen import Box, typable
 from hands.core.tmux import Pane, Server, Unanswered
 from hands.sessions.child import Children
 from hands.sessions.processes import Pid
@@ -197,7 +198,24 @@ async def type_into(terminals: Terminals, fritters: Fritters, typed: Type[Input]
         case Fritter() as fritter:
             await fritters.type(fritter, typed.input, session=typed.session)
         case Pane() as pane:
+            if isinstance(typed, DraftTyping):
+                await _check_draft_input(terminals, pane)
             await terminals.type(pane, typed.input)
+
+
+async def _check_draft_input(terminals: Terminals, pane: Pane) -> None:
+    # [LAW:single-enforcer] Both reviewed sends and remote host drafts enter here.
+    # A capture is evidence of what Claude drew, not a lock on its keyboard.
+    shown = await terminals.styled(pane.socket, pane.id)
+    if isinstance(shown, Unanswered):
+        raise Untyped(f"Couldn’t read the Claude Code prompt in tmux pane {pane.id}: {shown.reason}")
+    match typable(shown):
+        case Box(drafted=False):
+            return
+        case Box(drafted=True):
+            raise Untyped("There’s unfinished input in the tmux pane. Finish or save it in Claude Code before sending")
+        case _:
+            raise Untyped("Can’t verify an empty Claude Code prompt in the tmux pane. Check that terminal before sending")
 
 
 def device(tty: str) -> int | None:

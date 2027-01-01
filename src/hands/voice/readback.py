@@ -14,6 +14,7 @@ from hands.core.drafts import (
     DifferentDraft,
     DraftAmended,
     DraftDiscarded,
+    DraftKept,
     DraftOutcome,
     DraftStaged,
     NothingStaged,
@@ -61,6 +62,8 @@ def readback(outcome: DraftOutcome, name: str) -> str:
             return f"Queued the draft for {name}."
         case Typed():
             return f"Sent the draft to {name}."
+        case DraftKept(reason=reason):
+            return f"The draft for {name} was not sent: {reason}. Your draft is still staged."
         case NotTyped(input=Text(prompt=text), reason=reason):
             return f"The draft for {name} was not sent, and is no longer staged: {reason}. It said: {_said(text)}"
         case MaybeTyped(session=id) if is_chat(id):

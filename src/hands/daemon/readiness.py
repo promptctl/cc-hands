@@ -998,11 +998,11 @@ def before_join(item: Unjoined) -> Finding:
 
 
 def prompt(member: Membership, inspect_prompt: InspectPrompt, pane: Keyboard | None = None) -> Finding:
-    """Use the same keyboard selection as a spoken request. Only a guarded keyboard can report prompt state."""
+    """Use the same keyboard selection as a spoken request. A guarded Fritter can report its current prompt state."""
     where = f"Terminal {member.pid}"
     match writer(member, pane or NotInTmux()):
         case Pane(id=target):
-            return Ready(where, f"tmux pane {target}")
+            return Ready(where, f"tmux pane {target} · Hands checks the prompt before sending a draft")
         case Unwrapped(pane=Behind()):
             return Missing(where, "Another program has the keyboard.", "Bring Claude Code to the front of its tmux pane")
         case Unwrapped(pane=PaneUnread()):

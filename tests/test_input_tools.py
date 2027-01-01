@@ -4,12 +4,14 @@ import asyncio
 import io
 import json
 from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, cast, override
 
 import pytest
-from faketerminals import FakeFritters
+from faketerminals import FakeFritters, FakePane, FakeServer, FakeTerminals, keyed
 from fixtures.sessionregistry import new_sessions
 from loguru import logger
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -25,17 +27,18 @@ from hands.core.effects import Command, Fritter, Input, Key, Submission, Text, T
 from hands.core.events import Ended, Joined, Launched, Prompted, StatusReported, Stopped
 from hands.core.session import CommandName, Membership, Ordinary, PromptId, PromptText, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Stamp, Waiting
-from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
+from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread, Unanswered
 from hands.core.turn import AgentId
 from hands.sessions.appended import Position
 from hands.sessions.audit import AuditLog, Entry, Record, Typing, TypingFailed, TypingUnconfirmed, tail
 from hands.sessions.home import Home
+from hands.sessions.hostaction import Action, SendPrompt, apply as apply_directed
 from hands.sessions.hostreport import HostName
 from hands.sessions.overview import SessionRef
 from hands.sessions.registry import Sessions
 from hands.sessions.spoolreader import Read, follow
 from hands.sessions.submissions import AppReceipts, HookReceipts
-from hands.sessions.terminals import PreparePrompt, PromptWriter, SubmitPrompt, Unconfirmed, Untyped
+from hands.sessions.terminals import PreparePrompt, PromptWriter, SubmitPrompt, Unconfirmed, Untyped, type_into
 from hands.sessions.wide import begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import BrainDoor
@@ -394,16 +397,19 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
     typed: list[Type[Input]] = []
     clock = VirtualClock()
     written: asyncio.Future[None] = asyncio.Future()
+    terminal = FakePane(pane.id, 101, pane.session, screen=EMPTY_PROMPT)
+    terminals = FakeTerminals({pane.socket: FakeServer([terminal])})
 
-    def entered(effect: Type[Input]) -> None:
+    async def type_recorded(effect: Type[Input]) -> None:
+        await type_into(terminals, FakeFritters(), effect)
         typed.append(effect)
         if isinstance(effect, Submission):
             written.set_result(None)
 
-    typist = typing_into(entered)
+    typist: Callable[[Type[Input]], Awaitable[None]] = type_recorded
     hooks = HookReceipts(clock, Home(tmp_path).spool, lambda sid: sessions.live_session(sid), typist)
     writer: PromptWriter = hooks
-    sessions = new_sessions(clock=clock, typist=typist, keyboards=in_pane(pane), prepare_prompt=writer.prepare)
+    sessions: Sessions = new_sessions(clock=clock, typist=typist, keyboards=in_pane(pane), prepare_prompt=writer.prepare)
     id = SessionId("s1")
     await sessions.apply(Joined(Membership(id, 4242, Path("/code/cc-hands"), tmp_path / "none.jsonl"), "startup"))
     await sessions.apply(StatusReported(id, Report(Busy(), Stamp(1)), 0.0))
@@ -426,6 +432,85 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
         Type(id, pane, Command(CommandName("compact"), None)),
         Type(id, pane, Key("escape")),
     ]
+    assert terminal.read == "".join(keyed(effect.input) for effect in typed)
+    assert id not in sessions.pending_drafts
+
+
+EMPTY_PROMPT = "───────\n❯\u00a0\x1b[2mAsk Claude\x1b[0m\n───────"
+OCCUPIED_PROMPT = "───────\n❯\u00a0unfinished prompt\n───────"
+
+
+@pytest.mark.parametrize("prompt", [OCCUPIED_PROMPT, "Claude Code is starting"])
+async def test_a_tmux_draft_refuses_before_typing_for_local_and_directed_sends(tmp_path: Path, prompt: str) -> None:
+    pane = Pane(tmp_path / "default", "%3", "work", 0)
+    terminal = FakePane(pane.id, 101, pane.session, screen=prompt)
+    terminals = FakeTerminals({pane.socket: FakeServer([terminal])})
+    typist: Callable[[Type[Input]], Awaitable[None]] = partial(type_into, terminals, FakeFritters())
+    clock = VirtualClock()
+    receipts: PromptWriter = HookReceipts(clock, Home(tmp_path).spool, lambda sid: sessions.live_session(sid), typist)
+    sessions: Sessions = new_sessions(clock=clock, typist=typist, keyboards=in_pane(pane), prepare_prompt=receipts.prepare)
+    id = SessionId("s1")
+    await sessions.apply(Joined(Membership(id, 4242, Path("/code/cc-hands"), tmp_path / "none.jsonl"), "startup"))
+    await call(draft_tools(sessions, HostName("desk")), "stage_draft", session=id, text="run the tests", resolutions=[])
+    original = sessions.pending_drafts[id]
+
+    assert "Your draft is still staged" in await reviewed(sessions, id)
+    request = Action("test connection", 1, id, SendPrompt(original.words.text), str(original.generation))
+    assert (await apply_directed(sessions, request)).status == "unwritten"
+    assert terminal.read == ""
+    assert terminal.screen == prompt
+    assert sessions.pending_drafts[id] is original
+
+    terminal.screen = EMPTY_PROMPT
+    assert (await apply_directed(sessions, request)).status == "written"
+    assert terminal.read == keyed(Text(original.words.text))
+    assert sessions.pending_drafts[id] is original
+
+
+async def test_tmux_checks_the_latest_prompt_and_preserves_a_newer_draft_on_refusal(tmp_path: Path) -> None:
+    pane = Pane(tmp_path / "default", "%3", "work", 0)
+    terminal = FakePane(pane.id, 101, pane.session, screen=EMPTY_PROMPT)
+    reading: asyncio.Future[None] = asyncio.Future()
+    captured: asyncio.Future[None] = asyncio.Future()
+
+    class GatedTerminals(FakeTerminals):
+        @override
+        async def styled(self, socket: Path, pane: str) -> str | Unanswered:
+            assert (socket, pane) == (destination.socket, destination.id)
+            reading.set_result(None)
+            await captured
+            return terminal.screen
+
+    destination = pane
+
+    async def current_pane(pids: Sequence[int]) -> list[Keyboard]:
+        return [destination] * len(pids)
+
+    terminals = GatedTerminals({pane.socket: FakeServer([terminal])})
+    fritters = FakeFritters()
+    typist: Callable[[Type[Input]], Awaitable[None]] = partial(type_into, terminals, fritters)
+    clock = VirtualClock()
+    receipts: PromptWriter = AppReceipts(clock, Home(tmp_path).spool, lambda sid: sessions.live_session(sid), typist, fritters)
+    keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = current_pane
+    sessions: Sessions = new_sessions(clock=clock, typist=typist, keyboards=keyboards, prepare_prompt=receipts.prepare)
+    id = SessionId("s1")
+    await sessions.apply(Joined(Membership(id, 4242, Path("/code/cc-hands"), tmp_path / "none.jsonl"), "startup"))
+    tools = draft_tools(sessions, HostName("desk"))
+    await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
+    original = sessions.pending_drafts[id]
+    confirmation: Awaitable[str] = reviewed(sessions, id)
+    sending = asyncio.ensure_future(confirmation)
+    await reading
+    destination = replace(pane, session="moved", window=3)
+    assert "Wait for the previous draft send" in await reviewed(sessions, id)
+
+    terminal.screen = OCCUPIED_PROMPT
+    await call(tools, "amend_draft", draft=id, text="run the unit tests", resolutions=[])
+    captured.set_result(None)
+    assert "was not sent" in await sending
+    assert terminal.read == ""
+    assert sessions.pending_drafts[id] is not original
+    assert sessions.pending_drafts[id].words.text == "run the unit tests"
 
 
 async def test_a_session_nobody_wrapped_whose_pane_could_not_be_read_is_refused_saying_why(tmp_path: Path) -> None:
