@@ -232,26 +232,29 @@ class Accounts:
             text.append("Signing in downloads Claude Code for Hands from Anthropic.")
         if not self.has_key:
             text.append("Sign-in opens your browser and trusts only the empty workspace Hands uses for voice.")
-        if self.app.voice.active:
+        running = self.app.voice.active
+        if running:
             text.append("Changing accounts stops the current conversation and clears unsent drafts.")
         actions = [
-            Button(("browser", "claudeai"), "Switch account" if user and user.method == "claude.ai" else "Sign in to Claude",
+            Button(("browser", "claudeai", running),
+                   "Switch account" if user and user.method == "claude.ai" else "Sign in to Claude",
                    partial(self.browser, "claudeai"), "Claude plan"),
-            Button(("browser", "console"), "Switch Console account" if user and user.method == "api_key" else "Sign in to Console",
+            Button(("browser", "console", running),
+                   "Switch Console account" if user and user.method == "api_key" else "Sign in to Console",
                    partial(self.browser, "console"), "Anthropic Console in your browser"),
         ]
         if self.has_key:
             actions = [Button(("edit-key", True), "Replace API key…", self.edit_key),
-                       Button("remove-key", "Remove API key", partial(self.key, None), "Return to browser sign-in")]
+                       Button(("remove-key", running), "Remove API key", partial(self.key, None), "Return to browser sign-in")]
         else:
             actions.append(Button(("edit-key", False), "API key…", self.edit_key, "Paste a key from Anthropic"))
         if not user and self.configured:
-            actions.append(Button("repair-claude", "Repair Claude Code", self.repair, "Keep your saved login"))
+            actions.append(Button(("repair-claude", running), "Repair Claude Code", self.repair, "Keep your saved login"))
         if user:
             if not self.has_key:
-                actions.append(Button(("sign-out", user), "Sign out", partial(self.browser, None)))
-            if not self.app.voice.active:
+                actions.append(Button(("sign-out", user, running), "Sign out", partial(self.browser, None)))
+            if not running:
                 actions.append(Button(("test-account", user), "Test connection", partial(self.test, user), "Sends one short prompt"))
-        if self.installed and not self.app.voice.active:
+        if self.installed and not running:
             actions.append(Button("refresh-account", "Refresh account", self.inspect))
         return Panel(who.title if who else "Account", "\n\n".join(text), tuple(actions))

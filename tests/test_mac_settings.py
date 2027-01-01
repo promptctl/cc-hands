@@ -114,6 +114,55 @@ def test_an_old_download_click_cannot_accept_a_new_amount_with_the_same_label(tm
     assert library.required.current is not None
 
 
+def test_a_talk_key_click_from_before_voice_started_cannot_restart_it(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    configured(mac, files)
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    _ = window.visit(Action.OPEN)
+    before = window.visit(Pane.KEY)
+    click = action_id(window, before, "Use left keys")
+    assert not mac.app.voice.active
+
+    work.run()
+    running = window.visit(Action.POLL)
+    assert mac.app.voice.active
+    assert next(button.note for button in running.buttons if button.label == "Use left keys") == (
+        "Restarts voice and clears drafts"
+    )
+    after = window.visit(Action.CHOOSE, click)
+    assert "Hold right Shift" in after.detail
+    assert len(mac.started) == 1
+    assert mac.started[0].stops == 0
+
+
+def test_a_sign_out_click_from_before_voice_started_cannot_interrupt_it(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    files = Mac(tmp_path)
+    configured(mac, files)
+    files.assets[0].path.unlink()
+    work = Manual()
+    window = Settings(mac.app, files.guide(), work)
+    _ = window.visit(Action.OPEN)
+    downloads = window.visit(Pane.DOWNLOADS)
+    _ = window.visit(Action.CHOOSE, action_id(window, downloads, "Download "))
+    work.run()  # Let the account inspection finish while speech is still downloading.
+    _ = window.visit(Action.POLL)
+    account = window.visit(Pane.ACCOUNT)
+    click = action_id(window, account, "Sign out")
+    assert not mac.app.voice.active
+
+    work.run()
+    running = window.visit(Action.POLL)
+    assert "Changing accounts stops the current conversation" in running.detail
+    assert mac.app.voice.active
+    after = window.visit(Action.CHOOSE, click)
+    assert "Sign out" in [button.label for button in after.buttons]
+    assert not window.resident.accounts.work.busy
+    assert mac.started[0].stops == 0
+
+
 def finish[T](work: Operation[T]) -> None:
     assert work.pending
     _ = work.pending.result()
