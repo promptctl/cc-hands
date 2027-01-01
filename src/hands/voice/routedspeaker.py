@@ -95,6 +95,7 @@ class RoutedSpeaker(BaseOutputTransport):
         self._writing: Synthesis | None = None
         self._receipt: PlaybackReceipt | None = None
         self._written_seconds = 0.0
+        self._delegated_call: ClientCall | None = None
         self._readback_call: ClientCall | None = None
         self._readback: bytearray | None = None
         self._readback_failed = False
@@ -154,9 +155,13 @@ class RoutedSpeaker(BaseOutputTransport):
         # [LAW:no-ambient-temporal-coupling] the egress: the sender's audio task hands this each frame queued among the
         # audio, in order, after what is ahead of it has been written.
         match frame:
-            case SpeakOnClient(play=play, receipt=receipt):
-                if await play() == "played" and receipt is not None:
-                    receipt.confirm()
+            case SpeakOnClient(call=call, play=play, receipt=receipt):
+                self._delegated_call = call
+                try:
+                    if await play() == "played" and receipt is not None:
+                        receipt.confirm()
+                finally:
+                    self._delegated_call = None
             case SpeakingIn(synthesis=synthesis, receipt=receipt):
                 self._writing, self._receipt = synthesis, receipt
                 self._written_seconds = 0.0
@@ -250,6 +255,9 @@ class RoutedSpeaker(BaseOutputTransport):
                 if self._readback_call is not None:
                     self._readback_failed = True
                     self._phone.stop_playback(self._readback_call)
+                if self._delegated_call is not None:
+                    # An uninterruptible Ended can keep the sender task alive through the cut.
+                    self._phone.stop_playback(self._delegated_call)
                 # [LAW:no-ambient-temporal-coupling] Cut and the DAC callback use the same
                 # lock. Once cut returns, the tail says whether the device took its final sample.
                 cut = self._cut_desk(self._writing)

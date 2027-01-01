@@ -29,7 +29,8 @@ from doorbell import Doorbell
 from fakechildren import FakeChildren
 from loguru import logger
 from phonehearing import hearing
-from pipecat.frames.frames import OutputAudioRawFrame
+from pipecat.frames.frames import Frame, InterruptionFrame, OutputAudioRawFrame
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.local.audio import LocalAudioTransportParams
 from pocket_tts import TTSModel
@@ -60,7 +61,7 @@ from hands.voice import phonepage
 from hands.voice.bearerroute import NO_TOKEN, REFUSED
 from hands.voice.callprotocol import silence_message
 from hands.voice.clientfront import ClientViews
-from hands.voice.clips import Clip, ReplyAddress, Sound
+from hands.voice.clips import Clip, ReplyAddress, Sound, Synthesis
 from hands.voice.cues import OPENED, SENT
 from hands.voice.echo import EchoCanceller
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
@@ -106,11 +107,11 @@ from hands.voice.player import Player
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.summaries import SummaryStore
-from hands.voice.synthesis import Ended, Synthesis
+from hands.voice.synthesis import Ended, Made
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
 from hands.voice.turnstop import Typed
 from hands.voice.voicechoice import DEFAULT, Chosen, Voice
-from hands.voice.voices import ClientVoice, Voices, hands_tts
+from hands.voice.voices import ClientVoice, InterruptedPreview, Voices, hands_tts
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
 
@@ -1108,6 +1109,15 @@ async def test_only_the_call_that_spoke_the_sentence_can_acknowledge_its_playbac
 async def test_a_native_client_hears_the_selected_voice_in_ordinary_playback_and_after_reconnecting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    hub_tail_queued = asyncio.Event()
+
+    class ObservedSpeaker(RoutedSpeaker):
+        @override
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            if isinstance(frame, Made):
+                hub_tail_queued.set()
+
     class HubModel:
         sample_rate = 24000
 
@@ -1165,7 +1175,7 @@ async def test_a_native_client_hears_the_selected_voice_in_ordinary_playback_and
     player = Player(lambda _: None, lambda: address)
     delivery: Delivery = player
     tts = hands_tts(clock, DEFAULT, phone)
-    output = RoutedSpeaker(
+    output = ObservedSpeaker(
         TransportParams(audio_out_enabled=True, audio_out_sample_rate=24000), floor, phone, lambda _: None, clock
     )
     home = Home(tmp_path)
@@ -1213,6 +1223,18 @@ async def test_a_native_client_hears_the_selected_voice_in_ordinary_playback_and
             assert not ordinary.done()
             acknowledge(second, speak)
             assert await ordinary == "played"
+
+            ordinary = asyncio.ensure_future(delivery.deliver(hands_says("Interrupt this default reply.")))
+            speak = await message(reconnected, "speak")
+            hub_tail_queued.clear()
+            preview = asyncio.ensure_future(voices.preview(Voice("mary"), "Waiting behind native speech."))
+            await hub_tail_queued.wait()
+            await run.worker.queue_frame(InterruptionFrame())
+            retired = await message(reconnected, "retire")
+            assert retired.text("utterance") == speak.text("utterance")
+            assert await ordinary == "interrupted"
+            with pytest.raises(InterruptedPreview):
+                await preview
     finally:
         await phone.stop()
 

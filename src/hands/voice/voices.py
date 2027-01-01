@@ -407,18 +407,19 @@ class SaidInTTS(PocketTTSService):
         voice = require_given(self._settings.voice, "Pocket TTS voice")
         preview = self._making is not None and self._making.sample_voice is not None
         # The client's text playback has a default-only renderer. Other voices travel as hub audio.
-        if isinstance(self._reply_to, ClientCall) and self._client is not None and voice == source(DEFAULT) and not preview:
-            play = self._client.speech_on_client(self._reply_to, text, self._turn_id)
+        destination = self._reply_to
+        if isinstance(destination, ClientCall) and self._client is not None and voice == source(DEFAULT) and not preview:
+            play = self._client.speech_on_client(destination, text, self._turn_id)
             if play is not None:
                 self._local_audio_expected.setdefault(context_id, False)
-                yield SpeakOnClient(play, receipt)
+                yield SpeakOnClient(destination, play, receipt)
                 return
         self._local_audio_expected[context_id] = True
         synthesis = Synthesis(
             voice,
             text,
             begun(self._clock),
-            self._reply_to,
+            destination,
             self._turn_id,
             self._clip,
             line=sentence.line,

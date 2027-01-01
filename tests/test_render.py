@@ -181,6 +181,7 @@ class Modelless(SaidInTTS):
             text_filters=[SpokenForm()],
         )
         self._clock = clock
+        self._local_audio_expected = {}
 
 
 def model_makes(monkeypatch: pytest.MonkeyPatch, frames: Sequence[Frame]) -> None:
