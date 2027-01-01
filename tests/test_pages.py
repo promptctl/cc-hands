@@ -17,6 +17,7 @@ from aiohttp import web
 from conftest import captured_under, events, patiently
 from pagefixtures import ERROR_MARK, Fault, Hands, Opened
 from playwright.async_api import (
+    APIResponse,
     Browser,
     ElementHandle,
     FloatRect,
@@ -393,6 +394,51 @@ async def test_words_typed_on_the_conversation_page_are_sent_to_hands(browser: O
     await expect(page.get_by_label("Type to hands")).to_have_value("")
     await expect(page.locator("#state")).to_have_text("")
     assert hands.typed == ["what is on the backlog"]
+
+
+class ConversationSend(Protocol):
+    def fetch(self) -> Awaitable[APIResponse]: ...
+    def fulfill(self, *, response: APIResponse) -> Awaitable[None]: ...
+
+
+@pytest.mark.parametrize("second_draft", ["what changed", "what is on the backlog"], ids=["new text", "same text retyped"])
+async def test_a_conversation_send_leaves_the_next_edit_available_to_send(
+    browser: Opened, hands: Hands, second_draft: str,
+) -> None:
+    page = await browser.open(hands.address("/conversation"))
+    first_answer, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_first_answer(route: ConversationSend) -> None:
+        response = await route.fetch()
+        if not first_answer.is_set():
+            first_answer.set()
+            await release.wait()
+        await route.fulfill(response=response)
+
+    await page.route("**/conversation/typed", hold_first_answer)
+    editor = page.get_by_label("Type to hands")
+    send = page.get_by_role("button", name="Send")
+    question = "what is on the backlog"
+    try:
+        await editor.fill(question)
+        await editor.press("Enter")
+        await first_answer.wait()
+        assert hands.typed == [question]
+        await expect(send).to_be_disabled()
+
+        await editor.fill("")
+        await editor.fill(second_draft)
+        await editor.press("Enter")
+        await page.locator("#typing").dispatch_event("submit", {"cancelable": True})
+    finally:
+        release.set()
+
+    await expect(send).to_be_enabled()
+    await expect(editor).to_have_value(second_draft)
+    assert hands.typed == [question]
+    await page.get_by_role("button", name="Send").click()
+    await expect(editor).to_have_value("")
+    assert hands.typed == [question, second_draft]
 
 
 async def test_a_tool_call_opened_on_the_conversation_page_stays_open_as_the_conversation_is_drawn_again(
