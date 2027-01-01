@@ -3,16 +3,18 @@ transcript, once a period, and through now before a turn's hook is applied, so t
 had said by then on every channel."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from loguru import logger
 
 from hands.core.effects import HookReply
 from hands.core.events import Event, Prompted, Stopped
+from hands.core.session import Membership, SessionId
 from hands.sessions.hooks import Hook, PermissionHook
 from hands.sessions.registry import Sessions, StopHeld
 from hands.sessions.statusfile import Statuses
 from hands.sessions.tail import Tails
+from hands.sessions.transcript import NameRead
 
 # How late Claude Code setting a session's status is heard, and how late a record it has written becomes a step of the
 # turn it belongs to: what a turn narrated while it runs waits on, and a turn stopped at the keyboard. A Stop reads the
@@ -34,6 +36,23 @@ class Reader:
         self._apply = apply
         self._statuses = Statuses(sessions.now)
         self._reading = asyncio.Lock()
+        sessions.attach_title_reader(self.refresh_title)
+
+    def refresh_title(self, session: SessionId) -> Awaitable[None]:
+        async def observing() -> None:
+            observed = self._sessions.live_session(session)
+            if observed is None:
+                return
+
+            def current() -> bool:
+                live = self._sessions.live_session(session)
+                return live is not None and live.generation == observed.generation and live.membership == observed.membership
+
+            read = await self._tails.title_now(observed.membership, current)
+            if read is not None:
+                self._sessions.title_read(observed, read)
+
+        return observing()
 
     async def read(self) -> None:
         """Every live session read through now, with nothing waiting on what it decided being performed: each says how
@@ -55,7 +74,15 @@ class Reader:
                 self._apply(reported)
                 for reported in self._statuses.read(self._sessions.live_ids(), self._sessions.live_session)
             ]
-            performing += [self._apply(transcribed) for transcribed in await self._tails.catch_up()]
+            before = self._sessions.live_sessions()
+
+            def title_read(member: Membership, read: NameRead) -> None:
+                # [LAW:no-ambient-temporal-coupling] The transcript worker yields the loop while it reads.
+                # Keep the membership and generation that owned the path when the read began.
+                if (observed := before.get(member.id)) is not None and observed.membership == member:
+                    self._sessions.title_read(observed, read)
+
+            performing += [self._apply(transcribed) for transcribed in await self._tails.catch_up(title_read=title_read)]
         return performing
 
     async def hooked(self, hook: Hook) -> StopHeld | None:

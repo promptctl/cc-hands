@@ -9,7 +9,7 @@ from typing import override
 
 from fakechildren import FakeChildren
 from faketerminals import FakeFritters
-from fixtures.sessionregistry import new_sessions
+from fixtures.sessionregistry import new_sessions, reader_for
 from pipecat.frames.frames import Frame, InterruptionFrame
 from pipecat.processors.frame_processor import FrameDirection
 from served import DESK, every_act
@@ -116,6 +116,7 @@ class Conversation:
             clock=self.clock, changes=changes, prepare_prompt=adapter, record=self.events.append if record is None else record
         )
         self.hosts = HostRegistry()
+        self.reader = reader_for(self.sessions)
         self.reporter = Reporter(self.sessions, asyncio.Event(), self.clock, 5)
         self.spans = spans or CallSpans()
         self.shop = Membership(SHOP, 401, Path("/work/Shop"), directory / "shop.jsonl", directory / "first.sock")
@@ -184,6 +185,7 @@ class Conversation:
 async def start(desk: Conversation) -> None:
     for member in (desk.shop, desk.bill):
         await desk.sessions.apply(Joined(member, "startup"))
+    await desk.reader.read()
     desk.report()
 
 

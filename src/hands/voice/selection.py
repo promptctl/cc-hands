@@ -339,7 +339,7 @@ class Selection:
         return read_back(question, "which session the user meant")
 
 
-def local_choice(
+async def local_choice(
     session: str, sessions: Sessions, local_host: HostName, hosts: ReadHosts, selection: Selection | None
 ) -> Choice | Result | None:
     """A listed local project, a clarification or refusal, or an ID straight from the local briefing."""
@@ -359,10 +359,12 @@ def local_choice(
             return choice
         if choice.row["ref"]["host"] != local_host:
             return {"error": "That session is on another host. Choose a local session."}
-        listing = sessions.listing(choice.row["ref"]["session_id"])
     chat = sessions.chats.get(choice.session.id)
+    if chat is None:
+        await sessions.refresh_title(choice.session.id)
+        listing = sessions.listing(choice.session.id)
     same = choice.session.same_choice(chat.report()) if chat else choice.matches_local(listing)
-    if not choice.current(snapshot) or not same:
+    if not choice.current(hosts()) or not same:
         return {"error": "That session changed or closed. Ask for the current list."}
     return choice
 

@@ -81,8 +81,7 @@ class Reporter:
         # Set by the registry as it changes (Sessions' `changed`): each is read again then.
         self._changed = changed
         self._clock = clock
-        # How often they are read again with no change told: a session's name is its transcript's, which no change
-        # to the registry says the setting of.
+        # How often they are checked again with no change told.
         self._period = period
         self._starter = starter
         self._names = names
@@ -103,8 +102,7 @@ class Reporter:
             offered = sent.get(session)
 
             def current(sid: SessionId) -> Session | None:
-                # [LAW:one-source-of-truth] /rename changes the transcript before the next
-                # report. Use the same live title as the inventory on both sides of the read.
+                # The selected transcript is refreshed on both sides of the awaited detail read.
                 listing = self._sessions.listing(sid)
                 if listing is None or not isinstance(listing.session, Session) or offered is None:
                     return None
@@ -115,7 +113,7 @@ class Reporter:
             if offered and self._sessions.desktop and session in self._sessions.chats:
                 detail, _ = await self._sessions.desktop.detail(offered)
             else:
-                detail = await read_detail(current, session)
+                detail = await read_detail(current, session, refresh=self._sessions.refresh_title)
             if detail.kind == "gone":
                 # The hub must hear the replacement choices before it receives this refusal.
                 await ongoing.publish(channel, sent)

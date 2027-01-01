@@ -136,8 +136,8 @@ def draft_tools(
                 aliases.add(as_heard(listing.name))
         return Destination(id, DraftName(label, frozenset(aliases)))
 
-    def destination(session: str) -> Destination | Result:
-        choice = local_choice(session, sessions, local_host, hosts, current())
+    async def destination(session: str) -> Destination | Result:
+        choice = await local_choice(session, sessions, local_host, hosts, current())
         if choice is None:
             id = SessionId(session)
             return local(id, sessions.listing(id))
@@ -212,7 +212,7 @@ def draft_tools(
             text: The prompt, including every restriction the speaker gave.
             resolutions: Each spoken phrase turned into an exact name, with its intended spelling. Empty when none.
         """
-        target = destination(session)
+        target = await destination(session)
         if not isinstance(target, Destination):
             return target
         try:
