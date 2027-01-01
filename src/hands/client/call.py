@@ -128,6 +128,8 @@ async def call(
                 ) as response:
                     if response.status == 409:
                         raise RuntimeError("Another device has the call. Choose Connect to take it.")
+                    if response.status == 401 and (recovery := pairing.recovery) is not None:
+                        raise RuntimeError(recovery)
                     if response.status != 200:
                         raise RuntimeError(f"The hub refused the call (HTTP {response.status}).")
                     body: Body = response

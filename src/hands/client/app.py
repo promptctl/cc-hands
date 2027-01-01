@@ -3,11 +3,11 @@
 import argparse
 import asyncio
 import json
-import ssl
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -17,7 +17,7 @@ from hands.client.call import call
 from hands.client.controller import Recognize, Render
 from hands.client.media import Devices
 from hands.client.native import Native
-from hands.client.pairing import Pairing
+from hands.client.pairing import Pairing, PairingLink, hub_trust, read_link, save_pairing
 from hands.clock import Clock
 from hands.sessions.audit import AuditLog
 from hands.tasks import cancel_and_wait
@@ -27,7 +27,21 @@ from hands.voice.callprotocol import Claim
 from hands.voice.keys import tapped
 from hands.voice.pushtotalk import KeyEvent
 
-type Command = tuple[Pairing | None, Claim] | Literal["diagnose"] | None
+_ALLOW_INPUTS = "Allow Microphone and Input Monitoring for Hands Client in System Settings, then Connect."
+
+
+@dataclass(frozen=True)
+class PairHub:
+    link: PairingLink
+    connect: bool
+
+
+@dataclass(frozen=True)
+class ConnectHub:
+    claim: Claim
+
+
+type Command = PairHub | ConnectHub | Literal["diagnose", "disconnect"] | None
 
 
 class Commands(Protocol):
@@ -100,10 +114,7 @@ class Calls:
                     # [LAW:carrying-cost] The client reuses the model workers across calls. Cancelling this call's
                     # wait must leave their one load available for its replacement.
                     await asyncio.shield(loading)
-                trusted = ssl.create_default_context()
-                authority = talkkey.directory() / "hub-ca.pem"
-                if authority.is_file():
-                    trusted.load_verify_locations(cafile=authority)
+                trusted = hub_trust(talkkey.directory() / "hub-ca.pem")
                 self.status(f"Connecting to {pair.origin}…")
                 hardware = Devices(self.clock)
                 try:
@@ -166,8 +177,7 @@ def main() -> None:
         try:
             if link is not None:
                 pair = Pairing.read(link.read_text())
-                authority = link.parent / "hub-ca.pem"
-                trusted = ssl.create_default_context(cafile=authority if authority.is_file() else None)
+                trusted = hub_trust(link.parent / "hub-ca.pem")
                 await call(pair, device, clock.token(16), "resume", trusted, clock, None,
                            global_key, None, None, native.status)
                 report.update(connected=True, device=device)
@@ -184,10 +194,26 @@ def main() -> None:
         ready.set_result((asyncio.get_running_loop(), queue))
         commands: Commands = queue
         while (command := await commands.get()) is not None:
-            if command == "diagnose":
-                await diagnose()
-            else:
-                await calls.change(*command)
+            try:
+                match command:
+                    case "diagnose":
+                        await diagnose()
+                    case "disconnect":
+                        await calls.change(None, "take")
+                    case PairHub(link=pasted, connect=connect):
+                        native.status(f"Pairing with {pasted.origin}…")
+                        paired = await save_pairing(pasted, native.save, talkkey.directory() / "hub-ca.pem", clock)
+                        if connect:
+                            await calls.change(paired, "take")
+                        else:
+                            native.status(f"Paired with {paired.origin}. {_ALLOW_INPUTS}")
+                    case ConnectHub(claim=claim):
+                        if (pair := native.pairing()) is None:
+                            native.status("Choose Pair with Hub and paste the link from hands phone.")
+                        else:
+                            await calls.change(pair, claim)
+            except (ValueError, RuntimeError, OSError) as error:
+                native.status(str(error))
         await calls.change(None, "take")
 
     def drive() -> None:
@@ -198,36 +224,33 @@ def main() -> None:
     thread.start()
     loop, queue = ready.result()
 
-    def change(pair: Pairing | None, claim: Claim) -> None:
-        _ = tell(loop, queue.put_nowait, (pair, claim))
+    def enqueue(command: Command) -> None:
+        _ = tell(loop, queue.put_nowait, command)
 
     def act(action: bytes, value: bytes) -> None:
         try:
             if output is not None:
                 if action != b"ready":
                     return
-                _ = tell(loop, queue.put_nowait, "diagnose")
+                enqueue("diagnose")
                 return
             if action == b"disconnect":
-                change(None, "take")
+                enqueue("disconnect")
                 return
-            if action == b"pair":
-                native.save(Pairing.read(value.decode()))
-            if native.microphone() != "authorized" or not eventtap.granted():
+            pasted = read_link(value.decode()) if action == b"pair" else None
+            allowed = native.microphone() == "authorized" and eventtap.granted()
+            if not allowed:
                 if action != b"ready":
                     if native.microphone() == "undetermined":
                         native.ask_microphone()
                     if not eventtap.granted():
                         eventtap.ask()
-                native.status(
-                    "Allow Microphone and Input Monitoring for Hands Client in System Settings, then Connect."
-                )
-                return
-            pair = native.pairing()
-            if pair is None:
-                native.status("Choose Pair with Hub and paste the link from hands phone.")
+            if pasted is not None:
+                enqueue(PairHub(pasted, allowed))
+            elif allowed:
+                enqueue(ConnectHub("resume" if action == b"ready" else "take"))
             else:
-                change(pair, "resume" if action == b"ready" else "take")
+                native.status(_ALLOW_INPUTS)
         except (ValueError, RuntimeError, OSError) as error:
             native.status(str(error))
 

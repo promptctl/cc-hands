@@ -2,21 +2,28 @@
 
 import asyncio
 import json
-from collections.abc import Awaitable
+import ssl
+from collections.abc import AsyncGenerator, Awaitable, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict, cast, override
+from urllib.parse import urlsplit
 
+import pytest
 from aiohttp import web
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
 from aiortc import RTCSessionDescription
 
+from hands.client import pairing as native_pairing
+from hands.client.pairing import Pairing, read_link, save_pairing
+from hands.core.bearer import bearer
 from hands.sessions.wide import Begun
 from hands.virtualclock import VirtualClock
 from hands.voice.bearerroute import PAIRING
-from hands.voice.pairing import Grant
+from hands.voice.pairing import REDEEM, VALID_FOR, Grant, Invitation
 from hands.voice.phone import Offer
 from hands.voice.phonepage import phone_routes
 from hands.voice.wifi import Wifi
@@ -53,6 +60,26 @@ class Peer(asyncio.Transport):
     @override
     def get_extra_info(self, name: str, default: object = None) -> object:
         return (self.address, 12345) if name == "peername" else default
+
+
+async def routed(
+    app: web.Application, method: str, path: str, headers: Mapping[str, str],
+    body: dict[str, object] | None = None, *, loopback: bool = False,
+) -> web.Response:
+    loop = asyncio.get_running_loop()
+    payload = StreamReader(BaseProtocol(loop), 2**16, loop=loop)
+    if body is not None:
+        _ = payload.feed_data(json.dumps(body).encode())
+    payload.feed_eof()
+    message = make_mocked_request(
+        method, path, headers=headers, app=app, payload=payload,
+        transport=Peer("127.0.0.1" if loopback else "192.0.2.20"),
+    )
+    router: Router = app.router
+    match = await router.resolve(message)
+    response = await match.handler(message)
+    assert isinstance(response, web.Response)
+    return response
 
 
 class Calls:
@@ -121,7 +148,6 @@ async def test_phone_routes_supply_the_browser_contract() -> None:
             *phone_routes(clock, calls, "desktop-fixture", lambda _: None),
         ]
     )
-    router: Router = app.router
 
     # [LAW:effects-at-boundaries] The fixture names opaque credentials. In the provider replay, use what the real route issued.
     issued: dict[str, str] = {}
@@ -133,22 +159,9 @@ async def test_phone_routes_supply_the_browser_contract() -> None:
             "Host": "127.0.0.1:47616",
             **{key: issued.get(value, value) for key, value in request["headers"].items()},
         }
-        loop = asyncio.get_running_loop()
-        payload = StreamReader(BaseProtocol(loop), 2**16, loop=loop)
-        if "body" in request:
-            _ = payload.feed_data(json.dumps(request["body"]).encode())
-        payload.feed_eof()
-        message = make_mocked_request(
-            request["method"],
-            request["path"],
-            headers=headers,
-            app=app,
-            payload=payload,
-            transport=Peer("127.0.0.1" if loopback else "192.0.2.20"),
+        response = await routed(
+            app, request["method"], request["path"], headers, request.get("body"), loopback=loopback,
         )
-        match = await router.resolve(message)
-        response = await match.handler(message)
-        assert isinstance(response, web.Response)
         assert response.status == expected["status"], (name, response.status, response.text)
         for header, value in expected.get("headers", {}).items():
             assert response.headers.get(header) == value, (name, header)
@@ -199,3 +212,86 @@ async def test_phone_routes_supply_the_browser_contract() -> None:
         assert grant is disconnected
     assert disconnected.token == joined.text
     assert not disconnected.active
+
+
+async def test_a_native_invitation_is_saved_as_a_reusable_grant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    clock = VirtualClock(datetime(2026, 1, 1, tzinfo=UTC))
+    hosts: dict[str, web.Application] = {}
+    exchanges: list[str] = []
+    saved: list[Pairing] = []
+
+    def offer_link(address: str) -> tuple[Invitation, Calls, web.Application]:
+        wifi = Wifi(clock, addresses=lambda: [address])
+        invite = wifi.offer(47616)
+        assert isinstance(invite, Invitation)
+        calls = Calls("answer-sdp")
+        app = web.Application()
+        app[PAIRING] = wifi.pairing
+        _ = app.add_routes([
+            *wifi_routes(wifi, "desktop-fixture", lambda _: None, calls.disconnect),
+            *phone_routes(clock, calls, "desktop-fixture", lambda _: None),
+        ])
+        hosts[invite.address] = app
+        return invite, calls, app
+
+    class Reply:
+        def __init__(self, response: web.Response) -> None:
+            self.status = response.status
+            self._text = response.text or ""
+
+        async def text(self) -> str:
+            return self._text
+
+    class Session:
+        @asynccontextmanager
+        async def post(
+            self, url: str, *, headers: dict[str, str], ssl: ssl.SSLContext, allow_redirects: bool,
+        ) -> AsyncGenerator[Reply]:
+            address = urlsplit(url)
+            assert ssl.check_hostname and not allow_redirects
+            exchanges.append(address.path)
+            origin = f"{address.scheme}://{address.netloc}"
+            yield Reply(await routed(hosts[origin], "POST", address.path, headers))
+
+    @asynccontextmanager
+    async def session() -> AsyncGenerator[Session]:
+        yield Session()
+
+    monkeypatch.setattr(native_pairing.aiohttp, "ClientSession", session)
+    invite, calls, hub = offer_link("192.0.2.10")
+    authority = tmp_path / "hub-ca.pem"
+    confirmed = await save_pairing(read_link(invite.link), saved.append, authority, clock)
+    assert saved == [confirmed]
+    assert confirmed.token != invite.code
+
+    with pytest.raises(ValueError, match="Disconnect the existing pairing"):
+        _ = Pairing.read(invite.link)
+    expired, _, _ = offer_link("192.0.2.11")
+    clock.advance(VALID_FOR.total_seconds())
+    with pytest.raises(ValueError, match="copy a fresh link"):
+        _ = await save_pairing(read_link(expired.link), saved.append, authority, clock)
+
+    unsaved, _, _ = offer_link("192.0.2.12")
+
+    def keychain_failed(_pair: Pairing) -> None:
+        raise RuntimeError("Keychain is locked.")
+
+    with pytest.raises(RuntimeError, match="couldn't save it.*Disconnect the existing pairing"):
+        _ = await save_pairing(read_link(unsaved.link), keychain_failed, authority, clock)
+    assert saved == [confirmed]
+    # Connect and reconnect use the stored grant through the same offer route that rejected the invitation.
+    restored = Pairing.read(f"{saved[0].origin}/#{saved[0].token}")
+    template = {"page": "mac-page", "device": "mac", "rate": 16000, "type": "offer", "sdp": "test-sdp"}
+    denied = await routed(hub, "POST", "/offer", {"Authorization": bearer(invite.code)}, {**template, "claim": "take"})
+    assert denied.status == 401
+    for claim in ("take", "resume"):
+        connected = await routed(
+            hub, "POST", "/offer", {"Authorization": bearer(restored.token)}, {**template, "claim": claim},
+        )
+        assert connected.status == 200
+    assert [each.asked.claim for each, _, _, _ in calls.offers] == ["take", "resume"]
+    first, second = [grant for _, _, _, grant in calls.offers]
+    assert first is not None and first is second and first.token == restored.token
+    assert exchanges == [REDEEM, REDEEM, REDEEM]

@@ -127,12 +127,18 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
     decoder: Recognize = recognize
     renderer: Render = render
     where = Pairing.read(str(server.make_url("/")) + "#test-bearer")
-    running: Coroutine[object, object, None] = call(
-        where, "mac", "page", "take", trusted, SYSTEM, hardware, keyboard, decoder, renderer, lambda _: None
-    )
-    watching: Coroutine[object, object, None] = observe()
-    tasks = [asyncio.create_task(running), asyncio.create_task(watching)]
+    tasks: list[asyncio.Task[None]] = []
     try:
+        with pytest.raises(RuntimeError, match="no longer recognizes this pairing.*copy a fresh link"):
+            await call(
+                Pairing(where.origin, "phone.revoked"), "mac", "page", "resume", trusted, SYSTEM,
+                None, keyboard, None, None, lambda _: None,
+            )
+        running: Coroutine[object, object, None] = call(
+            where, "mac", "page", "take", trusted, SYSTEM, hardware, keyboard, decoder, renderer, lambda _: None
+        )
+        watching: Coroutine[object, object, None] = observe()
+        tasks = [asyncio.create_task(running), asyncio.create_task(watching)]
         async with asyncio.timeout(10):
             into = await keys
             into(Pressed(0))
