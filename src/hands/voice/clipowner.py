@@ -340,7 +340,11 @@ class ClipOwner(FrameProcessor):
             case True, None:
                 self._clips += 1
                 call = self._gate.phone_call if self._gate.place == "phone" else None
-                clip = Clip(self._clips, self._gate.opened, call)
+                opener = self._gate.opened
+                # [LAW:no-ambient-temporal-coupling] The recording keeps its source even when the call has left
+                # by the time transcription starts. A phone wake captures PCM regardless of the call's press mode.
+                client_recognizes = call is not None and opener == "phone push-to-talk" and self._gate.phone_client_recognizes
+                clip = Clip(self._clips, opener, call, client_recognizes=client_recognizes)
                 self._open = _OpenClip(clip, self._gate.turn)
                 await self.push_frame(GateTurnOpened(clip=clip, turn=self._gate.turn))
                 # What the press heard while arming, or the second the desk heard while listening, is the clip's start.

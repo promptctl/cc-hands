@@ -143,6 +143,7 @@ class Gate:
     ended: tuple[Fate, ...] = ()
     # The connected call may still be present while the desk holds the floor.
     phone_call: ClientCall | None = None
+    phone_client_recognizes: bool = False
 
     @property
     def state(self) -> GateState:
@@ -236,13 +237,19 @@ class Gate:
         left, gate = self._vacated(None)
         return left, replace(gate, position=Resting(gate.opened), place=to)
 
-    def called(self, to: Place, call: ClientCall | None = None) -> tuple[tuple[Move, ...], "Gate"]:
+    def called(
+        self, to: Place, call: ClientCall | None = None, *, client_recognizes: bool = False,
+    ) -> tuple[tuple[Move, ...], "Gate"]:
         """The moves made, and the gate, once a call has come, `to` the phone, or gone, `to` the desk.
 
         A page can call again by itself, so a call that comes never cuts off a press or a clip at the desk, whoever's:
         hands stays for it, and the phone's first press takes it there. One that goes takes the phone's audio with it,
         so its clip is sent as it stands. The phone's listening is the call's: a call that comes or goes leaves it off."""
-        gate = replace(self, listening=self.listening - {"phone"}, phone_call=call if to == "phone" else None)
+        gate = replace(
+            self, listening=self.listening - {"phone"},
+            phone_call=call if to == "phone" else None,
+            phone_client_recognizes=to == "phone" and client_recognizes,
+        )
         match to, self.position:
             case "phone", Arming() | Open():
                 return (), gate
@@ -550,11 +557,11 @@ class FloorControl:
             lambda gate: gate.step(how, by) if gate.turn == turn else ((), gate), by, released_at=released_at
         )
 
-    def go(self, to: Place, call: ClientCall | None = None) -> None:
+    def go(self, to: Place, call: ClientCall | None = None, *, client_recognizes: bool = False) -> None:
         """Report that a call has come, `to` the phone, or gone, `to` the desk. A clip it sends is told to the watchers; no
         tone follows it, for the call it would sound to is gone or not the one hands was at."""
         previous = self._gate.phone_call
-        self._become(lambda gate: gate.called(to, call), "call")
+        self._become(lambda gate: gate.called(to, call, client_recognizes=client_recognizes), "call")
         if previous != self._gate.phone_call and self._call_end is not None:
             self._call_end.set_result(None)
             self._call_end = None

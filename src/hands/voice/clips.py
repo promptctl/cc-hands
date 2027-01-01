@@ -86,6 +86,7 @@ class Clip:
     number: int
     opener: Opener
     call: ClientCall | None = None
+    client_recognizes: bool = False
 
     @property
     def reply_to(self) -> ReplyTo:
