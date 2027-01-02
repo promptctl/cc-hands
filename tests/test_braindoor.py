@@ -156,9 +156,18 @@ async def test_the_brain_and_the_mac_change_the_same_player(tmp_path: Path) -> N
     )
     assert "set_mini_player" not in served_tools(turn, every_act(sessions, home))
     command = served_tools(turn, every_act(sessions, home, mini=mini))["set_mini_player"].tool
-    assert command.properties["action"]["enum"] == ["show", "hide", "stay", "auto", "dot", "small", "medium", "large"]
+    assert command.properties["action"]["enum"] == [
+        "show", "hide", "stay", "auto", "dot", "small", "medium", "large", "conversation", "notices", "sessions", "collapse",
+    ]
     mini.choose("medium")
-    assert result_of(await command.body(action="stay")) == {"visible": True, "stay_visible": True, "size": "medium"}
+    assert result_of(await command.body(action="sessions")) == {
+        "visible": True, "stay_visible": False, "size": "medium", "panel": "sessions",
+    }
+    assert mini.view()["panel"] == "sessions"
+    mini.choose("collapse")
+    assert result_of(await command.body(action="stay")) == {
+        "visible": True, "stay_visible": True, "size": "medium", "panel": None,
+    }
     assert mini.view()["pinned"]
     _ = await command.body(action="hide")
     assert not mini.view()["visible"]

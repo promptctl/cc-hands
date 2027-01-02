@@ -151,6 +151,7 @@ from hands.voice.readback import identifier, spoken_name
 from hands.voice.refocus import Refocus
 from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.selection import ConversationSelections
+from hands.voice.sessionpicker import SessionPicker
 from hands.voice.speech import relay
 from hands.voice.summaries import SummaryStore
 from hands.voice.summarising import SUMMARIES_TIMEOUT_SECONDS, keep_summarising
@@ -719,7 +720,8 @@ async def run(
                         run_start,
                         environment,
                         gallery,
-                        mini,
+                        PlayerControls(mini, voice.audio, SessionPicker(home, sessions, registry, this_host))
+                        if mini is not None and not isinstance(voice.audio, RemoteAudio) else None,
                     )
     return Ended(None if voice is None else _wall(clock, voice.audio.output().sounded_at), sessions.live_count())
 
@@ -850,7 +852,7 @@ async def converse(
     run_start: Start,
     environment: Mapping[str, str],
     gallery: Gallery,
-    mini: MiniPlayer | None = None,
+    mini: PlayerControls | None = None,
 ) -> None:
     """Run the pipeline and what feeds it until the run is told to stop, telling `stop` of whatever fails, the pipeline
     ending on its own among them. The start is ready, and ends, once the pipeline has started."""
@@ -859,7 +861,7 @@ async def converse(
     pipeline.watch(voice.worker)
     async def notify(text: str) -> bool:
         if mini is not None:
-            mini.notice(text)
+            mini.player.notice(text)
         return await post_notification(text, children)
 
     channel = SystemChannel(
@@ -1065,7 +1067,7 @@ async def converse(
                             wake_models,
                             runtime,
                             read_detail=read_detail,
-                            mini=PlayerControls(mini, desk) if mini is not None and desk is not None else None,
+                            mini=mini,
                             wifi=Wifi(clock, started=heart.started_at.isoformat())
                             if home.application else None,
                         ),

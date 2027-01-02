@@ -887,12 +887,15 @@ def mini_player_tool(mini: MiniPlayer) -> Tool[Result]:
 
         Args:
             action: Show it now, hide it until the next exchange, keep it visible with stay,
-                or resume fading after conversations with auto. A size changes the layout
-                without changing visibility.
+                or resume fading after conversations with auto. Open conversation, notices
+                or sessions to keep that panel visible. Collapse returns to the chosen size.
+                Choosing a size closes the panel and leaves a hidden player hidden.
         """
         mini.choose(action)
         view = mini.view()
-        return {"visible": view["visible"], "stay_visible": view["pinned"], "size": view["size"]}
+        return {
+            "visible": view["visible"], "stay_visible": view["pinned"], "size": view["size"], "panel": view["panel"],
+        }
 
     return tool(set_mini_player)
 
