@@ -1,5 +1,6 @@
 // The main thread owns AppKit. Settings callbacks run in order alongside the resident voice service.
 #import <AppKit/AppKit.h>
+#import "mini-player.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreServices/CoreServices.h>
 #include <notify.h>
@@ -141,12 +142,13 @@ void HandsAskAutomation(const char *bundle) {
 // The numbers are the public callback ABI in daemon/application.py.
 typedef NS_ENUM(int, HandsAction) {
     HandsOpen, HandsPoll = 3, HandsShow, HandsTerminal, HandsQuit, HandsHelp, HandsConnectPhone, HandsSaveKey, HandsDismiss,
-    HandsChoose
+    HandsChoose, HandsPlayerAction
 };
 typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 
 @interface HandsSetupWindow : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
+@property (strong) HandsPlayer *player;
 @property (strong) NSTextField *title;
 @property (strong) NSTextField *detail;
 @property (strong) NSTextField *results;
@@ -210,6 +212,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
 - (void)finish {
     [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
     [self.timer invalidate];
+    [self.player.presentation present:nil];
     [self.hand.menu cancelTracking];
     if (self.hand) [NSStatusBar.systemStatusBar removeStatusItem:self.hand];
     self.hand = nil;
@@ -383,6 +386,22 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     self.phone.hidden = !allowed;
 }
 
+- (void)attachPlayer:(HandsPlayer *)player toMenu:(NSMenu *)menu {
+    self.player = player;
+    __weak HandsSetupWindow *owner = self;
+    self.player.presentation.send = ^(NSString *command, dispatch_block_t accepted) {
+        HandsSetupWindow *guide = owner;
+        if (!guide || guide.quitting) return;
+        // [LAW:no-ambient-temporal-coupling] Each click precedes Quit on this queue. Closing
+        // Settings discards pending navigation, never a Mini Player action.
+        dispatch_async(guide.callbacks, ^{
+            guide.check((__bridge void *)guide, HandsPlayerAction, command.UTF8String);
+            dispatch_async(dispatch_get_main_queue(), accepted);
+        });
+    };
+    [menu addItemWithTitle:@"Mini Player" action:nil keyEquivalent:@""].submenu = self.player.options;
+}
+
 - (void)installMenus {
     NSMenu *bar = [NSMenu new];
     NSMenu *app = [[NSMenu alloc] initWithTitle:@"Hands"];
@@ -407,6 +426,7 @@ typedef bool (*HandsCheck)(void *, HandsAction, const char *);
     NSMenu *menu = [NSMenu new];
     self.state = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
+    [self attachPlayer:[HandsPlayer new] toMenu:menu];
     [menu addItemWithTitle:@"Settings…" action:@selector(showVoice:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"How to use Hands" action:@selector(showHelp:) keyEquivalent:@""].target = self;
     self.terminal = [menu addItemWithTitle:@"Claude Code…" action:@selector(project:) keyEquivalent:@""];
@@ -580,6 +600,20 @@ void HandsMenu(const char *label, const char *detail, bool terminal) {
         HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
         [controller showMenu:title detail:status terminal:terminal];
     });
+}
+
+void HandsMiniPlayer(const char *json) {
+    @autoreleasepool {
+        // [LAW:effects-at-boundaries] The service calls from a worker. Only immutable data crosses to AppKit.
+        NSData *data = json ? [NSData dataWithBytes:json length:strlen(json)] : nil;
+        NSError *error = nil;
+        NSDictionary *view = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error] : nil;
+        if (error) NSLog(@"Couldn’t read Mini Player state: %@", error.localizedDescription);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HandsSetupWindow *controller = (HandsSetupWindow *)NSApp.delegate;
+            if (!controller.quitting) [controller.player.presentation present:view];
+        });
+    }
 }
 
 void HandsFront(int pid) {

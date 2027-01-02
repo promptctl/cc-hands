@@ -48,6 +48,7 @@ from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offe
 from hands.voice.phoneaddress import PHONE_HOST, Tailnet, Untailed, own_certificate, server_context
 from hands.voice.phonewake import wake_routes
 from hands.voice.pinnedfile import PinnedCache
+from hands.voice.playerpage import PlayerControls
 from hands.voice.summaries import SummaryStore
 from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
@@ -263,6 +264,7 @@ def phone_pages(
     *,
     read_detail: ReadDetail,
     wifi: Wifi | None = None,
+    mini: PlayerControls | None = None,
 ) -> web.Application:
     """Every page the phone opens, under the phone's `token`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
@@ -290,6 +292,8 @@ def phone_pages(
         app[WIFI] = wifi
         app[PAIRING] = wifi.pairing
         _ = app.add_routes(wifi_routes(wifi, token, record, calls.disconnect))
+        if mini is not None and wifi.started is not None:
+            _ = app.add_routes(mini.routes(clock, token, record, wifi.started))
     app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))

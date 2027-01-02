@@ -125,7 +125,7 @@ class IdleSpeaker(Protocol):
     @property
     def idle(self) -> asyncio.Event: ...
 
-    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]: ...
+    def cue(self, cue: Cue, reply_to: ReplyTo | None, *, owed_at: float) -> Played | asyncio.Future[bool]: ...
 
 
 class IdleCues:
@@ -161,7 +161,9 @@ class IdleCues:
                 if cue.spacing:
                     last[cue] = now
                 logger.info(cue.cue.line)
-                played = speaker.cue(cue.cue, cue.reply_to)
+                # [LAW:no-ambient-temporal-coupling] A folded tone is still due if the latest
+                # event it stands for came after the desk was unmuted. Only the desk decides.
+                played = speaker.cue(cue.cue, cue.reply_to, owed_at=ats[-1])
                 # [LAW:nothing-unseen] which cue played and where, how many it stood for, and how long it was held.
                 if isinstance(played, asyncio.Future):
                     played.add_done_callback(partial(_delivered, record, cue.cue.line, len(ats), now - ats[0]))

@@ -722,6 +722,7 @@ async def test_a_narration_moves_the_focus_as_the_brain_takes_it_ahead_of_what_t
     rig.stream(exchange, "api opened pull request 68.")
     await rig.worker.queue_frame(UserWords("push it"))
     await rig.until(lambda: "api opened pull request 68." in rig.out.said())
+    assert rig.stage.desk_busy()  # The desk's question is still in the queue behind the announcement.
     rig.brain.end()
     await rig.until(lambda: rig.brain.asked[1:] == [heard("push it")])
     assert rig.refocused == [(SessionId("api"), 0)]
@@ -804,6 +805,7 @@ async def test_a_users_turn_the_brain_fails_has_nothing_said_for_it(rig: Rig) ->
     await rig.say("hello")
     rig.brain.end(BrainAnswered("p1", StopFailed("unknown", "API Error: 500 overloaded")))
     await rig.until(lambda: len(rig.errors) == 1)
+    assert not rig.stage.desk_busy()
     assert rig.out.said() == []
 
 
@@ -811,11 +813,15 @@ async def test_a_turn_goes_to_the_brain_and_its_words_come_off_the_wire(rig: Rig
     await rig.say("what is running?")
     assert rig.brain.asked == [heard("what is running?")]
     exchange, route = rig.request()
+    assert rig.stage.desk_busy()
+    turn = rig.stage.desk_turn_id()
     assert route == Send((Tail(TAIL),), refusal="final", span=APART)
     rig.stream(exchange, "Two sessions ", "are running.")
     await rig.until(lambda: len(rig.out.said()) == 2)
     rig.brain.end()
     await rig.until(lambda: "LLMFullResponseEndFrame" in rig.out.shape())
+    assert turn is not None
+    assert [turn] == [f.turn_id for f in rig.out.frames if isinstance(f, ReplyStarted)]
     assert rig.out.shape() == ["LLMFullResponseStartFrame", "ReplyText", "ReplyText", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["Two sessions ", "are running."]
     # The audit log ties what was spoken to the exchange on the wire it came from.
@@ -835,6 +841,8 @@ async def test_two_calls_waiting_for_one_brain_get_their_own_prompts_and_replies
     ):
         await rig.until(lambda number=number: len(rig.brain.asked) == number)
         assert words in rig.brain.asked[-1]
+        assert not rig.stage.desk_busy()
+        assert rig.stage.desk_turn_id() is None
         assert "read the pending question\n\nwhat is its latest update?" not in rig.brain.asked[-1]
         exchange, _ = rig.request()
         answer = f"reply for {destination.device}"

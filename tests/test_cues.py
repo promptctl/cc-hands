@@ -132,7 +132,8 @@ class Speaker:
         self.destinations: list[ReplyTo | None] = []
         self.pending: list[asyncio.Future[bool]] = []
 
-    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]:
+    def cue(self, cue: Cue, reply_to: ReplyTo | None, *, owed_at: float) -> Played | asyncio.Future[bool]:
+        _ = owed_at
         self.played.append(cue)
         self.destinations.append(reply_to)
         if isinstance(reply_to, ClientCall):

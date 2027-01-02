@@ -79,6 +79,14 @@ from hands.voice.synthesis import Ended, Piece, Taken
 
 Instant = float  # seconds on the clock's `now`
 
+
+@dataclass(frozen=True, eq=False)
+class _Unmuted:
+    """An uninterrupted stretch of local sound. Queued work belongs only to the stretch it started in."""
+
+    since: Instant = float("-inf")
+
+
 # The speaker stream's period: how much sound the device takes from the playout at each callback.
 SPEAKER_PERIOD_SECS = 0.02
 
@@ -172,11 +180,12 @@ class Playback(Stream, Protocol):
     """A stream the speaker writes to."""
 
     def write(
-        self, audio: bytes, synthesis: Synthesis | None, played: Callable[[Instant], None] | None = None, /
+        self, audio: bytes, synthesis: Synthesis | None, played: Callable[[Instant], None] | None = None,
+        current: Callable[[], bool] = ..., /
     ) -> None:
         """Queue audio. Report a completed chunk's DAC time from the device callback, under the queue lock."""
         ...
-    def cut(self, writing: Synthesis | None, /) -> bool: ...
+    def cut(self, writing: Synthesis | None, /, *, cues: bool = False) -> bool: ...
     def end(self, end: Ended) -> None: ...
     def counts(self) -> dict[str, int]: ...
 
@@ -239,7 +248,8 @@ class Playout:
         self._stream = opening(self._pull)
 
     def write(
-        self, audio: bytes, synthesis: Synthesis | None, played: Callable[[Instant], None] | None = None
+        self, audio: bytes, synthesis: Synthesis | None, played: Callable[[Instant], None] | None = None,
+        current: Callable[[], bool] = lambda: True,
     ) -> None:
         """Queue sound behind what is waiting, as there is room for it, of `synthesis` or of none. A stopped stream refuses
         it, as PortAudio's does."""
@@ -250,10 +260,12 @@ class Playout:
         with self._room:
             while audio:
                 self._room.wait_for(
-                    lambda: self._stopped or len(self._waiting) < self._ahead_bytes
+                    lambda: self._stopped or not current() or len(self._waiting) < self._ahead_bytes
                     or (synthesis is not None and synthesis is self._cut)
                 )
-                if synthesis is not None and synthesis is self._cut:
+                # [LAW:no-ambient-temporal-coupling] A mute also retires a write still on the serial
+                # writer, or waiting here for room. Check under the lock shared with cut().
+                if not current() or (synthesis is not None and synthesis is self._cut):
                     return
                 if self._stopped:
                     raise OSError("the speaker stream is stopped")
@@ -269,8 +281,8 @@ class Playout:
                 self._voiced.append((len(portion), synthesis))
                 audio = audio[room:]
 
-    def cut(self, writing: Synthesis | None, /) -> bool:
-        """Discard only unplayed speech. Keep cue bytes and every accounting marker in order."""
+    def cut(self, writing: Synthesis | None, /, *, cues: bool = False) -> bool:
+        """An interruption leaves cues in place. A mute also drops cues. Both keep every accounting marker."""
         with self._room:
             # A sender cancelled on the loop can still have a write queued or asleep here.
             # The corresponding end marker follows it on the same serial writer.
@@ -285,7 +297,7 @@ class Playout:
                     kept.append(part)
                 else:
                     length, synthesis = part
-                    if synthesis is None:
+                    if synthesis is None and not cues:
                         waiting.extend(self._waiting[offset : offset + length])
                         kept.append(part)
                     offset += length
@@ -435,10 +447,13 @@ class NoOutput:
         self._stopping = threading.Condition()
 
     def write(
-        self, audio: bytes, _synthesis: Synthesis | None, _played: Callable[[Instant], None] | None = None
+        self, audio: bytes, _synthesis: Synthesis | None, _played: Callable[[Instant], None] | None = None,
+        current: Callable[[], bool] = lambda: True,
     ) -> None:
         """Take `audio`; a stopped stream refuses it, as PortAudio's does, and releases every write waiting out its time."""
         with self._stopping:
+            if not current():
+                return
             now = self._clock.now()
             self._plays_until = max(self._plays_until, now) + seconds(len(audio), self._rate, self._channels)
             if self._clock.wait_on(
@@ -446,7 +461,8 @@ class NoOutput:
             ):
                 raise OSError("the speaker stream is stopped")
 
-    def cut(self, _writing: Synthesis | None, /) -> bool:
+    def cut(self, _writing: Synthesis | None, /, *, cues: bool = False) -> bool:
+        _ = cues
         return False
 
     def end(self, end: Ended) -> None:
@@ -532,6 +548,38 @@ class Speaker(RoutedSpeaker):
         self.opened: Attached | None = None
         # Set while a stream is attached; a write waits on it through a reopen.
         self._attached = asyncio.Event()
+        self._audible: _Unmuted | None = _Unmuted()
+        self._desk_sentence: tuple[Synthesis, _Unmuted | None] | None = None
+        self._desk_active = False
+        self.on_desk_sentence: Callable[[Synthesis], None] = lambda _: None
+        self.on_desk_quiet: Callable[[], None] = lambda: None
+
+    @property
+    def muted(self) -> bool:
+        return self._audible is None
+
+    @property
+    def available(self) -> bool:
+        opened = self._held()
+        return opened is not None and self.is_usable and not isinstance(opened.device, Off)
+
+    def mute(self, muted: bool) -> None:
+        if muted == self.muted:
+            return
+        self._audible = None if muted else _Unmuted(self._clock.now())
+        if muted:
+            if (opened := self._held()) is not None:
+                opened.stream.cut(None, cues=True)
+            # A question cut short can't open a follow-up window after a later, audible sentence.
+            self._said.clear()
+            self.desk_detached()
+
+    @override
+    def _stopped(self, at: float) -> None:
+        super()._stopped(at)
+        if self._desk_active:
+            self._desk_active = False
+            self.on_desk_quiet()
 
     @override
     def desk_deaf(self) -> bool:
@@ -658,6 +706,8 @@ class Speaker(RoutedSpeaker):
 
     @override
     def _end(self, end: Ended) -> None:
+        if self._desk_sentence is not None and self._desk_sentence[0] is end.synthesis:
+            self._desk_sentence = None
         # Never waits, so an interruption that cancels the sender's audio task cannot lose it. It goes where the bytes
         # before it went, behind them on the writer thread: the stream last attached, still let go of at a reopen until
         # its writer has closed, after which every byte that stream held is accounted for and nothing of it is to play.
@@ -670,14 +720,34 @@ class Speaker(RoutedSpeaker):
 
     @override
     async def write_desk_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
-        # [LAW:dataflow-not-control-flow] every frame is written; one that comes while the transport reopens waits for
-        # the new stream, so a reply carries on over the move instead of losing its middle.
+        # [LAW:single-enforcer] This is the first point where the destination is known. A muted
+        # sentence still reaches the display, but never earns a playback receipt.
+        audible_since = self._audible
+        if synthesis is not None:
+            if self._desk_sentence is None or self._desk_sentence[0] is not synthesis:
+                # The sender can already hold a whole reply when the user unmutes.
+                if audible_since is not None and synthesis.begun.began < audible_since.since:
+                    audible_since = None
+                self._desk_sentence = synthesis, audible_since
+                self._desk_active = True
+                self.on_desk_sentence(synthesis)
+            else:
+                _, audible_since = self._desk_sentence
+        if audible_since is None or audible_since is not self._audible:
+            return self._undelivered(frame, synthesis)
+
+        def current() -> bool:
+            return audible_since is self._audible
+
+        # An unmuted reply carries on over a device change.
         await self._attached.wait()
+        if not current():
+            return self._undelivered(frame, synthesis)
         opened = cast(Attached, self.opened)
 
         loop = asyncio.get_running_loop()
         audible = frame.audio.count(0) != len(frame.audio)
-        enabled = not isinstance(opened.device, Off)
+        enabled = self.available
         tail = self.desk_chunk(synthesis) if audible and synthesis is not None and enabled else None
 
         played: Callable[[Instant], None] | None = None
@@ -689,27 +759,34 @@ class Speaker(RoutedSpeaker):
             played = reached
 
         def write() -> None:
-            if audible:
+            if audible and current():
                 self.sounded_at = self._clock.now()
-            opened.stream.write(frame.audio, synthesis, played)
+            opened.stream.write(frame.audio, synthesis, played, current)
 
         await opened.writes.settles(write)
-        if synthesis is not None and (not enabled or opened is not self._held()):
+        if synthesis is not None and (not enabled or not current() or opened is not self._held()):
             self._delivered_to = "undelivered"
             return False
         return True
 
     @override
-    def _desk_cue(self, cue: Cue, /) -> Played:
+    def _desk_cue(self, cue: Cue, owed_at: float | None, /) -> Played:
+        audible_since = self._audible
+        if audible_since is None or (owed_at is not None and owed_at < audible_since.since):
+            return "undelivered"
         if not self._attached.is_set():
             logger.warning(f"no speaker is attached; the tone for {cue.line!r} is not played")
             return "unattached"
         opened = cast(Attached, self.opened)
         audio = sound(cue, self.sample_rate, self._params.audio_out_channels)
 
+        def current() -> bool:
+            return audible_since is self._audible
+
         def write() -> None:
-            self.sounded_at = self._clock.now()
-            opened.stream.write(audio, None)
+            if current():
+                self.sounded_at = self._clock.now()
+                opened.stream.write(audio, None, None, current)
 
         opened.writes.give(write)
         return "desk"
@@ -742,15 +819,34 @@ class GatedMicrophone(GateInput):
         self.opened: Input | None = None
         # Who hears the desk whatever the gate says. [LAW:no-shared-mutable-globals] published to on the event loop
         # alone: the capture thread hands each buffer over to it.
-        self._overheard: Fanout[tuple[Echo, RoomAudio]] = Fanout()
+        self._listening: _Unmuted | None = _Unmuted()
+        self._overheard: Fanout[tuple[_Unmuted, RoomAudio]] = Fanout()
         self._changed: Callable[[bool], None] | None = None
+
+    @property
+    def muted(self) -> bool:
+        return self._listening is None
+
+    def mute(self, muted: bool) -> None:
+        if muted == self.muted:
+            return
+        self._listening = None if muted else _Unmuted(self._clock.now())
+        self._input_changed()
+
+    def _input_changed(self) -> None:
+        # [LAW:single-enforcer] Use the same desk transition as an unplug. It abandons a
+        # recording, retires pending detector results, and keeps the chosen listening mode.
+        ready = self._held() is not None and not self.muted
+        self._floor_control.desk_source(self._listening if ready and not isinstance(self._in_stream, NoInput) else None)
+        if self._changed is not None:
+            self._changed(ready)
 
     @contextmanager
     def watching(self, changed: Callable[[bool], None]) -> Generator[None]:
         """Tell the desk synchronously, before waiting for either stream to stop."""
         self._changed = changed
         try:
-            if self._held() is None:
+            if self._held() is None or self.muted:
                 changed(False)
             yield
         finally:
@@ -804,7 +900,7 @@ class GatedMicrophone(GateInput):
             if self._current(echo):
                 _ended(self, "the microphone stopped: its capture failed", error)
 
-        return CaptureStream(connect, self._clock, lambda data, at: self._captured(echo, data, at, source=echo), failed)
+        return CaptureStream(connect, self._clock, lambda data, at: self._captured(echo, data, at), failed)
 
     def _current(self, echo: Echo) -> bool:
         return self.opened is None or (not self.detached and self.opened.echo is echo)
@@ -813,16 +909,15 @@ class GatedMicrophone(GateInput):
         self._py_audio = cast(pyaudio.PyAudio, py_audio)
         self.opened = opened
         self._in_stream = opened.stream
-        self._floor_control.desk_source(opened.echo if isinstance(opened.stream, CaptureStream) else None)
-        if self._changed is not None:
-            self._changed(True)
+        self._input_changed()
 
     def detach(self) -> Input:
         opened = self._held()
         assert opened is not None, "the microphone stream opens in setup"
         self._in_stream = None
-        self._floor_control.desk_source(None)
-        self.input_lost()
+        if self._listening is not None:
+            self._listening = _Unmuted(self._listening.since)
+        self._input_changed()
         return opened
 
     def input_lost(self) -> None:
@@ -860,8 +955,8 @@ class GatedMicrophone(GateInput):
         says, and silent while hands is at the phone: what a trigger listens to for when to open and close the turn."""
         async with self._overheard.subscribed() as captured:
             async def current() -> AsyncIterator[RoomAudio]:
-                async for echo, audio in captured:
-                    if self._current(echo):
+                async for listening, audio in captured:
+                    if listening is self._listening:
                         yield audio
 
             yield current()
@@ -877,18 +972,21 @@ class GatedMicrophone(GateInput):
         await super().cleanup()
         await _let_go_at_cleanup(self._clock, self._held(), self.let_go, lambda: None)
 
-    def _captured(self, echo: Echo, in_data: bytes, at: float, *, source: object | None = None) -> None:
-        if not self._current(echo):
+    def _captured(self, echo: Echo, in_data: bytes, at: float) -> None:
+        # [LAW:no-ambient-temporal-coupling] A callback can wait on the capture worker and
+        # the canceller can return earlier samples. Both timestamps must be after unmute.
+        listening = self._listening
+        if listening is None or at < listening.since or not self._current(echo):
             return
         cancelled = echo.cancel(in_data, self._sample_rate, self._params.audio_in_channels, at)
-        if cancelled is None or not self._current(echo):
+        if cancelled is None or cancelled.at < listening.since or listening is not self._listening:
             return
         # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
         # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and
         # the trigger receives silence of the same length, so sound in the room opens nothing.
         match self._floor_control.captured(
             "desk", cancelled.audio, cancelled.capture, cancelled.reference, self._sample_rate, self._params.audio_in_channels,
-            at=cancelled.at, source=source,
+            at=cancelled.at, source=listening,
         ):
             case Framed(gate=Gate(position=Arming(by="push-to-talk") | Open(by="push-to-talk"))) | None:
                 # [LAW:no-ambient-temporal-coupling] while held, speech belongs to the key's clip. If the
@@ -899,7 +997,7 @@ class GatedMicrophone(GateInput):
         # Keep the detector's timeline while silencing samples that belonged to the key's clip.
         overheard = bytes(skip) + cancelled.audio[skip:]
         # What the room said once the loop has closed is let go of with the run.
-        _ = tell(self.get_event_loop(), self._overheard.publish, (echo, RoomAudio(overheard, cancelled.at)))
+        _ = tell(self.get_event_loop(), self._overheard.publish, (listening, RoomAudio(overheard, cancelled.at)))
 
 
 def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
@@ -967,6 +1065,28 @@ class GatedAudioTransport(LocalAudioTransport):
     def output(self) -> Speaker:
         return self._speaker
 
+    @property
+    def mic_muted(self) -> bool:
+        return self._microphone.muted
+
+    @property
+    def output_muted(self) -> bool:
+        return self._speaker.muted
+
+    @property
+    def mic_available(self) -> bool:
+        return self._microphone.opened is not None and self._microphone.is_usable and not self._heard(hears_nothing)
+
+    @property
+    def output_available(self) -> bool:
+        return self._speaker.available
+
+    def mute_mic(self, muted: bool) -> None:
+        self._microphone.mute(muted)
+
+    def mute_output(self, muted: bool) -> None:
+        self._speaker.mute(muted)
+
     def wanted(self) -> Placement:
         """Where config.toml puts the streams on the devices there are now. Blocking: CoreAudio is asked."""
         return placed(self._choices, self._hardware())
@@ -1009,10 +1129,8 @@ class GatedAudioTransport(LocalAudioTransport):
 
     @property
     def deaf(self) -> bool:
-        """Whether there is no device for the microphone to open, so a press to talk hears nothing; never before setup
-        opens it."""
-        # [LAW:one-source-of-truth] the device the spoken warning names, read where `devices` reads it.
-        return self._heard(hears_nothing)
+        """Whether a press to talk would hear nothing, including an intentional mute."""
+        return self.mic_muted or self._heard(hears_nothing)
 
     @property
     def microphone_lost(self) -> bool:

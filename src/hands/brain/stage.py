@@ -489,6 +489,13 @@ class _Authorized:
     actions: SpokenActions
 
 
+type _Waiting = _Authorized | tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked], QuestionsAtStart]
+
+
+def _destination(waiting: _Waiting) -> ReplyTo | None:
+    return waiting.receipt.proposal.address.destination if isinstance(waiting, _Authorized) else waiting[3]
+
+
 class BrainStage(FrameProcessor):
     """The LLM stage under the brain: the user's words in, the brain's words out as LLM text frames, and a barge-in passed on."""
 
@@ -545,9 +552,8 @@ class BrainStage(FrameProcessor):
         # Each thing waiting is kept with when it arrived, and the user's words with when they let go of the key on them,
         # if they did, and the read of the screen begun as they arrived. Hands' queue holds what it says as written beside
         # what it hands the brain, so a session's story is heard in the order it happened.
-        self._words: deque[
-            _Authorized | tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked], QuestionsAtStart]
-        ] = deque()
+        self._words: deque[_Waiting] = deque()
+        self._serving: ReplyTo | None = None
         self._hands: deque[Announcements | tuple[Narrated | Aloud, Seconds]] = deque()
         # When the user last let go of the key on words not yet handed to the brain: what their wait is timed from. One, not
         # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (ClipsResolvedTurnStop), and
@@ -819,6 +825,7 @@ class BrainStage(FrameProcessor):
         """What is next: the user's words while any wait, since what they said goes ahead of what hands has to tell, all
         that waits of them asked as one turn, with when the last of them arrived and when the user let go of the key on it,
         since the user waits from the last words they said."""
+        self._serving = None
         while not self._words:
             if not self._hands:
                 await self._next_arrival()
@@ -840,6 +847,7 @@ class BrainStage(FrameProcessor):
                 _ = self._hands.popleft()
             return told, arrived, None
         first = self._words.popleft()
+        self._serving = _destination(first)
         if isinstance(first, _Authorized):
             return first, self._clock.now(), None
         text, arrived, released, destination, reading, questions = first
@@ -959,6 +967,21 @@ class BrainStage(FrameProcessor):
     def _facing(self) -> _Turn | None:
         """The turn the user is in: the one whose requests leave now, or else the one asked of the brain, not yet heard."""
         return self._running if self._running is not None else self._turn
+
+    def desk_busy(self) -> bool:
+        """Include a queued question, its screen read, and a spoken action that bypasses the model."""
+        # [LAW:one-source-of-truth] read the queue and the turn being served. A tool can
+        # keep the turn open long after the last text or audio reached the desk.
+        if any(_destination(item) == "desk" for item in self._words):
+            return True
+        if self._serving != "desk":
+            return False
+        return self._turn is None or not self._turn.interrupted
+
+    def desk_turn_id(self) -> str | None:
+        """The same identity the speaker will see on this turn's lines."""
+        turn = self._facing()
+        return turn.span.traceparent if turn is not None and turn.reply_to in ("desk", None) else None
 
     async def _turn_of(
         self,

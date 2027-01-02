@@ -11,6 +11,7 @@ from hands.daemon.application import Application, Menu
 from hands.daemon.connections import Projects
 from hands.daemon.downloads import Library
 from hands.daemon.guidance import Page
+from hands.daemon.playerlink import PlayerLink
 from hands.daemon.starting import Remedy
 from hands.sessions.child import Children, Probes
 
@@ -27,6 +28,7 @@ class Resident:
         self.access = Access(app, worker, self.start)
         self.sound = soundsettings.Controls(home, clock, audio or soundsettings.installed(home, clock), worker)
         self.projects = Projects(app, worker)
+        self.player: PlayerLink | None = None
         self.voice: Page | None = None
         self.pending = False
         self.closed = False
@@ -50,6 +52,8 @@ class Resident:
                 and self.access.microphone and self.access.keyboard and not self.sound.choosing)
 
     def changing(self) -> None:
+        if self.player:
+            self.player.follow(None)
         self.pending |= self.controller.voice.active
         self.voice = None
         self.controller.checks.cancel()
@@ -77,6 +81,10 @@ class Resident:
             self.accounts.expired()
         if self.controller.available(state):
             self.projects.observe(state)
+            if self.player:
+                self.player.follow(state)
+        elif self.player:
+            self.player.follow(None)
 
     def poll(self) -> service.State | None:
         self.sound.collect()
@@ -96,10 +104,14 @@ class Resident:
 
     def menu(self) -> None:
         if not self.controller.voice.active and not self.closed:
+            if self.player:
+                self.player.follow(None)
             self.controller.show(Menu("✋", "Open Settings to start voice") if self.ready else
                           Menu("✋ •", "Open Settings to see what voice needs"))
 
     def stop_work(self) -> None:
+        if self.player:
+            self.player.follow(None)
         self.pending = False
         self.sound.close()
         self.accounts.close()

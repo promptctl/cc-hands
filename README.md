@@ -119,6 +119,28 @@ By default, Hands stays quiet when a task finishes and speaks up when Claude
 needs a decision. **An answer to a permission request takes effect right
 away.** If you missed the question, ask Hands to repeat it before you answer.
 
+### Keep an eye on Hands
+
+The Mini Player appears when you address Hands or Hands speaks. It stays
+while Hands works and fades after eight idle seconds. Listening in the
+background leaves it hidden.
+
+Choose **✋ → Mini Player** or use **…** on the player. **Stay Visible**
+keeps it on screen. **Auto** resumes the idle timeout. **Hide** dismisses
+it until the next exchange. You can also say “Hide the Mini Player” or
+“Keep the Mini Player visible.”
+
+Choose **Dot** for status alone, **Small** for controls, **Medium** for
+the latest message or notice, or **Large** for the conversation. Click
+the paw to expand or collapse recent messages.
+
+The microphone and speaker buttons mute Hands independently on this Mac.
+You can still read replies with the speaker muted. Muting the microphone
+discards input and leaves the device open, so macOS can still show its
+microphone indicator. If you hide the player while muted, choose
+**✋ → Mini Player → Show** to get it back. Each voice restart starts
+with both mutes off, the small layout and Auto selected.
+
 ### Put the keyboard aside
 
 - **Wake word** — Tap right Command three times, then say “Hey Hands, what’s running?”
