@@ -12,6 +12,8 @@
 
 - NO NEW RUFF SUPPRESSION.  No new `# noqa`, no new entry in `ignore` or `per-file-ignores`, no rule dropped from `select`, no new `extend-exclude` of code, no `--fix` accepted without reading what it removed.  The suppressions already in `pyproject.toml` and the code stay as they are; a new finding is fixed in the code.  When a rule's advice does not fit the code, the code is in the wrong shape for it: reshape it.  `ruff check .` is clean on every commit.
 
+Follow the [Hands backward compatibility policy](AGENTS.md#backward-compatibility). External helper binaries such as Fritter are the exception.
+
 ## Tests
 
 `make check` runs the unit layer, the tests that pass with everything outside the process refused by the OS, plus the type checks: it is the run to make on every turn, and it takes about a minute. Green on it is not green on CI, whose PR run is the unit layer in shards and the type checks, every job inside 5 minutes (test.yml), and whose `outside` run (daily, outside.yml) runs the rest: `make check-pair`, and `make check-rest` (the other tests that need the outside, fritter's Go tests and wake-training's suite among them). A test that needs a process, a socket, the speech models or a system service is marked `@pytest.mark.outside`; docs/testing.md has the layers and where a new test belongs.
