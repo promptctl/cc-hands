@@ -66,7 +66,7 @@ from hands.voice.cues import OPENED, SENT
 from hands.voice.echo import EchoCanceller
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
-from hands.voice.microphone import GatedAudioTransport, Output, PortAudio
+from hands.voice.microphone import GatedAudioTransport, Input, Output, PortAudio
 from hands.voice.milestone import (
     UNHEARD,
     ClipDiscarded,
@@ -1852,13 +1852,17 @@ class Desk:
         self.written: list[bytes] = []
 
     def write(
-        self, audio: bytes, _synthesis: Synthesis | None, played: Callable[[float], None] | None = None
+        self, audio: bytes, _synthesis: Synthesis | None, played: Callable[[float], None] | None = None,
+        current: Callable[[], bool] = lambda: True,
     ) -> None:
+        if not current():
+            return
         self.written.append(audio)
         if played is not None:
             played(0.0)
 
-    def cut(self, _writing: Synthesis | None, /) -> bool:
+    def cut(self, _writing: Synthesis | None, /, *, cues: bool = False) -> bool:
+        _ = cues
         return False
 
     def end(self, end: Ended) -> None:
@@ -1891,6 +1895,7 @@ async def a_transport(call: Call) -> AsyncGenerator[tuple[GatedAudioTransport, D
     desk = Desk()
     transport.output().attach(cast(PortAudio, SimpleNamespace()), Output(desk, "MacBook Pro Speakers", echo))
     microphone = transport.input()
+    microphone.attach(cast(PortAudio, SimpleNamespace()), Input(desk, "microphone", echo))
     microphone._sample_rate = 16000  # as setup sets it
     microphone.get_event_loop = asyncio.get_running_loop
     yield transport, desk

@@ -13,6 +13,7 @@ from hands.core.session import SessionId
 from hands.sessions.home import Home
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import BrainDoor, Part, brain_door, defaulting_to_focus
+from hands.voice.miniplayer import MiniPlayer
 from hands.voice.modelswitch import Switch, Switches
 from hands.voice.player import Player
 from hands.voice.refocus import Refocus
@@ -144,3 +145,25 @@ async def test_a_switch_of_model_any_act_answers_is_said_before_it_is_answered_a
     assert result_of(switched)["said"] == hearing.said[0]
     assert await served["later"].body() == After({"done": True}, unswitched, "dropped")
     assert hearing.said == ["Switching to claude-opus-5-5. I'll be back in a few seconds."]
+
+
+async def test_the_brain_and_the_mac_change_the_same_player(tmp_path: Path) -> None:
+    sessions, home = new_sessions(clock=VirtualClock()), Home(tmp_path)
+    mini = MiniPlayer(sessions.clock)
+    player = Player(lambda _entry: None)
+    turn = brain_door(
+        sessions, home, player, Refocus(sessions, home, lambda _entry: None), lambda: None, Switches(player),
+    )
+    assert "set_mini_player" not in served_tools(turn, every_act(sessions, home))
+    command = served_tools(turn, every_act(sessions, home, mini=mini))["set_mini_player"].tool
+    assert command.properties["action"]["enum"] == ["show", "hide", "stay", "auto", "dot", "small", "medium", "large"]
+    mini.choose("medium")
+    assert result_of(await command.body(action="stay")) == {"visible": True, "stay_visible": True, "size": "medium"}
+    assert mini.view()["pinned"]
+    _ = await command.body(action="hide")
+    assert not mini.view()["visible"]
+    _ = await command.body(action="large")
+    assert not mini.view()["visible"]
+    _ = await command.body(action="show")
+    assert mini.view()["visible"]
+    assert mini.view()["size"] == "large"

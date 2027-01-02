@@ -22,6 +22,7 @@ from hands.daemon.application import Action
 from hands.daemon.audiosetup import ITermAutomation
 from hands.daemon.operations import Operation
 from hands.daemon.panels import Pane, Panel
+from hands.daemon.playerlink import PlayerLink, Update
 from hands.daemon.settings import Settings
 from hands.daemon.speech import Sink
 from hands.sessions.membership import record_hook
@@ -1214,3 +1215,92 @@ def test_refused_switch_preserves_the_confirmed_account_and_live_voice(tmp_path:
     assert mac.app.voice.active
     assert mac.started == [voice]
     assert not mac.mac.requests
+
+
+def test_the_player_outlives_settings_and_ignores_superseded_reads_and_runs(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    mac.finish()
+    mac.report()
+    work = Manual()
+    window = Settings(mac.app, Mac(tmp_path).guide(), Manual())
+    published: list[bytes | None] = []
+    failures: list[str] = []
+    requests: list[tuple[str | None, str | None]] = []
+
+    async def reply(seen: str | None, action: str | None) -> Update:
+        requests.append((seen, action))
+        if action == "output":
+            raise OSError("reply lost")
+        return Update(str(len(requests)), (action or "read").encode())
+
+    def fetch(_started: str, seen: str | None, action: str | None) -> Awaitable[Update]:
+        return reply(seen, action)
+
+    link = window.resident.player = PlayerLink(work, fetch, published.append, failures.append)
+    poll = window.resident.poll
+    _ = poll()
+    work.run()  # The initial read has an answer. A click arrives before it could be consumed.
+    window.dismiss()
+    link.choose("mic")
+    link.choose("hide")
+    work.run()
+    _ = poll()
+    assert not published
+    work.run()
+    _ = poll()
+    assert requests == [(None, None), (None, "mic"), (None, "hide")]
+    assert published == [b"hide"]
+    link.choose("output")
+    work.run()  # canceled long poll
+    work.run()
+    _ = poll()
+    assert published[-1] is None
+    assert failures == ["reply lost"]
+    work.run()
+    _ = poll()
+    assert requests[-2:] == [("3", "output"), (None, None)]
+    assert published[-1] == b"read"
+    work.run()
+    mac.mac.clock.advance(1)
+    mac.report()
+    _ = poll()
+    assert published[-2:] == [b"read", None]
+    work.run()
+    _ = poll()
+    assert requests[-1] == (None, None)
+    assert published[-1] == b"read"
+    window.resident.stop_work()
+    work.run()
+    assert published[-1] is None
+    assert len(requests) == 7
+
+
+def test_show_after_an_immediate_hide_redraws_even_the_same_view(tmp_path: Path) -> None:
+    mac = MacApp(tmp_path)
+    mac.finish()
+    mac.report()
+    owner = mac.app.voice.read()
+    assert mac.app.available(owner)
+    work = Manual()
+    shown: list[bytes | None] = []
+
+    def fetch(_started: str, _seen: str | None, action: str | None) -> Awaitable[Update]:
+        async def reply() -> Update:
+            return Update("hidden", b"hidden") if action == "hide" else Update("visible", b"visible")
+
+        return reply()
+
+    link = PlayerLink(work, fetch, shown.append, pytest.fail)
+    link.follow(owner)
+    work.run()
+    link.follow(owner)
+    assert shown == [b"visible"]
+    link.choose("hide")
+    link.choose("show")
+    work.run()  # superseded read
+    work.run()
+    link.follow(owner)
+    work.run()
+    link.follow(owner)
+    assert shown == [b"visible", b"visible"]
+    link.follow(None)

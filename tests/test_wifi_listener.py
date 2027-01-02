@@ -11,12 +11,16 @@ from aiohttp import web
 from conftest import RealWall, events
 
 from hands.core.bearer import bearer
+from hands.daemon.playerlink import request as player_request
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
+from hands.sessions.payload import Payload
 from hands.voice import phonepage, wifi
+from hands.voice.miniplayer import MiniPlayer
 from hands.voice.pairing import Grant, Invitation, Paired
 from hands.voice.phoneaddress import Untailed, phone_token
 from hands.voice.phonepage import serve_phone
+from hands.voice.playerpage import PlayerControls
 from hands.voice.wifi import body, current
 
 pytestmark = pytest.mark.outside
@@ -89,6 +93,73 @@ async def test_the_listener_offers_lan_while_tailscale_is_pending(
         assert disconnected == [grant]
         assert not grant.active
         assert all(secret not in str(recorded) for secret in (token, invitation.code, grant.token))
+    finally:
+        _ = server.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await server
+
+
+class DeskAudio:
+    mic_muted = output_muted = False
+    mic_available = output_available = True
+
+    def mute_mic(self, muted: bool) -> None:
+        self.mic_muted = muted
+
+    def mute_output(self, muted: bool) -> None:
+        self.output_muted = muted
+
+
+async def test_the_player_reads_and_controls_only_its_voice_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home, clock = Home(tmp_path), RealWall()
+    token = phone_token(clock, home)
+    audio, mini = DeskAudio(), MiniPlayer(clock)
+    recorded: list[Entry] = []
+    pages = web.Application()
+    _ = pages.add_routes(PlayerControls(mini, audio).routes(clock, token, recorded.append, "here"))
+    monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
+    monkeypatch.setattr(Home, "phone_port", 0)
+    listening: asyncio.Future[None] = asyncio.Future()
+    blocked: asyncio.Future[Untailed] = asyncio.Future()
+    serving: Coroutine[object, object, None] = serve_phone(
+        clock, pages, home, lambda: blocked, recorded.append, listening=lambda: listening.set_result(None),
+    )
+    server = asyncio.create_task(serving)
+    try:
+        await listening
+        [ready] = events(recorded, "phone.served")
+        port = ready.facts["port"]
+        assert isinstance(port, int)
+        monkeypatch.setattr(Home, "phone_port", port)
+        first = await player_request(clock, home, "here", None, None)
+        assert not Payload.parse(first.view).fields["visible"]
+        with pytest.raises(aiohttp.ClientResponseError) as stale:
+            _ = await player_request(clock, home, "before", None, "mic")
+        assert stale.value.status == 409
+        assert not audio.mic_muted
+        with pytest.raises(aiohttp.ClientResponseError) as unknown:
+            _ = await player_request(clock, home, "here", None, "something else")
+        assert unknown.value.status == 400
+        mini.notice("Check your project")
+        show = await player_request(clock, home, "here", None, "stay")
+        assert Payload.parse(show.view).fields["pinned"]
+        assert b"Check your project" in show.view
+        mic = await player_request(clock, home, "here", None, "mic")
+        assert audio.mic_muted
+        assert not audio.output_muted
+        assert Payload.parse(mic.view).fields["mic"]
+        audio.mic_available = False
+        changed = await player_request(clock, home, "here", mic.version, None)
+        assert changed.version != mic.version
+        assert not Payload.parse(changed.view).fields["mic_available"]
+        _ = await player_request(clock, home, "here", None, "output")
+        hidden = await player_request(clock, home, "here", None, "hide")
+        assert not Payload.parse(hidden.view).fields["visible"]
+        assert audio.mic_muted
+        assert audio.output_muted
+        assert "Check your project" not in str(recorded)
     finally:
         _ = server.cancel()
         with pytest.raises(asyncio.CancelledError):

@@ -83,7 +83,7 @@ class ModelsLoaded:
 
 @dataclass(frozen=True)
 class InputChanged:
-    """A stream detached before teardown, or its replacement is ready for a new press."""
+    """The desk input became unavailable or ready again through mute or a stream change."""
 
     attached: bool
 

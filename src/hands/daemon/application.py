@@ -31,6 +31,7 @@ class Action(IntEnum):
     SAVE_KEY = 9
     DISMISS = 10
     CHOOSE = 11
+    MINI_PLAYER = 12
 
 
 @dataclass(frozen=True)

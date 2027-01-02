@@ -77,6 +77,8 @@ from hands.voice.answers import CompletedAnswer
 from hands.voice.directed import ActionTools, directed_tools, host_start_tool
 from hands.voice.drafts import draft_tools
 from hands.voice.listening import Listening, ListeningMode
+from hands.voice.miniplayer import Choice as PlayerChoice
+from hands.voice.miniplayer import MiniPlayer
 from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, set_to
 from hands.voice.offeredmodels import OfferedModel
@@ -147,6 +149,7 @@ def acts(
     *,
     local_host: HostName,
     local_sessions: bool = True,
+    mini: MiniPlayer | None = None,
 ) -> list[Tool[Answer]]:
     """hands' own tools, in the order its schema lists them, each the act alone: [LAW:types-are-the-program] built with
     no player, no refocus and no cue, so none can speak a voice turn's line, wait on a heard line, or move the focus. A
@@ -218,6 +221,7 @@ def acts(
         *local,
         attention_tool(home),
         modality_tool(switch),
+        *([mini_player_tool(mini)] if mini is not None else []),
         *listening_tools(modes, at_phone, wake, talkkey.side(home.root) if home.application else talkkey.Side.RIGHT),
         *voice_tools(voices),
         *model_tools(own),
@@ -875,6 +879,22 @@ def attention_tool(home: Home) -> Tool[Result]:
         return {"readback": settings.described(to)}
 
     return tool(attention)
+
+
+def mini_player_tool(mini: MiniPlayer) -> Tool[Result]:
+    async def set_mini_player(action: PlayerChoice) -> Result:
+        """Control the Mini Player (the pet) on the Mac.
+
+        Args:
+            action: Show it now, hide it until the next exchange, keep it visible with stay,
+                or resume fading after conversations with auto. A size changes the layout
+                without changing visibility.
+        """
+        mini.choose(action)
+        view = mini.view()
+        return {"visible": view["visible"], "stay_visible": view["pinned"], "size": view["size"]}
+
+    return tool(set_mini_player)
 
 
 def modality_tool(switch: Callable[[Modality], None]) -> Tool[Result]:

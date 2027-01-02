@@ -136,6 +136,7 @@ from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.gallerypage import Gallery
 from hands.voice.library import Library
 from hands.voice.listening import Driving, Listening
+from hands.voice.miniplayer import MiniPlayer
 from hands.voice.modelswitch import Switches
 from hands.voice.naming import NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS, keep_naming
 from hands.voice.narrator import HeldSummaries, attending, narrate
@@ -144,6 +145,7 @@ from hands.voice.phonepage import phone_pages, serve_phone
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import BuiltVoice, Voice, VoiceConfig, build_remote_voice, build_voice
 from hands.voice.player import Player
+from hands.voice.playerpage import PlayerControls
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
 from hands.voice.readback import identifier, spoken_name
 from hands.voice.refocus import Refocus
@@ -573,6 +575,7 @@ async def run(
                 home, player, partial(speech.fetch_voice, home, clock) if home.application else voices.prepare,
                 None if home.application else Library(clock), config.voice, SampleLines(home, read.settings)
             )
+            mini = MiniPlayer(clock) if home.application and screen is not None else None
             tools = acts(
                 sessions,
                 registry.snapshot,
@@ -596,6 +599,7 @@ async def run(
                 directed,
                 local_host=this_host,
                 local_sessions=hearing is not None,
+                mini=mini,
             )
             # The page's own reads and choices, each the one its tool makes: the same chooser, listening mode, key, model, and speaker.
             # [LAW:single-enforcer] one owner of a switch under way, whether the user asks by voice or on the page.
@@ -639,6 +643,8 @@ async def run(
                 directed=directed,
                 local_sessions=hearing is not None,
             ) as minded:
+                if mini is not None:
+                    mini.bind(minded.llm.desk_busy, minded.llm.desk_turn_id)
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
                 observer_failed = partial(stop_for_failure, stop, "the pipeline observers")
 
@@ -664,7 +670,7 @@ async def run(
                     return await off_loop(
                         lambda: build_voice(
                             clock, config, minded.llm, floor_control, player, floor, vocabulary,
-                            home.clips, record,
+                            home.clips, record, mini=mini,
                             observer_failed=observer_failed, session_opened=client_views.opened,
                         ),
                         "the voice load",
@@ -713,6 +719,7 @@ async def run(
                         run_start,
                         environment,
                         gallery,
+                        mini,
                     )
     return Ended(None if voice is None else _wall(clock, voice.audio.output().sounded_at), sessions.live_count())
 
@@ -843,6 +850,7 @@ async def converse(
     run_start: Start,
     environment: Mapping[str, str],
     gallery: Gallery,
+    mini: MiniPlayer | None = None,
 ) -> None:
     """Run the pipeline and what feeds it until the run is told to stop, telling `stop` of whatever fails, the pipeline
     ending on its own among them. The start is ready, and ends, once the pipeline has started."""
@@ -850,6 +858,8 @@ async def converse(
     pipeline = Startup(desk=desk is not None, packaged=home.application)
     pipeline.watch(voice.worker)
     async def notify(text: str) -> bool:
+        if mini is not None:
+            mini.notice(text)
         return await post_notification(text, children)
 
     channel = SystemChannel(
@@ -1055,6 +1065,7 @@ async def converse(
                             wake_models,
                             runtime,
                             read_detail=read_detail,
+                            mini=PlayerControls(mini, desk) if mini is not None and desk is not None else None,
                             wifi=Wifi(clock, started=heart.started_at.isoformat())
                             if home.application else None,
                         ),

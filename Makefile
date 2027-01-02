@@ -1,10 +1,21 @@
-.PHONY: check check-unit check-types check-discovery check-portable check-contracts check-linux-adapters check-pair check-rest check-native-adapters audit
+.PHONY: check check-mini-player check-unit check-types check-discovery check-portable check-contracts check-linux-adapters check-pair check-rest check-native-adapters audit
 
 # Each pytest target writes its own report log under `.pytest_cache` for `tests/costs.py`.
 
 # The unit layer, held to nothing outside the process by the OS (docs/testing.md), and the type checks: what an agent runs
 # on every turn.
 check: check-unit check-types check-contracts
+
+ifeq ($(shell uname -s),Darwin)
+check check-native-adapters: check-mini-player
+endif
+
+# The presentation tests run with no application or window server. Compile the AppKit adapter only.
+check-mini-player:
+	clang -fobjc-arc -Werror -fsyntax-only mac-app/setup.m
+	@mkdir -p build
+	clang -fobjc-arc -Werror -framework Foundation -o build/check-mini-player scripts/verify-mini-player.m
+	build/check-mini-player
 
 # The native unit layer. SHARD=K/N runs the Kth of N shards (tests/shards.py).
 SHARD ?= 1/1

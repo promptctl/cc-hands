@@ -205,6 +205,13 @@ def publish(menu: "Menu | None") -> None:
         show_menu(None, None, False)
 
 
+def publish_player(view: bytes | None) -> None:
+    show_player = ctypes.CDLL(None).HandsMiniPlayer
+    show_player.argtypes = [ctypes.c_char_p]
+    show_player.restype = None
+    show_player(view)
+
+
 def guide(settings: "Settings") -> int:
     """[LAW:effects-at-boundaries] The serial AppKit queue owns Settings actions. Only the main thread renders."""
     from hands.daemon.application import Action
@@ -223,6 +230,10 @@ def guide(settings: "Settings") -> int:
     def refresh(context: int, command: int, value: bytes | None) -> bool:
         nonlocal previous
         try:
+            if command == Action.MINI_PLAYER:
+                if settings.resident.player and value:
+                    settings.resident.player.choose(value.decode())
+                return True
             if command == Action.DISMISS:
                 settings.dismiss()
                 return True
@@ -351,6 +362,8 @@ def main() -> int:
                 from hands.daemon.application import Application, Checking, Checks
                 from hands.daemon.cli import parties_on, spawned_children
                 from hands.daemon.panels import Pane
+                from hands.daemon.playerlink import PlayerLink, Update
+                from hands.daemon.playerlink import request as player_request
                 from hands.daemon.settings import Settings
                 from hands.sessions import heartbeat
                 from hands.sessions.child import Probes
@@ -426,7 +439,16 @@ def main() -> int:
                         guide_probes.close,
                         phone,
                     )
+
+                    def fetch_player(started: str, seen: str | None, action: str | None) -> Awaitable[Update]:
+                        return player_request(clock, home, started, seen, action)
+
+                    def player_failed(message: str) -> None:
+                        with wide.unit("player.refresh", record, wide.begun(clock)):
+                            wide.fail(message)
+
                     settings = Settings(controller, local, tasks)
+                    settings.resident.player = PlayerLink(tasks, fetch_player, publish_player, player_failed)
                     if returning:
                         settings.select(Pane(int(sys.argv[2])))
                     try:

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, override
 
+from pipecat.frames.frames import Frame, InterruptionFrame, LLMFullResponseEndFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -33,6 +34,7 @@ from hands.voice.echo import EchoCanceller
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.latency import LatencyObserver
+from hands.voice.miniplayer import MiniPlayer
 from hands.voice.phone import Phone
 from hands.voice.player import Lines, Markers, Player
 from hands.voice.recorder import Recorder
@@ -40,7 +42,15 @@ from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.transcript import TranscriptObserver
 from hands.voice.turnstart import TriggerTurnStart, interrupting
-from hands.voice.turnstop import ClipsResolvedTurnStop
+from hands.voice.turnstop import (
+    ClipDiscarded,
+    ClipSent,
+    ClipsResolvedTurnStop,
+    SpeechHeard,
+    TurnOpened,
+    TurnResolved,
+    Words,
+)
 from hands.voice.utterance import Audible
 from hands.voice.voices import SaidInTTS
 from hands.voice.wakeword import HEY_HANDS, Word
@@ -66,6 +76,54 @@ class VoiceConfig:
 class Audio(Protocol):
     def input(self) -> FrameProcessor: ...
     def output(self) -> RoutedSpeaker: ...
+
+
+class DeskActivity(BaseObserver):
+    """Watch desk clips at their owner and desk replies as they pass through the speaker."""
+
+    def __init__(self, stt: FrameProcessor, output: FrameProcessor, mini: MiniPlayer) -> None:
+        super().__init__()
+        self._stt = stt
+        self._output = output
+        self._mini = mini
+
+    @override
+    async def on_push_frame(self, data: FramePushed) -> None:
+        self.pushed(data.source, data.frame)
+
+    def pushed(self, source: FrameProcessor, frame: Frame) -> None:
+        if source is self._output:
+            # [LAW:no-ambient-temporal-coupling] The model can be done while the speaker
+            # is still making the first sentence. Only locally routed audio reveals the player.
+            match frame:
+                case conversation.ReplyStarted(reply_to="desk", turn_id=turn_id):
+                    self._mini.rendering(turn_id)
+                case LLMFullResponseEndFrame() | InterruptionFrame():
+                    self._mini.rendering(None)
+                case _:
+                    pass
+            return
+        if source is not self._stt or not isinstance(
+            frame, (TurnOpened, SpeechHeard, ClipSent, ClipDiscarded, Words, TurnResolved)
+        ):
+            return
+        if frame.clip.reply_to != "desk":
+            return
+        number = frame.clip.number
+        match frame:
+            case TurnOpened():
+                self._mini.opened(number)
+            case SpeechHeard():
+                self._mini.heard(number)
+            case ClipSent():
+                self._mini.released(number)
+            case ClipDiscarded():
+                self._mini.released(number)
+                self._mini.resolved(number)
+            case Words(text=text):
+                self._mini.heard(number, text)
+            case TurnResolved():
+                self._mini.resolved(number)
 
 
 class _SupervisedObserver(BaseObserver):
@@ -125,6 +183,7 @@ def build_voice(
     *,
     observer_failed: Callable[[Exception], None],
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
+    mini: MiniPlayer | None = None,
 ) -> Voice:
     """Wire mic, push-to-talk, the clip owner with Whisper transcribing and the streaming recognizer and the recorder
     listening, the model's stage, pocket-tts, speakers, and the phone beside the mic and speakers; each clip the recorder
@@ -136,7 +195,7 @@ def build_voice(
     from hands.voice.whisper import Whisper
 
     def desk(phone: Phone) -> GatedAudioTransport:
-        return GatedAudioTransport(
+        transport = GatedAudioTransport(
             clock,
             LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
             floor_control,
@@ -145,6 +204,10 @@ def build_voice(
             EchoCanceller,
             choices=config.devices,
         )
+        if mini is not None:
+            transport.output().on_desk_sentence = mini.sentence
+            transport.output().on_desk_quiet = mini.quiet
+        return transport
 
     def hear(phone: Phone) -> ClipOwner:
         # Whisper says what each clip sent held; the streaming recognizer hears each clip's words while it is open, each with
@@ -155,7 +218,9 @@ def build_voice(
         listeners = (streaming.StreamingRecognizer(clock, streaming.fetched, record), recorder)
         return ClipOwner(clock, phone.recognizer(whisper), listeners, record)
 
-    return _assemble(clock, config, llm, floor_control, player, floor, record, desk, hear, session_opened, observer_failed)
+    return _assemble(
+        clock, config, llm, floor_control, player, floor, record, desk, hear, session_opened, observer_failed, mini
+    )
 
 
 def build_remote_voice(
@@ -179,6 +244,7 @@ def _assemble[T: Audio](
     player: Player, floor: Floor, record: Record, audio: Callable[[Phone], T], hear: Callable[[Phone], ClipOwner],
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None,
     observer_failed: Callable[[Exception], None],
+    mini: MiniPlayer | None = None,
 ) -> BuiltVoice[T]:
     # [LAW:one-source-of-truth] the gate is the only voice activity signal:
     # it mutes the microphone at the transport, and the clip owner reads it off
@@ -241,12 +307,14 @@ def _assemble[T: Audio](
     )
     # The phone is told each milestone of every turn, as the latency log is, and each line of the transcript, and passes
     # them to the page of the call that is up.
-    observers = (
+    observers: list[BaseObserver] = [
         LatencyObserver(clock, stt, phone.tell, output),
         TranscriptObserver(stt, output, phone.tell),
         player.watching(tts, output),
         Audible(clock, output),
-    )
+    ]
+    if mini is not None:
+        observers.append(DeskActivity(stt, output, mini))
     worker = PipelineWorker(
         pipeline,
         params=params,

@@ -349,7 +349,8 @@ class RoutedSpeaker(BaseOutputTransport):
         unplayed = self._tail if self._tail is not None and not self._tail.played.done() else None
         if unplayed is not None:
             unplayed.settle(False)
-            if self._writing is not None:
+            # A new sentence may already be going to a phone while the desk drains an older one.
+            if self._last_sound is unplayed:
                 self._receipt = None
         self._tail = self._quiet_at = None
         if self._delivered_to == "desk":
@@ -462,6 +463,9 @@ class RoutedSpeaker(BaseOutputTransport):
         return True
 
     async def write_desk_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
+        return self._undelivered(frame, synthesis)
+
+    def _undelivered(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
         self._delivered_to = "undelivered"
         if synthesis is not None:
             self.syntheses.undelivered(synthesis, seconds(len(frame.audio), frame.sample_rate, frame.num_channels))
@@ -478,23 +482,27 @@ class RoutedSpeaker(BaseOutputTransport):
             self.syntheses.close()
 
     @overload
-    def cue(self, cue: Cue, reply_to: None = None) -> Played: ...
+    def cue(self, cue: Cue, reply_to: None = None, *, owed_at: float | None = None) -> Played: ...
 
     @overload
-    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]: ...
+    def cue(
+        self, cue: Cue, reply_to: ReplyTo | None = None, *, owed_at: float | None = None
+    ) -> Played | asyncio.Future[bool]: ...
 
-    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]:
+    def cue(
+        self, cue: Cue, reply_to: ReplyTo | None = None, *, owed_at: float | None = None
+    ) -> Played | asyncio.Future[bool]:
         """Deliver the cue to its addressed client, or to the current floor for an ordinary cue."""
         if isinstance(reply_to, ClientCall):
             written = self._phone.play_for(reply_to, sound(cue, self.sample_rate, 1))
         elif reply_to is None and self._floor_control.gate.place == "phone":
             written = self._phone.play(sound(cue, self.sample_rate, 1))
         else:
-            return self._desk_cue(cue)
+            return self._desk_cue(cue, owed_at)
         if written.done() and not written.result():
             return "undelivered"
         self.sounded_at = self._clock.now()
         return written if isinstance(reply_to, ClientCall) else "phone"
 
-    def _desk_cue(self, _cue: Cue, /) -> Played:
+    def _desk_cue(self, _cue: Cue, _owed_at: float | None, /) -> Played:
         return "unattached"
