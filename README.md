@@ -131,8 +131,19 @@ it until the next exchange. You can also say “Hide the Mini Player” or
 “Keep the Mini Player visible.”
 
 Choose **Dot** for status alone, **Small** for controls, **Medium** for
-the latest message or notice, or **Large** for the conversation. Click
-the paw to expand or collapse recent messages.
+the latest message or notice, or **Large** for the conversation.
+
+Click the paw for **Conversation** or the stack button for **Sessions**.
+Switch tabs to read **Notices**. All three panels are also in the Mini
+Player menu, even when the player is hidden. An open panel pauses the
+idle timeout. Click the down arrow or the paw to return to your chosen
+size and resume Auto. **Stay Visible** stays on until you change it.
+
+In **Sessions**, choose a running Claude Code session or an open Codex
+chat on this Mac. The checkmark shows where new prompts go when you
+leave out the session name. Changing sessions by voice moves the same
+checkmark. **Clear** removes the default. Existing drafts keep their
+destinations.
 
 The microphone and speaker buttons mute Hands independently on this Mac.
 You can still read replies with the speaker muted. Muting the microphone

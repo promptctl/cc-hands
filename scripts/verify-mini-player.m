@@ -12,7 +12,7 @@
 @end
 
 @implementation RecordingSurface
-- (void)renderPlayer:(NSDictionary *)view refreshMessages:(BOOL)refresh {
+- (void)renderPlayer:(NSDictionary *)view refreshContent:(BOOL)refresh {
     self.drawn = view;
     self.refreshed = refresh;
 }
@@ -103,7 +103,14 @@ static void checkConversation(void) {
     NSArray *lines = @[@{@"who": @"You", @"text": @"How did it go?"}, @{@"who": @"Hands", @"text": reply}, notice];
     NSRect desk = NSMakeRect(-1440, 0, 1440, 900);
     NSRect corner = NSMakeRect(-266, 22, 244, 56);
-    NSMutableDictionary *view = [@{@"visible": @YES, @"size": @"dot", @"messages": lines} mutableCopy];
+    NSMutableDictionary *view = [@{@"visible": @YES, @"size": @"dot", @"messages": lines,
+        @"panel": NSNull.null} mutableCopy];
+    NSMutableArray *actions = [NSMutableArray new];
+    player.send = ^(NSString *action, dispatch_block_t accepted) {
+        [actions addObject:action];
+        accepted();
+    };
+    NSArray *conversation = [lines subarrayWithRange:NSMakeRange(0, 2)];
     [player present:view];
     NSRect dot = [player frameFrom:corner onDesk:desk];
     assert(player.dot && !player.showsMessages && NSWidth(dot) == NSHeight(dot));
@@ -112,23 +119,42 @@ static void checkConversation(void) {
     NSRect small = [player frameFrom:dot onDesk:desk];
     assert(!player.dot && !player.showsMessages && NSWidth(small) > NSWidth(dot));
     [player choose:@"context"];
-    assert(player.expanded && player.showsMessages && [player.lines isEqual:lines]);
+    assert([actions.lastObject isEqual:@"conversation"] && !player.expanded);
+    view[@"panel"] = actions.lastObject;
+    [player present:view];
+    assert(player.expanded && player.showsMessages && [player.lines isEqual:conversation]);
     assert([player selected:@"small"] && surface.refreshed);
+    view[@"panel"] = @"notices";
+    [player present:view];
+    assert([player.lines isEqual:@[notice]] && [player selected:@"notices"]);
+    view[@"messages"] = [lines arrayByAddingObject:lines[0]];
+    [player present:view];
+    assert(!surface.refreshed && [player.lines isEqual:@[notice]]);
+    view[@"messages"] = conversation;
+    [player present:view];
+    assert(surface.refreshed && !player.lines.count && [player.emptyMessage isEqual:@"No notices yet"]);
     [player choose:@"context"];
-    assert(!player.showsMessages);
+    assert([actions.lastObject isEqual:@"collapse"]);
+    view[@"panel"] = NSNull.null;
+    view[@"messages"] = lines;
+    [player present:view];
+    assert(!player.showsMessages && NSEqualRects(small, [player frameFrom:small onDesk:desk]));
     view[@"size"] = @"medium";
     [player present:view];
     NSRect medium = [player frameFrom:small onDesk:desk];
     assert(player.preview && [player.lines isEqual:@[notice]]);
-    [player choose:@"context"];
-    assert(!player.preview && [player.lines isEqual:lines]);
+    view[@"panel"] = @"conversation";
+    [player present:view];
+    assert(!player.preview && [player.lines isEqual:conversation]);
     view[@"size"] = @"large";
+    view[@"panel"] = NSNull.null;
     [player present:view];
     NSRect large = [player frameFrom:medium onDesk:desk];
     assert(!player.expanded && [player.lines isEqual:lines]);
     assert(NSHeight(small) < NSHeight(medium) && NSHeight(medium) < NSHeight(large));
     assert(NSMaxX(large) == NSMaxX(corner) && NSMinY(large) == NSMinY(corner));
-    [player choose:@"context"];
+    view[@"panel"] = @"conversation";
+    [player present:view];
     NSRect full = [player frameFrom:NSMakeRect(-1430, 780, 244, 56) onDesk:desk];
     assert(NSHeight(full) > NSHeight(large) && NSContainsRect(desk, full));
     // Keep the scroll position on the same text, refresh it when a new message arrives.
@@ -138,9 +164,58 @@ static void checkConversation(void) {
     view[@"messages"] = [lines arrayByAddingObject:@{@"who": @"Hands", @"text": @"Ready."}];
     [player present:view];
     assert(surface.refreshed && [player.lines.lastObject[@"text"] isEqual:@"Ready."]);
+    assert([player messageOffset:NSMakeRect(0, 150, 400, 300) oldHeight:800 newHeight:830] == 150);
+    assert([player messageOffset:NSMakeRect(0, 500, 400, 300) oldHeight:800 newHeight:830] == 830);
     assert(surface.orders == 1);
     [player present:nil];
     assert(!player.expanded && !player.lines);
+}
+
+static void checkPicker(void) {
+    RecordingSurface *surface = [RecordingSurface new];
+    PlayerPresentation *player = [[PlayerPresentation alloc] initWithSurface:surface];
+    NSMutableArray *actions = [NSMutableArray new];
+    player.send = ^(NSString *action, dispatch_block_t accepted) {
+        [actions addObject:action];
+        accepted();
+    };
+    assert(([PlayerPresentation.panels isEqual:@[@"conversation", @"notices", @"sessions"]]));
+    NSDictionary *empty = @{@"current": @"No session selected", @"options": @[], @"clear": NSNull.null, @"error": NSNull.null};
+    NSMutableDictionary *view = [@{@"visible": @YES, @"size": @"dot", @"panel": @"sessions", @"picker": empty} mutableCopy];
+    [player present:view];
+    assert(player.expanded && !player.dot && !player.showsMessages && player.resetScroll);
+    assert([player selected:@"dot"] && [player selected:@"sessions"] && ![player selected:@"notices"]);
+    assert(!player.clearAction && !player.selectionError && [player.pickerHeading isEqual:@"No session selected"]);
+    assert([player.emptyMessage isEqual:@"No open sessions on this Mac"]);
+    NSRect desk = NSMakeRect(0, 0, 1024, 768);
+    NSRect full = [player frameFrom:NSMakeRect(990, 726, 26, 26) onDesk:desk];
+    NSRect list = [player contentFrame:full.size];
+    assert(NSContainsRect(desk, full) && NSHeight(list) >= 200);
+    assert(NSMinY(list) >= 56 && NSMaxY(list) <= NSHeight(full) - 80);
+    NSDictionary *shop = @{@"action": @"focus/123", @"label": @"Shop", @"selected": @NO};
+    NSDictionary *other = @{@"action": @"focus/456", @"label": @"Other", @"selected": @YES};
+    view[@"picker"] = @{@"current": @"Other", @"options": @[shop, other], @"clear": @"focus/none", @"error": NSNull.null};
+    [player present:view];
+    assert(surface.refreshed && !player.resetScroll && [player.pickerHeading isEqual:@"Other"]);
+    NSString *pressed = player.picker[@"options"][0][@"action"];
+    view[@"mic"] = @YES;
+    view[@"messages"] = @[@{@"who": @"Hands", @"text": @"Hello"}];
+    [player present:view];
+    assert(!surface.refreshed && [surface.drawn[@"mic"] boolValue]);
+    view[@"picker"] = @{@"current": @"Other", @"options": @[other, shop], @"clear": @"focus/none", @"error": NSNull.null};
+    [player present:view];
+    [player choose:pressed];
+    assert([actions.lastObject isEqual:@"focus/123"] && [player.pickerHeading isEqual:@"Other"]);
+    view[@"picker"] = @{@"current": @"Other", @"options": @[other], @"clear": @"focus/none", @"error": @"Closed"};
+    [player present:view];
+    assert(surface.refreshed && [player.pickerHeading isEqual:@"Closed"]);
+    [player choose:player.clearAction];
+    [player choose:@"context"];
+    assert(([actions isEqual:@[@"focus/123", @"focus/none", @"collapse"]]));
+    view[@"panel"] = NSNull.null;
+    [view removeObjectForKey:@"picker"];
+    [player present:view];
+    assert(player.dot && !player.expanded && !player.picker && surface.orders == 1);
 }
 
 int main(void) {
@@ -148,7 +223,8 @@ int main(void) {
         checkVisibility();
         checkActions();
         checkConversation();
-        puts("Mini Player passed visibility, fade ordering, controls, sizes and conversation checks.");
+        checkPicker();
+        puts("Mini Player passed visibility, fade ordering, controls, sizes, panels and session picker checks.");
     }
     return 0;
 }

@@ -233,3 +233,43 @@ def test_size_is_independent_of_stay_auto_show_and_hide() -> None:
     assert not player.view()["visible"]
     assert not player.view()["pinned"]
     assert not player.view()["fade"]
+
+
+def test_reading_holds_auto_without_changing_the_size_or_pinning() -> None:
+    clock = VirtualClock()
+    player = MiniPlayer(clock)
+    player.choose("dot")
+    player.choose("conversation")
+    assert player.view()["visible"]
+    assert player.view()["panel"] == "conversation"
+    player.choose("notices")
+    clock.advance(3600)
+    assert player.view()["visible"]
+    assert not player.view()["pinned"]
+    assert player.view()["panel"] == "notices"
+    player.choose("sessions")
+    clock.advance(3600)
+    player.choose("collapse")
+    clock.advance(IDLE_SECONDS - 1)
+    assert player.view()["visible"]
+    assert player.view()["panel"] is None
+    assert player.view()["size"] == "dot"
+    clock.advance(1)
+    assert player.view()["fade"]
+
+
+def test_hide_and_resize_dismiss_panels_and_only_hide_unpins() -> None:
+    player = MiniPlayer(VirtualClock())
+    player.choose("stay")
+    player.choose("sessions")
+    player.choose("medium")
+    assert player.view()["pinned"]
+    assert player.view()["panel"] is None
+    player.choose("conversation")
+    player.choose("hide")
+    assert not player.view()["visible"]
+    player.heard(1)
+    assert player.view()["visible"]
+    assert not player.view()["pinned"]
+    assert player.view()["size"] == "medium"
+    assert player.view()["panel"] is None

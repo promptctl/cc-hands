@@ -115,6 +115,13 @@ class Updates(Protocol):
     def updates(self, publication: _Publication) -> Awaitable[None]: ...
 
 
+def local_standing(sessions: Sessions) -> dict[SessionId, HostSession]:
+    """Every live session as its host reports it now."""
+    result = {listing.session.membership.id: host_session(listing.session, listing.name) for listing in sessions.live()}
+    result.update((id, entry.report()) for id, entry in sessions.chats.items())
+    return result
+
+
 class Reporter:
     """Tells a hub how each of one registry's sessions stands, on one connection at a time."""
 
@@ -138,10 +145,7 @@ class Reporter:
         self._publishing = asyncio.Lock()
 
     def standing(self) -> dict[SessionId, HostSession]:
-        """Every live session as its host reports it now."""
-        result = {listing.session.membership.id: host_session(listing.session, listing.name) for listing in self._sessions.live()}
-        result.update((id, entry.report()) for id, entry in self._sessions.chats.items())
-        return result
+        return local_standing(self._sessions)
 
     async def report(self, channel: HostEnd) -> Reported:
         """Report on `channel` until it ends."""

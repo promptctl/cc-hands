@@ -9,10 +9,13 @@ import aiohttp
 import pytest
 from aiohttp import web
 from conftest import RealWall, events
+from served import DESK
+from test_draft_review import BILL, SHOP, Conversation, start
 
 from hands.core.bearer import bearer
 from hands.daemon.playerlink import request as player_request
 from hands.sessions.audit import Entry
+from hands.sessions.focus import focused
 from hands.sessions.home import Home
 from hands.sessions.payload import Payload
 from hands.voice import phonepage, wifi
@@ -21,6 +24,7 @@ from hands.voice.pairing import Grant, Invitation, Paired
 from hands.voice.phoneaddress import Untailed, phone_token
 from hands.voice.phonepage import serve_phone
 from hands.voice.playerpage import PlayerControls
+from hands.voice.sessionpicker import SessionPicker
 from hands.voice.wifi import body, current
 
 pytestmark = pytest.mark.outside
@@ -113,12 +117,15 @@ class DeskAudio:
 async def test_the_player_reads_and_controls_only_its_voice_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    home, clock = Home(tmp_path), RealWall()
+    desk = Conversation(tmp_path)
+    home, clock = desk.home, RealWall()
     token = phone_token(clock, home)
     audio, mini = DeskAudio(), MiniPlayer(clock)
     recorded: list[Entry] = []
     pages = web.Application()
-    _ = pages.add_routes(PlayerControls(mini, audio).routes(clock, token, recorded.append, "here"))
+    await start(desk)
+    picker = SessionPicker(home, desk.sessions, desk.hosts, DESK)
+    _ = pages.add_routes(PlayerControls(mini, audio, picker).routes(clock, token, recorded.append, "here"))
     monkeypatch.setattr(phonepage, "PHONE_HOST", "127.0.0.1")
     monkeypatch.setattr(Home, "phone_port", 0)
     listening: asyncio.Future[None] = asyncio.Future()
@@ -154,6 +161,25 @@ async def test_the_player_reads_and_controls_only_its_voice_child(
         changed = await player_request(clock, home, "here", mic.version, None)
         assert changed.version != mic.version
         assert not Payload.parse(changed.view).fields["mic_available"]
+        assert "picker" not in Payload.parse(changed.view).fields
+        opened = await player_request(clock, home, "here", None, "sessions")
+        panel = Payload.of(Payload.parse(opened.view).fields["picker"], "picker")
+        [billing, shop] = [Payload.of(row, "session") for row in panel.items("options")]
+        chosen = await player_request(clock, home, "here", None, shop.text("action"))
+        assert focused(home) == SHOP
+        assert Payload.of(Payload.parse(chosen.view).fields["picker"], "picker").text("current") == "Shop"
+        await desk.focus(BILL)
+        external = await player_request(clock, home, "here", chosen.version, None)
+        assert Payload.of(Payload.parse(external.view).fields["picker"], "picker").text("current") == billing.text("label")
+        assert focused(home) == BILL
+        assert external.version != chosen.version
+        stale_click = await player_request(clock, home, "here", None, "focus/expired")
+        assert Payload.of(Payload.parse(stale_click.view).fields["picker"], "picker").text("error")
+        assert focused(home) == BILL
+        closed = await player_request(clock, home, "here", None, "notices")
+        assert "picker" not in Payload.parse(closed.view).fields
+        assert "Shop" not in str(recorded)
+        assert shop.text("action") not in str(recorded)
         _ = await player_request(clock, home, "here", None, "output")
         hidden = await player_request(clock, home, "here", None, "hide")
         assert not Payload.parse(hidden.view).fields["visible"]

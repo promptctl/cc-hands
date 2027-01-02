@@ -11,7 +11,8 @@ if TYPE_CHECKING:
 
 IDLE_SECONDS = 8.0
 Size = Literal["dot", "small", "medium", "large"]
-Choice = Literal["show", "hide", "stay", "auto", Size]
+Panel = Literal["conversation", "notices", "sessions"]
+Choice = Literal["show", "hide", "stay", "auto", Size, Panel, "collapse"]
 Activity = Literal["Ready", "Listening", "Thinking", "Speaking"]
 
 
@@ -25,6 +26,7 @@ class View(TypedDict):
     fade: bool
     pinned: bool
     size: Size
+    panel: Panel | None
     activity: Activity
     messages: list[Message]
 
@@ -35,6 +37,8 @@ class MiniPlayer:
         self._busy: Callable[[], bool] = lambda: False
         self._turn: Callable[[], str | None] = lambda: None
         self._size: Size = "small"
+        self.panel: Panel | None = None
+        self.selection_error: str | None = None
         self._pinned = False
         self._until: float | Literal["hide", "fade"] = "hide"
         self._messages: deque[Message] = deque(maxlen=32)
@@ -52,7 +56,15 @@ class MiniPlayer:
 
     def choose(self, choice: Choice) -> None:
         match choice:
+            case "conversation" | "notices" | "sessions":
+                self.panel = choice
+                self.selection_error = None
+                self._show()
+            case "collapse":
+                self.panel = None
+                self._extend()
             case "hide":
+                self.panel = None
                 self._pinned = False
                 self._until = "hide"
                 # [LAW:no-ambient-temporal-coupling] Hide can arrive while capturing the request,
@@ -70,7 +82,9 @@ class MiniPlayer:
             case "show":
                 self._show()
             case size:
+                self.panel = None
                 self._size = size
+                self._extend()
 
     def opened(self, number: int) -> None:
         self._last_clip = self._open = number
@@ -134,7 +148,8 @@ class MiniPlayer:
 
     def view(self) -> View:
         activity = self._activity()
-        if activity != "Ready":
+        # Reading a panel holds Auto only until collapse. Stay Visible remains an independent choice.
+        if activity != "Ready" or self.panel is not None:
             self._extend()
         elif isinstance(self._until, float) and not self._pinned and self._clock.now() >= self._until:
             self._until = "fade"
@@ -143,6 +158,7 @@ class MiniPlayer:
             fade=self._until == "fade",
             pinned=self._pinned,
             size=self._size,
+            panel=self.panel,
             activity=activity,
             messages=list(self._messages),
         )
